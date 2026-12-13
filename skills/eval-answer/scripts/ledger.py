@@ -22,13 +22,17 @@ ever did that, and 23 run directories exist in the flat shape, so the flat
 shape is the contract and the draft was the bug.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import hashlib
 import json
+import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
+import urllib.parse
 from typing import Any, Callable, Iterable
 
 # --- field specs -------------------------------------------------------------
@@ -65,11 +69,27 @@ EVENTS: dict[str, dict[str, set[str]]] = {
         "optional": {"question_sha", "servedRevision", "n_get_context",
                      "n_execute", "n_execute_errors", "host_tool_uses",
                      "mcp_tool_uses", "final_query_source",
-                     "final_givens",
+                     "final_givens", "final_model_path",
                      "reported_calls", "contaminated", "contamination_reasons",
                      "input_tokens", "output_tokens", "cache_read_tokens",
                      "cache_write_tokens", "skills_invoked",
-                     "cost_usd", "num_turns", "wall_seconds", "run_error", "at"},
+                     "cost_usd", "num_turns", "wall_seconds", "run_error",
+                     "recovered_from",
+                     # False when the SOURCE of this attempt could not carry
+                     # the agent's prose at all -- a transcript rebuilt from a
+                     # host's request logs, where only the tool calls were
+                     # logged. That is not the same fact as an empty
+                     # `answer_text`, which says the agent produced no prose,
+                     # and the two must not be confused: one is a limit of the
+                     # measurement and the other is a result. Absent means the
+                     # source could carry prose, which is every spawned run.
+                     "answer_captured",
+                     # The packages this attempt's answered queries ran
+                     # against, as `environment/package@version` (no `@` when
+                     # the call named no version). Written from the calls, so a
+                     # logged session that used three packages says three, and
+                     # a run's own --scope cannot stand in for it.
+                     "queriedPackages", "at"},
     },
     "tool_call": {
         "required": _CASE | {"tool"},
@@ -95,10 +115,30 @@ EVENTS: dict[str, dict[str, set[str]]] = {
         # searched for and drops a target that carried none. Without it the
         # bare-target rate is not recomputable from a run directory, only from
         # transcripts, and transcripts get pruned.
-        "optional": {"targets", "target_shapes", "scopes", "rankedSummary",
+        # `search_targets` is the request's targets as sent -- type, text and
+        # any example_values, one row each -- which is what a golden's
+        # `searchTargets` is scored against target by target
+        # (score_targets.py). `targets` and `target_shapes` each keep half.
+        "optional": {"targets", "target_shapes", "search_targets", "scopes",
+                     "rankedSummary",
                      "error", "traceId",
                      "query", "modelPath", "givens", "filterParams",
                      "retrieval_mode",
+                     # get_context's `retrieval_model` (the embedding model
+                     # and its width) and `judge_model` (the retrieval
+                     # judge's), sent only when the server has an embedding
+                     # provider. run_baseline copies both onto the call, and
+                     # models_of_run reads them back into run.json.
+                     "retrieval_model", "judge_model",
+                     # get_context's own `warnings`, as returned. A replay reads
+                     # them to check that a target with no result was told so.
+                     "warnings",
+                     # get_context's `returned` and `total_available`, when the
+                     # host reports both. A replay reads them to check that a
+                     # cut response said so.
+                     "paging",
+                     # Where an execute_query ran, from its own arguments.
+                     "environment", "package", "version",
                      "at"},
     },
     "score": {
@@ -116,7 +156,18 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # was expensive -- and a case that spent its whole turn
                      # budget without producing a verdict is the one worth
                      # finding.
-                     "judge_cost_usd", "at"},
+                     "judge_cost_usd", "at",
+                     # Which earlier messages of the conversation the question
+                     # needs (1-based), when the case carried any.
+                     "depends_on",
+                     # Terms the answer depended on that the model does not
+                     # define, or defines in competing versions (eval-judge
+                     # rule 15). Names only, never a golden's value.
+                     "model_gap",
+                     # Who scored it (`llm` or `code`), every judge vote in
+                     # order, whether they agreed, and why the judge was asked
+                     # again (`low_confidence` or `verdict_changed`).
+                     "scorer", "judge_votes", "judge_agree", "rejudge_reason"},
     },
     "retrieval_score": {
         "required": {"intentId", "term"},
@@ -147,7 +198,13 @@ EVENTS: dict[str, dict[str, set[str]]] = {
         "required": {"issue_ids", "files", "diffSummary", "probes", "edit"},
         "optional": {"qids", "editTier", "disagreement", "compiled",
                      "patchPath", "meaningChanged", "goldenSuspect",
-                     "goldenAudit", "improvedBy", "at"},
+                     "goldenAudit", "improvedBy", "at",
+                     # What a script found in the diff itself: a case's answer
+                     # stated in it (golden_leak.py), the rejected attempt that
+                     # made this same edit (attempts.py), and the hash the two
+                     # are matched by. `leakOk` and `repeatOk` are the
+                     # conductor's reasons to go on past either one.
+                     "goldenLeak", "duplicateOf", "patchSha", "leakOk", "repeatOk"},
     },
     "acceptance_check": {
         "required": {"decision", "baselineRunId", "finalRunIds",
@@ -174,11 +231,17 @@ RUN_REQUIRED = {"runId", "target", "answererModel", "phase", "started"}
 RUN_RECOMMENDED = {"judgeModel", "judgeVersion", "datasetVersion", "modelSha",
                    "skillsVersion", "answererManifest"}
 RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
-                "modelGitSha", "modelDir", "mcpUrl", "publisher", "predictionsReExecuted",
+                "modelGitSha", "modelDir", "mcpUrl", "publisher", "publisherVersion", "predictionsReExecuted",
+                # Which server publisherVersion is (`local`, or `host` behind
+                # a proxy), and the local Publisher's own release.
+                "publisherVersionOf", "localPublisherVersion",
                 # The eval.toml the servers and names were read from, and what
                 # it said, so a run shows where its settings came from.
                 "evalConfig",
                 "serverVersion", "diagnoserModel", "improverModel",
+                # The cases judging failed on (a judge error or an unreadable
+                # reply): no verdict, counted with the voided cases.
+                "judgeErrors",
                 "rubricSha",
                 # The prompt the judge was SHOWN, hashed. `rubricSha` covers
                 # the judge's skill file and not the harness's own prompt
@@ -186,6 +249,9 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # same judge -- the blind spot that let a golden-rendering
                 # defect run for three arms with every test passing.
                 "judgePromptSha", "setName", "targetVersion", "scope", "mode",
+                # A query replay's server: `simulated` when it simulates
+                # materialization, so a table's time is never read off live.
+                "materializationMode",
                 "traceMode",
                 # The answerer's cap and timeout, as the run actually ran them.
                 # `eval-loop` step 6 lists "call budget" among the pins to
@@ -195,10 +261,44 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # before this, and is not the same field: it was never
                 # populated by this harness.
                 "maxTurns", "answererTimeout",
+                # The questions left out because their key cannot be scored.
+                "skippedUnscorable",
                 # How many attempts never reached a verdict for a reason that
                 # is the HARNESS's, not the model's. Both leave the denominator
                 # and both suppress the pass rate (`incomplete` below).
                 "truncated", "contaminated",
+                # The cases answered a second time because the first attempt
+                # was truncated or contaminated (`run --recover`). A run that
+                # still lists a case above after that is `complete` with the
+                # case left out of its rate, when at most half are voided.
+                "recovered",
+                # Why an `aborted` run stopped: `four_strikes` (four
+                # consecutive attempts errored or found the server dead) or
+                # `max_cost` (answerers reached --max-cost-usd).
+                "abortReason",
+                # What diagnosing this run cost: every per-case agent and the
+                # clustering call. Written by diagnose.py, so a run's whole
+                # model spend can be read off its run.json.
+                "diagnoseCostUsd",
+                # Where this run's attempts CAME FROM. `spawned` is an
+                # answerer this harness ran; `logs` is a transcript rebuilt
+                # from a host's request logs for a session that ran elsewhere.
+                # `sourceTier` says how much that source could carry: `T1`
+                # tool calls only, `T2` plus the agent's prose, `T3` plus the
+                # host-side tool log that makes contamination decidable. A run
+                # that cannot say which it was cannot be compared with one that
+                # can, and a T1 run has no pass rate to quote at all.
+                "source", "sourceTier", "queriedPackages",
+                # The cases this run was limited to, when it was: the slice's
+                # name, its tags, and the qids it resolved to on the day, so a
+                # later edit to slices.json cannot change what this run meant.
+                "slice",
+                # Which package version answered, the same shape for a local
+                # Publisher and a host: {id, contentHash, latest, served,
+                # baseVersion}. `id` null is an unpublished working copy.
+                # `packageVersionMovedTo` names the version that took over as
+                # latest mid-run, which leaves the run `incomplete`.
+                "packageVersion", "packageVersionMovedTo",
                 "callBudget", "status", "answererSkills",
                 "answererCostUsd", "judgeCostUsd", "goldenCheck",
                 # The run whose attempts this run's answerer cost was COPIED
@@ -214,18 +314,38 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "judgeSkills", "diagnoserManifest",
                 "improverManifest", "doubtedGoldens",
                 "packageSha", "servedRevision", "datasetSha",
+                # A latency replay's workload file, hashed: what it timed.
+                "workloadSha",
                 "staleEntityNames",
-                "retrievalMode", "retrievalCalls", "retrievalGate",
+                "retrievalMode", "retrievalCalls", "retrievalGate", "retrievalSplit",
+                # The models get_context reported making its answers.
+                "retrievalModel", "retrievalJudgeModel",
                 "reExecution", "coverageReport",
                 "modelRepo",
                 # How the package's own skills reached the answerer, and a hash
                 # of the tree they came from. Two runs can differ ONLY in
                 # guidance, and without these the ledger cannot tell them apart.
-                "packageSkillsMode", "packageSkillsSha"} | RUN_RECOMMENDED
+                "packageSkillsMode", "packageSkillsSha",
+                # A set published as a versioned bundle: the version it was
+                # published under and the sha256 of that bundle's manifest
+                # file, so a run names the exact copy it read. Written by
+                # retrieval_replay.py when given. `mcpHeaderNames` are the
+                # names (never the values) of extra headers the requests
+                # carried, since a header can change what the server returns.
+                "setVersion", "setManifestSha256", "mcpHeaderNames",
+                # A replay sent to a REST get_context instead of an MCP server,
+                # and one whose cases each carried their own scope.
+                "getContextUrl", "caseScopes",
+                # A query replay (eval-loop's query_replay.py): the run its
+                # queries came from, how it timed them, and what the package
+                # persisted and had built when it ran.
+                "fromRun", "repeats", "cold", "asOf", "budgetMs", "latencyBand",
+                "materialization"} | RUN_RECOMMENDED
 
 
 def dataset_sha(set_dir: pathlib.Path) -> str | None:
-    """Content hash of the set: `cases.jsonl` plus `set.json`.
+    """Content hash of the set: `cases.jsonl` plus `set.json`, with the sealed
+    held-out keys read back in (`cases_bytes`).
 
     Separate from the model's sha ON PURPOSE. A golden repair is not a model
     change, and one pin covering both would make every answer-key fix read as an
@@ -241,7 +361,7 @@ def dataset_sha(set_dir: pathlib.Path) -> str | None:
         f = set_dir / name
         h.update(name.encode())
         h.update(b"\0")
-        h.update(f.read_bytes() if f.exists() else b"")
+        h.update(cases_bytes(set_dir) if name == "cases.jsonl" else f.read_bytes() if f.exists() else b"")
         h.update(b"\0")
     return h.hexdigest()
 
@@ -316,10 +436,238 @@ def read_jsonl(p: pathlib.Path) -> list[dict[str, Any]]:
     return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
 
 
+# --- the sealed held-out keys -------------------------------------------------
+#
+# A set's working copy (`cases.jsonl`, `gold/`) holds every question, and the
+# keys of its dev questions only. The keys of the holdout and test questions
+# are kept in `<set>/held-out/`: its `cases.jsonl` holds each question's key
+# fields and nothing else, and its `gold/` the derivation records. The
+# conductor may read the working copy and never the sealed folder
+# (eval-loop's concepts.md, "Who reads which key"). Every script that scores or
+# checks a key reads the set through `read_cases` and `gold_record`, which put
+# the sealed keys back.
+#
+# A working line that carries a key wins over the seal: a writer that read the
+# set through `read_cases` and wrote it back whole puts held-out keys in the
+# working file again, and `seal_set` moves them out the next time it runs.
+
+SEALED = "held-out"
+HELD_OUT_SPLITS = ("holdout", "test")
+# A case's key fields, in the order set_store.to_case writes them (last).
+KEY_FIELDS = ("golden", "goldenRevision", "goldenSha")
+
+
+def is_held_out(case: dict[str, Any]) -> bool:
+    return str(case.get("split") or "") in HELD_OUT_SPLITS
+
+
+def sealed_keys(set_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
+    f = set_dir / SEALED / "cases.jsonl"
+    return {c["qid"]: c for c in read_jsonl(f) if c.get("qid")} if f.is_file() else {}
+
+
+def unseal(case: dict[str, Any], sealed: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    if not case.get("keySealed"):
+        return case
+    out = {k: v for k, v in case.items() if k != "keySealed"}
+    if not any(k in case for k in KEY_FIELDS):
+        key = sealed.get(case.get("qid")) or {}
+        out.update({k: key[k] for k in KEY_FIELDS if k in key})
+    return out
+
+
+def read_cases(set_dir: pathlib.Path) -> list[dict[str, Any]]:
+    """The set's cases with every key in place, the sealed ones included. For
+    scripts only: what a script prints about a held-out case is a status."""
+    f = set_dir / "cases.jsonl"
+    if not f.is_file():
+        return []
+    sealed = sealed_keys(set_dir)
+    return [unseal(c, sealed) for c in read_jsonl(f)]
+
+
+# A name that becomes one file or directory name: a qid (gold/<qid>.json,
+# artifacts/<qid>/) or a run id (runs/<run>). No path separator, no control
+# character, and no leading dot, which also refuses `..` and the dot names a
+# pull or push copies under. Every script that turns such a name into a path
+# checks it here, so `../../x` from a set or a store never writes outside.
+SAFE_NAME = re.compile(r"(?!\.)[^/\\\x00-\x1f]{1,200}")
+
+
+def safe_name(value: Any, what: str) -> str:
+    """`value` when it is safe as one path segment; otherwise ValueError."""
+    if isinstance(value, str) and SAFE_NAME.fullmatch(value):
+        return value
+    raise ValueError(f"Invalid {what} {value!r}: expected one file name (no '/', '\\', "
+                     f"leading '.', or control character, at most 200 characters). "
+                     f"Fix: rename it, e.g. 'orders-by-month'")
+
+
+def public_url(url: str | None) -> str | None:
+    """A URL as a run file may record it: no user, password, query string or
+    fragment, where a token rides. run.json is shared through the run store."""
+    if not url:
+        return url
+    p = urllib.parse.urlsplit(url)
+    if not p.scheme or not p.netloc:
+        return url.split("?", 1)[0].split("#", 1)[0]
+    host = p.hostname or ""
+    host = f"[{host}]" if ":" in host else host
+    return urllib.parse.urlunsplit((p.scheme, host + (f":{p.port}" if p.port else ""), p.path, "", ""))
+
+
+def gold_record(set_dir: pathlib.Path, qid: str) -> pathlib.Path:
+    """Where a question's derivation record is: `gold/<qid>.json`, else the
+    sealed `held-out/gold/<qid>.json`. The path may not exist."""
+    work = set_dir / "gold" / f"{qid}.json"
+    sealed = set_dir / SEALED / "gold" / f"{qid}.json"
+    return sealed if not work.is_file() and sealed.is_file() else work
+
+
+def line_sha(line: str) -> str:
+    return hashlib.sha256(line.encode()).hexdigest()
+
+
+def unsealed_line(line: str, c: dict[str, Any], sealed: dict[str, dict[str, Any]]) -> str:
+    """A sealed working line as it read before it was sealed. The sealed
+    record keeps that line (`line`) and the sha of the line sealing wrote
+    (`sealedSha`): while the working line is still that one, the original
+    comes back byte for byte. A line edited since, or sealed before the
+    record kept it, is rebuilt from its fields."""
+    key = sealed.get(c.get("qid")) or {}
+    if isinstance(key.get("line"), str) and key.get("sealedSha") == line_sha(line):
+        return key["line"]
+    return json.dumps(unseal(c, sealed), ensure_ascii=False) + "\n"
+
+
+def cases_bytes(set_dir: pathlib.Path) -> bytes:
+    """The bytes `dataset_sha` hashes for `cases.jsonl`: the file as it reads
+    with every sealed key back in place. Sealing does not change a set's
+    version, whatever the layout of its lines, and a held-out key repair
+    does. A set sealed before the sealed record kept each original line
+    hashes as it did then."""
+    f = set_dir / "cases.jsonl"
+    if not f.is_file():
+        return b""
+    sealed = sealed_keys(set_dir)
+    if not sealed:
+        return f.read_bytes()
+    out = []
+    for line in f.read_text().splitlines(keepends=True):
+        c = json.loads(line) if line.strip() else None
+        if isinstance(c, dict) and c.get("keySealed"):
+            out.append(unsealed_line(line, c, sealed))
+        else:
+            out.append(line)
+    return "".join(out).encode()
+
+
+def seal_set(set_dir: pathlib.Path) -> int:
+    """Move the keys of the holdout and test questions out of the working
+    copy into `<set>/held-out/`. Idempotent; a line it does not change keeps
+    its bytes. Returns how many keys and records it moved; prints nothing.
+
+    A question whose split moved from held out to dev gets its key back: the
+    sealed key returns to its working line, and its derivation record and
+    rows file return to `gold/` and their path. A sealed key a working line
+    still points to is never dropped."""
+    work = set_dir / "cases.jsonl"
+    if not work.is_file():
+        return 0
+    old = sealed_keys(set_dir)
+    sealed: dict[str, dict[str, Any]] = {}
+    lines, moved, held, released = [], 0, set(), set()
+    for line in work.read_text().splitlines(keepends=True):
+        c = json.loads(line) if line.strip() else None
+        if isinstance(c, dict) and c.get("qid") and c.get("keySealed") and not is_held_out(c):
+            qid = c["qid"]
+            if qid in old and not any(k in c for k in KEY_FIELDS):
+                lines.append(unsealed_line(line, c, old))
+                released.add(qid)
+                moved += 1
+                rel = (old[qid].get("golden") or {}).get("path") \
+                    if isinstance(old[qid].get("golden"), dict) else None
+                src = (set_dir / SEALED / rel).resolve() if isinstance(rel, str) and rel else None
+                if src and src.is_file() and src.is_relative_to((set_dir / SEALED).resolve()):
+                    dst = set_dir / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    src.replace(dst)
+            else:
+                # Nothing to put back: keep the line, and any sealed key it
+                # names, as they are.
+                lines.append(line)
+                if qid in old:
+                    sealed[qid] = old[qid]
+            continue
+        if not isinstance(c, dict) or not c.get("qid") or not is_held_out(c):
+            lines.append(line)
+            continue
+        qid = c["qid"]
+        held.add(qid)
+        if any(k in c for k in KEY_FIELDS):
+            key = {k: c[k] for k in KEY_FIELDS if k in c}
+            moved += 1
+            # A long rows key keeps its rows in a file the golden names by a
+            # path under the set (golden_rows.py): that file is sealed too,
+            # at the same path under the sealed folder.
+            rel = (c.get("golden") or {}).get("path") if isinstance(c.get("golden"), dict) else None
+            src = (set_dir / rel).resolve() if isinstance(rel, str) and rel else None
+            if src and src.is_file() and src.is_relative_to(set_dir.resolve()):
+                dst = set_dir / SEALED / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                src.replace(dst)
+            original = line if line.endswith("\n") else line + "\n"
+        elif c.get("keySealed") and qid in old:
+            key = {k: old[qid][k] for k in KEY_FIELDS if k in old[qid]}
+            # Still the line sealing wrote: keep it, and the original it came from.
+            original = old[qid].get("line") if old[qid].get("sealedSha") == line_sha(line) else None
+            if original is not None:
+                sealed[qid] = old[qid]
+                lines.append(line)
+                continue
+        else:
+            lines.append(line)  # a held-out question with no key: nothing to seal
+            continue
+        rest = {k: v for k, v in c.items() if k not in KEY_FIELDS and k != "keySealed"}
+        new = json.dumps({**rest, "keySealed": True}, ensure_ascii=False) + "\n"
+        sealed[qid] = {"qid": qid, **key,
+                       **({"line": original, "sealedSha": line_sha(new)} if original else {})}
+        lines.append(new)
+    gold, sgold = set_dir / "gold", set_dir / SEALED / "gold"
+    for qid in sorted(held):
+        g = gold / f"{qid}.json"
+        if g.is_file():
+            sgold.mkdir(parents=True, exist_ok=True)
+            g.replace(sgold / g.name)
+            moved += 1
+    if sgold.is_dir():
+        for g in sgold.glob("*.json"):
+            if g.stem in released and not (gold / g.name).exists():
+                gold.mkdir(parents=True, exist_ok=True)
+                g.replace(gold / g.name)
+                moved += 1
+            elif g.stem not in held and g.stem not in sealed:
+                g.unlink()
+    if sealed or old:
+        (set_dir / SEALED).mkdir(exist_ok=True)
+        (set_dir / SEALED / "cases.jsonl").write_text(
+            "".join(json.dumps(k, ensure_ascii=False) + "\n" for k in sealed.values()))
+    if moved:
+        work.write_text("".join(lines))
+    return moved
+
+
 def write_events(path: pathlib.Path, events: Iterable[dict[str, Any]]) -> None:
-    with path.open("w") as fh:
-        for e in events:
-            fh.write(json.dumps(e) + "\n")
+    """Replace the ledger whole: written to a temporary file beside it, then
+    renamed over it, so a crash mid-write leaves the old ledger intact."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp.open("w") as fh:
+            for e in events:
+                fh.write(json.dumps(e) + "\n")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def append_events(path: pathlib.Path, events: Iterable[dict[str, Any]]) -> None:
@@ -406,14 +754,17 @@ def validate_run(run_dir: pathlib.Path) -> tuple[list[str], list[str]]:
             cfg = {}
         for f in sorted(RUN_REQUIRED - cfg.keys()):
             errors.append(f"run.json: missing {f!r}")
-        # A probe run has no judge, no answerer and no re-executed
-        # predictions, so the judge and model pins can never be filled for it.
-        # Warning about them anyway is noise that teaches readers to skip
-        # warnings, which is worse than not checking.
+        # A probe run or a retrieval replay has no judge, no answerer and no
+        # re-executed predictions, so the judge and model pins can never be
+        # filled for it. Warning about them anyway is noise that teaches
+        # readers to skip warnings, which is worse than not checking. A replay
+        # loads no skills either, so it has no skills version to pin.
         recommended = RUN_RECOMMENDED
-        if cfg.get("phase") == "probe":
+        if cfg.get("phase") in ("probe", "replay"):
             recommended = recommended - {"judgeModel", "judgeVersion",
                                          "modelSha", "answererManifest"}
+        if cfg.get("phase") == "replay":
+            recommended = recommended - {"skillsVersion"}
         for f in sorted(recommended - cfg.keys()):
             warnings.append(f"run.json: no {f!r} -- this run cannot anchor "
                             f"a comparison on that pin")

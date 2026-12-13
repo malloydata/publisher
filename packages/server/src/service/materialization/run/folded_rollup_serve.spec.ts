@@ -71,7 +71,7 @@ source: trips_default is ${TRIPS} extend {
 const VIEW_MODEL = `##! experimental { persistence }
 source: trips_named is ${TRIPS} extend {
   measure: trip_count is count()
-  #@ persist name="main.trips_view_named"
+  #(materialize) name="main.trips_view_named"
   view: by_station is { group_by: station_id; aggregate: trip_count; order_by: station_id }
 }
 

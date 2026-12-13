@@ -142,11 +142,14 @@ describe("applyExtensionSessionSettings", () => {
       ).toBe(true);
    });
 
-   it("is a no-op for a generic session under on-demand", async () => {
+   it("pins no extension setting on a generic session under on-demand", async () => {
       installEnv({});
       const runSQL = sinon.stub().resolves({ rows: [] });
       await applyExtensionSessionSettings(mockConn(runSQL));
-      expect(runSQL.callCount).toBe(0);
+      // Only the session's allocator flush threshold, which every session gets.
+      expect(runSQL.getCalls().map((c) => String(c.args[0]))).toEqual([
+         "SET allocator_bulk_deallocation_flush_threshold = '64MB'",
+      ]);
    });
 
    it("pins a tier session even under on-demand (alwaysDisableAutoinstall)", async () => {
@@ -172,7 +175,8 @@ describe("applyExtensionSessionSettings", () => {
       const conn = mockConn(runSQL);
       await applyExtensionSessionSettings(conn);
       await applyExtensionSessionSettings(conn);
-      expect(runSQL.callCount).toBe(2); // two SETs from the first call only
+      // The flush threshold and the two pins, from the first call only.
+      expect(runSQL.callCount).toBe(3);
    });
 
    it("fails closed under local-only when the pin cannot be applied", async () => {

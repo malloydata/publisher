@@ -13,6 +13,7 @@ import {
    compilePersistSources,
    duckdbTestConnections,
 } from "../../../test_helpers/incremental_test_harness";
+import { TablePath } from "../../quoting";
 import { probeSelect, snowflakeScriptingBlock } from "./warehouse_sql";
 import {
    canonicalBoundValue,
@@ -21,11 +22,10 @@ import {
    deltaScript,
    deltaStatements,
    isMergeKeyGuardFailure,
-   isPairGuardFailure,
+   isMergeKeyNullFailure,
    mergeGuardedInStatement,
+   mergeKeyNullProbeSql,
    ledgerLineageMismatch,
-   PAIR_GUARD_MESSAGE,
-   pairStagingTable,
    deltaSelect,
    planIncrementalStep,
    probeMaxWatermark,
@@ -33,7 +33,6 @@ import {
    renderSqlBound,
    seedCoveredThrough,
    shapeMismatch,
-   snapshotBound,
    type SqlRunner,
    warehouseDeltaTarget,
 } from "./incremental_apply";
@@ -59,16 +58,24 @@ source: daily is raw -> {
 
 describe("renderSqlBound", () => {
    it("spells each type as its own SQL literal", () => {
-      expect(renderSqlBound({ malloyType: "date", value: "2024-06-01" })).toBe(
-         "DATE '2024-06-01'",
-      );
       expect(
-         renderSqlBound({
-            malloyType: "timestamp",
-            value: "2024-06-01T12:30:00.000Z",
-         }),
+         renderSqlBound(
+            { malloyType: "date", value: "2024-06-01" },
+            "postgres",
+         ),
+      ).toBe("DATE '2024-06-01'");
+      expect(
+         renderSqlBound(
+            {
+               malloyType: "timestamp",
+               value: "2024-06-01T12:30:00.000Z",
+            },
+            "postgres",
+         ),
       ).toBe("TIMESTAMP '2024-06-01 12:30:00'");
-      expect(renderSqlBound({ malloyType: "number", value: "42" })).toBe("42");
+      expect(
+         renderSqlBound({ malloyType: "number", value: "42" }, "postgres"),
+      ).toBe("42");
    });
 
    it("renders a number bound from its exact text, never through a JS Number", () => {
@@ -130,9 +137,9 @@ describe("renderSqlBound", () => {
    });
 
    it("doubles a quote in a string bound rather than letting it break out", () => {
-      expect(renderSqlBound({ malloyType: "string", value: "o'brien" })).toBe(
-         "'o''brien'",
-      );
+      expect(
+         renderSqlBound({ malloyType: "string", value: "o'brien" }, "postgres"),
+      ).toBe("'o''brien'");
    });
 
    it("escapes a quote with a backslash on BigQuery, which rejects a doubled one", () => {
@@ -159,30 +166,40 @@ describe("renderSqlBound", () => {
       ).toBe("'o''brien'");
    });
 
-   it("truncates a timestamp to whole seconds", () => {
-      // Safe because the range is half-open and the ledger records the value
-      // used: the trailing sub-second rows are picked up by the next run, which
-      // starts exactly where this one ended.
+   it("keeps a timestamp's fraction of a second, spelled as an extract's bound is", () => {
       expect(
-         renderSqlBound({
-            malloyType: "timestamp",
-            value: "2024-06-01T12:30:00.512Z",
-         }),
-      ).toBe("TIMESTAMP '2024-06-01 12:30:00'");
+         renderSqlBound(
+            {
+               malloyType: "timestamp",
+               value: "2024-06-01T12:30:00.512Z",
+            },
+            "postgres",
+         ),
+      ).toBe("TIMESTAMP '2024-06-01 12:30:00.512'");
+      const bound = { malloyType: "timestamp", value: "2024-06-01 12:30:00" };
+      expect(renderSqlBound(bound, "standardsql")).toBe(
+         "TIMESTAMP '2024-06-01 12:30:00+00'",
+      );
+      expect(renderSqlBound(bound, "snowflake")).toBe(
+         "'2024-06-01 12:30:00'::TIMESTAMP_NTZ",
+      );
    });
 
    it("refuses a type it cannot render, instead of guessing", () => {
       expect(() =>
-         renderSqlBound({ malloyType: "boolean", value: "true" }),
+         renderSqlBound({ malloyType: "boolean", value: "true" }, "postgres"),
       ).toThrow(/no literal rendering/);
    });
 
    it("refuses a malformed value rather than pasting it into a statement", () => {
       expect(() =>
-         renderSqlBound({ malloyType: "date", value: "yesterday" }),
+         renderSqlBound({ malloyType: "date", value: "yesterday" }, "postgres"),
       ).toThrow(/ISO-8601/);
       expect(() =>
-         renderSqlBound({ malloyType: "number", value: "1; DROP TABLE t" }),
+         renderSqlBound(
+            { malloyType: "number", value: "1; DROP TABLE t" },
+            "postgres",
+         ),
       ).toThrow(/finite number/);
    });
 });
@@ -216,7 +233,7 @@ describe("canonicalBoundValue", () => {
       });
       expect(canonicalBoundValue("timestamp", date)).toEqual({
          malloyType: "timestamp",
-         value: "2024-06-01T12:30:00",
+         value: "2024-06-01 12:30:00.512",
       });
       // BigQuery wraps temporal values.
       expect(canonicalBoundValue("date", { value: "2024-06-01" })).toEqual({
@@ -264,17 +281,19 @@ describe("canonicalBoundValue", () => {
       expect(() => canonicalBoundValue("date", null)).toThrow(/null/);
    });
 
-   it("round-trips a snapshot time through the literal renderer", () => {
-      const bound = snapshotBound(
+   it("round-trips a Date through the literal renderer", () => {
+      const bound = canonicalBoundValue(
          "timestamp",
          new Date("2024-06-01T12:30:00Z"),
       );
-      expect(renderSqlBound(bound)).toBe("TIMESTAMP '2024-06-01 12:30:00'");
+      expect(renderSqlBound(bound, "postgres")).toBe(
+         "TIMESTAMP '2024-06-01 12:30:00'",
+      );
    });
 });
 
 describe("deltaSelect", () => {
-   it("wraps the source's own SQL in a half-open range, quoted for the dialect", () => {
+   it("wraps the source's own SQL in a half-open range plus NULL watermarks, quoted for the dialect", () => {
       expect(
          deltaSelect({
             dialect: "postgres",
@@ -285,8 +304,8 @@ describe("deltaSelect", () => {
          }),
       ).toBe(
          `SELECT * FROM (\nSELECT 1 AS amount, DATE '2024-01-01' AS order_date\n) ` +
-            `AS __d WHERE "order_date" >= DATE '2024-06-01' ` +
-            `AND "order_date" < DATE '2024-07-01'`,
+            `AS __d WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' ` +
+            `AND "order_date" <= DATE '2024-07-01'))`,
       );
    });
 
@@ -320,7 +339,7 @@ describe("deltaSelect", () => {
                `SELECT ${big("9007199254740996")}`,
             watermarkName: "id",
             start: canonicalBoundValue("number", "9007199254740995"),
-            end: canonicalBoundValue("number", "9007199254740996"),
+            end: canonicalBoundValue("number", "9007199254740995"),
          }),
       );
       expect(result.rows.map((r) => String(r.id))).toEqual([
@@ -338,25 +357,10 @@ describe("deltaSelect", () => {
                "('12345.67890123456789014')) AS t(x)",
             watermarkName: "k",
             start: canonicalBoundValue("number", "12345.67890123456789013"),
-            end: canonicalBoundValue("number", "12345.67890123456789014"),
+            end: canonicalBoundValue("number", "12345.67890123456789013"),
          }),
       );
       expect(result.rows).toHaveLength(1);
-   });
-
-   it("leaves the range open above with no end, for a pair table's delta", () => {
-      expect(
-         deltaSelect({
-            dialect: "postgres",
-            sourceSQL: "SELECT 1 AS __pair_watermark",
-            watermarkName: "__pair_watermark",
-            start: { malloyType: "timestamp", value: "2024-06-01T00:00:00" },
-            end: undefined,
-         }),
-      ).toBe(
-         `SELECT * FROM (\nSELECT 1 AS __pair_watermark\n) AS __d ` +
-            `WHERE "__pair_watermark" >= TIMESTAMP '2024-06-01 00:00:00'`,
-      );
    });
 
    it("filters the source's OUTPUT rows, and returns real columns", async () => {
@@ -453,14 +457,17 @@ describe("decodeTablePathSegments", () => {
       ]);
    });
 
-   it("case-folds a bare Postgres segment and preserves a quoted one", () => {
+   it("reads a plain Postgres name case-exact, as the build created it, and folds a bare part of a name written as SQL", () => {
       expect(decodeTablePathSegments("postgres", "MySchema.MyTable")).toEqual([
-         "myschema",
-         "mytable",
+         "MySchema",
+         "MyTable",
       ]);
       expect(
          decodeTablePathSegments("postgres", '"MySchema"."MyTable"'),
       ).toEqual(["MySchema", "MyTable"]);
+      expect(decodeTablePathSegments("postgres", 'MySchema."MyTable"')).toEqual(
+         ["myschema", "MyTable"],
+      );
    });
 
    it("leaves a BigQuery segment's case alone", () => {
@@ -471,17 +478,44 @@ describe("decodeTablePathSegments", () => {
       ).toEqual(["proj-x", "MyDataset", "MyTable"]);
    });
 
-   it("folds a bare Snowflake segment to UPPER case and preserves a quoted one", () => {
-      // Snowflake folds the opposite way from Postgres, and information_schema
-      // stores the folded form — lowercase folding here would probe a table
-      // that does not exist.
-      expect(decodeTablePathSegments("snowflake", "MySchema.MyTable")).toEqual([
-         "MYSCHEMA",
-         "MYTABLE",
+   it("reads a plain Snowflake name case-exact, as the build created it, and folds a bare part of a name written as SQL to UPPER case", () => {
+      // The build writes `analytics.orders` as "analytics"."orders", so the
+      // probe must look for `analytics` and `orders`, not ANALYTICS.ORDERS.
+      expect(decodeTablePathSegments("snowflake", "analytics.orders")).toEqual([
+         "analytics",
+         "orders",
       ]);
       expect(
          decodeTablePathSegments("snowflake", '"MySchema"."MyTable"'),
       ).toEqual(["MySchema", "MyTable"]);
+      // Snowflake folds the opposite way from Postgres.
+      expect(
+         decodeTablePathSegments("snowflake", 'MySchema."MyTable"'),
+      ).toEqual(["MYSCHEMA", "MyTable"]);
+   });
+
+   it("names the table the serve side and the DDL quote, for every name", () => {
+      for (const dialect of ["snowflake", "postgres", "duckdb"]) {
+         for (const name of [
+            "analytics.orders",
+            "Analytics.Orders",
+            'analytics."orders"',
+            '"Analytics".orders',
+         ]) {
+            expect([
+               dialect,
+               name,
+               TablePath.render(
+                  decodeTablePathSegments(dialect, name)!,
+                  dialect,
+               ),
+            ]).toEqual([
+               dialect,
+               name,
+               TablePath.renderManifest(name, dialect),
+            ]);
+         }
+      }
    });
 
    it("returns undefined for a path it cannot decode, rather than guessing", () => {
@@ -570,10 +604,11 @@ describe("probeTargetColumns", () => {
          "analytics.reporting.daily",
       );
       expect(result.columns).toEqual(["a"]);
-      expect(seen[0]).toContain(`"ANALYTICS".information_schema.columns`);
+      // The target is a name Publisher wrote, case-exact.
+      expect(seen[0]).toContain(`"analytics".information_schema.columns`);
       expect(seen[0]).toContain(`AS "column_name"`);
-      expect(seen[0]).toContain("table_schema = 'REPORTING'");
-      expect(seen[0]).toContain("table_name = 'DAILY'");
+      expect(seen[0]).toContain("table_schema = 'reporting'");
+      expect(seen[0]).toContain("table_name = 'daily'");
       expect(seen[0]).not.toContain("row_to_json");
    });
 
@@ -589,7 +624,7 @@ describe("probeTargetColumns", () => {
       );
       expect(sql).toContain("information_schema.columns");
       expect(sql).toContain("table_schema = current_schema()");
-      expect(sql).toContain("table_name = 'DAILY'");
+      expect(sql).toContain("table_name = 'daily'");
    });
 
    it("refuses an unqualified BigQuery name, which has no dataset to look in", async () => {
@@ -808,11 +843,11 @@ describe("deltaStatements: range replace", () => {
          ...RANGE,
       });
 
-   it("deletes exactly the half-open range, then inserts the delta", () => {
+   it("deletes exactly the half-open range and the NULL watermarks, then inserts the delta", () => {
       const [begin, del, ins, commit] = statements("postgres");
       expect(begin).toBe("BEGIN");
       expect(del).toBe(
-         `DELETE FROM "analytics"."daily" WHERE "order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01'`,
+         `DELETE FROM "analytics"."daily" WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' AND "order_date" <= DATE '2024-07-01'))`,
       );
       expect(ins).toContain(
          `INSERT INTO "analytics"."daily" ("order_date", "region", "revenue")`,
@@ -851,7 +886,7 @@ describe("deltaStatements: range replace", () => {
       expect(block.startsWith("EXECUTE IMMEDIATE $$")).toBe(true);
       expect(block).toContain("BEGIN TRANSACTION;");
       expect(block).toContain(
-         `DELETE FROM "analytics"."daily" WHERE "order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01';`,
+         `DELETE FROM "analytics"."daily" WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' AND "order_date" <= DATE '2024-07-01'));`,
       );
       expect(block).toContain(
          `INSERT INTO "analytics"."daily" ("order_date", "region", "revenue") SELECT "order_date", "region", "revenue" FROM (SELECT 1) AS __s;`,
@@ -881,9 +916,10 @@ describe("deltaStatements: merge", () => {
       columns: string[],
       mergeKeys: string[],
       scopeColumns: string[] = [],
+      dialect = "postgres",
    ) =>
       deltaStatements({
-         dialect: "postgres",
+         dialect,
          quotedTablePath: `"daily"`,
          deltaSQL: "SELECT 1",
          columns,
@@ -896,23 +932,39 @@ describe("deltaStatements: merge", () => {
    // The scope is the highest-severity behaviour here: without it the MERGE
    // matches a row belonging to another caller and UPDATES it. These assert the
    // emitted text, so they hold without a live warehouse.
-   describe("caller scope", () => {
+   // DuckDB as well as Postgres: Postgres refuses the unscoped match ("MERGE
+   // command cannot affect row a second time"), DuckDB applies it and silently
+   // rewrites the other caller's row, so on DuckDB the scope is the only guard.
+   describe.each(["postgres", "duckdb"])("caller scope (%s)", (dialect) => {
       it("carries the stripped terms' columns into the match", () => {
          const [sql] = merge(
             ["order_id", "org_id", "revenue"],
             ["order_id"],
             ["org_id"],
+            dialect,
          );
          expect(sql).toContain(
             `ON (__t."order_id" = __s."order_id" OR (__t."order_id" IS NULL AND __s."order_id" IS NULL)) AND (__t."org_id" = __s."org_id" OR (__t."org_id" IS NULL AND __s."org_id" IS NULL))`,
          );
+         // The guard's window counts an identity per caller, not per key.
+         expect(sql).toContain(`PARTITION BY "order_id", "org_id"`);
       });
 
       it("leaves the match untouched when there is no scope", () => {
          // Every source that is not caller-scoped, which is most of them: the
          // emitted merge must be byte-identical to the one before scoping existed.
-         const [scoped] = merge(["order_id", "revenue"], ["order_id"], []);
-         const [plain] = merge(["order_id", "revenue"], ["order_id"]);
+         const [scoped] = merge(
+            ["order_id", "revenue"],
+            ["order_id"],
+            [],
+            dialect,
+         );
+         const [plain] = merge(
+            ["order_id", "revenue"],
+            ["order_id"],
+            undefined,
+            dialect,
+         );
          expect(scoped).toBe(plain);
          expect(scoped).not.toContain("AND (__t.");
       });
@@ -922,6 +974,7 @@ describe("deltaStatements: merge", () => {
             ["order_id", "org_id", "revenue"],
             ["order_id", "org_id"],
             ["org_id"],
+            dialect,
          );
          expect(sql.match(/__t\."org_id" = __s\."org_id"/g)).toHaveLength(1);
       });
@@ -1009,80 +1062,6 @@ const LEDGER = {
    advancedAt: new Date("2024-06-01T00:00:00Z"),
    createdAt: new Date("2024-05-01T00:00:00Z"),
 };
-
-describe("deltaStatements: a pair table", () => {
-   const pair = (dialect = "duckdb", windowDeletes = false) =>
-      deltaStatements({
-         dialect,
-         quotedTablePath: `lake."orders_all"`,
-         deltaSQL: "SELECT 1",
-         columns: ["id", "lines__line_id", "__parent_row", "__pair_watermark"],
-         mergeKeys: ["id"],
-         watermarkName: "__pair_watermark",
-         ...RANGE,
-         ...(windowDeletes
-            ? {
-                 windowDeletes: [
-                    {
-                       column: "order_ts",
-                       before: {
-                          malloyType: "timestamp",
-                          value: "2024-01-01T00:00:00",
-                       },
-                    },
-                 ],
-              }
-            : {}),
-         pair: {
-            parentKey: "id",
-            parentRow: "__parent_row",
-            stagingTable: pairStagingTable("lake.orders_all"),
-         },
-      });
-
-   it("stages the delta once, then replaces whole parents by key and checks the flag, in one transaction", () => {
-      expect(pair()).toEqual([
-         `CREATE OR REPLACE TEMP TABLE "__pair_delta_lake_orders_all" AS SELECT 1`,
-         "BEGIN",
-         `DELETE FROM lake."orders_all" AS __t WHERE EXISTS (SELECT 1 FROM "__pair_delta_lake_orders_all" AS __s WHERE (__t."id" = __s."id" OR (__t."id" IS NULL AND __s."id" IS NULL)))`,
-         `INSERT INTO lake."orders_all" ("id", "lines__line_id", "__parent_row", "__pair_watermark") SELECT "id", "lines__line_id", "__parent_row", "__pair_watermark" FROM "__pair_delta_lake_orders_all"`,
-         `SELECT error('${PAIR_GUARD_MESSAGE}') FROM (SELECT "id" FROM lake."orders_all" GROUP BY "id" HAVING count(*) FILTER (WHERE "__parent_row") <> 1) AS __g LIMIT 1`,
-         "COMMIT",
-         `DROP TABLE IF EXISTS "__pair_delta_lake_orders_all"`,
-      ]);
-   });
-
-   it("never merges row by row, and deletes the rolling window before the check", () => {
-      const statements = pair("duckdb", true);
-      expect(statements.join("\n")).not.toContain("MERGE");
-      const at = (prefix: string) =>
-         statements.findIndex((s) => s.startsWith(prefix));
-      expect(
-         at(`DELETE FROM lake."orders_all" WHERE "order_ts" <`),
-      ).toBeGreaterThan(at("INSERT INTO"));
-      expect(at("SELECT error(")).toBeGreaterThan(
-         at(`DELETE FROM lake."orders_all" WHERE "order_ts" <`),
-      );
-   });
-
-   it("refuses any target but DuckDB, the only one a pair table is built in", () => {
-      expect(() => pair("postgres")).toThrow(/DuckDB only/);
-   });
-
-   it("tells its own check's failure from any other error", () => {
-      expect(
-         isPairGuardFailure(
-            new Error(`Invalid Input Error: ${PAIR_GUARD_MESSAGE}`),
-         ),
-      ).toBe(true);
-      expect(isPairGuardFailure(new Error("connection reset"))).toBe(false);
-   });
-
-   it("names one staging table per stored table", () => {
-      expect(pairStagingTable(`lake."a b"`)).toBe("__pair_delta_lake__a_b_");
-      expect(pairStagingTable("lake.x")).not.toBe(pairStagingTable("lake.y"));
-   });
-});
 
 describe("ledgerLineageMismatch", () => {
    it("accepts a boundary that describes the same thing", () => {
@@ -1178,7 +1157,8 @@ describe("ledgerLineageMismatch", () => {
 });
 
 describe("planIncrementalStep", () => {
-   const NOW = new Date("2024-07-01T00:00:00Z");
+   // Its cap on a date mark (twelve hours back) is 2024-07-01.
+   const NOW = new Date("2024-07-02T00:00:00Z");
 
    /** A runner that answers each probe by matching on the SQL it receives. */
    function fakeRunner(
@@ -1226,7 +1206,14 @@ describe("planIncrementalStep", () => {
             return { rows: answers.nonEmpty === false ? [] : [{ present: 1 }] };
          }
          if (sql.includes("watermark_max")) {
-            return { rows: [{ watermark_max: answers.maxWatermark ?? null }] };
+            // The table's newest value at or below the boundary (none), or
+            // the source's newest value, the new mark.
+            const value = / <= /.test(sql)
+               ? null
+               : "maxWatermark" in answers
+                 ? answers.maxWatermark
+                 : "2024-07-01";
+            return { rows: [{ watermark_max: value }] };
          }
          throw new Error(`unexpected probe: ${sql}`);
       };
@@ -1270,14 +1257,48 @@ describe("planIncrementalStep", () => {
          expect(step.reason).toContain('"revenue" (integer → bigint)');
       });
 
-      it("deltas when the types are unchanged, or narrower", async () => {
-         for (const revenue of ["integer", "smallint"]) {
+      it("deltas when the types are unchanged, however the catalog spells them", async () => {
+         for (const types of [
+            ["date", "text", "integer"],
+            ["DATE", "Text", "INTEGER"],
+         ]) {
             const step = await plan(
                {},
-               { storedTypes: STORED, deltaTypes: ["date", "text", revenue] },
+               { storedTypes: STORED, deltaTypes: types },
             );
             expect(step.mode).toBe("delta");
          }
+      });
+
+      it("rebuilds when a type is narrower or another type altogether, as an extract's delta does", async () => {
+         for (const [types, changed] of [
+            [["date", "text", "smallint"], '"revenue" (integer → smallint)'],
+            [["date", "date", "integer"], '"region" (text → date)'],
+         ] as const) {
+            const step = await plan(
+               {},
+               { storedTypes: STORED, deltaTypes: [...types] },
+            );
+            expect(step).toMatchObject({
+               mode: "seed",
+               reasonCode: "shape_mismatch",
+            });
+            if (step.mode !== "seed") return;
+            expect(step.reason).toBe(
+               `the delta's column types differ from the table's: ${changed} (stored → source). A delta would change its values to fit, so the table is rebuilt at the source's types`,
+            );
+         }
+      });
+
+      it("leaves a catalog spelling that names no one type to the delta", async () => {
+         const step = await plan(
+            {},
+            {
+               storedTypes: ["date", "USER-DEFINED", "ARRAY"],
+               deltaTypes: ["date", "mood", "integer[]"],
+            },
+         );
+         expect(step.mode).toBe("delta");
       });
 
       it("rebuilds when the delta's types cannot be read", async () => {
@@ -1316,7 +1337,7 @@ describe("planIncrementalStep", () => {
       });
    });
 
-   it("applies a delta over [covered_through, snapshot) for a date watermark", async () => {
+   it("applies a delta from covered_through through the source's newest value, for a date watermark", async () => {
       const step = await plan();
       expect(step.mode).toBe("delta");
       if (step.mode !== "delta") return;
@@ -1354,7 +1375,7 @@ describe("planIncrementalStep", () => {
          expect(later.mode === "delta" && later.start.value).toBe("2024-06-01");
       });
 
-      it("ends a time range at the parent's coverage, and records it", async () => {
+      it("reads through its own frontier, and records no more than the parent's coverage", async () => {
          const step = await plan({
             upstream: {
                endAtMost: { malloyType: "date", value: "2024-06-20" },
@@ -1362,15 +1383,8 @@ describe("planIncrementalStep", () => {
          });
          expect(step.mode).toBe("delta");
          if (step.mode !== "delta") return;
-         expect(step.end.value).toBe("2024-06-20");
+         expect(step.end.value).toBe("2024-07-01");
          expect(step.coveredThrough.value).toBe("2024-06-20");
-         // A parent that covers no more than the extension: nothing to do.
-         const behind = await plan({
-            upstream: {
-               endAtMost: { malloyType: "date", value: "2024-06-01" },
-            },
-         });
-         expect(behind.mode).toBe("skip");
       });
 
       it("seeds with the run's reason, before any probe", async () => {
@@ -1484,14 +1498,15 @@ describe("planIncrementalStep", () => {
       expect(step.reason).toContain("Postgres 15");
    });
 
-   it("skips when the watermark has not advanced", async () => {
-      const step = await plan({
-         ledgerEntry: { ...LEDGER, coveredThroughValue: "2024-07-01" },
-      });
+   it("skips when the source's newest watermark is below where the range starts", async () => {
+      const step = await plan(
+         { ledgerEntry: { ...LEDGER, coveredThroughValue: "2024-07-01" } },
+         { maxWatermark: "2024-06-30" },
+      );
       expect(step.mode).toBe("skip");
       if (step.mode !== "skip") return;
       expect(step.reasonCode).toBe("not_advanced");
-      expect(step.reason).toContain("has not advanced");
+      expect(step.reason).toContain("has not reached");
    });
 
    it("reads the frontier from the SOURCE for a number watermark", async () => {
@@ -1562,23 +1577,32 @@ describe("seedCoveredThrough", () => {
             throw new Error(`unexpected: ${sql}`);
          return { rows: [{ watermark_max: max }] };
       };
-   const NOW = new Date("2024-07-01T12:00:00Z");
 
-   it("records the run's snapshot for a time watermark, not the table's max", async () => {
-      // A table may hold future-dated rows; a boundary must not claim coverage
-      // the clock has not reached. Those rows sit above it and are recomputed by
-      // the next delta.
-      const result = await seedCoveredThrough(
-         runner(new Date("2025-01-01T00:00:00Z")),
-         "postgres",
-         LINEAGE,
-         `"analytics"."daily"`,
-         NOW,
-      );
-      expect(result.bound).toEqual({ malloyType: "date", value: "2024-07-01" });
+   // Its cap on a date mark (twelve hours back) is 2024-07-01.
+   const NOW = new Date("2024-07-02T00:00:00Z");
+
+   it("records the table's max for a time watermark, no later than its cap", async () => {
+      // The table's newest value is the mark its seed read through; the next
+      // delta reads from it. A future-dated row moves no mark.
+      const seed = (max: string) =>
+         seedCoveredThrough(
+            runner(max),
+            "postgres",
+            LINEAGE,
+            `"analytics"."daily"`,
+            NOW,
+         );
+      expect((await seed("2024-06-20")).bound).toEqual({
+         malloyType: "date",
+         value: "2024-06-20",
+      });
+      expect((await seed("2025-01-01")).bound).toEqual({
+         malloyType: "date",
+         value: "2024-07-01",
+      });
    });
 
-   it("records the table's max for a number watermark, which has no clock", async () => {
+   it("records the table's max for a number watermark", async () => {
       const result = await seedCoveredThrough(
          runner(42),
          "postgres",
@@ -1628,8 +1652,10 @@ describe("a merge whose source repeats a key", () => {
       expect(merge("standardsql")).toContain(
          "USING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`) " +
             "AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k " +
-            "WHERE (CASE WHEN __merge_key_rows > 1 THEN " +
-            "ERROR('incremental-merge-key-not-unique') END) IS NULL) AS __s",
+            "WHERE (CASE WHEN `id` IS NULL THEN " +
+            "ERROR('__merge_key_null') END) IS NULL AND " +
+            "(CASE WHEN __merge_key_rows > 1 AND NOT (`id` IS NULL) THEN " +
+            "ERROR('__merge_key_guard') END) IS NULL) AS __s",
       );
    });
 
@@ -1654,7 +1680,7 @@ describe("a merge whose source repeats a key", () => {
       ],
       [
          "BigQuery's ERROR() in the guard",
-         "Error: incremental-merge-key-not-unique; reason: invalidQuery, message: incremental-merge-key-not-unique",
+         "Error: __merge_key_guard; reason: invalidQuery, message: __merge_key_guard",
       ],
       [
          "Postgres, past the guard",
@@ -1662,7 +1688,7 @@ describe("a merge whose source repeats a key", () => {
       ],
       [
          "the guard",
-         'invalid input syntax for type integer: "incremental-merge-key-not-unique"',
+         'invalid input syntax for type integer: "__merge_key_guard"',
       ],
    ])("reads %s's refusal as a repeated key", (_engine, message) => {
       expect(isMergeKeyGuardFailure(new Error(message))).toBe(true);
@@ -1676,5 +1702,58 @@ describe("a merge whose source repeats a key", () => {
       ]) {
          expect(isMergeKeyGuardFailure(new Error(message))).toBe(false);
       }
+   });
+});
+
+describe("a merge whose delta holds a NULL merge key", () => {
+   const merge = (dialect: string, deltaSQL: string, table = "tgt") =>
+      deltaStatements({
+         dialect,
+         quotedTablePath: table,
+         deltaSQL,
+         columns: ["id", "amount"],
+         mergeKeys: ["id"],
+         watermarkName: "updated_at",
+         start: { malloyType: "date", value: "2024-06-01" },
+         end: { malloyType: "date", value: "2024-07-01" },
+      });
+
+   it("fails and writes nothing on DuckDB, where a NULL key would otherwise merge null-safely", async () => {
+      await duckdb.runSQL(
+         "CREATE OR REPLACE TABLE null_key_tgt AS SELECT * FROM (VALUES (NULL::INTEGER, 1), (1, 1)) t(id, amount)",
+      );
+      const delta =
+         "SELECT * FROM (VALUES (NULL::INTEGER, 5), (2, 2)) t(id, amount)";
+      const failed = await duckdb
+         .runSQL(deltaScript(merge("duckdb", delta, "null_key_tgt")))
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      await duckdb.runSQL("ROLLBACK").catch(() => undefined);
+      expect(isMergeKeyNullFailure(failed)).toBe(true);
+      // Not read as a repeated key, which would rebuild the table in full.
+      expect(isMergeKeyGuardFailure(failed)).toBe(false);
+      const rows = await duckdb.runSQL(
+         "SELECT id, amount FROM null_key_tgt ORDER BY id NULLS FIRST",
+      );
+      expect(rows.rows).toEqual([
+         { id: null, amount: 1 },
+         { id: 1, amount: 1 },
+      ]);
+   });
+
+   it("reads the delta for a NULL key before merging on Snowflake, which has no guard, and nowhere else", () => {
+      expect(
+         mergeKeyNullProbeSql("snowflake", "SELECT * FROM src", ["id"]),
+      ).toContain('FROM (SELECT * FROM src) AS __n WHERE "id" IS NULL LIMIT 1');
+      for (const dialect of ["postgres", "duckdb", "standardsql"]) {
+         expect(
+            mergeKeyNullProbeSql(dialect, "SELECT * FROM src", ["id"]),
+         ).toBe(undefined);
+      }
+      expect(mergeKeyNullProbeSql("snowflake", "SELECT * FROM src", [])).toBe(
+         undefined,
+      );
    });
 });

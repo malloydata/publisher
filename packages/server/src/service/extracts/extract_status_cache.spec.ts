@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import type { ManifestEntry } from "../materialization/domain/types";
+import { pinnedExtractEntries, withPinnedExtracts } from "./extract_pin";
 import {
    agedStatuses,
    ExtractStatusCache,
@@ -82,7 +83,7 @@ describe("an extract status cache", () => {
             target: BOUND.target,
             modelPath: BOUND.modelPath,
             address: BOUND.address,
-            state: "not_built",
+            state: "awaiting_build",
             manifestGeneration: 2,
             problem:
                "the bound manifest names generation 2, not yet verified on this replica",
@@ -185,5 +186,26 @@ describe("what states read long ago say of their age", () => {
                "not found; these states were read 30s ago, and could not be read again since",
          },
       ]);
+   });
+});
+
+describe("a background status read a query starts", () => {
+   it("runs outside that query's pinned generations", async () => {
+      const pinnedAtRead: unknown[] = [];
+      const cache = new ExtractStatusCache(
+         {
+            statuses: async () => {
+               pinnedAtRead.push(pinnedExtractEntries());
+               return [];
+            },
+            boundEntries: () => [],
+            readFailed: () => undefined,
+         },
+         { staleMs: 5, timeoutMs: 20, abandonMs: 40 },
+      );
+      await withPinnedExtracts([{} as ManifestEntry], async () => {
+         cache.now();
+      });
+      expect(pinnedAtRead).toEqual([undefined]);
    });
 });

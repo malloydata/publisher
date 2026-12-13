@@ -8,8 +8,7 @@
  * name, read with exact facts (every probe answers that the
  * table compares as its source does, no composite row filter):
  *
- * - `admitRead` admits exactly the reads a frozen row keeps, unless a
- *   `storage=` gate column is stored with a zone (its zone rule);
+ * - `admitRead` admits exactly the reads a frozen row keeps;
  * - the serve verdict's keep-gate path (`verdictKeepsGate`) says a source's
  *   own table keeps its gates exactly where the frozen `served` rows do for
  *   that one table, and a rollup's exactly where the frozen rows let the
@@ -21,12 +20,11 @@
 
 import { describe, expect, it } from "bun:test";
 import { admitRead, type ReadFacts } from "./domain/admission";
-import type { TableRead } from "./domain/gate_policy";
 import {
    FROZEN_LEG_ROWS,
    GATE_READS,
 } from "../../test_helpers/gate_policy_frozen_rows";
-import { LEGS, type Tier } from "./domain/vocabulary";
+import { LEGS } from "./domain/vocabulary";
 import { computeServeVerdicts } from "./serve/serve_verdict";
 import { verdictKeepsGate } from "./serve_verdicts";
 
@@ -36,39 +34,8 @@ const EXACT: ReadFacts = {
    compositeRowFilter: false,
    reads: { scoped: false, gated: true },
    columnsListed: true,
-   probes: {
-      scope: {
-         source: { refusal: undefined },
-         stored: { refusal: undefined },
-      },
-   },
+   probes: { scope: { refusal: undefined } },
 };
-
-/** Each frozen read again with its `storage=` gate columns stored zoned. */
-const ZONED: Record<string, readonly TableRead[]> = Object.fromEntries(
-   Object.entries(GATE_READS)
-      .filter(([, tables]) => tables.some((t) => t.tier === "storage"))
-      .map(([name, tables]) => [
-         `${name}+zoned`,
-         tables.map((t) =>
-            t.tier === "storage"
-               ? {
-                    ...t,
-                    gateColumnTypes: [
-                       ...(t.gateColumnTypes ?? []),
-                       "TIMESTAMP WITH TIME ZONE",
-                    ],
-                 }
-               : t,
-         ),
-      ]),
-);
-
-/** A table of each tier whose gate columns are stored exactly. */
-const EXACT_TABLE = {
-   database: {},
-   storage: { gateColumnTypes: ["BIGINT", "VARCHAR"] },
-} as const;
 
 /** The position every frozen row was reviewed at, as the rows spell it. */
 const POSITION = "mz=1 gs=0 g3=1";
@@ -82,14 +49,10 @@ describe("admission and the serve verdict agree with the frozen gate policy", ()
       const wrong: string[] = [];
       let admitted = 0;
       for (const leg of LEGS) {
-         for (const [read, tables] of Object.entries({
-            ...GATE_READS,
-            ...ZONED,
-         })) {
+         for (const [read, tables] of Object.entries(GATE_READS)) {
             const verdict = admitRead(leg, tables, EXACT);
             expect(verdict.admit).not.toBe("needs_probe");
-            const expected =
-               !read.endsWith("+zoned") && keeps(leg, read, POSITION);
+            const expected = keeps(leg, read, POSITION);
             if (verdict.admit === true) admitted++;
             if ((verdict.admit === true) !== expected) {
                wrong.push(`${leg} read=${read} ${POSITION}: ${verdict.admit}`);
@@ -103,16 +66,12 @@ describe("admission and the serve verdict agree with the frozen gate policy", ()
    it("the verdict's keep-gate path says what the frozen served rows say of a source's own table", () => {
       const wrong: string[] = [];
       const outcomes = new Set<boolean>();
-      for (const [read, tables] of Object.entries({
-         ...GATE_READS,
-         ...ZONED,
-      })) {
+      for (const [read, tables] of Object.entries(GATE_READS)) {
          // The verdict asks of one table: the source's own.
          if (tables.length !== 1) continue;
          const said = verdictKeepsGate({ rollup: false, table: tables[0] });
          outcomes.add(said);
-         const expected =
-            !read.endsWith("+zoned") && keeps("served", read, POSITION);
+         const expected = keeps("served", read, POSITION);
          if (said !== expected) wrong.push(`read=${read} ${POSITION}: ${said}`);
       }
       expect(wrong).toEqual([]);
@@ -122,10 +81,7 @@ describe("admission and the serve verdict agree with the frozen gate policy", ()
    it("a rollup keeps its gates where its plan proved the variant and the frozen rollup rows keep its own table", () => {
       const wrong: string[] = [];
       const outcomes = new Set<boolean>();
-      for (const [read, tables] of Object.entries({
-         ...GATE_READS,
-         ...ZONED,
-      })) {
+      for (const [read, tables] of Object.entries(GATE_READS)) {
          // The verdict asks of one table: the rollup's own.
          if (tables.length !== 1) continue;
          for (const keptAtPlan of [false, true]) {
@@ -138,7 +94,6 @@ describe("admission and the serve verdict agree with the frozen gate policy", ()
             const expected =
                keptAtPlan &&
                mayPass("rollup", POSITION) &&
-               !read.endsWith("+zoned") &&
                keeps("rollup", read, POSITION);
             if (said !== expected) {
                wrong.push(
@@ -151,33 +106,9 @@ describe("admission and the serve verdict agree with the frozen gate policy", ()
       expect([...outcomes].sort()).toEqual([false, true]);
    });
 
-   // A rollup whose base's gate reads a column the rollup stores inexactly
-   // (`#(access_filter) w = $W` over a DOUBLE `w`): the router declines the
-   // read on either placement, a `storage=` rollup's and one a host placed in
-   // storage, and so does the verdict, whatever its plan proved.
-   it("a storage rollup whose gate column is stored inexactly keeps no gate, as admitRead declines it", () => {
-      for (const marks of [
-         {},
-         { ownGateKept: true },
-         { holdsOnlyUngatedRows: true },
-      ]) {
-         const table: TableRead = {
-            tier: "storage",
-            gateColumnTypes: ["DOUBLE"],
-            ...marks,
-         };
-         expect(admitRead("rollup", [table], EXACT).admit).not.toBe(true);
-         expect(
-            verdictKeepsGate({ rollup: true, keptAtPlan: true, table }),
-         ).toBe(false);
-      }
-   });
-
-   // F-45: a database-origin source (no `storage=`) a host placed in a
-   // storage destination is read from its storage binding, so the verdict
-   // asks the gate policy of that table, and keeps a gate exactly where
-   // admitRead admits the read.
-   it("judges a host-placed storage table of a database-origin source as admitRead does, gated and ungated", () => {
+   // The verdict over a whole plan: a bound database table of a source, its
+   // gate kept exactly where admitRead admits the read of that table.
+   it("judges a bound database table as admitRead does, gated and ungated", () => {
       const sourceID = "orders@file:///pkg/m.malloy";
       const plan = {
          graphs: [],
@@ -195,175 +126,37 @@ describe("admission and the serve verdict agree with the frozen gate policy", ()
       };
       const wrong: string[] = [];
       const outcomes = new Set<string>();
-      for (const gated of [false, true]) {
-         const asked: string[] = [];
-         const [verdict] = computeServeVerdicts({
-            plan: plan as never,
-            reachable: () => true,
-            gated: () => gated,
-            keepsGate: (_id, tier) => {
-               asked.push(tier);
-               return verdictKeepsGate({
-                  rollup: false,
-                  table: { tier, ...EXACT_TABLE[tier] },
-               });
-            },
-            refusedAtBind: () => undefined,
-            boundEntityIds: new Set(),
-            boundStorageNames: new Set(["orders"]),
-            boundStorageIds: new Set([sourceID]),
-            servedStorageNames: new Set(["orders"]),
-            materialize: () => undefined,
-            persistedViewOf: () => undefined,
-            destinationConfigured: () => undefined,
-            connectionCanHoldTable: () => undefined,
-         });
-         outcomes.add(verdict.verdict);
-         const admitted =
-            admitRead(
-               "served",
-               [{ tier: "storage", ...EXACT_TABLE.storage }],
-               EXACT,
-            ).admit === true;
-         const expected = gated && !admitted ? "live" : "serves";
-         if (verdict.tier !== "storage" || verdict.verdict !== expected) {
-            wrong.push(
-               `gated=${gated} ${POSITION}: ${verdict.tier} ${verdict.verdict}`,
-            );
-         }
-         // Asked of the storage table, never the database one.
-         if (asked.some((t) => t !== "storage")) {
-            wrong.push(`gated=${gated} ${POSITION}: asked ${asked}`);
+      for (const table of [GATE_READS.database, GATE_READS.database_inexact]) {
+         for (const gated of [false, true]) {
+            const asked: string[] = [];
+            const [verdict] = computeServeVerdicts({
+               plan: plan as never,
+               reachable: () => true,
+               gated: () => gated,
+               keepsGate: (id) => {
+                  asked.push(id);
+                  return verdictKeepsGate({ rollup: false, table: table[0] });
+               },
+               refusedAtBind: () => undefined,
+               boundEntityIds: new Set(["entity-orders"]),
+               materialize: () => undefined,
+               persistedViewOf: () => undefined,
+               connectionCanHoldTable: () => undefined,
+            });
+            outcomes.add(verdict.verdict);
+            const admitted = admitRead("served", table, EXACT).admit === true;
+            const expected = gated && !admitted ? "live" : "serves";
+            if (verdict.tier !== "database" || verdict.verdict !== expected) {
+               wrong.push(
+                  `gated=${gated} ${POSITION}: ${verdict.tier} ${verdict.verdict}`,
+               );
+            }
+            if (asked.some((id) => id !== sourceID)) {
+               wrong.push(`gated=${gated} ${POSITION}: asked ${asked}`);
+            }
          }
       }
       expect(wrong).toEqual([]);
       expect([...outcomes].sort()).toEqual(["live", "serves"]);
-   });
-
-   // A database-origin source bound in both tiers, both tables fresh: the
-   // served copy re-roots it on one table (written out below, not derived
-   // from the rule the code uses), so the verdict names that tier and keeps
-   // a gate exactly where admitRead admits the read of that table.
-   it("judges a source bound fresh in both tiers on the tier the served copy reads, as admitRead does", () => {
-      const sourceID = "orders@file:///pkg/m.malloy";
-      const plan = {
-         graphs: [],
-         sources: {
-            [sourceID]: {
-               name: "orders",
-               sourceID,
-               connectionName: "duckdb",
-               sourceEntityId: "entity-orders",
-               sql: "SELECT 1",
-               columns: [],
-               modelPath: "m.malloy",
-            },
-         },
-      };
-      const wrong: string[] = [];
-      const tiersSaid = new Set<string>();
-      const outcomes = new Set<string>();
-      // The served copy reads the storage table.
-      const read: Tier = "storage";
-      for (const gated of [false, true]) {
-         const asked: string[] = [];
-         const [verdict] = computeServeVerdicts({
-            plan: plan as never,
-            reachable: () => true,
-            gated: () => gated,
-            keepsGate: (_id, tier) => {
-               asked.push(tier);
-               return verdictKeepsGate({
-                  rollup: false,
-                  table: { tier, ...EXACT_TABLE[tier] },
-               });
-            },
-            refusedAtBind: () => undefined,
-            boundEntityIds: new Set(["entity-orders"]),
-            freshEntityIds: new Set(["entity-orders"]),
-            boundStorageNames: new Set(["orders"]),
-            boundStorageIds: new Set([sourceID]),
-            freshStorageIds: new Set([sourceID]),
-            servedStorageNames: new Set(["orders"]),
-            freshStorageNames: new Set(["orders"]),
-            materialize: () => undefined,
-            persistedViewOf: () => undefined,
-            destinationConfigured: () => undefined,
-            connectionCanHoldTable: () => undefined,
-         });
-         tiersSaid.add(verdict.tier);
-         outcomes.add(verdict.verdict);
-         const admitted =
-            admitRead("served", [{ tier: read, ...EXACT_TABLE[read] }], EXACT)
-               .admit === true;
-         const expected = gated && !admitted ? "live" : "serves";
-         if (verdict.tier !== read || verdict.verdict !== expected) {
-            wrong.push(
-               `gated=${gated} ${POSITION}: ${verdict.tier} ${verdict.verdict} ${verdict.reason ?? ""}`,
-            );
-         }
-         if (asked.some((t) => t !== read)) {
-            wrong.push(`gated=${gated} ${POSITION}: asked ${asked}`);
-         }
-      }
-      expect(wrong).toEqual([]);
-      expect([...tiersSaid]).toEqual(["storage"]);
-      expect(outcomes.has("serves")).toBe(true);
-   });
-
-   // The same source shape read by a leg whose storage binding decides its
-   // tier (a rollup): it reads the storage table. The r4 spec
-   // both_tiers_bound holds the same literals against real queries.
-   it("judges a rollup bound fresh in both tiers on the tier its leg reads, ", () => {
-      const sourceID = "orders__rollup__region@file:///pkg/m.malloy";
-      const plan = {
-         graphs: [],
-         sources: {
-            [sourceID]: {
-               name: "orders__rollup__region",
-               sourceID,
-               origin: "rollup",
-               connectionName: "duckdb",
-               sourceEntityId: "entity-rollup",
-               sql: "SELECT 1",
-               columns: [],
-               modelPath: "m.malloy",
-               preaggregate: {
-                  baseSourceName: "orders",
-                  grainDimensions: ["region"],
-               },
-            },
-         },
-      };
-      const wrong: string[] = [];
-      // Written out: the rollup leg reads its storage table.
-      const expected = { tier: "storage", verdict: "serves" };
-      const [verdict] = computeServeVerdicts({
-         plan: plan as never,
-         reachable: () => true,
-         gated: () => false,
-         keepsGate: () => true,
-         refusedAtBind: () => undefined,
-         boundEntityIds: new Set(["entity-rollup"]),
-         freshEntityIds: new Set(["entity-rollup"]),
-         boundStorageNames: new Set(["orders__rollup__region"]),
-         boundStorageIds: new Set([sourceID]),
-         freshStorageIds: new Set([sourceID]),
-         servedStorageNames: new Set(["orders__rollup__region"]),
-         freshStorageNames: new Set(["orders__rollup__region"]),
-         materialize: () => undefined,
-         persistedViewOf: () => undefined,
-         destinationConfigured: () => undefined,
-         connectionCanHoldTable: () => undefined,
-      });
-      const said = {
-         tier: verdict.tier,
-         verdict: verdict.verdict,
-         ...(verdict.reason ? { reason: verdict.reason } : {}),
-      };
-      if (JSON.stringify(said) !== JSON.stringify(expected)) {
-         wrong.push(`${JSON.stringify(said)}`);
-      }
-      expect(wrong).toEqual([]);
    });
 });

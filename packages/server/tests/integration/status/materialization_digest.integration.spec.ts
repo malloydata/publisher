@@ -28,7 +28,7 @@ setDefaultTimeout(150_000);
 
 const ENV = "digest-env";
 const MODEL = `##! experimental.persistence
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is duckdb.sql("select 1 as id, 'east' as region") -> { select: * }
 `;
 
@@ -93,7 +93,7 @@ for (const inline of ["on", "off"]) {
          const entry = await statusEntry(server, "persisted");
          expect(entry?.materializationDigest).toMatchObject({
             counts: {
-               built: 0,
+               bound: 0,
                awaiting_build: 1,
                not_buildable: 0,
                refused: 0,
@@ -158,7 +158,7 @@ describe("the materialization summary on reload and compile", () => {
       expect(body.materializationSummary?.items).toEqual([
          expect.objectContaining({
             name: "orders",
-            kind: "persist",
+            kind: "materialize",
             state: "awaiting_build",
             serves: "after_build",
          }),

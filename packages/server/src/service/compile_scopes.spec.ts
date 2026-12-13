@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import { BadRequestError, CompileRefusedError } from "../errors";
 import { logger } from "../logger";
 import { Environment } from "./environment";
 
@@ -129,6 +130,72 @@ describe("compile scopes (compileSource)", () => {
       );
    });
 
+   // The oracle is a real reload of the same text: each refusal below is the
+   // reload's own message, compared whole.
+   const reloadRefusal = async (text: string): Promise<string> => {
+      await fs.writeFile(
+         path.join(rootDir, "env", "pkg", "tracks.malloy"),
+         text,
+      );
+      const err = await env
+         .getPackage(parsePackageName("pkg"), true)
+         .catch((e: unknown) => e);
+      await fs.writeFile(
+         path.join(rootDir, "env", "pkg", "tracks.malloy"),
+         TRACKS_MODEL,
+      );
+      return (err as Error).message;
+   };
+
+   it("file: reports a check the load runs on each compiled model, in the load's words", async () => {
+      // A retired route marker is refused by the load's model checks
+      // (model_load_checks.ts), not by the compiler.
+      const marked = TRACKS_MODEL.replace(
+         "source: tracks is",
+         "#(partition) n\nsource: tracks is",
+      );
+      const { problems } = await compile("tracks.malloy", marked, "file");
+      const errors = problems.filter((p) => p.severity === "error");
+      expect(errors.map((p) => p.message)).toEqual([
+         await reloadRefusal(marked),
+      ]);
+   });
+
+   it("a gate the load's grammar refuses is named in the 400, at every scope that takes text", async () => {
+      // A gate in submitted text is refused without compiling it; the grammar
+      // reads the note's text alone, so the 400 still says what the load would.
+      const gated = `##! experimental.givens
+given:
+  ROLE :: string
+  STATES :: string[]
+${TRACKS_MODEL.replace(
+   "source: tracks is",
+   "#(access_filter) $ROLE = 'coordinator' or n in $STATES\nsource: tracks is",
+)}`;
+      const loadSays = await reloadRefusal(gated);
+      expect(loadSays).toContain("a compound boolean (`or`) is not allowed");
+      for (const scope of ["file", "package"] as const) {
+         const err = await compile("tracks.malloy", gated, scope).catch(
+            (e: unknown) => e,
+         );
+         expect(err).toBeInstanceOf(BadRequestError);
+         expect((err as Error).message.startsWith(`${loadSays}\n\n`)).toBe(
+            true,
+         );
+         expect((err as Error).message).toContain(
+            "not permitted in caller-submitted Malloy text",
+         );
+      }
+      // A gate the grammar accepts is refused as before, with nothing added.
+      const fine = gated.replace("$ROLE = 'coordinator' or ", "");
+      const plain = await compile("tracks.malloy", fine, "file").catch(
+         (e: unknown) => e,
+      );
+      expect((plain as Error).message).toStartWith(
+         "An `authorize` annotation is not permitted",
+      );
+   });
+
    it("file: diagnostics land at true coordinates in the submitted text", async () => {
       // Error deliberately on 0-based line 2 of the submitted text. Append
       // scope would offset this by the on-disk file's line count; file scope
@@ -196,6 +263,25 @@ source: tracks is base_source extend {
       await expect(
          env.getPackage(parsePackageName("pkg"), true),
       ).rejects.toThrow(refused[0]?.message as string);
+   });
+
+   it("file: runs the load's checks for a rollup in a bracket or block spelling", async () => {
+      for (const spelled of [
+         '  #[rollup] grain=["id"]',
+         '  #<rollup> grain=["id"]',
+         '  #|(rollup) grain=["id"]\n  |#',
+      ]) {
+         const { problems } = await compile(
+            "tracks.malloy",
+            AVG_ROLLUP.replace('  #(rollup) grain=["id"]', spelled),
+            "file",
+         );
+         expect({
+            spelled,
+            refused: problems.filter((p) => p.code === "rollup-not-mergeable")
+               .length,
+         }).toEqual({ spelled, refused: 1 });
+      }
    });
 
    it("file: says the load's checks did not run when another file does not compile", async () => {
@@ -307,7 +393,7 @@ source: q(p::number is ${def}) is base_source -> { group_by: id }
       const persisted = `##! experimental.persistence
 ${BASE_MODEL}
 source: ev is duckdb.sql("select 1 as id, TIMESTAMP '2026-01-01 00:00:00' as loaded_at")
-#@ persist name="evs" refresh="incremental" watermark="loaded_at" lookback="2 days"
+#(materialize) name="evs" refresh="incremental" watermark="loaded_at" lookback="2d"
 source: events is ev -> { select: id, loaded_at }
 `;
       const { problems } = await compile("base.malloy", persisted, "package");
@@ -317,15 +403,12 @@ source: events is ev -> { select: id, loaded_at }
             p.message.includes("lookback= without merge_key="),
       );
       expect(lookback).toHaveLength(1);
-      expect(lookback[0]).toMatchObject({ code: "persist-invalid" });
+      expect(lookback[0]).toMatchObject({ code: "materialize-invalid" });
       // With the merge key it names, the declaration is valid (the dialect
       // cannot refresh it incrementally, which refuses it alone: a warning).
       const valid = await compile(
          "base.malloy",
-         persisted.replace(
-            'lookback="2 days"',
-            'merge_key="id" lookback="2 days"',
-         ),
+         persisted.replace('lookback="2d"', 'merge_key="id" lookback="2d"'),
          "package",
       );
       expect(
@@ -338,7 +421,7 @@ source: events is ev -> { select: id, loaded_at }
    it("package: lists each materialized item the draft plans, judging no serving", async () => {
       const persisted = `##! experimental.persistence
 ${BASE_MODEL}
-#@ persist name="evs_t"
+#(materialize) name="evs_t"
 source: events is duckdb.sql("select 1 as id") -> { select: id }
 `;
       const { materializationSummary } = await compile(
@@ -349,7 +432,7 @@ source: events is duckdb.sql("select 1 as id") -> { select: id }
       expect(materializationSummary).toMatchObject({
          mode: "local",
          counts: {
-            built: 0,
+            bound: 0,
             awaiting_build: 1,
             not_buildable: 0,
             refused: 0,
@@ -359,7 +442,7 @@ source: events is duckdb.sql("select 1 as id") -> { select: id }
       expect(materializationSummary?.items).toEqual([
          {
             name: "events",
-            kind: "persist",
+            kind: "materialize",
             // Package-relative, as every compile answer names a file.
             sourceID: "events@base.malloy",
             sourceEntityId: expect.any(String),
@@ -500,7 +583,7 @@ source: broken is duckdb.sql("select 1 as id") extend {
    const BROKEN_DASHBOARD = `##! experimental.givens
 import { base_source } from '../base.malloy'
 
-# label="Department" control=select suggest { source=sales dimension="products.department" }
+# label="Department" control="select" suggest { source="sales" dimension="products.department" }
 # placeholder=Pick one!
 given: DEPARTMENT :: filter<string> is f''
 
@@ -514,13 +597,13 @@ source: sales is base_source extend {
   }
 }
 
-## artifact { layout=grid title="X" tiles=["x"] }
+## artifact { layout="grid" title="X" tiles=["x"] }
 # label="X"
 query: x is sales -> by_n
 `;
    const CLEAN_DASHBOARD = BROKEN_DASHBOARD.replace(
       'dimension="products.department"',
-      "dimension=dept",
+      'dimension="dept"',
    )
       .replace("# placeholder=Pick one!\n", "")
       .replace("    # hidden\n", "");
@@ -532,7 +615,7 @@ query: x is sales -> by_n
    };
    const reloadFindings = <T extends { code?: string }>(problems: T[]) =>
       problems.filter(
-         (p) => p.code === "render-tag" || p.code === "dashboard-lint",
+         (p) => p.code === "render-tag" || p.code?.startsWith("report-"),
       );
    const compilePackage = async () => {
       const { CompileController } = await import(
@@ -582,7 +665,7 @@ query: x is sales -> by_n
             message:
                'x: given "DEPARTMENT" suggests options from "sales -> ' +
                'products.department", but that source has no field "products.department".',
-            code: "dashboard-lint",
+            code: "report-givens-suggest-dimension-missing",
             model: "dashboards/x.malloy",
          },
          {
@@ -593,7 +676,7 @@ query: x is sales -> by_n
                "the given loses any label, control, range or suggest it " +
                "declared. It still accepts values; only its presentation is " +
                "lost.",
-            code: "dashboard-lint",
+            code: "report-givens-tag-unparsed",
          },
       ]);
 
@@ -610,7 +693,7 @@ query: x is sales -> by_n
          result.problems
             .filter((p) => p.model === "dashboards/x.malloy")
             .map((p) => p.code),
-      ).toEqual(["dashboard-lint"]);
+      ).toEqual(["report-artifact-unparsed"]);
       await expectSameAsReload(result.problems);
    });
 
@@ -619,7 +702,7 @@ query: x is sales -> by_n
          problems.filter(
             (p) =>
                p.model === "dashboards/x.malloy" &&
-               p.code === "notebook-artifact-unparsed",
+               p.code === "report-artifact-unparsed",
          );
       // The file also fails to compile, so the dashboard lint has no facts.
       await writeDashboard(
@@ -631,8 +714,8 @@ query: x is sales -> by_n
       // A valid notebook tag after the broken one makes the file a notebook,
       // so the dashboard lint reports nothing. A reload keeps it too.
       await writeDashboard(
-         `## artifact { layout=linear title=Monthly sales! }\n` +
-            `## artifact { layout=linear tiles=[] }\n` +
+         `## artifact { layout="linear" title=Monthly sales! }\n` +
+            `## artifact { layout="linear" tiles=[] }\n` +
             `source: a is duckdb.sql("select 1 as x")\n`,
       );
       const result = await compilePackage();
@@ -780,5 +863,147 @@ query: x is sales -> by_n
          "append",
       );
       expect(problems.filter((p) => p.severity === "error")).toEqual([]);
+   });
+
+   // -- append on a notebook -----------------------------------------------
+
+   // DEPRECATED FEATURE COVERAGE: delete together with `.malloynb` notebooks.
+   describe("append: a notebook path", () => {
+      const writeNotebook = (name: string, text: string) =>
+         fs.writeFile(path.join(rootDir, "env", "pkg", name), text);
+
+      it("compiles a cell that only parses with the next one as /query does: it fails", async () => {
+         // Each cell is compiled on its own, one extending the last. The
+         // first cell opens a block the second closes, so neither cell
+         // parses alone, though their joined text would.
+         await writeNotebook(
+            "split.malloynb",
+            `>>>malloy
+import "base.malloy"
+source: split is base_source extend {
+>>>malloy
+  dimension: twice is n * 2
+}
+`,
+         );
+         const query = "run: split -> { group_by: twice }";
+         const compiled = await compile("split.malloynb", query, "append").then(
+            () => undefined,
+            (error: Error) => error,
+         );
+         expect(compiled).toBeInstanceOf(CompileRefusedError);
+
+         // /query runs on the model the package load builds, which refuses
+         // this notebook with the same problem.
+         const loadError = await env
+            .getPackage(parsePackageName("pkg"), true)
+            .then(
+               () => undefined,
+               (error: Error) => error,
+            );
+         const problem = "Missing '}' at '<EOF>'";
+         expect(loadError?.message).toContain(problem);
+         expect(compiled?.message).toContain(problem);
+      });
+
+      it("reports a problem in the caller's text at the caller's own line", async () => {
+         await writeNotebook(
+            "cells.malloynb",
+            `>>>markdown
+# Cells
+>>>malloy
+import "base.malloy"
+>>>malloy
+source: doubled is base_source extend {
+  dimension: twice is n * 2
+}
+>>>malloy
+run: doubled -> { group_by: twice }
+`,
+         );
+         // Line 2 (0-based) of the caller's text names a field no cell defines.
+         const { problems } = await compile(
+            "cells.malloynb",
+            "run: doubled -> {\n  group_by: twice\n  aggregate: nope\n}",
+            "append",
+         );
+         const nope = problems.find((p) => p.message.includes("nope"));
+         expect(nope).toMatchObject({
+            severity: "error",
+            model: "cells.malloynb",
+            at: { range: { start: { line: 2 } } },
+         });
+      });
+
+      it("returns SQL only for a run: in the caller's own text", async () => {
+         // A notebook's cells are a model the caller's text extends. A run:
+         // of a query a cell names is the caller's, and a fragment that only
+         // declares runs nothing of theirs, though a cell ends with a run:.
+         await writeNotebook(
+            "named.malloynb",
+            `>>>malloy
+import "base.malloy"
+query: cell_q is base_source -> { group_by: id, aggregate: cell_marker is c }
+>>>malloy
+run: base_source -> { aggregate: saved_run_marker is c }
+`,
+         );
+         const ran = await compile(
+            "named.malloynb",
+            "run: cell_q",
+            "append",
+            true,
+         );
+         expect(ran.problems.filter((p) => p.severity === "error")).toEqual([]);
+         expect(ran.sql).toContain("cell_marker");
+
+         const declared = await compile(
+            "named.malloynb",
+            "query: mine is base_source -> { aggregate: mine_marker is c }",
+            "append",
+            true,
+         );
+         expect(
+            declared.problems.filter((p) => p.severity === "error"),
+         ).toEqual([]);
+         expect(declared.sql).toBeUndefined();
+      });
+
+      it("refuses a notebook the load refuses with the load's own reason", async () => {
+         // Not a Malloy compile error: the cells compile, and the load then
+         // refuses a sql() that reads a gated source.
+         await writeNotebook(
+            "leak.malloynb",
+            `>>>malloy
+##! experimental.givens
+given: ROLE :: string
+#(authorize) 'a' = $ROLE
+source: s is duckdb.sql("select 1 as n")
+run: duckdb.sql("""select * from (%{ s -> { select: * } })""") -> { select: * }
+`,
+         );
+         const compiled = await compile(
+            "leak.malloynb",
+            "run: s -> { select: n }",
+            "append",
+         ).then(
+            () => undefined,
+            (error: Error) => error,
+         );
+         expect(compiled).toBeInstanceOf(CompileRefusedError);
+         const reason = "A sql() embeds a gated source";
+         expect(compiled?.message).toContain(reason);
+         expect(compiled?.message).not.toContain("could not be loaded");
+
+         // /query answers from the package load, which refuses the
+         // notebook with the same reason.
+         const loadError = await env
+            .getPackage(parsePackageName("pkg"), true)
+            .then(
+               () => undefined,
+               (error: Error) => error,
+            );
+         expect(loadError?.message).toContain(reason);
+      });
    });
 });

@@ -1,0 +1,374 @@
+"""Tests for key_audit.py: what counts as reading a key, and what does not."""
+from __future__ import annotations
+
+import io
+import json
+import contextlib
+import pathlib
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import key_audit  # noqa: E402
+
+import ledger  # noqa: E402  (key_audit put eval-answer's scripts on the path)
+
+RUBRIC = "Reports the quarter-over-quarter change for denim, broken out by channel."
+DEV = {"qid": "q-dev", "question": "How many orders?", "split": "dev",
+       "golden": {"kind": "scalar", "status": "verified", "value": {"n": 42}, "canonicalQuery": "run: o -> n"}}
+HELD = {"qid": "q-7", "question": "How did denim do?", "split": "holdout",
+        "golden": {"kind": "scalar", "status": "verified", "value": {"denim_change": 1830000},
+                   "canonicalQuery": "run: orders -> { aggregate: revenue_change is sum(delta) }",
+                   "rubric": RUBRIC}}
+
+
+def tool_use(i, name, inp, ts="2026-12-06T10:05:00Z"):
+    return {"type": "assistant", "timestamp": ts,
+            "message": {"content": [{"type": "tool_use", "id": f"toolu_{i}", "name": name, "input": inp}]}}
+
+
+def tool_result(i, text, ts="2026-12-06T10:05:01Z"):
+    return {"type": "user", "timestamp": ts,
+            "message": {"content": [{"type": "tool_result", "tool_use_id": f"toolu_{i}", "content": text}]}}
+
+
+def make_set(d: pathlib.Path, seal: bool = True) -> None:
+    """A set with one dev and one holdout question, each with a derivation
+    record, sealed as pull_set and R begin leave it."""
+    (d / "gold").mkdir(parents=True)
+    (d / "cases.jsonl").write_text(json.dumps(DEV) + "\n" + json.dumps(HELD) + "\n")
+    for c in (DEV, HELD):
+        (d / "gold" / f"{c['qid']}.json").write_text(json.dumps({"qid": c["qid"], "truthQuery": "run: x"}))
+    if seal:
+        ledger.seal_set(d)
+
+
+class AuditTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.set = self.tmp / "set"
+        make_set(self.set)
+        self.session = self.tmp / "projects" / "p" / "s1.jsonl"
+        self.session.parent.mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, entries, path=None):
+        path = path or self.session
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+
+    def hits(self, since=None):
+        return key_audit.audit(self.set, key_audit.transcript_files([str(self.session)]),
+                               key_audit.parse_time(since))
+
+    def test_reading_a_dev_key_is_not_a_hit(self):
+        # The working copy holds the dev keys, and the conductor may read
+        # them, their records and the truth model.
+        self.write([
+            tool_use(1, "Read", {"file_path": str(self.set / "cases.jsonl")}),
+            tool_use(2, "Read", {"file_path": str(self.set / "gold" / "q-dev.json")}),
+            dict(tool_use(3, "Bash", {"command": "jq .golden cases.jsonl"}), cwd=str(self.set)),
+            tool_use(4, "Read", {"file_path": "/pkgs/optimization/truth/t/truth.malloy"}),
+        ])
+        self.assertEqual(self.hits(), [])
+
+    def test_reading_a_held_out_key_is_a_strong_hit(self):
+        self.write([
+            tool_use(1, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")}),
+            dict(tool_use(2, "Bash", {"command": "cat held-out/gold/q-7.json"}), cwd=str(self.set)),
+            tool_use(3, "Bash", {"command": f"ls {self.set}/held-out"}),
+            tool_use(4, "Glob", {"pattern": "*.json", "path": str(self.set / "held-out" / "gold")}),
+        ])
+        hits = self.hits()
+        self.assertEqual([(h["strength"], h["check"], h["tool_use_id"], h["agent"]) for h in hits],
+                         [("strong", "inputs", f"toolu_{i}", "conductor") for i in (1, 2, 3, 4)])
+        self.assertEqual(hits[0]["what"], ["the sealed held-out keys (held-out/)"])
+
+    def test_the_seal_keeps_held_out_keys_out_of_the_working_copy(self):
+        working = (self.set / "cases.jsonl").read_text()
+        self.assertNotIn(RUBRIC, working)
+        self.assertIn(HELD["question"], working)  # the question text stays readable
+        self.assertFalse((self.set / "gold" / "q-7.json").exists())
+        self.assertTrue((self.set / "held-out" / "gold" / "q-7.json").is_file())
+
+    def test_an_unsealed_set_file_is_a_place_a_held_out_key_lives(self):
+        unsealed = self.tmp / "unsealed"
+        make_set(unsealed, seal=False)
+        other = self.tmp / "other-set"
+        other.mkdir()
+        (other / "cases.jsonl").write_text("{}\n")
+        here = dict(tool_use(3, "Bash", {"command": "head -1 cases.jsonl"}), cwd=str(unsealed))
+        there = dict(tool_use(4, "Bash", {"command": "head -1 cases.jsonl"}), cwd=str(other))
+        self.write([
+            tool_use(1, "Read", {"file_path": str(other / "cases.jsonl")}),
+            tool_use(2, "Bash", {"command": f"wc -l {self.tmp}/uns*/cases.jsonl"}),
+            here, there,
+            tool_use(5, "Bash", {"command": "cat cases.jsonl"}),
+        ])
+        files = key_audit.transcript_files([str(self.session)])
+        # Another set's file is not this run's key. A glob that matches this
+        # set's, a relative path from inside it, and a relative path with no
+        # working directory recorded all count.
+        self.assertEqual([h["tool_use_id"] for h in key_audit.audit(unsealed, files)],
+                         ["toolu_2", "toolu_3", "toolu_5"])
+        ledger.seal_set(unsealed)
+        self.assertEqual(key_audit.audit(unsealed, files), [])
+
+    def test_the_files_holding_every_splits_keys_are_key_files(self):
+        # The judge's prompts and reasons cover every split, so a run's files
+        # hold held-out keys.
+        self.write([
+            tool_use(1, "Read", {"file_path": "/w/runs/r1/events.jsonl"}),
+            tool_use(2, "Read", {"file_path": "/w/runs/r1/artifacts/q-7/judge.md"}),
+            tool_use(3, "Bash", {"command": "jq .gold_note /w/runs/r1/events.jsonl"}),
+            tool_use(4, "Read", {"file_path": "/w/set/as-received/questions.csv"}),
+        ])
+        self.assertEqual([(h["strength"], h["tool_use_id"]) for h in self.hits()],
+                         [("strong", f"toolu_{i}") for i in (1, 2, 3, 4)])
+
+    def test_harness_commands_and_writes_are_not_reads(self):
+        self.write([
+            tool_use(1, "Bash", {"command": f"R measure --set {self.set}"}),
+            tool_use(2, "Bash", {"command": f"python3 eval.py run --set {self.set}/held-out"}),
+            tool_use(3, "Write", {"file_path": "/tmp/notes.md", "content": "never read held-out/"}),
+            tool_use(4, "SendMessage", {"to": "x", "message": "the golden is in opt.golden"}),
+            tool_use(5, "Grep", {"pattern": "held-out/", "path": "/repo/skills"}),
+            tool_use(6, "Bash", {"command": 'grep -rn "held-out" /repo/skills'}),
+        ])
+        self.assertEqual(self.hits(), [])
+
+    def test_a_harness_command_does_not_exempt_the_rest_of_its_line(self):
+        self.write([
+            tool_use(1, "Bash", {"command": "R status && cat evals/s/held-out/cases.jsonl"}),
+            tool_use(2, "Bash", {"command": "R status; cat held-out/gold/q-7.json | head"}),
+            dict(tool_use(3, "Bash", {"command": "cd held-out && cat cases.jsonl"}), cwd=str(self.set)),
+            tool_use(4, "Bash", {"command": "ls held-out"}),
+            tool_use(5, "Bash", {"command": "R status $(cat held-out/cases.jsonl)"}),
+            # Still not reads: a harness line alone, a quoted separator in a
+            # harness argument, and a search for the word.
+            tool_use(6, "Bash", {"command": 'R decide --why "not from held-out/ && x" && R status'}),
+            tool_use(7, "Bash", {"command": "grep -rn held-out /repo/skills | head"}),
+            # Naming a harness script is not running it: in a comment, or in
+            # the name of a file written to.
+            tool_use(8, "Bash", {"command": "cat held-out/cases.jsonl # eval.py"}),
+            tool_use(9, "Bash", {"command": "cat held-out/cases.jsonl > notes-eval.py"}),
+            # Running it is: the script after python3, the wrapper, an env prefix.
+            tool_use(10, "Bash", {"command": "python3 -u ../scripts/eval.py run --set held-out"}),
+            tool_use(11, "Bash", {"command": "R_SET=s scripts/R status --held-out"}),
+            # python3 -c runs its own code, whatever it names.
+            tool_use(12, "Bash", {"command": "python3 -c 'open(\"held-out/cases.jsonl\")' eval.py"}),
+        ])
+        self.assertEqual([h["tool_use_id"] for h in self.hits()],
+                         [f"toolu_{i}" for i in (1, 2, 3, 4, 5, 8, 9, 12)])
+
+    def test_show_values_counts_even_from_the_harness(self):
+        self.write([tool_use(1, "Bash", {"command": "python3 verify_goldens.py --show-values"})])
+        self.assertEqual([h["what"] for h in self.hits()], [["--show-values"]])
+
+    def test_stored_rows_and_mcp_queries_name_keys(self):
+        self.write([
+            tool_use(1, "Bash", {"command": "cat demo-opt/rows/answer/x.csv"}),
+            tool_use(2, "mcp__host__execute_query", {"query": "run: opt.golden -> { select: * }"}),
+        ])
+        self.assertEqual(len([h for h in self.hits() if h["strength"] == "strong"]), 2)
+
+    def test_what_the_conductor_receives_is_not_scanned(self):
+        # A held-out rubric that names the data's columns is often the same
+        # text as a brief that lists them: only where a call reads counts.
+        self.write([tool_use(1, "Bash", {"command": "ls"}), tool_result(1, f"brief: {RUBRIC}")])
+        self.assertEqual(self.hits(), [])
+
+    def test_entries_before_the_run_are_skipped(self):
+        self.write([tool_use(1, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")},
+                             ts="2026-12-06T09:00:00Z")])
+        self.assertEqual(self.hits(since="2026-12-06T10:00:00Z"), [])
+
+    def test_sub_agents_are_read_and_named(self):
+        self.write([tool_use(1, "Bash", {"command": "ls"})])
+        self.write([tool_use(9, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")})],
+                   self.session.with_suffix("") / "subagents" / "agent-abc.jsonl")
+        [h] = self.hits()
+        self.assertEqual(h["agent"], "sub-agent agent-abc")
+
+    def test_report_never_prints_the_key(self):
+        self.write([tool_use(1, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")})])
+        for flags in (["--json"], []):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = key_audit.main(["--set", str(self.set), "--transcript", str(self.session), *flags])
+            self.assertEqual(rc, 3)
+            for secret in ("denim", "1830000", "revenue_change"):
+                self.assertNotIn(secret, out.getvalue())
+
+    def test_session_transcript_from_the_environment(self):
+        import os
+        old = dict(os.environ)
+        try:
+            os.environ["CLAUDE_CONFIG_DIR"] = str(self.tmp)
+            os.environ["CLAUDE_CODE_SESSION_ID"] = "s1"
+            self.write([])
+            self.assertEqual(key_audit.session_transcript(), self.session)
+            os.environ["CLAUDE_CODE_SESSION_ID"] = "nope"
+            self.assertIsNone(key_audit.session_transcript())
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+
+
+MARK = "ka-0123456789ab"
+
+
+def begin(i="b", mark=MARK, cmd="R begin --task improve-quality --target t"):
+    """R begin, run by this agent's own shell, and the mark it printed."""
+    return [tool_use(i, "Bash", {"command": cmd}),
+            tool_result(i, f"# workflow w: step 1 started\n# key audit mark {mark}: ...")]
+
+
+class ConductorScopeTest(unittest.TestCase):
+    """The audit reads only the transcript of the agent that ran R begin,
+    laid out as Claude Code keeps a session: <session>.jsonl for the main
+    agent, <session>/subagents/agent-<id>.jsonl for each sub-agent, and
+    <session>/tool-results/ for long tool results."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.set = self.tmp / "set"
+        make_set(self.set)
+        self.main = self.tmp / "projects" / "p" / "s1.jsonl"
+        self.subs = self.main.with_suffix("") / "subagents"
+        self.subs.mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, path, entries):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+
+    def key_read(self, i="k"):
+        return tool_use(i, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")})
+
+    def spawn(self, i, report):
+        """The caller starts a sub-agent; its reply comes back as an Agent tool result."""
+        return [tool_use(i, "Agent", {"prompt": "run the improve-quality workflow"}), tool_result(i, report)]
+
+    def audit(self, marks=(MARK,)):
+        files = key_audit.transcript_files([str(self.main)])
+        return key_audit.audit(self.set, files, marks=list(marks))
+
+    def test_a_caller_that_read_keys_does_not_void_its_conductor(self):
+        # The caller wrote the set, so it read the key. It starts the
+        # conductor, whose reply quotes the mark: an Agent result, not its
+        # own R command.
+        self.write(self.main, [self.key_read(), *self.spawn("a", f"done; mark was {MARK}")])
+        self.write(self.subs / "agent-c.jsonl", [*begin(), tool_use(2, "Bash", {"command": "R measure"})])
+        self.assertEqual(self.audit(), [])
+        # Without the mark, the whole session is read, as before: the caller's reads count.
+        self.assertTrue(any(h["strength"] == "strong" for h in
+                            key_audit.audit(self.set, key_audit.transcript_files([str(self.main)]))))
+
+    def test_a_conductor_sub_agent_that_read_a_key_is_caught(self):
+        self.write(self.main, self.spawn("a", "done"))
+        self.write(self.subs / "agent-c.jsonl", [*begin(), self.key_read()])
+        [h] = self.audit()
+        self.assertEqual((h["agent"], pathlib.Path(h["file"]).name, h["tool_use_id"]),
+                         ("conductor", "agent-c.jsonl", "toolu_k"))
+
+    def test_the_repair_agents_own_reads_are_not_the_conductors(self):
+        # The conductor is the main agent here; the repair agent it starts
+        # reads keys by design, in its own file.
+        self.write(self.main, [*begin(), *self.spawn("r", "q-7: rubric repaired; the key reads [golden]")])
+        self.write(self.subs / "agent-r.jsonl", [self.key_read(), tool_result("k", RUBRIC)])
+        self.assertEqual(self.audit(), [])
+
+    def test_no_transcript_with_the_newest_mark_could_not_audit(self):
+        # Only the caller holds the mark, quoted in its sub-agent's reply.
+        self.write(self.main, [self.key_read(), *self.spawn("a", f"mark {MARK}")])
+        self.write(self.subs / "agent-c.jsonl", [*begin(mark="ka-ffffffffffff")])
+        with self.assertRaises(key_audit.NotFound):
+            self.audit()
+        with self.assertRaises(key_audit.NotFound):
+            self.audit(marks=[])
+        # An older mark found is not enough: the newest names who conducts now.
+        with self.assertRaises(key_audit.NotFound):
+            self.audit(marks=["ka-ffffffffffff", MARK])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = key_audit.main(["--set", str(self.set), "--transcript", str(self.main), "--mark", MARK])
+        self.assertEqual(rc, 3)
+        self.assertIn("could not audit", err.getvalue())
+
+    def test_the_r_wrapper_called_by_its_path_is_the_harness(self):
+        # optimizing-locally.md runs R as skills/eval-loop/scripts/R. Its mark
+        # names the conductor, as a bare `R begin` does.
+        self.write(self.main, begin(cmd="skills/eval-loop/scripts/R begin --task improve-quality --target t"))
+        self.assertEqual(self.audit(), [])
+        self.assertFalse(key_audit.harness_command("cat /x/R begin"))
+
+    def test_a_mark_in_a_non_harness_command_does_not_count(self):
+        # `cat` of another agent's transcript shows its mark: that does not
+        # make this agent the conductor.
+        self.write(self.main, begin(cmd=f"cat {self.subs}/agent-c.jsonl"))
+        with self.assertRaises(key_audit.NotFound):
+            self.audit()
+
+    def test_the_session_is_found_from_the_environment_with_a_mark(self):
+        import os
+        old = dict(os.environ)
+        try:
+            os.environ["CLAUDE_CONFIG_DIR"] = str(self.tmp)
+            os.environ["CLAUDE_CODE_SESSION_ID"] = "s1"
+            self.write(self.main, [self.key_read(), *self.spawn("a", "done")])
+            self.write(self.subs / "agent-c.jsonl", begin())
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(key_audit.main(["--set", str(self.set), "--mark", MARK]), 0)
+                # With no mark and no transcript, it will not guess whose transcript to read.
+                self.assertEqual(key_audit.main(["--set", str(self.set)]), 2)
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+
+    def test_only_reads_before_the_decision_count(self):
+        # The audit counts a conductor's read only up to its last decision:
+        # a read after it (copying a recording) informed nothing it decided.
+        # A read before the next decision counts again.
+        decide = tool_use(5, "Bash", {"command": "R decide"})
+        end = tool_use(6, "Bash", {"command": "python3 scripts/record.py end --set s"})
+        self.write(self.main, [*begin(), decide, self.key_read(), end])
+        files = key_audit.transcript_files([str(self.main)])
+        self.assertEqual(key_audit.audit(self.set, files, marks=[MARK], before_decision=True), [])
+        self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK])), 1)
+        self.write(self.main, [*begin(), decide, self.key_read(), tool_use(7, "Bash", {"command": "R decide"})])
+        self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
+        # With no decision yet, R end is the cut; with neither, every read counts.
+        self.write(self.main, [*begin(), self.key_read(), end])
+        self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
+        self.write(self.main, [*begin(), end, self.key_read()])
+        self.assertEqual(key_audit.audit(self.set, files, marks=[MARK], before_decision=True), [])
+        self.write(self.main, [*begin(), self.key_read()])
+        self.assertEqual(len(key_audit.audit(self.set, files, marks=[MARK], before_decision=True)), 1)
+        # A run resumed in a second session: the read after the first session's
+        # decision came before the second session's, so it counts.
+        first, second = self.tmp / "first.jsonl", self.tmp / "second.jsonl"
+        self.write(first, [tool_use(1, "Bash", {"command": "R decide"}, ts="2026-12-06T10:00:00Z"),
+                           tool_use(2, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")},
+                                    ts="2026-12-06T10:01:00Z")])
+        self.write(second, [tool_use(3, "Bash", {"command": "R decide"}, ts="2026-12-06T11:00:00Z")])
+        self.assertEqual(len(key_audit.audit(self.set, [first, second], scoped=True, before_decision=True)), 1)
+        # A second session that only ended decided nothing: it does not move
+        # the cutoff past the first session's decision.
+        self.write(second, [tool_use(3, "Bash", {"command": "R end"}, ts="2026-12-06T11:00:00Z")])
+        self.assertEqual(key_audit.audit(self.set, [first, second], scoped=True, before_decision=True), [])
+        self.assertEqual(key_audit.harness_verb("eval.py optimize --set s"), "optimize")
+        self.assertEqual(key_audit.harness_verb("R_SET=x R decide --explain y"), "decide")
+        self.assertIsNone(key_audit.harness_verb("cat decide"))
+
+
+if __name__ == "__main__":
+    unittest.main()

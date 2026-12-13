@@ -15,6 +15,7 @@ import {
    fetchManifestEntries,
    isManifestNotFound,
    ManifestUnusableError,
+   readLocationBounded,
    splitManifestEntries,
 } from "./manifest_loader";
 
@@ -49,7 +50,7 @@ describe("fetchManifestEntries", () => {
          },
       });
 
-      const { tableNameManifest, storageEntries } =
+      const { tableNameManifest, extractEntries } =
          await fetchManifestEntries(file);
 
       expect(tableNameManifest).toEqual({
@@ -58,10 +59,10 @@ describe("fetchManifestEntries", () => {
          // table path for that connection's dialect (Package.quoteBoundTableNames).
          b2: { tableName: "schema.daily_mz", connectionName: "bq" },
       });
-      expect(storageEntries).toEqual({});
+      expect(extractEntries).toEqual({});
    });
 
-   it("routes storage= entries (with storageDestinationName) to storageEntries, not the tableName manifest", async () => {
+   it("routes storage= entries (with storageDestinationName) to extractEntries, not the tableName manifest", async () => {
       const schema = [
          { name: "d", type: "DATE" },
          { name: "n", type: "BIGINT" },
@@ -86,7 +87,7 @@ describe("fetchManifestEntries", () => {
          },
       });
 
-      const { tableNameManifest, storageEntries } =
+      const { tableNameManifest, extractEntries } =
          await fetchManifestEntries(file);
 
       // The storage entry must NOT enter the same-connection tableName manifest.
@@ -94,7 +95,7 @@ describe("fetchManifestEntries", () => {
          wh: { tableName: "orders_v1", connectionName: "bq" },
       });
       // …and is preserved as a full entry (schema + sourceName + destination).
-      expect(storageEntries).toEqual({
+      expect(extractEntries).toEqual({
          lake: {
             sourceEntityId: "lake",
             sourceName: "daily_orders",
@@ -137,6 +138,78 @@ describe("fetchManifestEntries", () => {
          },
          ungated: { tableName: "schema.ungated_mz" },
       });
+   });
+
+   it("refuses a manifest whose entry carries the retired freshnessFallback fail, rather than read it as another fallback", async () => {
+      const file = await writeManifest({
+         entries: {
+            ok: {
+               sourceEntityId: "ok",
+               physicalTableName: "schema.ok_mz",
+               freshnessFallback: "live",
+            },
+            retired: {
+               sourceEntityId: "retired",
+               physicalTableName: "schema.retired_mz",
+               dataAsOf: "2026-07-07T00:00:00.000Z",
+               freshnessWindowSeconds: 3600,
+               freshnessFallback: "fail",
+            },
+         },
+      });
+      const refused = await fetchManifestEntries(file).then(
+         () => undefined,
+         (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(ManifestUnusableError);
+      expect((refused as ManifestUnusableError).problem).toBe("invalid");
+      expect((refused as Error).message).toContain(
+         '(retired) whose freshnessFallback is "fail", which is not one of "live", "stale_ok" ("fail" is no longer supported)',
+      );
+   });
+
+   it("refuses a manifest whose entry carries a freshnessWindowSeconds that is not a positive whole number", async () => {
+      for (const window of [0, -60, 1.5, "3600"]) {
+         const file = await writeManifest({
+            entries: {
+               odd: {
+                  sourceEntityId: "odd",
+                  physicalTableName: "schema.odd_mz",
+                  freshnessWindowSeconds: window,
+               },
+            },
+         });
+         const refused = await fetchManifestEntries(file).then(
+            () => undefined,
+            (error: unknown) => error,
+         );
+         expect(refused).toBeInstanceOf(ManifestUnusableError);
+         expect((refused as ManifestUnusableError).problem).toBe("invalid");
+         expect((refused as Error).message).toContain(
+            `(odd) whose freshnessWindowSeconds is ${JSON.stringify(window)}, which is not a whole number of seconds greater than zero`,
+         );
+      }
+   });
+
+   it("refuses a manifest whose entry carries any other freshnessFallback outside live and stale_ok", async () => {
+      const file = await writeManifest({
+         entries: {
+            odd: {
+               sourceEntityId: "odd",
+               physicalTableName: "schema.odd_mz",
+               freshnessFallback: "bogus",
+            },
+         },
+      });
+      const refused = await fetchManifestEntries(file).then(
+         () => undefined,
+         (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(ManifestUnusableError);
+      expect((refused as ManifestUnusableError).problem).toBe("invalid");
+      expect((refused as Error).message).toContain(
+         '(odd) whose freshnessFallback is "bogus", which is not one of "live", "stale_ok"',
+      );
    });
 
    it("reads via a file:// URI", async () => {
@@ -212,7 +285,7 @@ describe("fetchManifestEntries", () => {
       const file = await writeManifest({ entries: {} });
       expect(await fetchManifestEntries(file)).toEqual({
          tableNameManifest: {},
-         storageEntries: {},
+         extractEntries: {},
          digest: createHash("sha256")
             .update(await fs.readFile(file, "utf8"))
             .digest("hex"),
@@ -221,7 +294,7 @@ describe("fetchManifestEntries", () => {
       const file2 = await writeManifest({});
       expect(await fetchManifestEntries(file2)).toMatchObject({
          tableNameManifest: {},
-         storageEntries: {},
+         extractEntries: {},
       });
    });
 
@@ -319,7 +392,7 @@ describe("splitManifestEntries", () => {
 
       expect(Object.keys(split.tableNameManifest)).toEqual(["ok"]);
       expect(
-         split.storageEntries.legacyFailed,
+         split.extractEntries.legacyFailed,
          "a legacy failed entry must not reach a serve binding either",
       ).toBeUndefined();
    });
@@ -346,7 +419,7 @@ describe("splitManifestEntries", () => {
 
       expect(Object.keys(split.tableNameManifest)).toEqual(["ok"]);
       expect(
-         split.storageEntries.nameless,
+         split.extractEntries.nameless,
          "an entry with no table name must not reach a serve binding either",
       ).toBeUndefined();
    });
@@ -402,7 +475,7 @@ describe("splitManifestEntries: table names it cannot read safely", () => {
          "test",
       );
       expect(split.tableNameManifest).toEqual({});
-      expect(split.storageEntries).toEqual({});
+      expect(split.extractEntries).toEqual({});
    });
 
    it("keeps every name a writer sends", () => {
@@ -459,5 +532,42 @@ describe("splitManifestEntries: an incremental entry's ledger", () => {
          "test",
       );
       expect(split.tableNameManifest.ev?.ledger).toEqual(ledger as never);
+   });
+});
+
+describe("readLocationBounded on a local location", () => {
+   let dir: string;
+   beforeEach(async () => {
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), "bounded-read-"));
+   });
+   afterEach(async () => {
+      await fs.rm(dir, { recursive: true, force: true });
+   });
+
+   it("refuses a FIFO with no writer at once, rather than waiting on its open", async () => {
+      const { execFileSync } = await import("child_process");
+      const fifo = path.join(dir, "contract.json");
+      execFileSync("mkfifo", [fifo]);
+      const started = Date.now();
+      await expect(
+         readLocationBounded(fifo, { maxBytes: 1024, timeoutMs: 5_000 }),
+      ).rejects.toThrow(/not a regular file/);
+      expect(Date.now() - started).toBeLessThan(2_000);
+   });
+
+   it("refuses a directory, and reads a regular file", async () => {
+      await expect(
+         readLocationBounded(dir, { maxBytes: 1024, timeoutMs: 5_000 }),
+      ).rejects.toThrow(/not a regular file/);
+      const file = path.join(dir, "c.json");
+      await fs.writeFile(file, "{}");
+      expect(
+         Buffer.from(
+            await readLocationBounded(file, {
+               maxBytes: 1024,
+               timeoutMs: 5_000,
+            }),
+         ).toString(),
+      ).toBe("{}");
    });
 });

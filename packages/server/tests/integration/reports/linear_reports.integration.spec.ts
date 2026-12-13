@@ -101,7 +101,7 @@ describe("Linear reports (E2E)", () => {
       });
    });
 
-   it("reports autorun=false from the artifact tag, and true by default", async () => {
+   it("reports autorun=@false from the artifact tag, and true by default", async () => {
       expect((await report("orders-since.malloy")).autorun).toBe(false);
       expect((await report("brands.malloy")).autorun).toBe(true);
    });

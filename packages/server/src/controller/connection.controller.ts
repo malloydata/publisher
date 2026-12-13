@@ -1,12 +1,18 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { refuseBuiltinEnvironment } from "../service/logs/builtin_environment";
 import {
    lazyCounter,
    lazyHistogram,
    REQUEST_DURATION_BUCKETS_MS,
 } from "../telemetry";
-import { Connection, RunSQLOptions, TableSourceDef } from "@malloydata/malloy";
+import {
+   Connection,
+   getDialect,
+   RunSQLOptions,
+   TableSourceDef,
+} from "@malloydata/malloy";
 import { PersistSQLResults } from "@malloydata/malloy/connection";
 import { components } from "../api";
 import {
@@ -20,6 +26,8 @@ import {
    ConnectionError,
    ConnectionNotFoundError,
    databaseAccessFailure,
+   snowflakeObjectMissing,
+   type SnowflakeHome,
    statementRejection,
    StorageAccessDeniedError,
    storageAccessFailure,
@@ -27,6 +35,8 @@ import {
    isRaisedRefusal,
    PackageNotFoundError,
    PayloadTooLargeError,
+   QueryCancelledError,
+   QueryTimeoutError,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -35,8 +45,9 @@ import { bigIntReplacer } from "../json_utils";
 import { recordQueryCapExceeded } from "../query_cap_metrics";
 import { logger } from "../logger";
 import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
-import { redactConnectionSecretShapes } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import { runWithQueryTimeout } from "../query_timeout";
+import { raceStatementAbort } from "../service/statement_cancel";
 import {
    type AccessIdentity,
    withAccessRecord,
@@ -56,7 +67,7 @@ import {
    validateDuckdbApiSurface,
    validateReservedAttachNames,
 } from "../service/connection_config";
-import { managedSchemas } from "../service/connection_type";
+import { managedReadSchemas } from "../service/connection_type";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -65,7 +76,6 @@ import {
 } from "../service/managed_catalog_scope";
 import { assertSingleSelect } from "../service/single_select";
 import {
-   assertNoRawSqlOnBoundConnection,
    assertNotDeclaredTarget,
    MANAGED_DIALECT,
    routeExtractTargets,
@@ -97,12 +107,7 @@ import {
    statsCountRows,
 } from "../service/materialization";
 import type { ForwardedCollations } from "../service/dialects/types";
-import {
-   foldedTablePathParts,
-   quotePathParts,
-   sqlStringLiteral,
-   tablePathParts,
-} from "../service/quoting";
+import { duckdbTablePathLiteral, TablePath } from "../service/quoting";
 import {
    columnsOfSchema,
    forwardedTableCollations,
@@ -134,11 +139,13 @@ import {
    parsePackageName,
    VersionRef,
 } from "../service/identity";
+import { withPackageSandboxUse } from "../service/package_sandbox_use";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ApiConnectionStatus = components["schemas"]["ConnectionStatus"];
 type ApiSqlSource = components["schemas"]["SqlSource"];
 type ApiTable = components["schemas"]["Table"];
+type ApiColumn = components["schemas"]["Column"];
 type ApiQueryData = components["schemas"]["QueryData"];
 type ApiTemporaryTable = components["schemas"]["TemporaryTable"];
 type ApiSchema = components["schemas"]["Schema"];
@@ -205,11 +212,11 @@ function validateAdminAuthoredConnection(
  * BigQuery's own API wording.
  *
  * Deliberately not generalized. Postgres reports a missing table as the generic
- * "Unable to read schema.", and Snowflake's DESCRIBE TABLE conflates absence
- * with denial ("does not exist or not authorized"); guessing would be worse
- * than leaving them 502. (On the sqlSource, sqlQuery and sqlTemporaryTable
- * paths a Postgres rejection carries a SQLSTATE, which statementRejection
- * reads; getTable's Postgres driver returns text and drops the code.)
+ * "Unable to read schema.", and guessing would be worse than leaving it 502.
+ * (On the sqlSource, sqlQuery and sqlTemporaryTable paths a Postgres rejection
+ * carries a SQLSTATE, which statementRejection reads; getTable's Postgres
+ * driver returns text and drops the code.) Snowflake throws its error with the
+ * code intact, so snowflakeObjectMissing reads that instead of any text.
  */
 const BIGQUERY_NOT_FOUND = /^Not found: (Table|Dataset)\b/;
 
@@ -256,11 +263,42 @@ function driverErrorToPublisherError(message: string): Error {
 }
 
 /**
+ * The database and schema a Snowflake connection's config names, so a
+ * failure on them stays a 502 ({@link snowflakeObjectMissing}). Undefined for
+ * a connection with no Snowflake config, or one that cannot be found.
+ *
+ * Read without testing the connection's type: the home is consulted only for
+ * an error carrying Snowflake's own code, and can only keep it a 502.
+ *
+ * Read it once the connection that will run is resolved, before awaiting the
+ * work: an update replaces the config at once, while the connection it
+ * retires runs on for a while. Read in a catch, it would judge a failure on
+ * the old database by the new config.
+ */
+function snowflakeHome(
+   environment: Pick<Environment, "getApiConnection">,
+   connectionName: string,
+): SnowflakeHome | undefined {
+   try {
+      const config =
+         environment.getApiConnection(connectionName).snowflakeConnection;
+      return config
+         ? { database: config.database, schema: config.schema }
+         : undefined;
+   } catch {
+      return undefined;
+   }
+}
+
+/**
  * Shared by the two schema-introspection catches. Both take a driver failure
  * that may be a thrown Error, a thrown string, or an already-classified error,
  * and answer with the narrowest error the message supports.
  */
-function classifyDriverFailure(error: unknown): Error {
+function classifyDriverFailure(
+   error: unknown,
+   home: SnowflakeHome | undefined,
+): Error {
    if (
       error instanceof TableNotFoundError ||
       error instanceof InvalidArgumentError ||
@@ -276,6 +314,7 @@ function classifyDriverFailure(error: unknown): Error {
            : JSON.stringify(error);
    return (
       databaseAccessFailure(error) ??
+      snowflakeObjectMissing(error, home) ??
       statementRejection(error) ??
       driverErrorToPublisherError(message)
    );
@@ -285,14 +324,21 @@ function classifyDriverFailure(error: unknown): Error {
  * A failure running SQL the caller sent: a 502 with the driver's text logged
  * and generalized, unless the database was unreachable (502 with
  * `reason: CONNECTION_FAILED`), rejected the credentials (424 with
- * `reason: CONNECTION_AUTH_FAILED`), or -- Postgres only -- rejected the
- * statement itself (400 with the driver's message, or 404 for a table it does
- * not have).
+ * `reason: CONNECTION_AUTH_FAILED`), answered that an object the statement
+ * names does not exist (404: a Postgres table, or a Snowflake object other
+ * than the connection's own database or schema, which Snowflake also answers
+ * for one the role cannot see), or -- Postgres and BigQuery only --
+ * rejected the statement itself (400 with the driver's message).
+ *
+ * `home` is read when the connection that ran the statement was resolved,
+ * not here: an update can replace the config while the old connection still
+ * runs.
  */
 function sqlRunFailure(
    error: unknown,
-   subject?: string,
-   environment?: Pick<Environment, "isConfiguredStorageUrl">,
+   subject: string,
+   environment: Pick<Environment, "isConfiguredStorageUrl">,
+   home: SnowflakeHome | undefined,
 ): Error {
    if (isRaisedRefusal(error)) return error;
    return (
@@ -304,6 +350,7 @@ function sqlRunFailure(
          storageAccessFailure(error, subject, "connection"),
          environment,
       ) ??
+      snowflakeObjectMissing(error, home) ??
       statementRejection(error) ??
       new ConnectionError((error as Error).message)
    );
@@ -394,10 +441,10 @@ async function assertManagedTableScope(
    dialect: string,
    schemas: ReadonlySet<string>,
 ): Promise<void> {
-   const parts = foldedTablePathParts(tablePath, dialect);
+   const parts = TablePath.foldedParts(tablePath, dialect);
    const refused = parts
       ? await managedTablePathRefusal(
-           quotePathParts(parts, dialect),
+           TablePath.render(parts, dialect),
            connectionName,
            schemas,
         )
@@ -415,13 +462,13 @@ async function assertManagedTableScope(
  * names unquoted and nothing else. A path that does not parse is refused.
  */
 function quotedTablePath(tablePath: string, dialect: string): string {
-   const parts = foldedTablePathParts(tablePath, dialect);
+   const parts = TablePath.foldedParts(tablePath, dialect);
    if (!parts) {
       throw new BadRequestError(
          `${JSON.stringify(tablePath)} is not a table path: each part is a name or a quoted name, separated by dots`,
       );
    }
-   return quotePathParts(parts, dialect);
+   return TablePath.render(parts, dialect);
 }
 
 /**
@@ -512,7 +559,7 @@ function catalogTablePath(
    dialect: string,
 ): string {
    if (connection.type !== "ducklake") return tablePath;
-   const parsed = tablePathParts(tablePath, dialect);
+   const parsed = TablePath.parts(tablePath, dialect);
    const parts = parsed?.length ?? tablePath.split(".").length;
    if (parts === 1) {
       return schemaName === tablePath
@@ -520,7 +567,7 @@ function catalogTablePath(
          : `${connectionName}.${schemaName}.${tablePath}`;
    }
    const underCatalog =
-      tablePath.startsWith(connectionName) || parsed?.[0] === connectionName;
+      (parsed?.[0] ?? tablePath.split(".")[0]) === connectionName;
    return parts === 2 && !underCatalog
       ? `${connectionName}.${tablePath}`
       : tablePath;
@@ -546,7 +593,7 @@ function metadataTablePath(
       dialect,
    );
    if (catalogued !== tablePath) return catalogued;
-   const parts = tablePathParts(tablePath, dialect) ?? [tablePath];
+   const parts = TablePath.parts(tablePath, dialect) ?? [tablePath];
    return parts.length === 1 ? `${schemaName}.${tablePath}` : tablePath;
 }
 
@@ -570,34 +617,122 @@ function columnNamed<C extends { name: string }>(
 /**
  * `table` with a collation read merged in: each column the read names gains
  * its `nativeType` and, where read, `collation` (and `storedAsDouble`); a
- * record's members, which the read does not name, gain neither. The table
- * gains `method`, `asOf`, and `defaultCollation` or `collationUnsupported`.
+ * column the read does not name gains neither. A column the read names that
+ * matches no listed column (a BigQuery field the listing left out: a name
+ * that is not a plain identifier, or one nested deeper than the listing
+ * goes) is added with the `type` Malloy's schema read would give it
+ * ({@link listedTypeOf}), so the answer holds every collation the read found
+ * and a proxy's simulated build can judge every string field.
+ * It goes after its record and that record's members ({@link
+ * withUnlistedMember}), so members still follow their record. Matched
+ * exactly or case-blind, as {@link columnNamed} matches, so no column is
+ * listed twice. The table gains `method`, `asOf`, `relationKind` and
+ * `collationRead` where they were read, and `defaultCollation` or
+ * `collationUnsupported`.
  */
 function mergedCollations(
    table: ApiTable,
    read: ColumnCollations | ForwardedCollations,
+   dialectName: string,
 ): ApiTable {
    const readColumns = read.columns ?? [];
+   const listed = table.columns ?? [];
+   const matched = new Set<(typeof readColumns)[number]>();
+   const merged = listed.map((c): ApiColumn => {
+      const own = c.name ? columnNamed(readColumns, c.name) : undefined;
+      if (!own) return c;
+      matched.add(own);
+      return {
+         ...c,
+         nativeType: own.nativeType,
+         ...(own.collation !== undefined ? { collation: own.collation } : {}),
+         ...(own.storedAsDouble ? { storedAsDouble: true } : {}),
+      };
+   });
+   const unlisted = readColumns.filter(
+      (r) => !matched.has(r) && !listed.some((c) => c.name === r.name),
+   );
+   // A shallower member first, so a deeper one finds its record placed.
+   const byDepth = [...unlisted].sort(
+      (a, b) => a.name.split(".").length - b.name.split(".").length,
+   );
+   const columns = byDepth.reduce<ApiColumn[]>(
+      (out, r) =>
+         withUnlistedMember(out, {
+            name: r.name,
+            type: listedTypeOf(r.nativeType, dialectName),
+            nativeType: r.nativeType,
+            ...(r.collation !== undefined ? { collation: r.collation } : {}),
+            ...(r.storedAsDouble ? { storedAsDouble: true } : {}),
+         }),
+      merged,
+   );
    return {
       ...table,
-      columns: (table.columns ?? []).map((c) => {
-         const own = c.name ? columnNamed(readColumns, c.name) : undefined;
-         if (!own) return c;
-         return {
-            ...c,
-            nativeType: own.nativeType,
-            ...(own.collation !== undefined
-               ? { collation: own.collation }
-               : {}),
-            ...(own.storedAsDouble ? { storedAsDouble: true } : {}),
-         };
-      }),
+      columns,
       method: read.method,
       asOf: read.asOf,
+      ...(read.relationKind !== undefined
+         ? { relationKind: read.relationKind }
+         : {}),
+      ...(read.collationRead !== undefined
+         ? { collationRead: read.collationRead }
+         : {}),
       ...(read.collationUnsupported !== undefined
          ? { collationUnsupported: read.collationUnsupported }
          : { defaultCollation: read.defaultCollation ?? null }),
    };
+}
+
+/**
+ * A column's `type` from its native type, by the rules Malloy's schema read
+ * types a listed column with: `record` for a struct, `array` for an array
+ * (of records or of values), the dialect's type for a scalar, and
+ * `sql native` for a type the dialect does not know. Never `string` for an
+ * unknown type: that would let a query treat a GEOGRAPHY or BYTES value as
+ * text.
+ */
+function listedTypeOf(nativeType: string, dialectName: string): string {
+   if (/^\s*STRUCT\b/i.test(nativeType)) return "record";
+   if (/^\s*ARRAY\b/i.test(nativeType) || /\[\]\s*$/.test(nativeType)) {
+      return "array";
+   }
+   try {
+      return getDialect(dialectName).sqlTypeToMalloyType(nativeType).type;
+   } catch {
+      return "sql native";
+   }
+}
+
+/**
+ * `columns` with `member` added after its record: the column whose name is
+ * the longest that `member`'s name extends by a dot, and every column
+ * listed after it under that name. A member whose record is not listed goes
+ * at the end.
+ */
+function withUnlistedMember<C extends { name?: string }>(
+   columns: readonly C[],
+   member: C,
+): C[] {
+   const name = member.name ?? "";
+   let record = -1;
+   columns.forEach((c, i) => {
+      const own = c.name ?? "";
+      if (
+         own !== "" &&
+         name.startsWith(`${own}.`) &&
+         (record < 0 || own.length > (columns[record].name ?? "").length)
+      ) {
+         record = i;
+      }
+   });
+   if (record < 0) return [...columns, member];
+   const prefix = `${columns[record].name}.`;
+   let at = record + 1;
+   while (at < columns.length && (columns[at].name ?? "").startsWith(prefix)) {
+      at++;
+   }
+   return [...columns.slice(0, at), member, ...columns.slice(at)];
 }
 
 /** How a caller asks for a metadata operation, beyond the table it names. */
@@ -724,26 +859,6 @@ export class ConnectionController {
       return routeExtractTargets(pkg.getMalloyConfig(), connectionName);
    }
 
-   /** Refuse raw SQL at package scope on a connection the package extracts into, before any SQL is read. */
-   private async assertNoPackageExtractRawSql(
-      environment: Environment,
-      connectionName: string,
-      packageName: string | undefined,
-      versionId: VersionRef,
-   ): Promise<void> {
-      if (!packageName) return;
-      assertNoRawSqlOnBoundConnection(
-         await this.packageExtractTargets(
-            environment,
-            connectionName,
-            packageName,
-            versionId,
-         ),
-         connectionName,
-         packageName,
-      );
-   }
-
    /** Refuse a package-scoped read of a declared extract target's table, before anything is read. */
    private async assertNoPackageExtractTarget(
       environment: Environment,
@@ -797,9 +912,8 @@ export class ConnectionController {
       environment: Environment,
       connectionName: string,
    ): ReadonlySet<string> {
-      return managedSchemas(
-         this.getApiConnectionForLookup(environment, connectionName)
-            .ducklakeConnection?.readableSchemas,
+      return managedReadSchemas(
+         this.getApiConnectionForLookup(environment, connectionName),
       );
    }
 
@@ -841,6 +955,35 @@ export class ConnectionController {
    }
 
    /**
+    * How {@link listTables} writes a table's `resource` for `schemaName`: the
+    * connection's Malloy dialect, and how many identifiers the path holds
+    * (the schema's, the table, and a catalog the listing puts in front).
+    * `depth` is undefined where the listing is not this server's (a proxied
+    * connection relays its remote's).
+    */
+   public async listedTablePathShape(
+      environmentName: string,
+      connectionName: string,
+      schemaName: string,
+      packageName?: string,
+   ): Promise<{ dialectName: string; depth: number | undefined }> {
+      const { dialectName } = await this.getMalloyConnection(
+         environmentName,
+         connectionName,
+         packageName,
+      );
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const connection = this.getApiConnectionForLookup(
+         environment,
+         connectionName,
+      );
+      return { dialectName, depth: listedPathDepth(connection, schemaName) };
+   }
+
+   /**
     * The Malloy connection a route runs against. Failures are classified here,
     * before any route's own catch, because resolving a connection can already
     * reach the database (a Postgres SSH tunnel opens on first lookup).
@@ -856,11 +999,16 @@ export class ConnectionController {
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<Connection> {
       try {
-         return await this.lookupMalloyConnection(
-            environmentName,
-            connectionName,
-            packageName,
-            versionId,
+         // A package sandbox this lookup opens is counted as the route's (package_sandbox_use.ts).
+         return await withPackageSandboxUse(
+            { trigger: "connection_route" },
+            () =>
+               this.lookupMalloyConnection(
+                  environmentName,
+                  connectionName,
+                  packageName,
+                  versionId,
+               ),
          );
       } catch (error) {
          if (error instanceof UnconfiguredConnectionError) {
@@ -953,6 +1101,7 @@ export class ConnectionController {
     */
    private async fetchTable(
       malloyConnection: Connection,
+      home: SnowflakeHome | undefined,
       tableKey: string,
       tablePath: string,
       resource: string = tablePath,
@@ -1005,7 +1154,7 @@ export class ConnectionController {
       } catch (error) {
          // Where most not-founds land: every driver but BigQuery rejects
          // rather than returning a message, so the checks above never see them.
-         const classified = classifyDriverFailure(error);
+         const classified = classifyDriverFailure(error, home);
          if (
             classified instanceof TableNotFoundError ||
             classified instanceof InvalidArgumentError
@@ -1112,20 +1261,29 @@ export class ConnectionController {
          versionId,
       );
 
+      const home = snowflakeHome(environment, connectionName);
       const targets = await this.packageExtractTargets(
          environment,
          connectionName,
          packageName,
          versionId,
       );
-      const tables = await withDatabaseAccessClassified(() =>
-         listTablesForSchema(
-            connection,
-            schemaName,
-            malloyConnection,
-            tableNames,
-         ),
-      );
+      let tables;
+      try {
+         tables = await withDatabaseAccessClassified(() =>
+            listTablesForSchema(
+               connection,
+               schemaName,
+               malloyConnection,
+               tableNames,
+            ),
+         );
+      } catch (error) {
+         // The database this path names, which Snowflake answers the same
+         // whether it is absent or hidden from the role: a 404, as on
+         // getTable, not a 500.
+         throw snowflakeObjectMissing(error, home) ?? error;
+      }
       // A declared extract target is not one of this package's tables here.
       return withoutDeclaredTargets(
          tables,
@@ -1141,17 +1299,18 @@ export class ConnectionController {
       sqlStatement: string,
       packageName?: string,
       versionId: VersionRef = VersionRef.LATEST,
+      /** Aborted when the client goes away: the describe is cancelled where the driver allows. */
+      clientSignal?: AbortSignal,
    ): Promise<ApiSqlSource> {
+      await refuseBuiltinEnvironment(
+         this.environmentStore,
+         environmentName,
+         "raw SQL on its connection",
+      );
       // A managed database runs one SELECT and nothing else (single_select.ts).
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
-      );
-      await this.assertNoPackageExtractRawSql(
-         environment,
-         connectionName,
-         packageName,
-         versionId,
       );
       const singleSelect = this.singleSelectKind(environment, connectionName);
       if (singleSelect) {
@@ -1171,18 +1330,35 @@ export class ConnectionController {
          packageName,
          versionId,
       );
+      const home = snowflakeHome(environment, connectionName);
       try {
-         const schema = await (
-            malloyConnection as Connection & {
-               fetchSelectSchema: (params: {
-                  connection: string;
-                  selectStr: string;
-               }) => Promise<unknown>;
-            }
-         ).fetchSelectSchema({
-            connection: connectionName,
-            selectStr: sqlStatement,
-         });
+         // `fetchSelectSchema` takes no signal: the describe runs under it as
+         // its statement's, which DuckDB's statement gate interrupts, and is
+         // raced against it, so any other driver answers at the deadline or
+         // the disconnect while its describe runs on.
+         const schema = await runWithQueryTimeout(
+            (signal) =>
+               raceStatementAbort(signal, () =>
+                  (
+                     malloyConnection as Connection & {
+                        fetchSelectSchema: (params: {
+                           connection: string;
+                           selectStr: string;
+                        }) => Promise<unknown>;
+                     }
+                  ).fetchSelectSchema({
+                     connection: connectionName,
+                     selectStr: sqlStatement,
+                  }),
+               ),
+            getQueryTimeoutMs(),
+            clientSignal,
+            {
+               surface: "connection_sql",
+               dialect: malloyConnection.dialectName,
+               signalReachesDriver: false,
+            },
+         );
 
          // BigQueryConnection returns `error.message` as a string on failure instead of throwing.
          if (typeof schema === "string") {
@@ -1193,9 +1369,15 @@ export class ConnectionController {
             source: JSON.stringify(schema),
          };
       } catch (error) {
+         if (
+            error instanceof QueryTimeoutError ||
+            error instanceof QueryCancelledError
+         ) {
+            throw error;
+         }
          // Same classification as fetchTable, so an absent reference is not a
          // 502 and a thrown string keeps its message.
-         throw classifyDriverFailure(error);
+         throw classifyDriverFailure(error, home);
       }
    }
 
@@ -1212,6 +1394,11 @@ export class ConnectionController {
       connectionName: string,
       body: unknown,
    ): Promise<ExtractDescription> {
+      await refuseBuiltinEnvironment(
+         this.environmentStore,
+         environmentName,
+         "raw SQL on its connection",
+      );
       let request;
       try {
          request = extractDescribeRequestOf(body);
@@ -1400,8 +1587,9 @@ export class ConnectionController {
 
                const table = await this.fetchTable(
                   malloyConnection,
+                  undefined,
                   fileName,
-                  sqlStringLiteral(fullFileUrl),
+                  duckdbTablePathLiteral(fullFileUrl),
                   fullFileUrl,
                );
                return { ...table, resource: tablePath };
@@ -1421,7 +1609,13 @@ export class ConnectionController {
       if (!tableKey) {
          throw new Error(`Invalid tablePath: ${tablePath}`);
       }
-      return this.fetchTable(malloyConnection, tableKey, sqlPath, tablePath);
+      return this.fetchTable(
+         malloyConnection,
+         snowflakeHome(environment, connectionName),
+         tableKey,
+         sqlPath,
+         tablePath,
+      );
    }
 
    /**
@@ -1471,6 +1665,7 @@ export class ConnectionController {
       // a DuckLake catalog read runs no query on the lake, but it loads the
       // metadata database every reader and writer of the lake shares.
       const slot = options.admit?.();
+      let home: SnowflakeHome | undefined;
       try {
          const forwarded = await withDatabaseAccessClassified(() =>
             forwardedTableStats(connection, schemaName, tablePath),
@@ -1482,6 +1677,7 @@ export class ConnectionController {
             packageName,
             versionId,
          );
+         home = snowflakeHome(environment, connectionName);
          const dialect = malloyConnection.dialectName;
          const resolved = metadataTablePath(
             connection,
@@ -1534,6 +1730,11 @@ export class ConnectionController {
             options.signal,
             read,
          );
+      } catch (error) {
+         // A table in a database the role cannot see: Snowflake answers its
+         // information_schema read as it answers an absent one, so a 404, as
+         // on getTable, not a 500.
+         throw snowflakeObjectMissing(error, home) ?? error;
       } finally {
          slot?.release();
       }
@@ -1619,7 +1820,7 @@ export class ConnectionController {
                : "The catalog's collation read failed",
          };
       }
-      return mergedCollations(table, read);
+      return mergedCollations(table, read, malloyConnection.dialectName);
    }
 
    /**
@@ -1635,6 +1836,8 @@ export class ConnectionController {
       metadata: { queryMetadata?: unknown; queryClass?: unknown } | undefined,
       versionId: VersionRef = VersionRef.LATEST,
       identity: AccessIdentity,
+      /** Aborted when the client goes away: cancels the statement where the driver allows, and the record says so. */
+      clientSignal?: AbortSignal,
    ): Promise<ApiQueryData> {
       return withAccessRecord(
          {
@@ -1645,7 +1848,7 @@ export class ConnectionController {
             decision: "ungated",
             ...identity,
          },
-         undefined,
+         clientSignal,
          () =>
             this.runConnectionQueryData(
                environmentName,
@@ -1655,6 +1858,7 @@ export class ConnectionController {
                packageName,
                metadata,
                versionId,
+               clientSignal,
             ),
       );
    }
@@ -1672,7 +1876,13 @@ export class ConnectionController {
        */
       metadata?: { queryMetadata?: unknown; queryClass?: unknown },
       versionId: VersionRef = VersionRef.LATEST,
+      clientSignal?: AbortSignal,
    ): Promise<ApiQueryData> {
+      await refuseBuiltinEnvironment(
+         this.environmentStore,
+         environmentName,
+         "raw SQL on its connection",
+      );
       // Express parses repeated query parameters (?sqlStatement=a&sqlStatement=b)
       // and array-shaped JSON bodies as `string[]`, not `string`. The route
       // handlers up-cast for TypeScript's benefit, so re-validate here at the
@@ -1696,12 +1906,6 @@ export class ConnectionController {
             false,
          );
       environmentForAdmission.assertCanAdmitQuery();
-      await this.assertNoPackageExtractRawSql(
-         environmentForAdmission,
-         connectionName,
-         packageName,
-         versionId,
-      );
 
       // A managed database or a locked-down DuckDB connection runs one SELECT
       // and nothing else (single_select.ts).
@@ -1760,6 +1964,7 @@ export class ConnectionController {
          packageName,
          versionId,
       );
+      const home = snowflakeHome(environmentForAdmission, connectionName);
 
       let runSQLOptions: RunSQLOptions = {};
       if (options) {
@@ -1844,15 +2049,74 @@ export class ConnectionController {
       // Streaming connections go through streamSqlWithBudget so the byte cap
       // fires mid-stream; byte counting on the buffered path would be theatre.
       //
-      // runWithQueryTimeout turns a hung query into a 504, and its signal is
-      // passed as abortSignal so the driver call is actually cancelled.
+      // runWithQueryTimeout turns a hung query into a 504, and a client that
+      // left into a 499; its signal is passed as abortSignal so the driver
+      // call is actually cancelled.
+      const cancelLabels = {
+         surface: "connection_sql",
+         dialect: malloyConnection.dialectName,
+         signalReachesDriver: true,
+      } as const;
+      const timeoutArgs = [
+         getQueryTimeoutMs(),
+         clientSignal,
+         cancelLabels,
+      ] as const;
       const statements = driverStatements(
          malloyConnection.dialectName,
          sqlStatement,
       );
       try {
          if (isStreamingConnection(malloyConnection)) {
-            const streamed = await runWithQueryTimeout(async (signal) => {
+            const streamed = await runWithQueryTimeout(
+               async (signal) => {
+                  const optionsWithSignal: RunSQLOptions = {
+                     ...runSQLOptions,
+                     abortSignal: signal,
+                  };
+                  try {
+                     return await metered(() =>
+                        runFirstAccepted(statements, (sql) =>
+                           streamSqlWithBudget(
+                              malloyConnection,
+                              sql,
+                              optionsWithSignal,
+                              { maxRows, maxBytes },
+                           ),
+                        ),
+                     );
+                  } catch (error) {
+                     // Already classified, with a message written for the caller.
+                     if (
+                        error instanceof PayloadTooLargeError ||
+                        isRaisedRefusal(error)
+                     )
+                        throw error;
+                     if (error instanceof UnreadableRowError) {
+                        throw new BadRequestError(
+                           `Raw SQL on connection '${connectionName}' ran, but Publisher cannot read the rows it returned. Anything it wrote has taken effect, so do not resend it unchanged. On Postgres these return rows here: a SELECT, VALUES or TABLE; a WITH whose main statement is a SELECT; and an INSERT, UPDATE or DELETE with RETURNING, also under a WITH. A WITH whose CTE writes and whose main statement reads does not: put the write at the top level with RETURNING. A RETURNING write to a table with rules may not either. For SHOW <name>, run SELECT current_setting('<name>'); EXPLAIN is not supported on this route.`,
+                        );
+                     }
+                     // If the timer fired, runWithQueryTimeout replaces this with
+                     // a QueryTimeoutError, so this matters only for real driver
+                     // failures.
+                     throw sqlRunFailure(
+                        error,
+                        connectionName,
+                        environmentForAdmission,
+                        home,
+                     );
+                  }
+               },
+               ...timeoutArgs,
+            );
+            const data = JSON.stringify(streamed, bigIntReplacer);
+            pending?.emit(responseBytes(data));
+            return { data, queryCorrelationId };
+         }
+
+         const result = await runWithQueryTimeout(
+            async (signal) => {
                const optionsWithSignal: RunSQLOptions = {
                   ...runSQLOptions,
                   abortSignal: signal,
@@ -1860,60 +2124,22 @@ export class ConnectionController {
                try {
                   return await metered(() =>
                      runFirstAccepted(statements, (sql) =>
-                        streamSqlWithBudget(
-                           malloyConnection,
-                           sql,
-                           optionsWithSignal,
-                           { maxRows, maxBytes },
-                        ),
+                        // Its rowLimit is the row cap's, set above.
+                        // eslint-disable-next-line no-restricted-syntax
+                        malloyConnection.runSQL(sql, optionsWithSignal),
                      ),
                   );
                } catch (error) {
-                  // Already classified, with a message written for the caller.
-                  if (
-                     error instanceof PayloadTooLargeError ||
-                     isRaisedRefusal(error)
-                  )
-                     throw error;
-                  if (error instanceof UnreadableRowError) {
-                     throw new BadRequestError(
-                        `Raw SQL on connection '${connectionName}' ran, but Publisher cannot read the rows it returned. Anything it wrote has taken effect, so do not resend it unchanged. On Postgres these return rows here: a SELECT, VALUES or TABLE; a WITH whose main statement is a SELECT; and an INSERT, UPDATE or DELETE with RETURNING, also under a WITH. A WITH whose CTE writes and whose main statement reads does not: put the write at the top level with RETURNING. A RETURNING write to a table with rules may not either. For SHOW <name>, run SELECT current_setting('<name>'); EXPLAIN is not supported on this route.`,
-                     );
-                  }
-                  // If the timer fired, runWithQueryTimeout replaces this with
-                  // a QueryTimeoutError, so this matters only for real driver
-                  // failures.
                   throw sqlRunFailure(
                      error,
                      connectionName,
                      environmentForAdmission,
+                     home,
                   );
                }
-            }, getQueryTimeoutMs());
-            const data = JSON.stringify(streamed, bigIntReplacer);
-            pending?.emit(responseBytes(data));
-            return { data, queryCorrelationId };
-         }
-
-         const result = await runWithQueryTimeout(async (signal) => {
-            const optionsWithSignal: RunSQLOptions = {
-               ...runSQLOptions,
-               abortSignal: signal,
-            };
-            try {
-               return await metered(() =>
-                  runFirstAccepted(statements, (sql) =>
-                     malloyConnection.runSQL(sql, optionsWithSignal),
-                  ),
-               );
-            } catch (error) {
-               throw sqlRunFailure(
-                  error,
-                  connectionName,
-                  environmentForAdmission,
-               );
-            }
-         }, getQueryTimeoutMs());
+            },
+            ...timeoutArgs,
+         );
 
          if (maxRows > 0 && result.rows.length > maxRows) {
             // Counted on the buffered path too, so the metric covers every
@@ -1921,6 +2147,7 @@ export class ConnectionController {
             recordQueryCapExceeded("rows", "connection_sql");
             throw new PayloadTooLargeError(
                `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`,
+               "rows",
             );
          }
 
@@ -1940,6 +2167,8 @@ export class ConnectionController {
       packageName: string | undefined,
       versionId: VersionRef = VersionRef.LATEST,
       identity: AccessIdentity,
+      /** Aborted when the client goes away: cancels the statement where the driver allows, and the record says so. */
+      clientSignal?: AbortSignal,
    ): Promise<ApiTemporaryTable> {
       return withAccessRecord(
          {
@@ -1950,7 +2179,7 @@ export class ConnectionController {
             decision: "ungated",
             ...identity,
          },
-         undefined,
+         clientSignal,
          () =>
             this.runConnectionTemporaryTable(
                environmentName,
@@ -1958,6 +2187,7 @@ export class ConnectionController {
                sqlStatement,
                packageName,
                versionId,
+               clientSignal,
             ),
       );
    }
@@ -1968,7 +2198,13 @@ export class ConnectionController {
       sqlStatement: string,
       packageName?: string,
       versionId: VersionRef = VersionRef.LATEST,
+      clientSignal?: AbortSignal,
    ): Promise<ApiTemporaryTable> {
+      await refuseBuiltinEnvironment(
+         this.environmentStore,
+         environmentName,
+         "raw SQL on its connection",
+      );
       // Re-validated for the same reason as in getConnectionQueryData.
       if (typeof sqlStatement !== "string") {
          throw new BadRequestError("sqlStatement must be a string");
@@ -1982,12 +2218,6 @@ export class ConnectionController {
             false,
          );
       environmentForAdmission.assertCanAdmitQuery();
-      await this.assertNoPackageExtractRawSql(
-         environmentForAdmission,
-         connectionName,
-         packageName,
-         versionId,
-      );
 
       // A CREATE is not a SELECT: refused on a managed database outright.
       if (this.isManagedConnection(environmentForAdmission, connectionName)) {
@@ -2014,40 +2244,46 @@ export class ConnectionController {
          packageName,
          versionId,
       );
+      const home = snowflakeHome(environmentForAdmission, connectionName);
 
-      // `manifestTemporaryTable` takes no abortSignal, so the call is raced
-      // against the timeout signal: the response returns 504 at the deadline,
-      // but the DDL keeps running in the database (cancelling it needs abort
-      // support in `@malloydata/db-*`).
+      // `manifestTemporaryTable` takes no abortSignal. It runs under the
+      // signal as its statement's, which DuckDB's statement gate interrupts;
+      // on any other driver the call is raced against the signal, so the
+      // response answers at the deadline (504) or the disconnect (499) while
+      // the DDL keeps running in the database (cancelling it there needs
+      // abort support in `@malloydata/db-*`).
       //
-      // runWithQueryTimeout re-emits any rejection after the timer fired as a
-      // QueryTimeoutError, so the abort reason is re-thrown unwrapped.
-      return await runWithQueryTimeout(async (signal) => {
-         try {
-            const tableName = await Promise.race([
-               (malloyConnection as PersistSQLResults).manifestTemporaryTable(
-                  sqlStatement,
-               ),
-               new Promise<never>((_resolve, reject) => {
-                  if (signal.aborted) {
-                     reject(signal.reason);
-                     return;
-                  }
-                  signal.addEventListener(
-                     "abort",
-                     () => reject(signal.reason),
-                     { once: true },
-                  );
-               }),
-            ]);
-            return { table: JSON.stringify(tableName) };
-         } catch (error) {
-            // The timeout wrapper converts this; do not bury it in a
-            // ConnectionError.
-            if (signal.aborted) throw error;
-            throw sqlRunFailure(error, connectionName, environmentForAdmission);
-         }
-      }, getQueryTimeoutMs());
+      // runWithQueryTimeout answers any rejection after the abort as the
+      // abort, so the abort reason is re-thrown unwrapped.
+      return await runWithQueryTimeout(
+         async (signal) => {
+            try {
+               const tableName = await raceStatementAbort(signal, () =>
+                  (
+                     malloyConnection as PersistSQLResults
+                  ).manifestTemporaryTable(sqlStatement),
+               );
+               return { table: JSON.stringify(tableName) };
+            } catch (error) {
+               // The timeout wrapper converts this; do not bury it in a
+               // ConnectionError.
+               if (signal.aborted) throw error;
+               throw sqlRunFailure(
+                  error,
+                  connectionName,
+                  environmentForAdmission,
+                  home,
+               );
+            }
+         },
+         getQueryTimeoutMs(),
+         clientSignal,
+         {
+            surface: "connection_sql",
+            dialect: malloyConnection.dialectName,
+            signalReachesDriver: false,
+         },
+      );
    }
 
    public async testConnectionConfiguration(
@@ -2121,7 +2357,7 @@ export class ConnectionController {
             // resolves failures into a ConnectionStatus, so this fires only if
             // it throws before its own catch-all (untestable without a module
             // mock). The redaction that matters is in service/connection.ts.
-            errorMessage: redactConnectionSecretShapes(
+            errorMessage: redactSecrets(
                `Connection test failed: ${
                   error instanceof Error ? error.message : String(error)
                }`,
@@ -2263,4 +2499,20 @@ export function lookupFailureDriverMessage(
       return source.slice(sqlserverPrefix.length).replace(/^\d+: /, "");
    }
    return undefined;
+}
+
+/**
+ * The number of identifiers in a table's `resource` as the connection's
+ * listing builds it: `<schema>.<table>`, with a catalog in front where its
+ * introspector says so. Undefined for a connection whose tables another
+ * server lists (the `publisher` type), or an unregistered type.
+ */
+export function listedPathDepth(
+   connection: ApiConnection,
+   schemaName: string,
+): number | undefined {
+   const introspector = connectionDialectOf(connection.type)?.introspector;
+   if (!introspector || introspector.forwardsTableReads) return undefined;
+   const catalog = introspector.listedPathHasCatalog?.(connection, schemaName);
+   return schemaName.split(".").length + (catalog ? 2 : 1);
 }

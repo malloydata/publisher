@@ -192,6 +192,19 @@ function contentsStruct(
       : undefined;
 }
 
+/**
+ * The aliases of the joins to a source that the model's source `name`
+ * declares, read from its compiled definition. A record or array column is
+ * not one. Empty when `name` is not a source in the model.
+ */
+export function declaredSourceJoinAliases(
+   modelDef: ModelDef | undefined,
+   name: string | undefined,
+): Set<string> {
+   const struct = name ? contentsStruct(modelDef, name) : undefined;
+   return new Set((struct?.fields ?? []).filter(isSourceJoin).map(aliasOf));
+}
+
 /** The run target the walk starts from: `structRef`, name or object. */
 function runTargetStruct(prepared: PreparedQueryIr): IrStruct | undefined {
    // A name must be a source in `contents`; an inline struct is taken as is.

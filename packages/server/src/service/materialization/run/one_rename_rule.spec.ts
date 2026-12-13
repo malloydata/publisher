@@ -4,7 +4,11 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../../../logger";
 import type { Materialization } from "../../../storage/DatabaseInterface";
-import type { BuildPlan, ManifestEntry } from "../domain/types";
+import {
+   entryDestination,
+   type BuildPlan,
+   type ManifestEntry,
+} from "../domain/types";
 import { keptTableWarnings, TABLE_KEPT_CODE } from "../package_warnings";
 import {
    KEPT_TABLES_KEY,
@@ -182,7 +186,7 @@ async function reclaim(
                continue;
             }
             dropped.push(
-               `${e.storageDestinationName ?? CONN}:${e.physicalTableName}`,
+               `${entryDestination(e) ?? CONN}:${e.physicalTableName}`,
             );
          }
          return [];
@@ -450,7 +454,7 @@ describe("nothing else is dropped", () => {
          "now",
       );
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["replacement-not-committed"]);
+      expect(guards).toEqual(["replacement_not_committed"]);
       expect(r.renamedOn("now")).toHaveLength(1);
    });
 
@@ -464,7 +468,7 @@ describe("nothing else is dropped", () => {
          "now",
       );
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["not-serving-replacement"]);
+      expect(guards).toEqual(["not_serving_replacement"]);
       expect(r.renamedOn("now")).toHaveLength(1);
    });
 
@@ -499,7 +503,7 @@ describe("nothing else is dropped", () => {
          "now",
       );
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["not-in-package-records"]);
+      expect(guards).toEqual(["not_in_package_records"]);
       // The host owns it, so it is not listed as kept either.
       expect(r.kept).toEqual([]);
    });
@@ -522,7 +526,7 @@ describe("nothing else is dropped", () => {
          "now",
       );
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["not-in-package-records"]);
+      expect(guards).toEqual(["not_in_package_records"]);
    });
 
    it("a table another source of the package now serves", async () => {
@@ -534,7 +538,7 @@ describe("nothing else is dropped", () => {
          "now",
       );
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["still-served"]);
+      expect(guards).toEqual(["still_served"]);
    });
 
    it("a table the replacement may be, under a name that meets it", async () => {
@@ -553,7 +557,7 @@ describe("nothing else is dropped", () => {
          "now",
       );
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["still-served"]);
+      expect(guards).toEqual(["still_served"]);
    });
 });
 
@@ -847,7 +851,7 @@ describe("an active run outside the serving line", () => {
       ];
       const r = await reclaim(runs, "now", { reader: { versionId: "2.0.0" } });
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["still-referenced"]);
+      expect(guards).toEqual(["still_referenced"]);
       expect(r.renamedOn("now")).toHaveLength(1);
    });
 });
@@ -972,6 +976,20 @@ describe("the table-kept warning", () => {
       expect(warnings[0].message).toContain("never drops");
       expect(warnings[1].message).toContain("no longer configured");
       expect(keptTableWarnings(plan, [])).toEqual([]);
+   });
+
+   it("names an extract generation's destination, from the entry's destination", () => {
+      const [warning] = keptTableWarnings(null, [
+         {
+            sourceEntityId: "x1",
+            sourceName: "orders_extract",
+            physicalTableName: "orders__x0123456789abcdef__g1",
+            connectionName: CONN,
+            destination: "lake",
+            reason: "may_be_served",
+         },
+      ]);
+      expect(warning.message).toContain("in storage destination `lake`");
    });
 
    it("for a table that may be the one served: says so, says to check, and never advises dropping it", () => {

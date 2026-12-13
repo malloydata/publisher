@@ -16,11 +16,15 @@
  * The statements whose text differs by dialect (string literals, the probes'
  * wrapping, the transaction around a delta) are warehouse_sql.ts's.
  *
- * The range is HALF-OPEN, `[start, end)`, which makes a run idempotent: a crash
- * between the commit and the ledger advance costs a repeat, not a corruption.
+ * The range is CLOSED, from `start` through `end` (domain/watermark.ts): a
+ * merge matches the rows at either end by key, and a range replace deletes
+ * exactly the range it reads, so neither writes a row twice, and a run is
+ * idempotent: a crash between the commit and the ledger advance costs a
+ * repeat, not a corruption.
  */
 
 import { BuildCancelledError } from "../domain/build_cancelled";
+import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import type { IncrementalStepReason } from "../../../materialization_metrics";
@@ -28,29 +32,39 @@ import type { IncrementalLedgerEntry } from "../../../storage/DatabaseInterface"
 import type { IncrementalStrategy, ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { errMessage } from "../../../utils";
-import { foldedTablePathParts, quoteIdentifier } from "../../quoting";
+import {
+   quoteIdentifier,
+   TablePath,
+   UnquotableIdentifierError,
+} from "../../quoting";
 import {
    deltaColumnTypesSql,
-   escapeSqlString,
    inOneTransaction,
-   numberLiteralSql,
    numberTextSql,
    passesUnless,
    probeSelect,
    serverVersionSql,
    targetColumnsProbeSql,
    transactionKeywords,
+   watermarkLiteralSql,
    watermarkTextSql,
    withStatementTimeout,
 } from "./warehouse_sql";
-import type { PairDelta } from "../domain/incremental";
-import { widenedColumns } from "./delta_type_widening";
+import {
+   deltaPredicate,
+   markCap,
+   type MarkRule,
+   rangeSql,
+   type DeltaRange,
+} from "../domain/watermark";
+import { changedColumns, widenedColumns } from "../domain/lossless_widening";
 import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
 import {
    windowDeleteBefore,
    type RollingWindow,
 } from "../domain/read_time_terms";
+import { runSQLBounded } from "../../bounded_sql";
 
 /**
  * A watermark boundary, held as CANONICAL SCALAR TEXT plus the watermark's Malloy
@@ -63,21 +77,12 @@ export interface WatermarkBound {
    value: string;
 }
 
-/** Malloy types a bound can be rendered for; the gate rejects everything else. */
-const RENDERABLE_TYPES = new Set(["date", "timestamp", "number", "string"]);
-
-export function isRenderableWatermarkType(malloyType: string): boolean {
-   return RENDERABLE_TYPES.has(malloyType);
-}
-
 /**
- * `YYYY-MM-DD HH:MM:SS` from ISO-8601 text, truncated to whole seconds.
- *
- * Safe because the range is half-open and the ledger records the value actually
- * used: a truncated `end` leaves trailing sub-second rows for the next run. It
- * avoids depending on how each dialect spells fractional seconds.
+ * `YYYY-MM-DD HH:MM:SS[.f]` from ISO-8601 text: its fraction of a second kept
+ * to nine digits, less trailing zeros, so one instant has one spelling and two
+ * compare as text in time order.
  */
-function secondsPrecision(value: string): string {
+function timestampText(value: string): string {
    // Anchored at BOTH ends. A zone offset is refused rather than dropped: dropping
    // `+05:30` would relabel a local bound as UTC, and east of UTC that moves
    // `covered_through` AHEAD of the table, skipping rows permanently. A bare `Z`
@@ -87,14 +92,15 @@ function secondsPrecision(value: string): string {
    const match = value
       .trim()
       .match(
-         /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|\s?[+-]00(?::?00)?)?$/,
+         /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(?:Z|\s?[+-]00(?::?00)?)?$/,
       );
    if (!match) {
       throw new Error(
          `not a UTC ISO-8601 timestamp: ${JSON.stringify(value)} (expected YYYY-MM-DDTHH:MM:SS, with no zone offset)`,
       );
    }
-   return `${match[1]} ${match[2]}`;
+   const fraction = (match[3] ?? "").slice(0, 9).replace(/0+$/, "");
+   return `${match[1]} ${match[2]}${fraction ? `.${fraction}` : ""}`;
 }
 
 /** `YYYY-MM-DD` from ISO-8601 date or timestamp text. */
@@ -112,31 +118,30 @@ function datePrecision(value: string): string {
  * The bound as a SQL literal, spelled for the watermark's own type: on a strict
  * dialect, comparing a `date` column to a timestamp literal is an error.
  *
- * The timestamp spelling is timezone-naive and every bound is UTC text (see
- * canonicalBoundValue). Postgres and BigQuery read it as UTC; Snowflake and
- * DuckDB read it in session time, so their sessions are pinned to UTC (the
- * Snowflake driver does it; for DuckDB see `pinSessionToUTC`). Otherwise the
- * range would silently land on the wrong rows.
+ * Every literal is the one an extract's bound takes (watermarkLiteralSql). A
+ * timestamp keeps its fraction of a second, and every bound is UTC text (see
+ * canonicalBoundValue): BigQuery's literal names UTC, Postgres reads a naive
+ * one as written, and Snowflake and DuckDB read it in session time, so their
+ * sessions are pinned to UTC (the Snowflake driver does it; for DuckDB see
+ * `pinSessionToUTC`). Otherwise the range would silently land on the wrong rows.
  */
-export function renderSqlBound(
-   bound: WatermarkBound,
-   dialect?: string,
-): string {
-   switch (bound.malloyType) {
-      case "date":
-         return `DATE '${datePrecision(bound.value)}'`;
-      case "timestamp":
-         return `TIMESTAMP '${secondsPrecision(bound.value)}'`;
-      case "number":
-         return numberLiteralSql(renderNumber(bound.value), dialect);
-      case "string":
-         return `'${escapeSqlString(bound.value, dialect)}'`;
-      default:
-         throw new Error(
-            `watermark type '${bound.malloyType}' has no literal rendering`,
-         );
+export function renderSqlBound(bound: WatermarkBound, dialect: string): string {
+   const text = BOUND_TEXT.get(bound.malloyType);
+   if (!text) {
+      throw new Error(
+         `watermark type '${bound.malloyType}' has no literal rendering`,
+      );
    }
+   return watermarkLiteralSql(bound.malloyType, text(bound.value), dialect);
 }
+
+/** A bound's canonical text, by watermark type, as its literal is written. */
+const BOUND_TEXT: ReadonlyMap<string, (value: string) => string> = new Map([
+   ["date", datePrecision],
+   ["timestamp", timestampText],
+   ["number", renderNumber],
+   ["string", (value: string) => value],
+]);
 
 /**
  * A number bound's text: a finite decimal (an exponent allowed), kept
@@ -228,7 +233,7 @@ function decimalText(mantissa: bigint, exponent: number): string {
 
 /**
  * Canonical scalar text for a watermark value read back from a warehouse (a
- * `MAX(key)` probe) or produced by the run clock. Drivers return a `Date`,
+ * `MAX(key)` probe) or computed as a `Date`. Drivers return a `Date`,
  * number, string or bignum depending on dialect and column type.
  */
 export function canonicalBoundValue(
@@ -242,7 +247,7 @@ export function canonicalBoundValue(
       const iso = raw.toISOString();
       return {
          malloyType,
-         value: malloyType === "date" ? iso.slice(0, 10) : iso.slice(0, 19),
+         value: malloyType === "date" ? iso.slice(0, 10) : timestampText(iso),
       };
    }
    const text = String(
@@ -255,7 +260,7 @@ export function canonicalBoundValue(
       case "date":
          return { malloyType, value: datePrecision(text) };
       case "timestamp":
-         return { malloyType, value: secondsPrecision(text) };
+         return { malloyType, value: timestampText(text) };
       case "number":
          return { malloyType, value: renderNumber(text) };
       default:
@@ -263,15 +268,7 @@ export function canonicalBoundValue(
    }
 }
 
-/**
- * The run's snapshot time as a bound, for a time-typed watermark. A date
- * watermark takes the UTC date, a timestamp watermark whole seconds.
- */
-export function snapshotBound(malloyType: string, now: Date): WatermarkBound {
-   return canonicalBoundValue(malloyType, now);
-}
-
-/** Whether a watermark type takes its range end from the run clock. */
+/** Whether a watermark type is a date or a timestamp. */
 function isTimeWatermark(malloyType: string): boolean {
    return malloyType === "date" || malloyType === "timestamp";
 }
@@ -282,7 +279,7 @@ const MS_PER_DAY = 86_400_000;
 function boundMillis(bound: WatermarkBound): number {
    return bound.malloyType === "date"
       ? Date.parse(`${datePrecision(bound.value)}T00:00:00Z`)
-      : Date.parse(`${secondsPrecision(bound.value).replace(" ", "T")}Z`);
+      : Date.parse(`${timestampText(bound.value).replace(" ", "T")}Z`);
 }
 
 /**
@@ -307,21 +304,18 @@ export function boundMinusSeconds(
 /**
  * Where a delta of a date or timestamp watermark starts reading: the newest
  * watermark the stored table holds at or below the recorded boundary, moved
- * back by `lookback=` when one is declared.
+ * back by `lookback=` when one is declared. The delta reads from it, so a
+ * row landing late at that very instant is read.
  *
- * Not the recorded boundary itself. That is the previous run's START TIME (a
- * time watermark's range ends at the run clock), and a row stamped before it
- * but landing after it would be below every later range, never written
- *. The newest stored value is the highest point the table is known to
- * hold; anything stamped at or above it is read again. The range is
- * inclusive below (`>=`), so a row stamped in the very second of the newest
- * stored one is read too: a merge matches it by key, and a range replace
- * deletes the same range before it inserts, so neither writes it twice.
+ * The recorded boundary is the newest value the previous read found, which
+ * the table holds; a boundary an earlier release recorded may be that run's
+ * START TIME instead, and a row stamped before it but landing after it would
+ * be below every later range. The newest stored value is the highest point
+ * the table is known to hold, so starting there reads that row.
  *
  * Capped at the recorded boundary, which it may lag but never lead (see the
  * build path's invariant below). With nothing stored at or below it (every
- * stored watermark NULL, or past the clock when the table was seeded), the
- * recorded boundary stands.
+ * stored watermark NULL), the recorded boundary stands.
  */
 export function deltaLowerBound(params: {
    recorded: WatermarkBound;
@@ -397,10 +391,6 @@ export function lateRowsWindowStart(
  * "Materializing on Postgres".
  *
  * `SELECT *` because the DML projects by name (see {@link deltaStatements}).
- *
- * `end` undefined leaves the range open above: a pair table's delta (see
- * {@link pairDeltaStatements}), which replaces whole parents by key and so
- * needs no upper bound to agree with its delete.
  */
 export function deltaSelect(params: {
    dialect: string;
@@ -408,16 +398,42 @@ export function deltaSelect(params: {
    sourceSQL: string;
    watermarkName: string;
    start: WatermarkBound;
-   end: WatermarkBound | undefined;
+   end: WatermarkBound;
 }): string {
-   const watermark = quoteIdentifier(params.watermarkName, params.dialect);
    return (
       `SELECT * ${fromSubselect(params.sourceSQL, "__d")} ` +
-      `WHERE ${watermark} >= ${renderSqlBound(params.start, params.dialect)}` +
-      (params.end
-         ? ` AND ${watermark} < ${renderSqlBound(params.end, params.dialect)}`
-         : "")
+      `WHERE ${deltaRange(params)}`
    );
+}
+
+/**
+ * The rows one delta recomputes (domain/watermark.ts, deltaPredicate): its
+ * range, and every row whose watermark is NULL, so a new NULL row arrives, a
+ * range replace deletes one the source dropped, and a merge updates a row
+ * whose watermark became NULL.
+ */
+function deltaRange(params: {
+   dialect: string;
+   watermarkName: string;
+   start: WatermarkBound;
+   end: WatermarkBound;
+}): string {
+   return deltaPredicate(
+      quoteIdentifier(params.watermarkName, params.dialect),
+      boundRange(params.start, params.end, params.dialect),
+   );
+}
+
+/** The range from `start` through `end`, as literals in `dialect`. */
+function boundRange(
+   start: WatermarkBound,
+   end: WatermarkBound,
+   dialect: string,
+): DeltaRange {
+   return {
+      from: renderSqlBound(start, dialect),
+      through: renderSqlBound(end, dialect),
+   };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -445,22 +461,24 @@ export type SqlRunner = (
 ) => Promise<{ rows: unknown[] }>;
 
 /**
- * The raw identifier segments of a physical table path, as its catalog stores
+ * The raw identifier segments of the target table, as its catalog stores
  * them, or undefined when the path cannot be decoded for this dialect (one
- * without `decodedTablePath`, which leads to a SEED, not a throw). The
- * physical name arrives as SQL (bare or quoted segments) while
- * `information_schema` compares RAW identifier text,
- * so it is decoded by the one parser of a table name
- * ({@link foldedTablePathParts}): a bare segment folded as the engine folds
- * it (Postgres to lower case, Snowflake to UPPER, ASCII only; BigQuery and
- * DuckDB not at all), a quoted one kept.
+ * without `decodedTablePath`, which leads to a SEED, not a throw).
+ * `information_schema` compares RAW identifier text, and the target is a
+ * name this server wrote, so it is read by {@link TablePath.manifestParts}:
+ * a plain dotted name case-exact, as the build created it.
  */
 export function decodeTablePathSegments(
    dialect: string,
    tablePath: string,
 ): string[] | undefined {
    if (!capabilitiesOf(dialect).decodedTablePath) return undefined;
-   return foldedTablePathParts(tablePath, dialect);
+   try {
+      return TablePath.manifestParts(tablePath, dialect);
+   } catch (error) {
+      if (error instanceof UnquotableIdentifierError) return undefined;
+      throw error;
+   }
 }
 
 /** A probe's rows as plain objects (see {@link probeSelect}). */
@@ -511,7 +529,9 @@ export async function probeTargetColumns(
       };
    }
    try {
-      const rows = probeRows((await runner(sql)).rows).filter(
+      const rows = probeRows(
+         (await runSQLBounded({ runSQL: runner }, sql)).rows,
+      ).filter(
          (r): r is Record<string, unknown> & { column_name: string } =>
             typeof r["column_name"] === "string" && r["column_name"] !== "",
       );
@@ -547,8 +567,9 @@ async function probeTargetNonEmpty(
 }
 
 /**
- * `MAX(watermark)` over a SELECT, as a canonical bound. Undefined (not an error)
- * when the result is NULL, i.e. the input is empty.
+ * `MAX(watermark)` over a SELECT, as a canonical bound: a new mark. Undefined
+ * (not an error) when the result is NULL, i.e. the input is empty. A value
+ * that is no finite date, timestamp or number (NaN, infinity) is an error.
  */
 export async function probeMaxWatermark(
    runner: SqlRunner,
@@ -558,16 +579,24 @@ export async function probeMaxWatermark(
    malloyType: string,
 ): Promise<{ bound?: WatermarkBound; error?: string; errorCode?: string }> {
    const column = quoteIdentifier(watermarkName, dialect);
-   // A number is read twice, as the driver's value and as text, so whichever
-   // is exact for its column type can be kept (numberFrontier).
+   const max = `MAX(${column})`;
+   // A date or timestamp is read as text (watermarkTextSql), so a zone-naive
+   // timestamp cannot be read in the process's zone, with its count: Postgres
+   // prints an infinite one as NULL. A number is read twice, as the driver's
+   // value and as text, so whichever is exact for its column type can be kept
+   // (numberFrontier).
+   const time = malloyType === "date" || malloyType === "timestamp";
+   const read = time ? watermarkTextSql(dialect, malloyType, max) : max;
    const asText =
       malloyType === "number"
-         ? `, ${numberTextSql(dialect, `MAX(${column})`)} AS ` +
+         ? `, ${numberTextSql(dialect, max)} AS ` +
            probeAlias("watermark_text", dialect)
-         : "";
+         : time
+           ? `, COUNT(${column}) AS ${probeAlias("watermark_rows", dialect)}`
+           : "";
    const sql = probeSelect(
       dialect,
-      `SELECT MAX(${column}) AS ${probeAlias("watermark_max", dialect)}` +
+      `SELECT ${read} AS ${probeAlias("watermark_max", dialect)}` +
          `${asText} ` +
          fromSubselect(innerSelect, "__w"),
    );
@@ -575,7 +604,12 @@ export async function probeMaxWatermark(
       const result = await runner(sql);
       const row = probeRows(result.rows)[0];
       const raw = row?.["watermark_max"];
-      if (raw === null || raw === undefined) return {};
+      if (raw === null || raw === undefined) {
+         if (Number(row?.["watermark_rows"] ?? 0) > 0) {
+            throw new Error("the newest watermark is not a finite value");
+         }
+         return {};
+      }
       return {
          bound:
             malloyType === "number"
@@ -685,8 +719,9 @@ export function compareBounds(a: WatermarkBound, b: WatermarkBound): number {
       const [x, y] = aligned(exactDecimal(a.value), exactDecimal(b.value));
       return x < y ? -1 : x > y ? 1 : 0;
    }
-   // A timestamp read back as text is spelled `YYYY-MM-DD HH:MM:SS`, one from
-   // the run clock `YYYY-MM-DDTHH:MM:SS`: one spelling, so they compare.
+   // A boundary an earlier release recorded may be spelled
+   // `YYYY-MM-DDTHH:MM:SS`; this one `YYYY-MM-DD HH:MM:SS`: one spelling, so
+   // they compare.
    const text = (bound: WatermarkBound) =>
       bound.malloyType === "timestamp"
          ? bound.value.replace("T", " ")
@@ -751,23 +786,54 @@ function windowDeleteStatements(
 
 /**
  * What a merge matches a row by: the merge keys, then any scope columns not
- * already among them, each passed through `column` (a field's stored name;
- * the name itself when absent).
+ * already among them.
  */
-export function lineageMatchColumns(
-   lineage: {
-      readonly mergeKeys: readonly string[];
-      readonly scopeColumns?: readonly string[];
-   },
-   column: (name: string) => string = (name) => name,
-): string[] {
-   return [
-      ...new Set([...lineage.mergeKeys, ...(lineage.scopeColumns ?? [])]),
-   ].map(column);
+export function lineageMatchColumns(lineage: {
+   readonly mergeKeys: readonly string[];
+   readonly scopeColumns?: readonly string[];
+}): string[] {
+   return [...new Set([...lineage.mergeKeys, ...(lineage.scopeColumns ?? [])])];
 }
 
-/** The text a merge's key guard fails with; {@link isMergeKeyGuardFailure} reads it. */
-export const MERGE_KEY_GUARD_MESSAGE = "incremental-merge-key-not-unique";
+/**
+ * The text a merge's key guard fails with; {@link isMergeKeyGuardFailure}
+ * reads it. Never a code: the warning a repeated key raises is
+ * `incremental-merge-key-not-unique`.
+ */
+export const MERGE_KEY_GUARD_MESSAGE = "__merge_key_guard";
+
+/**
+ * The text a merge's key guard fails with for a NULL merge key, which
+ * becomes a {@link MergeKeyNullError}. Never a code.
+ */
+export const MERGE_KEY_NULL_MESSAGE = "__merge_key_null";
+
+/** Whether an error is a merge's key guard failing on a NULL merge key. */
+export function isMergeKeyNullFailure(err: unknown): boolean {
+   return errMessage(err).includes(MERGE_KEY_NULL_MESSAGE);
+}
+
+/**
+ * A merge's delta holds a NULL merge key: a NULL key has no identity, so no
+ * merge can say which stored row it replaces. The delta rolled back and the
+ * build fails, as an extract's does; it is
+ * never rebuilt in full, which would copy the NULL keys a next delta cannot
+ * merge.
+ */
+export class MergeKeyNullError extends Error {
+   /** The SourceFailure `code`. */
+   readonly code = "incremental_merge_key_null";
+
+   constructor(sourceName: string, mergeKeys: readonly string[]) {
+      super(
+         `${sourceName}'s merge_key="${mergeKeys.join(",")}" is null in its delta: ` +
+            `a merge needs a key that is non-null and unique within each delta, ` +
+            `so the delta was not written. Filter the rows with a NULL key out ` +
+            `of the source, or merge on a key that is never null`,
+      );
+      this.name = "MergeKeyNullError";
+   }
+}
 
 /**
  * The errors an engine raises itself when a merge's source holds one key on
@@ -833,20 +899,59 @@ function mergeKeyGuard(
    dialect: string,
    deltaSQL: string,
    matchNames: readonly string[],
+   mergeKeys: readonly string[],
 ): string {
-   const passes = passesUnless(
+   const nullKey = mergeKeyNullSql(dialect, mergeKeys);
+   const unique = passesUnless(
       dialect,
-      "__merge_key_rows > 1",
+      `__merge_key_rows > 1 AND NOT (${nullKey})`,
       MERGE_KEY_GUARD_MESSAGE,
    );
-   if (passes === undefined) return deltaSQL;
+   const nonNull = passesUnless(dialect, nullKey, MERGE_KEY_NULL_MESSAGE);
+   if (unique === undefined || nonNull === undefined) return deltaSQL;
    const partition = matchNames
       .map((k) => quoteIdentifier(k, dialect))
       .join(", ");
    return (
       `SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY ${partition}) ` +
       `AS __merge_key_rows FROM (${deltaSQL}) AS __g) AS __k ` +
-      `WHERE ${passes}`
+      `WHERE ${nonNull} AND ${unique}`
+   );
+}
+
+/** True for a row whose merge key (any of `mergeKeys`) is NULL. */
+function mergeKeyNullSql(dialect: string, mergeKeys: readonly string[]) {
+   return mergeKeys
+      .map((k) => `${quoteIdentifier(k, dialect)} IS NULL`)
+      .join(" OR ");
+}
+
+/**
+ * Whether a delta holds a NULL merge key, read by `probe`
+ * ({@link mergeKeyNullProbeSql}), for a dialect whose merge statement carries
+ * no guard ({@link mergeGuardedInStatement}): run before the merge, so a NULL
+ * key fails the build ({@link MergeKeyNullError}) before anything is written.
+ */
+export async function deltaHoldsNullKey(
+   runner: SqlRunner,
+   probe: string,
+): Promise<boolean> {
+   return probeRows((await runner(probe)).rows).length > 0;
+}
+
+/** {@link deltaHoldsNullKey}'s read; undefined where the statement guards it. */
+export function mergeKeyNullProbeSql(
+   dialect: string,
+   deltaSQL: string,
+   mergeKeys: readonly string[],
+): string | undefined {
+   if (mergeKeys.length === 0 || mergeGuardedInStatement(dialect)) {
+      return undefined;
+   }
+   return probeSelect(
+      dialect,
+      `SELECT 1 AS ${probeAlias("null_key", dialect)} FROM (${deltaSQL}) AS __n ` +
+         `WHERE ${mergeKeyNullSql(dialect, mergeKeys)} LIMIT 1`,
    );
 }
 
@@ -889,34 +994,43 @@ export function deltaStatements(params: {
     * this refresh on needs (rolling_window.ts).
     */
    windowDeletes?: readonly WindowDelete[];
-   /**
-    * A pair table's parent key and parent-row flag: the delta replaces whole
-    * parents by the key instead of merging rows ({@link pairDeltaStatements}).
-    */
-   pair?: PairDelta & { stagingTable: string };
 }): string[] {
-   if (params.pair) {
-      return pairDeltaStatements({
-         ...params,
-         pair: params.pair,
-      });
-   }
-   const {
-      dialect,
-      quotedTablePath,
-      deltaSQL,
-      columns,
-      mergeKeys,
-      watermarkName,
-   } = params;
-   const q = (name: string) => quoteIdentifier(name, dialect);
-   const columnList = columns.map(q).join(", ");
+   const { dialect, quotedTablePath } = params;
+   const write = replaceStatements({
+      ...params,
+      replaced: deltaRange(params),
+   });
    const windowDeletes = windowDeleteStatements(
       dialect,
       quotedTablePath,
       params.windowDeletes,
    );
+   // A merge alone is one statement. Anything more commits together, so a
+   // reader never sees a range deleted without its rows, or the window's
+   // delete without the rows that replaced the window's edge.
+   if (write.length === 1 && windowDeletes.length === 0) return write;
+   return inOneTransaction(dialect, [...write, ...windowDeletes]);
+}
 
+/**
+ * The statements that write one delta's rows (`deltaSQL`) into a table, in
+ * both engines, with no transaction of their own: a MERGE on the identity
+ * columns with `mergeKeys`, else a DELETE of the rows `replaced` matches
+ * (every row when it is undefined) and an INSERT.
+ */
+export function replaceStatements(params: {
+   dialect: string;
+   quotedTablePath: string;
+   deltaSQL: string;
+   columns: readonly string[];
+   mergeKeys: readonly string[];
+   scopeColumns?: readonly string[];
+   /** The predicate a range replace deletes by. */
+   replaced?: string;
+}): string[] {
+   const { dialect, quotedTablePath, deltaSQL, columns, mergeKeys } = params;
+   const q = (name: string) => quoteIdentifier(name, dialect);
+   const columnList = columns.map(q).join(", ");
    if (mergeKeys.length > 0) {
       // `merge_key=` was chosen against the source AS WRITTEN, filtered to one
       // caller. The stored table is unfiltered, so a key value occurs once per
@@ -938,7 +1052,7 @@ export function deltaStatements(params: {
          .map((c) => `${q(c)} = __s.${q(c)}`);
       const clauses = [
          `MERGE INTO ${quotedTablePath} AS __t`,
-         `USING (${mergeKeyGuard(dialect, deltaSQL, matchNames)}) AS __s`,
+         `USING (${mergeKeyGuard(dialect, deltaSQL, matchNames, mergeKeys)}) AS __s`,
          `ON ${on}`,
       ];
       // When every column is an identity column there is nothing to SET, and an
@@ -950,32 +1064,14 @@ export function deltaStatements(params: {
          `WHEN NOT MATCHED THEN INSERT (${columnList}) ` +
             `VALUES (${columns.map((c) => `__s.${q(c)}`).join(", ")})`,
       );
-      if (windowDeletes.length === 0) return [clauses.join("\n")];
-      // The merge and the window's delete commit together, so a reader never
-      // sees the delete without the rows that replaced the window's edge.
-      return inOneTransaction(dialect, [clauses.join("\n"), ...windowDeletes]);
+      return [clauses.join("\n")];
    }
-
-   const watermark = q(watermarkName);
-   const range =
-      `${watermark} >= ${renderSqlBound(params.start, dialect)} AND ` +
-      `${watermark} < ${renderSqlBound(params.end, dialect)}`;
-   const body = [
-      `DELETE FROM ${quotedTablePath} WHERE ${range}`,
+   return [
+      `DELETE FROM ${quotedTablePath}` +
+         (params.replaced !== undefined ? ` WHERE ${params.replaced}` : ""),
       `INSERT INTO ${quotedTablePath} (${columnList}) ` +
          `SELECT ${columnList} FROM (${deltaSQL}) AS __s`,
-      ...windowDeletes,
    ];
-   return inOneTransaction(dialect, body);
-}
-
-/** The text a pair delta's check fails with; {@link isPairGuardFailure} reads it. */
-export const PAIR_GUARD_MESSAGE =
-   "pair table parent-row check: a parent does not have exactly one parent-row flag";
-
-/** Whether an error is a pair delta's check failing (and the delta rolled back). */
-export function isPairGuardFailure(err: unknown): boolean {
-   return errMessage(err).includes(PAIR_GUARD_MESSAGE);
 }
 
 /**
@@ -995,92 +1091,6 @@ export function nullSafeKeyMatch(
             `(${left}.${key} = ${right}.${key} OR (${left}.${key} IS NULL AND ${right}.${key} IS NULL))`,
       )
       .join(" AND ");
-}
-
-/**
- * A pair table's delta (an inlined join_many, `#(materialize)`): replace every
- * row of each parent the delta holds, by the parent key, so the parent-row
- * flag stays exactly one row per parent.
- *
- * The delta holds whole parents: its watermark is one value per parent (the
- * greatest of the parent's and its children's watermark fields), so a range
- * over it selects all of a parent's rows or none, and the flag the build's
- * window writes over them is the full build's. The range is open above (see
- * planIncrementalStep): a parent whose watermark is past the clock, held there
- * by one child stamped in the future, is read again on every refresh rather
- * than never. A row-by-row MERGE cannot
- * apply it: one key matches many rows, and a child that left its parent would
- * stay. So the delta is staged once (one read of the source, so the delete
- * and the insert see one snapshot), then, in one transaction, every stored
- * row of each staged parent is deleted (NULL-safe, as a full build partitions
- * the NULL key as one parent), the staged rows are inserted, the rolling
- * windows' deletes run, and a check fails the transaction unless every parent
- * left in the table has exactly one flagged row. A failed check rolls back
- * and the source is rebuilt in full (see applyIncrementalStep).
- *
- * DuckDB only: the target of every `storage=` table, and a database pair
- * table's own warehouse when that is DuckDB (a database one elsewhere has no
- * pair lineage, see incrementalLineage, and is rebuilt in full). Its `error()`
- * raises the check; the staging table is a session temporary created before
- * the transaction, so the transaction writes one database. Another target
- * dialect has no lineage (see incrementalLineage), so it is never reached.
- */
-export function pairDeltaStatements(params: {
-   dialect: string;
-   quotedTablePath: string;
-   deltaSQL: string;
-   columns: string[];
-   pair: PairDelta & { stagingTable: string };
-   windowDeletes?: readonly WindowDelete[];
-}): string[] {
-   const { dialect, quotedTablePath, pair } = params;
-   if (!capabilitiesOf(dialect).pairDelta) {
-      throw new Error(
-         `a pair table's delta is applied in DuckDB only, not ${dialect}`,
-      );
-   }
-   const q = (name: string) => quoteIdentifier(name, dialect);
-   const staged = q(pair.stagingTable);
-   const key = q(pair.parentKey);
-   const columnList = params.columns.map(q).join(", ");
-   const transaction = transactionKeywords(dialect);
-   return [
-      `CREATE OR REPLACE TEMP TABLE ${staged} AS ${params.deltaSQL}`,
-      transaction.begin,
-      `DELETE FROM ${quotedTablePath} AS __t WHERE EXISTS (` +
-         `SELECT 1 FROM ${staged} AS __s WHERE ${nullSafeKeyMatch([key], "__t", "__s")})`,
-      `INSERT INTO ${quotedTablePath} (${columnList}) ` +
-         `SELECT ${columnList} FROM ${staged}`,
-      ...windowDeleteStatements(dialect, quotedTablePath, params.windowDeletes),
-      // The uniqueness check over the whole table, two columns read: a parent
-      // with no flag or two would be counted wrongly by every parent measure.
-      // A path's level flags are checked the same way, each over the keys
-      // down to its level.
-      ...(
-         pair.checks ?? [{ flag: pair.parentRow, keys: [pair.parentKey] }]
-      ).map(({ flag, keys, lane }) => {
-         const within =
-            lane !== undefined && pair.laneColumn !== undefined
-               ? ` WHERE ${q(pair.laneColumn)} = ${Number(lane)}`
-               : "";
-         return (
-            `SELECT error('${PAIR_GUARD_MESSAGE}') FROM (` +
-            `SELECT ${keys.map(q).join(", ")} FROM ${quotedTablePath}${within} ` +
-            `GROUP BY ${keys.map(q).join(", ")} ` +
-            `HAVING count(*) FILTER (WHERE ${q(flag)}) <> 1) AS __g LIMIT 1`
-         );
-      }),
-      // A table of several blocks: every parent keeps its rows in each.
-      ...(pair.laneColumn !== undefined && pair.lanes !== undefined
-         ? [
-              `SELECT error('${PAIR_GUARD_MESSAGE}') FROM (` +
-                 `SELECT ${key} FROM ${quotedTablePath} GROUP BY ${key} ` +
-                 `HAVING count(DISTINCT ${q(pair.laneColumn)}) <> ${Number(pair.lanes)}) AS __g LIMIT 1`,
-           ]
-         : []),
-      transaction.commit,
-      `DROP TABLE IF EXISTS ${staged}`,
-   ];
 }
 
 /**
@@ -1124,9 +1134,15 @@ export async function applyDeltaScript(
 ): Promise<void> {
    try {
       if (abortSignal?.aborted) throw new BuildCancelledError();
-      await runner(
-         deltaScript(statements),
-         abortSignal ? { abortSignal } : undefined,
+      const script = deltaScript(statements);
+      // Several statements in one call (a transaction around the DML):
+      // admitted past a locked DuckDB instance's one-statement rule for this
+      // exact text only (duckdb_lockdown.ts), as a full build's swap is; no
+      // effect on any other connection. Its SELECT is the source's compiled
+      // query, the one the full build's CTAS ran through the whole gate,
+      // bounded to a range; the load held its author SQL to one SELECT.
+      await runAsInternalStatement(script, () =>
+         runner(script, abortSignal ? { abortSignal } : undefined),
       );
    } catch (err) {
       if (statements.length > 1) {
@@ -1165,8 +1181,8 @@ export interface IncrementalLineage {
    connectionName: string;
    /**
     * The storage destination the table lives in, absent when it lives in
-    * `connectionName`'s own warehouse. Compared, because adding or removing
-    * `storage=` changes neither the physical name nor the content address.
+    * `connectionName`'s own warehouse. Compared, because a table in a
+    * destination is another table at the same name and content address.
     */
    storageDestinationName?: string;
    /**
@@ -1202,15 +1218,6 @@ export interface IncrementalLineage {
     * delta starts, never what a recorded boundary means.
     */
    lookbackSeconds?: number;
-   /**
-    * A pair table's parent key and parent-row flag column
-    * ({@link pairDeltaStatements}): a delta replaces every row of each parent
-    * it holds, by the key, and checks that each parent keeps exactly one
-    * flagged row. Recorded on the ledger as a merge on the key (`mergeKeys`
-    * is `[parentKey]`); not compared on its own, since the pair's build SQL
-    * is in {@link sourceEntityId}.
-    */
-   pair?: PairDelta;
    /**
     * For an incremental extension table: the parent whose table its build
     * reads, as this run holds it ({@link ExtensionParent}). Not compared with
@@ -1252,6 +1259,7 @@ export type RecordedBoundary = Pick<
    | "sourceEntityId"
    | "coveredThroughValue"
    | "coveredThroughType"
+   | "markRule"
    | "watermarkDimension"
    | "mergeKeyDimensions"
    | "derivedStrategy"
@@ -1298,7 +1306,7 @@ export function ledgerLineageMismatch(
       };
    }
    // A different STORE is a different table, so this is also `table_renamed`.
-   // Gaining or losing `storage=` keeps both name and content address, so
+   // A table in a destination keeps both name and content address, so
    // nothing else here can tell.
    if (
       (entry.storageDestinationName ?? undefined) !==
@@ -1396,43 +1404,26 @@ export type IncrementalStep =
          * reported on the manifest entry like an advanced one.
          */
         coveredThrough?: WatermarkBound;
+        /** The rule that placed the recorded boundary; absent when unknown. */
+        markRule?: MarkRule;
      }
    | {
         mode: "delta";
         start: WatermarkBound;
         end: WatermarkBound;
-        /** The boundary to record once the DML commits (always `end`). */
+        /** The boundary to record once the DML commits: `end`, capped ({@link atMostClock}). */
         coveredThrough: WatermarkBound;
         statements: string[];
+        /** A merge's NULL-key read, run before its statements ({@link mergeKeyNullProbeSql}). */
+        nullKeyProbe?: string;
      };
 
 /**
- * The upper bound of a delta's range. A DATE or TIMESTAMP watermark uses the
- * run's snapshot time, for free. A NUMBER or STRING watermark has no clock, so
- * its frontier is read from the SOURCE (the target stops at the last boundary),
- * costing one extra pass over the source query per refresh.
- */
-async function resolveDeltaEnd(
-   target: DeltaTarget,
-   lineage: IncrementalLineage,
-   now: Date,
-   /** An extension's parent's coverage ({@link UpstreamBounds}). */
-   atMost?: WatermarkBound,
-): Promise<{ bound?: WatermarkBound; error?: string }> {
-   const type = lineage.watermarkType;
-   if (type === "date" || type === "timestamp") {
-      return cappedEnd({ bound: snapshotBound(type, now) }, atMost);
-   }
-   return target.probeSourceFrontier();
-}
-
-/**
- * The lower bound of a delta's range. A DATE or TIMESTAMP watermark starts at
- * the newest watermark the table holds, less `lookback=`
- * ({@link deltaLowerBound}), not at the recorded boundary, which is the
- * previous run's clock: one aggregate over the table's watermark column. A
- * NUMBER or STRING boundary is already the source's own frontier, read from
- * its rows, so it is where the delta starts.
+ * The lower bound of a delta's range, the previous mark less `lookback=`. A
+ * DATE or TIMESTAMP watermark starts at the newest watermark the table holds
+ * at or below the recorded boundary ({@link deltaLowerBound}): one aggregate
+ * over the table's watermark column. A NUMBER or STRING boundary is the
+ * source's own frontier, read from its rows, so it is where the delta starts.
  */
 async function resolveDeltaStart(
    target: DeltaTarget,
@@ -1460,8 +1451,7 @@ async function ownDeltaStart(
       runner: target.runner,
       dialect: target.dialect,
       quotedTablePath: target.quotedTablePath,
-      column:
-         target.storedColumn?.(lineage.watermarkName) ?? lineage.watermarkName,
+      column: lineage.watermarkName,
       atOrBelow: recorded,
    });
    if (stored.error !== undefined) {
@@ -1474,7 +1464,7 @@ async function ownDeltaStart(
                "every refresh. Check that the connection's setupSQL does not " +
                "set a session time zone other than UTC (for a timestamp with " +
                "time zone), and that the stored watermark holds no " +
-               "-infinity, which a storage= destination reads as text",
+               "-infinity, which DuckDB reads as text",
             {
                physicalTableName: lineage.physicalTableName,
                watermark: lineage.watermarkName,
@@ -1500,9 +1490,9 @@ async function ownDeltaStart(
  *  - `startAtMost`: the parent's own delta start this run; the extension's
  *    range starts no later, so every row the parent restated is read again
  *    and written once by its range replace or merge;
- *  - `endAtMost`: the parent's coverage, for a time watermark; the range
- *    ends no later, so the extension never records coverage its parent's
- *    table lacks;
+ *  - `endAtMost`: the parent's coverage, for a time watermark; the mark the
+ *    extension records is no later, so it never records coverage its
+ *    parent's table lacks (its read still runs through its own frontier);
  *  - `reseed`: the extension rebuilds in full over the parent's table, with
  *    why (`upstream_generation_skipped`, `upstream_watermark_differs`).
  */
@@ -1521,26 +1511,35 @@ export interface UpstreamBounds {
    };
 }
 
-/** A time watermark's range end, capped at `atMost` when it is earlier. */
-function cappedEnd(
-   end: { bound?: WatermarkBound; error?: string },
+/**
+ * A date or timestamp mark to record, no later than its cap on the run's
+ * clock `now` (domain/watermark.ts, `markCap`): a row stamped in the future
+ * moves no recorded mark, so no later row stamped before it is skipped; the
+ * next delta's start is the newest stored value at or below it. A number or
+ * string mark has no clock and is the source's newest value.
+ */
+function atMostClock<T extends { bound?: WatermarkBound }>(
+   mark: T,
+   now: Date,
+): T {
+   const type = mark.bound?.malloyType;
+   const cap = type && markCap(type, now);
+   return type && cap ? cappedEnd(mark, canonicalBoundValue(type, cap)) : mark;
+}
+
+/** A range end, capped at `atMost` when it is earlier. */
+function cappedEnd<T extends { bound?: WatermarkBound }>(
+   end: T,
    atMost: WatermarkBound | undefined,
-): { bound?: WatermarkBound; error?: string } {
-   if (
-      !end.bound ||
-      atMost === undefined ||
-      !isTimeWatermark(end.bound.malloyType) ||
-      compareBounds(atMost, end.bound) >= 0
-   ) {
-      return end;
-   }
-   return { bound: atMost };
+): T {
+   return end.bound && atMost && compareBounds(atMost, end.bound) < 0
+      ? { ...end, bound: atMost }
+      : end;
 }
 
 /**
  * Where a delta's DML lands, and how its rows are produced: the only facts that
- * differ between a database table and a `storage=` one (rows computed by the
- * SOURCE warehouse, DML issued in the DESTINATION engine).
+ * differ per target.
  *
  * The decision order and reason codes stay in {@link planIncrementalStep} alone,
  * so there is one place for them and they cannot drift per target.
@@ -1554,24 +1553,12 @@ export interface DeltaTarget {
    abortSignal?: AbortSignal;
    /** The table as the CREATE quoted it, for the DML and the emptiness probe. */
    quotedTablePath: string;
-   /**
-    * The same table as a LOGICAL (unquoted) path, for the column metadata read.
-    * Not taken from the lineage, whose `physicalTableName` omits a stored table's
-    * destination catalog.
-    */
+   /** The same table as a LOGICAL (unquoted) path, for the column metadata read. */
    logicalTablePath: string;
+   /** The rows-yielding SELECT for one bounded range, executable on the TARGET. */
+   deltaRows(start: WatermarkBound, end: WatermarkBound): Promise<string>;
    /**
-    * The rows-yielding SELECT for one bounded range, executable on the TARGET
-    * (`end` undefined: open above, see {@link deltaSelect}). Async because
-    * producing it can issue the source read (a stored table's rows arrive
-    * through a query passthrough).
-    */
-   deltaRows(
-      start: WatermarkBound,
-      end: WatermarkBound | undefined,
-   ): Promise<string>;
-   /**
-    * The SOURCE's rows in `[start, end)`, only `columns` of them (stored
+    * The SOURCE's rows from `start` through `end`, only `columns` of them (stored
     * names), as a SELECT executable on the TARGET: what the late-row check
     * ({@link countLateRows}) compares the stored table with. Its read is not
     * the delta's, so it is not counted in the delta's read cost. Absent: the
@@ -1583,19 +1570,10 @@ export interface DeltaTarget {
       columns: string[],
    ): Promise<string>;
    /**
-    * The types a full build stores a column of `deltaType` as, where the
-    * build's own casts change it: a `storage=` build stores a 128-bit integer
-    * as `DECIMAL(38,0)`, or, when that cast fails, as computed (see
-    * storedTypesAsBuilt). Absent: a build stores the delta's type as it is.
-    * Read by the widening check, so a column a rebuild would write the same
-    * way is not a widening.
-    */
-   storedAsBuilt?(deltaType: string): readonly string[];
-   /**
     * Each column of a delta's rows (`deltaSQL`, from {@link deltaRows}) with
     * its type as the TARGET's catalog would spell it, read without reading a
     * row. Absent where it cannot be read: the delta's types are then not
-    * judged (see delta_type_widening.ts).
+    * judged (see domain/lossless_widening.ts).
     */
    deltaColumnTypes?(
       deltaSQL: string,
@@ -1606,57 +1584,8 @@ export interface DeltaTarget {
       /** The error's code (errorCodeOf), for a warning. */
       errorCode?: string;
    }>;
-   /**
-    * The SOURCE's watermark frontier, for a number or string watermark (see
-    * resolveDeltaEnd).
-    */
+   /** The SOURCE's watermark frontier, the new mark. */
    probeSourceFrontier(): Promise<{ bound?: WatermarkBound; error?: string }>;
-   /**
-    * The column the table and the source's SQL hold a field under, where it
-    * is not the field's name (a renamed field's column keeps its own name in
-    * a `storage=` table). The DML names the watermark, merge keys, scope and
-    * rolling-window columns through it. Absent: every field is its column.
-    */
-   storedColumn?(field: string): string;
-}
-
-/**
- * What every delta target whose rows are one SQL statement shares: that SQL
- * with a range predicate on `watermarkName` for the delta and the late-row
- * window, and its watermark frontier, all run by `runner` in `dialect`.
- */
-export function sqlDeltaTarget(params: {
-   dialect: string;
-   runner: SqlRunner;
-   quotedTablePath: string;
-   logicalTablePath: string;
-   /** The rows-yielding SELECT, executable on the target. */
-   sourceSQL: string;
-   /** The watermark's column in `sourceSQL`. */
-   watermarkName: string;
-   watermarkType: IncrementalLineage["watermarkType"];
-}): DeltaTarget {
-   const { dialect, runner, sourceSQL, watermarkName } = params;
-   const range = (start: WatermarkBound, end: WatermarkBound | undefined) =>
-      deltaSelect({ dialect, sourceSQL, watermarkName, start, end });
-   return {
-      dialect,
-      runner,
-      quotedTablePath: params.quotedTablePath,
-      logicalTablePath: params.logicalTablePath,
-      deltaRows: async (start, end) => range(start, end),
-      windowRows: async (start, end, columns) =>
-         `SELECT ${columns.map((c) => quoteIdentifier(c, dialect)).join(", ")} ` +
-         `FROM (${range(start, end)}) AS __c`,
-      probeSourceFrontier: () =>
-         probeMaxWatermark(
-            runner,
-            dialect,
-            sourceSQL,
-            watermarkName,
-            params.watermarkType,
-         ),
-   };
 }
 
 /**
@@ -1677,23 +1606,37 @@ export function warehouseDeltaTarget(params: {
    abortSignal?: AbortSignal;
 }): DeltaTarget {
    const { dialect, runner, lineage, sourceSQL } = params;
+   const { watermarkName } = lineage;
+   const range = (start: WatermarkBound, end: WatermarkBound) =>
+      deltaSelect({ dialect, sourceSQL, watermarkName, start, end });
    return {
-      ...sqlDeltaTarget({
-         dialect,
-         runner,
-         quotedTablePath: params.quotedTablePath,
-         logicalTablePath: lineage.physicalTableName,
-         sourceSQL,
-         watermarkName: lineage.watermarkName,
-         watermarkType: lineage.watermarkType,
-      }),
+      dialect,
+      runner,
+      quotedTablePath: params.quotedTablePath,
+      logicalTablePath: lineage.physicalTableName,
+      deltaRows: async (start, end) => range(start, end),
+      windowRows: async (start, end, columns) =>
+         `SELECT ${columns.map((c) => quoteIdentifier(c, dialect)).join(", ")} ` +
+         `FROM (${range(start, end)}) AS __c`,
+      probeSourceFrontier: () =>
+         probeMaxWatermark(
+            runner,
+            dialect,
+            sourceSQL,
+            watermarkName,
+            lineage.watermarkType,
+         ),
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
       deltaColumnTypes: async (deltaSQL, columns) => {
          const read = deltaColumnTypesSql(dialect, deltaSQL, columns);
          if (!read) return {};
          try {
             return {
-               types: read.typesOf(probeRows((await runner(read.sql)).rows)),
+               types: read.typesOf(
+                  probeRows(
+                     (await runSQLBounded({ runSQL: runner }, read.sql)).rows,
+                  ),
+               ),
             };
          } catch (err) {
             return { error: errMessage(err), errorCode: errorCodeOf(err) };
@@ -1757,7 +1700,7 @@ export async function planIncrementalStep(inputs: {
     */
    ledgerEntry: RecordedBoundary | null;
    forceRefresh: boolean;
-   /** The run's start time, used as the range end for a time watermark. */
+   /** The run's start time, which a rolling window's delete is measured from. */
    now: Date;
    /** The source's compiled output columns, which the delta's DML names. */
    columns: string[];
@@ -1851,12 +1794,9 @@ export async function planIncrementalStep(inputs: {
       };
    }
    const start = lower.bound;
-   const end = await resolveDeltaEnd(
-      target,
-      lineage,
-      inputs.now,
-      inputs.upstream?.endAtMost,
-   );
+   // The read runs through the source's newest watermark, one extra pass
+   // over the source query per refresh; the mark recorded is capped.
+   const end = await target.probeSourceFrontier();
    if (!end.bound) {
       return {
          mode: "skip",
@@ -1865,16 +1805,18 @@ export async function planIncrementalStep(inputs: {
             ? `the watermark frontier could not be read (${end.error})`
             : "the source has no rows with a non-null watermark",
          coveredThrough: recorded,
+         ...(ledgerEntry.markRule ? { markRule: ledgerEntry.markRule } : {}),
       };
    }
-   if (compareBounds(end.bound, start) <= 0) {
+   if (compareBounds(end.bound, start) < 0) {
       return {
          mode: "skip",
          reasonCode: "not_advanced",
          reason:
-            `the watermark has not advanced past ${start.value} ` +
+            `the watermark has not reached ${start.value} ` +
             `(frontier: ${end.bound.value})`,
          coveredThrough: recorded,
+         ...(ledgerEntry.markRule ? { markRule: ledgerEntry.markRule } : {}),
       };
    }
 
@@ -1892,16 +1834,8 @@ export async function planIncrementalStep(inputs: {
    }
 
    // Built LAST: producing it can issue the source read (DeltaTarget.deltaRows),
-   // which no failed check should pay for. A pair table's range is open
-   // above. Its watermark is a parent's greatest field over all its rows, so
-   // one child stamped past the clock would hold the parent above every
-   // bounded range until the clock caught up, and the parent's own changes
-   // with it; replacing a parent whole is idempotent, so reading it again on
-   // each refresh is safe.
-   const deltaSQL = await target.deltaRows(
-      start,
-      lineage.pair ? undefined : end.bound,
-   );
+   // which no failed check should pay for.
+   const deltaSQL = await target.deltaRows(start, end.bound);
    const narrower = await storedColumnsNarrower(
       target,
       deltaSQL,
@@ -1910,39 +1844,42 @@ export async function planIncrementalStep(inputs: {
    );
    if (narrower)
       return { mode: "seed", reasonCode: "shape_mismatch", ...narrower };
-   const column = (field: string) => target.storedColumn?.(field) ?? field;
    const statements = deltaStatements({
       dialect,
       quotedTablePath: target.quotedTablePath,
       deltaSQL,
       columns: inputs.columns,
-      mergeKeys: (lineage.mergeKeys ?? []).map(column),
-      scopeColumns: lineage.scopeColumns?.map(column),
-      watermarkName: column(lineage.watermarkName),
+      mergeKeys: lineage.mergeKeys ?? [],
+      scopeColumns: lineage.scopeColumns,
+      watermarkName: lineage.watermarkName,
       start,
       end: end.bound,
       windowDeletes: (lineage.rollingWindow ?? []).map((window) => ({
-         column: column(window.field),
+         column: window.field,
          before: canonicalBoundValue(
             "timestamp",
             windowDeleteBefore(window, inputs.now),
          ),
       })),
-      ...(lineage.pair
-         ? {
-              pair: {
-                 ...lineage.pair,
-                 stagingTable: pairStagingTable(lineage.physicalTableName),
-              },
-           }
-         : {}),
    });
+   const nullKeyProbe = mergeKeyNullProbeSql(
+      dialect,
+      deltaSQL,
+      lineage.mergeKeys ?? [],
+   );
    return {
       mode: "delta",
       start,
       end: end.bound,
-      coveredThrough: end.bound,
+      // A value at or below the run's cap, and the parent's coverage for an
+      // extension: the next delta starts at the newest stored value at or
+      // below it, so a row read past it is read again.
+      coveredThrough: cappedEnd(
+         atMostClock({ bound: end.bound }, inputs.now),
+         inputs.upstream?.endAtMost,
+      ).bound!,
       statements,
+      ...(nullKeyProbe ? { nullKeyProbe } : {}),
    };
 }
 
@@ -1950,9 +1887,10 @@ export async function planIncrementalStep(inputs: {
  * Why the stored table cannot hold the delta's values as they are, or
  * undefined when it can: a column whose stored type is narrower than the
  * delta's (an upstream widened after the table was built, which Malloy's
- * types do not show; see delta_type_widening.ts), or a delta whose types
- * could not be read, which is not proven to fit (`failedCheck`, which the
- * package warns of). Either rebuilds the table in full, at the source's
+ * types do not show; see domain/lossless_widening.ts), a column of any other
+ * type than the delta's (narrowed, or another type altogether), or a delta
+ * whose types could not be read, which is not proven to fit (`failedCheck`,
+ * which the package warns of). Either rebuilds the table in full, at the source's
  * types. Not judged when the target reads no types.
  */
 async function storedColumnsNarrower(
@@ -1981,34 +1919,29 @@ async function storedColumnsNarrower(
       };
    }
    if (!delta.types) return undefined;
-   const widened = widenedColumns(
-      storedTypes,
-      delta.types,
-      target.storedAsBuilt,
-   );
-   if (widened.length === 0) return undefined;
+   const widened = widenedColumns(storedTypes, delta.types);
+   if (widened.length > 0) {
+      return {
+         reason:
+            `the table's columns cannot hold the delta's values exactly: ` +
+            `${widened.join(", ")} (stored → source). The source's column was ` +
+            `widened after the table was built, so the table is rebuilt at its type`,
+      };
+   }
+   const changed = changedColumns(storedTypes, delta.types);
+   if (changed.length === 0) return undefined;
    return {
       reason:
-         `the table's columns cannot hold the delta's values exactly: ` +
-         `${widened.join(", ")} (stored → source). The source's column was ` +
-         `widened after the table was built, so the table is rebuilt at its type`,
+         `the delta's column types differ from the table's: ` +
+         `${changed.join(", ")} (stored → source). A delta would change its ` +
+         `values to fit, so the table is rebuilt at the source's types`,
    };
 }
 
 /**
- * The session temporary a pair delta is staged in, one per table, so two pair
- * tables refreshed on one session never share one.
- */
-export function pairStagingTable(physicalTableName: string): string {
-   return `__pair_delta_${physicalTableName.replace(/[^A-Za-z0-9_]/g, "_")}`;
-}
-
-/**
- * The boundary to record after a SEED, read from the freshly built TARGET (its
- * `MAX(watermark)` is the source's frontier, cheaper than re-running the source).
- *
- * A time watermark records the run's SNAPSHOT instead, because future-dated rows
- * must not make the boundary claim a range the clock has not reached.
+ * The boundary to record after a SEED, read from the freshly built TARGET: its
+ * `MAX(watermark)` is the source's newest value when the seed read it, cheaper
+ * than re-running the source, no later than the run's clock ({@link atMostClock}).
  *
  * A NULL maximum records nothing, so the next run seeds again: a boundary from an
  * empty seed would exclude every historical row that arrives later.
@@ -2019,23 +1952,18 @@ export async function seedCoveredThrough(
    lineage: IncrementalLineage,
    quotedTablePath: string,
    now: Date,
-   /** The column the table holds the watermark under (DeltaTarget.storedColumn). */
-   storedColumn?: (field: string) => string,
 ): Promise<{ bound?: WatermarkBound; error?: string; errorCode?: string }> {
-   const watermark =
-      storedColumn?.(lineage.watermarkName) ?? lineage.watermarkName;
-   const frontier = await probeMaxWatermark(
-      runner,
-      dialect,
-      `SELECT ${quoteIdentifier(watermark, dialect)} FROM ${quotedTablePath}`,
-      watermark,
-      lineage.watermarkType,
+   const watermark = lineage.watermarkName;
+   return atMostClock(
+      await probeMaxWatermark(
+         runner,
+         dialect,
+         `SELECT ${quoteIdentifier(watermark, dialect)} FROM ${quotedTablePath}`,
+         watermark,
+         lineage.watermarkType,
+      ),
+      now,
    );
-   if (frontier.error || !frontier.bound) return frontier;
-   const type = lineage.watermarkType;
-   return type === "date" || type === "timestamp"
-      ? { bound: snapshotBound(type, now) }
-      : frontier;
 }
 
 /**
@@ -2090,11 +2018,9 @@ export async function probeRepeatedKeyInRange(params: {
    const { dialect } = params;
    const q = (name: string) => quoteIdentifier(name, dialect);
    const keys = params.matchNames.map(q);
-   const w = q(params.watermark);
    const touched =
       `SELECT DISTINCT ${keys.join(", ")} FROM ${params.quotedTablePath} ` +
-      `WHERE ${w} >= ${renderSqlBound(params.start, dialect)} AND ` +
-      `${w} < ${renderSqlBound(params.end, dialect)}`;
+      `WHERE ${deltaRange({ dialect, watermarkName: params.watermark, start: params.start, end: params.end })}`;
    const sql = probeSelect(
       dialect,
       `SELECT 1 AS ${probeAlias("repeated", dialect)} FROM ` +
@@ -2153,9 +2079,7 @@ export function lateRowsSql(params: {
    const { dialect, quotedTablePath, windowSQL, matchColumns } = params;
    const q = (name: string) => quoteIdentifier(name, dialect);
    const w = q(params.watermark);
-   const inWindow =
-      `${w} >= ${renderSqlBound(params.from, dialect)} AND ` +
-      `${w} < ${renderSqlBound(params.to, dialect)}`;
+   const inWindow = rangeSql(w, boundRange(params.from, params.to, dialect));
    const alias = probeAlias("late_rows", dialect);
    if (matchColumns.length === 0) {
       return probeSelect(
@@ -2195,10 +2119,7 @@ function wireBoundValue(bound: WatermarkBound): string {
  * The check is best-effort, so a slow read never holds up the end of a run.
  * Its statement is stopped too: on Postgres by a statement timeout of the
  * same length or the session's own if stricter (withStatementTimeout),
- * elsewhere by the abort signal (a `storage=` session's statement is
- * interrupted, sessionRunner in incremental_storage.ts). A `storage=` source
- * on BigQuery is not checked at all: its window would be read by a billed
- * BigQuery job that an interrupt does not cancel (incremental_storage.ts).
+ * elsewhere by the abort signal.
  */
 const LATE_ROWS_CHECK_TIMEOUT_MS = 60_000;
 
@@ -2214,9 +2135,7 @@ const LATE_ROWS_CHECK_TIMEOUT_MS = 60_000;
  * finds adds to the carried count. A check that does not run, finds nothing,
  * fails or times out returns the carried rows as they were.
  *
- * Nothing new for a pair table (its delta replaces whole parents, so its rows
- * have no per-row identity to compare), a string watermark (a window has no
- * width), or a target that cannot read the source's window. Never throws:
+ * Nothing new for a string watermark (a window has no width), or a target that cannot read the source's window. Never throws:
  * the delta it checks has already committed.
  */
 export async function countLateRows(params: {
@@ -2230,7 +2149,7 @@ export async function countLateRows(params: {
    const { target, lineage, start, end, carried } = params;
    const kept = carried ? { lateRows: carried } : {};
    const windowRows = target.windowRows;
-   if (lineage.pair || !windowRows) return kept;
+   if (!windowRows) return kept;
    let from = lateRowsWindowStart(start, end, lineage.lookbackSeconds);
    if (!from) return kept;
    if (carried) {
@@ -2240,10 +2159,9 @@ export async function countLateRows(params: {
       if (compareBounds(from, start) >= 0) return kept;
    }
    const windowFrom = from;
-   const column = (field: string) => target.storedColumn?.(field) ?? field;
-   const watermark = column(lineage.watermarkName);
+   const watermark = lineage.watermarkName;
    const matchColumns =
-      lineage.mergeKeys.length > 0 ? lineageMatchColumns(lineage, column) : [];
+      lineage.mergeKeys.length > 0 ? lineageMatchColumns(lineage) : [];
    const timeoutMs = params.timeoutMs ?? LATE_ROWS_CHECK_TIMEOUT_MS;
    const abort = new AbortController();
    const check = (async () => {

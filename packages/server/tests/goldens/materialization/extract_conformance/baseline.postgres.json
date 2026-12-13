@@ -1,0 +1,117 @@
+{
+  "extracts": [
+    {
+      "target": "credible.daily",
+      "targetKind": "source",
+      "queryName": "daily",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "order_date",
+          "type": "date"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        },
+        {
+          "name": "n",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "group by a stored dimension",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "big": false,
+            "grand": 885
+          },
+          {
+            "region": "north",
+            "big": false,
+            "grand": 1316
+          },
+          {
+            "region": "south",
+            "big": false,
+            "grand": 1257.5
+          },
+          {
+            "region": "west",
+            "big": false,
+            "grand": 1112.5
+          },
+          {
+            "region": null,
+            "big": false,
+            "grand": 71.5
+          }
+        ]
+      },
+      {
+        "query": "a declared view",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "grand": 885
+          },
+          {
+            "region": "north",
+            "grand": 1316
+          },
+          {
+            "region": "south",
+            "grand": 1257.5
+          },
+          {
+            "region": "west",
+            "grand": 1112.5
+          },
+          {
+            "region": null,
+            "grand": 71.5
+          }
+        ]
+      },
+      {
+        "query": "an extension's measure",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "avg_total": 80.45454545454545
+          },
+          {
+            "region": "north",
+            "avg_total": 119.63636363636364
+          },
+          {
+            "region": "south",
+            "avg_total": 114.31818181818181
+          },
+          {
+            "region": "west",
+            "avg_total": 101.13636363636364
+          },
+          {
+            "region": null,
+            "avg_total": 17.875
+          }
+        ]
+      }
+    ]
+  ]
+}

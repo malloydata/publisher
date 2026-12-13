@@ -50,19 +50,18 @@ ORDER BY 1 desc NULLS LAST
 
 -- generated files
 
--- ==== <hammer>/chv/chv.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/chv/chv.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.chv_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total_amount is amount.sum()
 }
 
-                                         
+                            
 source: rollup is daily -> {
   group_by: order_date, region
   aggregate: t is total_amount.sum()
@@ -70,25 +69,16 @@ source: rollup is daily -> {
   except: region
 }
 
-#@ persist name="chv_daily" storage=lake
-source: daily__persist is daily
-
-#@ persist name="chv_rollup" storage=lake
-source: rollup__persist is rollup
-
--- ==== <hammer>/chv/chv.malloy (text 2 of 2)
-##! experimental.persistence
+-- ==== <hammer>/chv/chv.malloy.0.materialize-build.malloy
 ##! experimental.persistence
 
+import { daily__mat } from 'chv.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.chv_orders')
 
-#@ persist name="chv_daily" storage=lake
-source: daily is orders -> {
-  group_by: order_date, region
-  aggregate: total_amount is amount.sum()
-}
+                           
+source: daily is daily__mat
 
-                                         
+                            
 source: rollup is daily -> {
   group_by: order_date, region
   aggregate: t is total_amount.sum()
@@ -96,5 +86,21 @@ source: rollup is daily -> {
   except: region
 }
 
-#@ persist name="chv_rollup" storage=lake
-source: rollup__persist is rollup
+-- ==== <hammer>/chv/chv.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'chv.malloy'
+
+#@ persist name="chv_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/chv/chv.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'chv.malloy.0.materialize-build.malloy'
+
+#@ persist name="chv_rollup"
+source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/chv/chv.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'chv.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'chv.malloy.1.materialize-level.malloy'

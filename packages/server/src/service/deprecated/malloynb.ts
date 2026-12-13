@@ -43,7 +43,7 @@ export const MALLOYNB_CELLS_LISTED = {
 /** A refused cell's warning, as the package lint builds it. */
 interface CellFinding {
    model?: string;
-   code?: string;
+   code: string;
    reason?: string;
    severity?: "warn" | "error";
    message: string;

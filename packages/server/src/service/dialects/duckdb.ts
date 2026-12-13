@@ -29,7 +29,7 @@ import {
    s3ConnectionToCredentials,
    standardizeRunSQLResult,
 } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    groupColumnRowsIntoTables,
    sqlInFilter,
@@ -377,7 +377,7 @@ async function listTablesForDuckDB(
       async () => {
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = '${sqlLiteral(actualSchemaName, connection.type)}' AND table_catalog = '${sqlLiteral(catalogName, connection.type)}' ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
+            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = ${sqlLiteralForType(actualSchemaName, connection.type)} AND table_catalog = ${sqlLiteralForType(catalogName, connection.type)} ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
          );
          const rows = standardizeRunSQLResult(result);
          return groupColumnRowsIntoTables(rows, (t) => `${schemaName}.${t}`);

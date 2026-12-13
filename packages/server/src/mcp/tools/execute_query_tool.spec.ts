@@ -139,6 +139,7 @@ function storeWhoseQueryThrows(error: unknown): Partial<EnvironmentStore> {
                getModel: () => ({
                   getType: () => "model",
                   getCompilationError: () => undefined,
+                  isFileOnSurface: () => true,
                   carriesReportTag: () => false,
                   getModel: async () => ({}),
                   runQuery: async () => {
@@ -190,6 +191,7 @@ function storeCapturingMetadata(
                getModel: () => ({
                   getType: () => "model",
                   getCompilationError: () => undefined,
+                  isFileOnSurface: () => true,
                   carriesReportTag: () => false,
                   getModel: async () => ({}),
                   runQuery: async (
@@ -349,21 +351,19 @@ describe("execute_query error classification", () => {
       expect(parsed.error).toContain("14000 of the 99000 rows");
    });
 
-   it("reports a query-boundary denial as not-found, not as a server fault", async () => {
-      // NotQueryableError is a deliberate 404: a hidden source should look like
-      // a missing one. Reporting it as an internal error tells the caller to
-      // contact support about a boundary that is working correctly.
+   it("reports a query-boundary denial with its own message, not as a server fault", async () => {
+      // NotQueryableError is a deliberate 404 whose message reads the same for
+      // a hidden source and a missing one. It names only the caller's own word
+      // and the published sources, as the REST body does.
+      const message =
+         "No published source named 'salaries' in index.malloy. Published sources: orders. Fix: query one of those.";
       const handler = captureHandler(
-         storeWhoseQueryThrows(
-            new NotQueryableError('No queryable source "salaries".'),
-         ),
+         storeWhoseQueryThrows(new NotQueryableError(message)),
       );
       const parsed = parse(await handler(args));
-      expect(parsed.error).toContain("Resource not found");
+      expect(parsed.error).toBe(message);
       expect(parsed.error).not.toContain("unexpected internal error");
-      // The class exists so a hidden target is indistinguishable from a missing
-      // one; echoing the name back would undo that.
-      expect(parsed.error).not.toContain("salaries");
+      expect(JSON.stringify(parsed.suggestions)).toContain("get_context");
    });
 
    it("passes an off-surface refusal through with its reason, not as a typo", async () => {
@@ -726,6 +726,7 @@ describe("execute_query on a package with published versions", () => {
                      getModel: () => ({
                         getType: () => "model",
                         getCompilationError: () => undefined,
+                        isFileOnSurface: () => true,
                         carriesReportTag: () => false,
                         getModel: async () => ({}),
                         runQuery: async () => {

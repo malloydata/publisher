@@ -11,7 +11,7 @@
  * "The build plan"): extracts are built, and every serving surface fails
  * an extract's readers closed (the query routes, MCP, compile_model,
  * reports and notebooks, the served copy and its variants, discovery, the
- * package-scoped raw-SQL and introspection routes, and `storage=` builds),
+ * package-scoped raw-SQL and introspection routes, and extract builds),
  * so a host's fleet gate may key on the release that carries this. Never
  * on an entry that caches a live source.
  *

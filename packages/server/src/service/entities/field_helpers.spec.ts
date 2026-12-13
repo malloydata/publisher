@@ -21,109 +21,61 @@ import {
    getEntityFromMalloyField,
    inferType,
    isFilePath,
-   isMalloyDefined,
    parseDocAnnotation,
 } from "./field_helpers";
 import { withModelTextCache } from "./model_text";
 
-// Build a minimal Field whose location.range spans the whole docString.
-// Using an `internal.malloy` URL means extractCodeFromEntity reads from
-// the provided docString instead of the filesystem.
-function mockField(name: string, code: string): { field: Field; doc: string } {
-   const lines = code.split("\n");
-   const lastLine = lines.length - 1;
-   const lastChar = lines[lastLine]!.length;
-   const field = {
-      name,
-      location: {
-         url: "file:///internal.malloy",
-         range: {
-            start: { line: 0, character: 0 },
-            end: { line: lastLine, character: lastChar },
-         },
-      },
-   } as unknown as Field;
-   return { field, doc: code };
+describe("inferType (compile-backed)", () => {
+   const MODEL = `source: s is duckdb.sql("select 1 as x, 2 as z, 3 as w") extend {
+  rename: y is x
+  dimension: d is z + 1
+  dimension: \`Major Recall\` is w > 100000
+  dimension: e is '\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}'; dimension: ff is 1
+  dimension: alias_w is w
+  measure: c is count()
 }
+source: q is s -> { group_by: y, g is z + 1 }
+`;
 
-// Minimal Field for inferType: plain atomic non-hidden, non-aggregate,
-// non-explore dimension with no hidden tags and a boolean type.
-function mockDimensionField(
-   name: string,
-   code: string,
-): { field: Field; doc: string } {
-   const { field: base, doc } = mockField(name, code);
-   const field = Object.assign(base as unknown as Record<string, unknown>, {
-      isAtomicField: () => true,
-      isExploreField: () => false,
-      isCalculation: () => false,
-      type: { toString: () => "boolean" },
-      getTaglines: () => [],
-      parentExplore: {
-         // ``isFieldHidden`` reads the parent's taglines; none keeps the field
-         // non-hidden.
-         getTaglines: () => [],
-      },
-   }) as unknown as Field;
-   return { field, doc };
-}
+   async function kinds(source: string): Promise<Record<string, string>> {
+      const url = "file:///internal.malloy";
+      const conn = new DuckDBConnection("duckdb", ":memory:");
+      try {
+         const runtime = new Runtime({
+            urlReader: new InMemoryURLReader(new Map([[url, MODEL]])),
+            connection: conn,
+         });
+         const model = await runtime.getModel(new URL(url));
+         const out: Record<string, string> = {};
+         for (const field of model.getExploreByName(source).allFields) {
+            out[field.name] = inferType(field);
+         }
+         return out;
+      } finally {
+         await conn.close();
+      }
+   }
 
-describe("isMalloyDefined", () => {
-   test("recognizes a plain-identifier dimension definition", () => {
-      const { field, doc } = mockField(
-         "recall_url",
-         "recall_url is concat('https://example.com/', x)",
-      );
-      assert.strictEqual(isMalloyDefined(field, doc), true);
+   test("a raw column and a renamed column are columns", async () => {
+      const s = await kinds("s");
+      assert.strictEqual(s.z, EntityTypeEnum.Column);
+      assert.strictEqual(s.y, EntityTypeEnum.Column);
    });
 
-   test("recognizes a backtick-quoted dimension definition", () => {
-      // Regression: before stripping backticks from the code, the regex
-      // `/Major Recall\s+is/` failed to match "`Major Recall` is …" because
-      // \s+ does not consume the trailing backtick, causing the field to
-      // be misclassified as a column by inferType.
-      const { field, doc } = mockField(
-         "Major Recall",
-         "`Major Recall` is ifnull(`Potentially Affected`, 0) > 100000",
-      );
-      assert.strictEqual(isMalloyDefined(field, doc), true);
+   test("a defined dimension is a dimension, however it is spelled or placed", async () => {
+      const s = await kinds("s");
+      assert.strictEqual(s.d, EntityTypeEnum.Dimension);
+      assert.strictEqual(s["Major Recall"], EntityTypeEnum.Dimension);
+      assert.strictEqual(s.alias_w, EntityTypeEnum.Dimension);
+      // After characters outside the Basic Multilingual Plane on its line.
+      assert.strictEqual(s.ff, EntityTypeEnum.Dimension);
+      assert.strictEqual(s.c, EntityTypeEnum.Measure);
    });
 
-   test("returns false when the name appears only as a bare reference", () => {
-      const { field, doc } = mockField(
-         "Potentially Affected",
-         "`Potentially Affected`",
-      );
-      assert.strictEqual(isMalloyDefined(field, doc), false);
-   });
-});
-
-describe("inferType", () => {
-   test("classifies a backtick-quoted dimension as Dimension (not Column)", () => {
-      // End-to-end path from the bug: `Major Recall` is defined as a
-      // dimension but was being classified as a Column in CI because the
-      // backtick-aware check in isMalloyDefined missed it.
-      const { field, doc } = mockDimensionField(
-         "Major Recall",
-         "`Major Recall` is ifnull(`Potentially Affected`, 0) > 100000",
-      );
-      assert.strictEqual(inferType(field, doc), EntityTypeEnum.Dimension);
-   });
-
-   test("classifies a plain-identifier dimension as Dimension", () => {
-      const { field, doc } = mockDimensionField(
-         "recall_url",
-         "recall_url is concat('https://example.com/', x)",
-      );
-      assert.strictEqual(inferType(field, doc), EntityTypeEnum.Dimension);
-   });
-
-   test("classifies a bare column reference as Column", () => {
-      const { field, doc } = mockDimensionField(
-         "Potentially Affected",
-         "`Potentially Affected`",
-      );
-      assert.strictEqual(inferType(field, doc), EntityTypeEnum.Column);
+   test("a query's output fields are its columns", async () => {
+      const q = await kinds("q");
+      assert.strictEqual(q.y, EntityTypeEnum.Column);
+      assert.strictEqual(q.g, EntityTypeEnum.Column);
    });
 });
 
@@ -651,10 +603,30 @@ ${children}
    });
 });
 
+// A computed boolean dimension `d`, whose code is the whole of the
+// `internal.malloy` text the caller passes.
+const dimensionField = {
+   name: "d",
+   location: {
+      url: "file:///internal.malloy",
+      range: {
+         start: { line: 0, character: 0 },
+         end: { line: 0, character: 20 },
+      },
+   },
+   isAtomicField: () => true,
+   isExploreField: () => false,
+   isCalculation: () => false,
+   isIntrinsic: () => false,
+   type: { toString: () => "boolean" },
+   getTaglines: () => [],
+   parentExplore: { getTaglines: () => [] },
+} as unknown as Field;
+
 describe("getEntityFromMalloyField table", () => {
    const tableOf = (tablePath: string, dialect: string) =>
       getEntityFromMalloyField(
-         mockDimensionField("d", "dimension: d is true").field,
+         dimensionField,
          "s",
          "dimension: d is true",
          "conn",

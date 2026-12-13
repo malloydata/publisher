@@ -90,7 +90,7 @@ import { orders_wide__mat__unique__customers__source is customers } from 'm.mall
 import { orders_wide_local__mat__base is orders_wide_local } from 'm.malloy'
 import { orders_wide_local__mat__unique__customers__source is customers } from 'm.malloy'
 
-#@ persist name="orders_wide" storage="lake"
+#@ persist name="orders_wide"
 source: orders_wide__mat is orders_wide__mat__base -> {
   select:
     id,
@@ -109,6 +109,12 @@ source: orders_wide__mat is orders_wide__mat__base -> {
     customers__home_region is customers.home_region,
     customers__signup_date is customers.signup_date,
     customers__loud_name is customers.loud_name
+}
+
+query: orders_wide__mat__key_types is orders_wide__mat__base -> {
+  select:
+    k0_joined is `customers`.`id`
+    k0_joining is `customer_id`
 }
 
 query: orders_wide__mat__unique__customers is orders_wide__mat__unique__customers__source -> {
@@ -139,6 +145,12 @@ source: orders_wide_local__mat is orders_wide_local__mat__base -> {
     customers__home_region is customers.home_region,
     customers__signup_date is customers.signup_date,
     customers__loud_name is customers.loud_name
+}
+
+query: orders_wide_local__mat__key_types is orders_wide_local__mat__base -> {
+  select:
+    k0_joined is `customers`.`id`
+    k0_joining is `customer_id`
 }
 
 query: orders_wide_local__mat__unique__customers is orders_wide_local__mat__unique__customers__source -> {

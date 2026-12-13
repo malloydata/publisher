@@ -1,0 +1,106 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# Whether a workflow's test jobs can skip their work and still report their
+# required checks as passed (CONTEXT.md, "CI"). The rule is
+# scripts/ci/test-gate.mjs: a documentation-only change skips on a pull request
+# and in the merge queue; in the merge queue only, a commit whose content is
+# exactly the queued pull request's head reuses this workflow's newest
+# `pull_request` run at that head, when that run tested the head's own tree
+# (its "Tested the head's own tree" step succeeded) and every named job passed
+# in it. Any event but `pull_request` and `merge_group` runs everything, and so
+# does anything the script cannot resolve.
+#
+# The scripts run as the target branch has them (the merge's first parent on a
+# pull request, `main` in the queue), never as the change under review or an
+# entry queued ahead has them, so a pull request cannot edit the gate to skip
+# its own tests or another's. This file and the
+# workflows that call it come from the change, like every workflow edit, and
+# need a reviewer's approval as those do.
+#
+# Runs after actions/checkout (a local action is read from the checkout) with
+# the full history (`fetch-depth: 0`). The job needs `contents: read`,
+# `actions: read` and `pull-requests: read`.
+
+name: Test gate
+description: Output skip=true when the test jobs can skip their work, with the reason.
+
+inputs:
+  checks:
+    description: >-
+      Newline-separated job names, as the Actions jobs API reports them, that
+      must have succeeded in this workflow's newest `pull_request` run at the
+      queued pull request's head for the merge queue to reuse that run. Name the
+      jobs that test, not only a gate, so a run that skipped them is not reused.
+    required: true
+
+outputs:
+  skip:
+    description: >-
+      "true" when the test jobs can skip, "false" otherwise. A caller gates on
+      `!= 'true'`, so an empty value (a failed step) runs everything.
+    value: ${{ steps.gate.outputs.skip }}
+  reason:
+    description: Why, in one line, for a gate job's log.
+    value: ${{ steps.gate.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Node.js
+      if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      uses: actions/setup-node@v4
+      with:
+        node-version: "24"
+    - name: Decide
+      id: gate
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        WORKFLOW_REF: ${{ github.workflow_ref }}
+        CHECKS: ${{ inputs.checks }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        case "$EVENT" in
+          # The checkout is the PR merged into its base as it is now, so the
+          # base is that merge's first parent (as release-check.yml reads it).
+          # The gate itself is read from that same merged base.
+          pull_request)
+            base="$(git rev-parse HEAD^1)"
+            gate_rev="$base"
+            ;;
+          # The diff is from base_sha, which is the entry queued ahead when there
+          # is one. The gate is read from the target branch (main) itself, never
+          # from an entry ahead, whose unmerged edit to the gate must not decide
+          # for the entries behind it.
+          merge_group)
+            base="$QUEUE_BASE_SHA"
+            gate_rev="origin/${QUEUE_BASE_REF#refs/heads/}"
+            ;;
+          *)
+            printf 'skip=false\nreason=%s: everything runs\n' "$EVENT" >> "$GITHUB_OUTPUT"
+            exit 0
+            ;;
+        esac
+        # Run the gate as gate_rev has it (the target branch), never as the
+        # change under review or an entry queued ahead has it: an edit to the
+        # gate cannot skip its own tests. A gate_rev without the gate, or one
+        # that cannot be read, runs everything.
+        gate="$RUNNER_TEMP/test-gate"
+        mkdir -p "$gate"
+        # An empty revision would make `git show :path` read the index, the
+        # change's own copy.
+        if [ -z "$base" ] || [ -z "$gate_rev" ]; then
+          printf 'skip=false\nreason=%s\n' "no base or gate_rev for $EVENT; everything runs" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if ! git show "$gate_rev:scripts/ci/test-gate.mjs" > "$gate/test-gate.mjs" 2>/dev/null ||
+           ! git show "$gate_rev:scripts/ci/docs-only.mjs" > "$gate/docs-only.mjs" 2>/dev/null; then
+          printf 'skip=false\nreason=%s\n' "no test gate at gate_rev $gate_rev (not fetched, or it has none yet); everything runs" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        PR_BASE="$base" node "$gate/test-gate.mjs"

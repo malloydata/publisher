@@ -8,10 +8,9 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# An author-quoted `#@ persist name=` is refused when the model loads — DATABASE
+# An author-quoted `#(materialize) name=` is refused when the model loads — DATABASE
 
-The database twin of `a-quoted-persist-name-is-refused`. With no `storage=`, the
-source materializes into its own warehouse, and the database build would also derive
+The source materializes into its own warehouse, and the database build would also derive
 a staging name from the physical name, so an author-quoted name would need quote-aware
 identifier handling on three names (staging, physical, the RENAME target). The name is
 refused at load instead, with the same message, before any of that is reached. Decided
@@ -40,11 +39,11 @@ source: anchor is orders_pg.sql("SELECT 0 as n")
 
 source: orders is orders_pg.table('public.cq_orders')
 
-#@ persist name="\"Quoted Tbl\""
+#(materialize) name="\"Quoted Tbl\""
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
 }
 ```
 
-cites: persist annotation name must be a plain identifier path
+cites: is not a plain identifier path

@@ -36,6 +36,7 @@ import {
    buildExtracts,
    type ExtractBuildContext,
 } from "../../../src/service/materialization/run/extract_build";
+import type { OriginDescribe } from "../../../src/service/materialization/host";
 import { tempDir } from "../../harness/spawn_server";
 
 setDefaultTimeout(180_000);
@@ -315,6 +316,9 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
          }
       };
 
+      const describeOrigin: OriginDescribe = (connection, sql, options) =>
+         describeExtractColumns(connection, { sql, columns: [] }, options);
+
       beforeAll(async () => {
          const parsed = new URL(pgUrl!);
          pg = {
@@ -373,6 +377,10 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
                getEnvironmentPath: () => root.dir,
             },
             managedSchemas: async () => new Set(["main"]),
+            // The build describes a MySQL origin's query again, as the
+            // package does (materialization_service.ts).
+            originConnection: async () => origin(),
+            describeOrigin,
          };
       });
 
@@ -399,6 +407,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
             sourceID: `${name}_extract@a.malloy`,
             target: `credible.${name}`,
             connection: "credible",
+            table: name,
             address,
             queryName: `${name}_extract`,
             modelPath: "a.malloy",
@@ -540,6 +549,34 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
             ]);
          } finally {
             await admin.query("SET GLOBAL time_zone = 'SYSTEM'");
+         }
+      });
+
+      it("fails a build whose read session reads \\ in a string literal as itself, writing nothing", async () => {
+         const p = planned("esc", "id, name", "t", {
+            sql: `SELECT id, name FROM \`${db}\`.\`t\` AS base WHERE name <> 'a\\\\b'`,
+            // 'a\\b' reads as a\b, and as a\\b with NO_BACKSLASH_ESCAPES.
+            columns: [
+               { name: "id", type: "number" },
+               { name: "name", type: "string" },
+            ],
+         });
+         const [[mode]] = (await admin.query(
+            "SELECT @@GLOBAL.sql_mode AS m",
+         )) as unknown as [{ m: string }[]];
+         await admin.query(
+            `SET GLOBAL sql_mode = '${mode.m ? `${mode.m},` : ""}NO_BACKSLASH_ESCAPES'`,
+         );
+         try {
+            const { entry, failure } = await build(p, 1);
+            expect(entry).toBeUndefined();
+            expect(failure).toMatchObject({
+               retryable: false,
+               reason:
+                  "extract credible.esc generation 1: its read's session on my reads \\ in a string literal as itself (sql_mode NO_BACKSLASH_ESCAPES), where the extract's SQL escapes with it: clear NO_BACKSLASH_ESCAPES from the server's global sql_mode",
+            });
+         } finally {
+            await admin.query(`SET GLOBAL sql_mode = '${mode.m}'`);
          }
       });
 

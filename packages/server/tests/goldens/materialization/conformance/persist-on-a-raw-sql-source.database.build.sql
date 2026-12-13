@@ -14,7 +14,6 @@ SELECT region, CAST(amount AS DOUBLE) AS amount
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 
                             
@@ -25,5 +24,9 @@ source: raw_direct is duckdb.sql("""
   measure: total is amount.sum()
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { raw_direct__mat__base is raw_direct } from 'm.malloy'
+
 #@ persist name="raw_direct"
-source: raw_direct__persist is raw_direct
+source: raw_direct__mat is raw_direct__mat__base

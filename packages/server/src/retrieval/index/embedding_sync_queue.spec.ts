@@ -38,6 +38,27 @@ describe("SerialQueue", () => {
       expect(queue.size).toBe(0);
    });
 
+   it("reports the job running, not the ones queued behind it, for the memory governor", async () => {
+      const queue = new SerialQueue();
+      expect(queue.running).toBe(0);
+      let finishFirst!: () => void;
+      let firstStarted!: () => void;
+      const started = new Promise<void>((resolve) => (firstStarted = resolve));
+      const first = queue.enqueue(async () => {
+         firstStarted();
+         await new Promise<void>((resolve) => (finishFirst = resolve));
+      });
+      const second = queue.enqueue(async () => {
+         throw new Error("fails");
+      });
+      await started;
+      expect([queue.running, queue.size]).toEqual([1, 2]);
+      finishFirst();
+      await first;
+      await second;
+      expect([queue.running, queue.size]).toEqual([0, 0]);
+   });
+
    it("keeps going after a job throws", async () => {
       const queue = new SerialQueue();
       const events: string[] = [];

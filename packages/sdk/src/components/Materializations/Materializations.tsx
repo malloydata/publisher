@@ -166,7 +166,7 @@ export default function Materializations({
                environmentName,
                packageName,
                materialization.id as string,
-               MaterializationActionActionEnum.Stop,
+               MaterializationActionActionEnum.Cancel,
                versionId,
             ),
       ),

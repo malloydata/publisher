@@ -170,5 +170,5 @@ export interface GateReads {
 export type ProbedTable = TableRead & {
    readonly virtualHandle?: string;
    readonly tablePath?: string;
-   readonly destinationName?: string;
+   readonly connectionName?: string;
 };

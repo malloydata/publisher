@@ -8,7 +8,7 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A stored parent reached through a selective import is stacked on
+# A stored parent reached through a selective import is read from its table
 
 `orders.malloy` declares two stored sources, `daily` and `weekly is daily ->
 { … }`. `reports.malloy`, the model queries run against, does
@@ -17,12 +17,11 @@ and not `daily`, which `weekly` is built from. The package plans `weekly`
 through the last model that compiles it, which is `reports.malloy`.
 
 A build of `weekly` must still read `daily`'s table: the model the build is
-handed knows `daily` as a hidden dependency, not as a name, and a chain that
-stacks on its parent when both are declared in one file must stack on it
+handed knows `daily` as a hidden dependency, not as a name, and a build that
+reads its parent's table when both are declared in one file must read it
 when one is reached through an import. Treating the unnamed parent as a
-read of the warehouse would recompute `daily` under strict and report it as
-a shape the destination cannot express — for a source whose every input is
-a stored table.
+read of the warehouse would recompute `daily` under strict — for a source
+whose every input is a stored table.
 
 ## Publisher
 
@@ -49,13 +48,13 @@ import { weekly } from "orders.malloy"
 
 source: orders is orders_pg.table('public.sim_orders')
 
-#@ persist name="sim_daily" storage=lake
+#@ persist name="sim_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="sim_weekly" storage=lake
+#@ persist name="sim_weekly"
 source: weekly is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -63,8 +62,8 @@ source: weekly is daily -> {
 
 ## Publish
 
-expect binding: daily -> lake
-expect binding: weekly -> lake
+expect binding: daily -> orders_pg
+expect binding: weekly -> orders_pg
 expect upstreams: weekly -> reused
 
 ## Query weekly
@@ -89,7 +88,7 @@ Expect:
 
 Strict: `weekly` alone, `daily` by reference. Stacks on the table.
 
-- weekly -> sim_weekly__g2 @ lake (reused)
+- weekly -> sim_weekly__g2 (reused)
   reference: daily
 
 ## Bind sim

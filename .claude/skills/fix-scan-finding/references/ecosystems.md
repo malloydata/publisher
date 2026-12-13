@@ -114,13 +114,17 @@ forced version. `fast-xml-parser` sat on two majors: 4.x via `snowflake-sdk` 2.3
 3. **Record the evidence in the PR description.** The resolution alone does not explain why the
    major move is safe.
 
-### A production dependency that should not ship
+### A package that ships when it should not
 
-`bun install --production` skips devDependencies but still installs the peers of production
-dependencies. `@vitejs/plugin-react` in `packages/app` `dependencies` pulled `vite` and `esbuild`
-(whose Go binary carries a stdlib CVE) into the image; `bun why esbuild` inside the image showed the
-path. Moving the build-time package to `devDependencies` removes it and its peers from the image.
-Confirm nothing imports it at runtime first: grep outside `node_modules` and `dist`.
+The image installs only the closure of the server's externals (`packages/server/externals.ts`), not
+the workspaces' production dependencies, so a package is in `/publisher/node_modules` only if an
+external depends on it. Find the edge with `bun why <pkg>` in the checkout: the image carries no
+lockfile. In the image, the `find` in SKILL.md step D.4
+lists every installed copy, nested ones included. Code compiled into the server bundle or the
+Console is not a package there; it is listed in the bundled-code SBOM (SKILL.md step E). Removing
+it means removing the import for the server bundle, and the dependency (or its parent) from
+`packages/app` or `packages/sdk` for the Console, whose entries are their dependency closure, so a
+listed package is not proof that its code ships.
 
 ## Standalone lockfiles
 
@@ -185,8 +189,9 @@ job is red, as CI does (SKILL.md step A), before concluding anything.
   it.
 - **Prebuilt Go binaries report `stdlib` CVEs.** A Go binary is scanned against the Go version it
   was compiled with, so the finding moves only when the binary is rebuilt upstream. Find which
-  package ships the binary (`bun why <pkg>` inside the image) and ask whether the image needs it at
-  all -- the `esbuild` case above was fixed by removing it.
+  package ships the binary (`bun why <pkg>` in the checkout, then the `find` in step D.4 in the image) and
+  ask whether the image needs it at all -- `esbuild`, pulled in through `@vitejs/plugin-react`,
+  was fixed by removing it.
 
 After any `Dockerfile` change, confirm the component is actually gone from the built image, then
 re-scan the image.

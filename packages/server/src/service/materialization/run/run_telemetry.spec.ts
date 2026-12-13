@@ -333,7 +333,7 @@ describe("run telemetry through the build loop", () => {
       expect(finished[0].meta).not.toHaveProperty("destinationName");
    });
 
-   it("logs a reported zero as bytesRead 0, and a storage build's destination name", async () => {
+   it("logs a reported zero as bytesRead 0 and rows 0", async () => {
       const build = sinon
          .stub()
          .callsFake(
@@ -341,7 +341,6 @@ describe("run telemetry through the build loop", () => {
                entryFor(i.sourceEntityId, {
                   queryCostBytes: 0,
                   rowCount: 0,
-                  storageDestinationName: "lake",
                }),
          );
       await runLoop(build, { mode: "orchestrated" });
@@ -352,7 +351,6 @@ describe("run telemetry through the build loop", () => {
       expect(finished.meta).toMatchObject({
          bytesRead: 0,
          rows: 0,
-         destinationName: "lake",
       });
    });
 

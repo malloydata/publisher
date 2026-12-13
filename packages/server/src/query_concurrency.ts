@@ -8,6 +8,12 @@ import {
    resetInstrumentsForTesting,
 } from "./telemetry";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
+import {
+   E_TIMEOUT,
+   Semaphore,
+   type SemaphoreInterface,
+   withTimeout,
+} from "async-mutex";
 
 import { getMaxConcurrentQueries } from "./config";
 import { ServiceUnavailableError } from "./errors";
@@ -38,17 +44,18 @@ const queryConcurrencyRejections = lazyCounter(
 
 const loadRejections = lazyCounter(
    "publisher_load_rejections_total",
-   "Admin table loads and copies refused with 503 LOAD_BUSY, by what was busy",
+   "Admin table writes refused with 503 LOAD_BUSY or 409 LOAD_IN_PROGRESS, by what was busy",
 );
 
 /**
- * Counts a load refused with 503 `LOAD_BUSY`, by what was busy: this pod's
- * load slot (`slot`), the table's lock held by another replica (`lock`), or
- * the lock's connection gone (`lost`), or an earlier load's catalog connection
- * that would not end (`predecessor`).
+ * Counts a write refused with 503 `LOAD_BUSY` or 409 `LOAD_IN_PROGRESS`, by
+ * what was busy: this pod's load slot (`slot`), the table's lock held by
+ * another replica (`lock`), the lock's connection gone (`lost`), an earlier
+ * write's catalog connection that would not end (`predecessor`), or a send of
+ * the same `Idempotency-Key` still running past the wait (`in_progress`).
  */
 export function countLoadRejection(
-   cause: "slot" | "lock" | "lost" | "predecessor",
+   cause: "slot" | "lock" | "lost" | "predecessor" | "in_progress",
 ): void {
    loadRejections().add(1, { cause });
 }
@@ -102,18 +109,84 @@ export interface QuerySlotHandle {
 /** Marks the middleware a QuerySlots hands out, so a route table can tell a gated route. */
 const QUERY_SLOT_MIDDLEWARE = Symbol("querySlotMiddleware");
 
+/** Marks a handler {@link QuerySlots.guard} wrapped. */
+const QUERY_SLOT_GUARD = Symbol("querySlotGuard");
+
 /**
  * In-flight query slots. The composition root builds one pool per process and
  * hands it to every gated REST route, the MCP tools that take a slot, the
  * query use case and retrieval's value lookups, so the cap bounds aggregate
  * query load, not per-route load.
  */
+/**
+ * How long a query that began under memory back-pressure must run before it
+ * counts in {@link QuerySlots.running}. An admission refusal answers in
+ * milliseconds; work that proceeds (a compile, a `sqlSource` read) outlasts
+ * this, and a shorter one finishes inside a graceful shutdown's server close.
+ */
+export const RUNNING_UNDER_PRESSURE_AFTER_MS = 1_000;
+
+/** What QuerySlots reads the clock with; injectable for tests. */
+export interface QuerySlotsClock {
+   /** Monotonic ms. */
+   now: () => number;
+}
+
+const realClock: QuerySlotsClock = { now: () => performance.now() };
+
 export class QuerySlots {
    #active = 0;
+   readonly #runs = new Set<{ startedAt: number; underPressure: boolean }>();
+   /** The running count each gated response holds, for {@link guard}. */
+   readonly #runOf = new WeakMap<Response, QuerySlotHandle>();
+   #underPressure: () => boolean = () => false;
+
+   constructor(private readonly clock: QuerySlotsClock = realClock) {}
 
    /** Slots currently held. */
    get active(): number {
       return this.#active;
+   }
+
+   /**
+    * A query that begins while `underPressure` answers true counts in
+    * {@link running} only once it has run {@link RUNNING_UNDER_PRESSURE_AFTER_MS}.
+    * The composition root passes memory back-pressure: admission refuses a
+    * query then, within milliseconds, so traffic a load balancer keeps
+    * sending is not taken for work in flight, while a request that proceeds
+    * (compile and `sqlSource` take no memory admission) still counts.
+    */
+   deferRunningWhile(underPressure: () => boolean): void {
+      this.#underPressure = underPressure;
+   }
+
+   /**
+    * Queries running now, counted under the cap and with the cap off (`0`)
+    * alike: what the memory governor's stuck rule reads (see
+    * {@link deferRunningWhile}).
+    */
+   get running(): number {
+      return this.#runs.size - this.starting;
+   }
+
+   /**
+    * Queries that began under back-pressure less than
+    * {@link RUNNING_UNDER_PRESSURE_AFTER_MS} ago, which {@link running} leaves
+    * out: most are being refused, but one may be work that proceeds. The
+    * memory governor makes no stuck decision on a sample while any is.
+    */
+   get starting(): number {
+      const now = this.clock.now();
+      let starting = 0;
+      for (const run of this.#runs) {
+         if (
+            run.underPressure &&
+            now - run.startedAt < RUNNING_UNDER_PRESSURE_AFTER_MS
+         ) {
+            starting++;
+         }
+      }
+      return starting;
    }
 
    /**
@@ -124,14 +197,33 @@ export class QuerySlots {
     * in their own try/finally.
     */
    tryAcquire(routeLabel: string): QuerySlotHandle {
+      const { slot, run } = this.#acquire(routeLabel);
+      return {
+         release: () => {
+            slot.release();
+            run.release();
+         },
+      };
+   }
+
+   /**
+    * A slot (none with the cap off) and the query's count in {@link running},
+    * released apart: the middleware gives the slot back on a disconnect, but
+    * counts the query as running until its handler ends the response.
+    */
+   #acquire(routeLabel: string): {
+      slot: QuerySlotHandle;
+      run: QuerySlotHandle;
+   } {
       observe(this);
       // On every call so the gauges exist even on pods that never hit the cap.
       queryConcurrencyGauges();
 
       const limit = getMaxConcurrentQueries();
       if (limit <= 0) {
-         // Opt-out: for deployments with an upstream concurrency bound.
-         return { release: () => undefined };
+         // Opt-out: for deployments with an upstream concurrency bound. No
+         // slot is held, but the query still counts as running.
+         return { slot: { release: () => undefined }, run: this.#run() };
       }
 
       if (this.#active >= limit) {
@@ -151,12 +243,28 @@ export class QuerySlots {
       this.#active += 1;
       let released = false;
       return {
-         release: () => {
-            if (released) return;
-            released = true;
-            this.#active = Math.max(0, this.#active - 1);
+         slot: {
+            release: () => {
+               if (released) return;
+               released = true;
+               this.#active = Math.max(0, this.#active - 1);
+            },
          },
+         run: this.#run(),
       };
+   }
+
+   /** Count one running query until its handle is released. */
+   #run(): QuerySlotHandle {
+      let underPressure: boolean;
+      try {
+         underPressure = this.#underPressure();
+      } catch {
+         underPressure = false; // Unknown counts at once: never idle on a guess.
+      }
+      const run = { startedAt: this.clock.now(), underPressure };
+      this.#runs.add(run);
+      return { release: () => void this.#runs.delete(run) };
    }
 
    /**
@@ -165,12 +273,14 @@ export class QuerySlots {
     * memory. Complements the per-response row/byte caps, the memory governor,
     * and the query timeout.
     *
-    * The timeout does not reach every slot holder: compile and the sqlSource
-    * routes have no `abortSignal` upstream, so there is nothing to cancel, and
-    * releasing their slot early would let the pod run more work than it has
-    * slots. They are bounded by the HTTP server timeout (`close` releases the
-    * slot); the MCP compile tool releases in a `finally`, so a client that
-    * disconnects mid-compile holds its slot until the compile finishes.
+    * The timeout does not reach every slot holder: compile has no
+    * `abortSignal` upstream, so there is nothing to cancel, and releasing its
+    * slot early would let the pod run more work than it has slots. It is
+    * bounded by the HTTP server timeout (`close` releases the slot); the MCP
+    * compile tool releases in a `finally`, so a client that disconnects
+    * mid-compile holds its slot until the compile finishes. The sqlSource
+    * routes answer at the query timeout or the disconnect, but only DuckDB
+    * stops their describe; elsewhere it runs on after the slot is released.
     *
     * It does NOT queue: a queue hides load and inflates p99, while failing fast
     * hands the caller a 503 it can retry. Where several replicas sit behind a
@@ -182,17 +292,27 @@ export class QuerySlots {
    readonly middleware: RequestHandler = Object.assign(
       (req: Request, res: Response, next: NextFunction): void => {
          let handle: QuerySlotHandle;
+         let run: QuerySlotHandle;
          try {
             // The registered route pattern, not the concrete URL, keeps label
             // cardinality bounded.
-            handle = this.tryAcquire(req.route?.path ?? req.path);
+            ({ slot: handle, run } = this.#acquire(
+               req.route?.path ?? req.path,
+            ));
          } catch (error) {
             next(error);
             return;
          }
          // `close` fires on client disconnect (and sometimes after `finish`);
-         // the release is idempotent.
+         // the release is idempotent. A disconnect gives the slot back but not
+         // the running count: a handler with no abort signal (compile,
+         // sqlSource) is still working, and the memory governor must not read
+         // the process as idle until it ends the response or, through
+         // {@link guard}, settles: a handler that returns without ending a
+         // response its client abandoned is still released.
+         this.#runOf.set(res, run);
          res.on("finish", handle.release);
+         res.on("finish", run.release);
          res.on("close", handle.release);
          // Bun 1.3.13 emits neither event on a response whose client went away
          // mid-request: not at the disconnect, and not when the handler later
@@ -204,46 +324,85 @@ export class QuerySlots {
          const end = res.end;
          res.end = function (this: Response, ...args: unknown[]) {
             handle.release();
+            run.release();
             return (end as (...a: unknown[]) => Response).apply(this, args);
          } as Response["end"];
          next();
       },
       { [QUERY_SLOT_MIDDLEWARE]: true },
    );
+
+   /**
+    * The handler of a route behind {@link middleware}, wrapped so the
+    * query's running count is released once the handler settles, however it
+    * settles. A handler that returns without ending the response (a client
+    * gone, an early return) would otherwise hold the count up for good, and
+    * the memory governor would never act. Every gated route wraps its handler
+    * (a spec over the route table checks it).
+    */
+   guard(handler: RequestHandler): RequestHandler {
+      return Object.assign(
+         async (req: Request, res: Response, next: NextFunction) => {
+            try {
+               await handler(req, res, next);
+            } catch (error) {
+               // As Express does for a handler that throws, not an unhandled
+               // rejection.
+               next(error);
+            } finally {
+               this.#runOf.get(res)?.release();
+            }
+         },
+         { [QUERY_SLOT_GUARD]: true },
+      );
+   }
 }
 
+/** How long a heavy admin write waits for a slot before it is refused. */
+const LOAD_SLOT_WAIT_MILLIS = 60_000;
+
 /**
- * A fixed-capacity pool for the heavy admin loads (a DuckDB session each, sized
- * to the pod's memory and spill budget), independent of the query cap. Fails
- * fast like {@link QuerySlots}: a busy pool returns undefined, never queues.
+ * A fixed-capacity pool for the heavy admin writes (a DuckDB session each, sized
+ * to the pod's memory and spill budget), independent of the query cap. A write
+ * waits up to `waitMillis` for a slot, in arrival order, then is refused:
+ * its caller answers 503 `LOAD_BUSY`, so a retry can land on another replica.
  */
 export class LoadSlots {
-   #active = 0;
+   readonly #semaphore: Semaphore;
+   readonly #bounded: SemaphoreInterface;
 
-   constructor(readonly capacity: number) {}
+   constructor(
+      readonly capacity: number,
+      readonly waitMillis = LOAD_SLOT_WAIT_MILLIS,
+   ) {
+      this.#semaphore = new Semaphore(capacity);
+      this.#bounded = withTimeout(this.#semaphore, waitMillis);
+   }
 
    /** Slots currently held. */
    get active(): number {
-      return this.#active;
+      return this.capacity - this.#semaphore.getValue();
    }
 
-   /** A handle to release when the load is done, or undefined when every slot is held. */
-   tryAcquire(): QuerySlotHandle | undefined {
-      if (this.#active >= this.capacity) return undefined;
-      this.#active += 1;
+   /** A handle to release when the write is done, or undefined when no slot freed within the wait. */
+   async acquire(): Promise<QuerySlotHandle | undefined> {
+      let release: () => void;
+      try {
+         [, release] = await this.#bounded.acquire();
+      } catch (error) {
+         if (error === E_TIMEOUT) return undefined;
+         throw error;
+      }
       let released = false;
       return {
          release: () => {
             if (released) return;
             released = true;
-            this.#active -= 1;
+            release();
          },
       };
    }
 }
-
-/** One heavy load per process: each holds a DuckDB session sized to most of the pod's memory. */
-export const loadSlots = new LoadSlots(1);
 
 /** Whether `handle` is a QuerySlots middleware, i.e. the route is admission-controlled. */
 export function isQuerySlotMiddleware(handle: unknown): boolean {
@@ -251,5 +410,13 @@ export function isQuerySlotMiddleware(handle: unknown): boolean {
       typeof handle === "function" &&
       (handle as unknown as Record<symbol, unknown>)[QUERY_SLOT_MIDDLEWARE] ===
          true
+   );
+}
+
+/** Whether `handle` is a handler {@link QuerySlots.guard} wrapped. */
+export function isQuerySlotGuard(handle: unknown): boolean {
+   return (
+      typeof handle === "function" &&
+      (handle as unknown as Record<symbol, unknown>)[QUERY_SLOT_GUARD] === true
    );
 }

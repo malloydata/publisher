@@ -79,21 +79,23 @@ describe("versionPromotion setting", () => {
    });
 });
 
-// The transition flag for the fields that moved off Package: on unless set to
-// off, so a server that sets nothing answers as it did before they moved.
+// The transition flag for the fields that moved off Package: off unless set
+// to on, so a server that sets nothing answers each field at its own route.
 describe("PUBLISHER_PACKAGE_INLINE_FIELDS", () => {
-   it("is on when unset, empty or on, in any case", () => {
-      withSettings({}, () => expect(isPackageInlineFieldsEnabled()).toBe(true));
-      for (const value of ["", "on", " ON "]) {
+   it("is off when unset, empty or off, in any case", () => {
+      withSettings({}, () =>
+         expect(isPackageInlineFieldsEnabled()).toBe(false),
+      );
+      for (const value of ["", "off", " OFF "]) {
          withSettings({ env: { PUBLISHER_PACKAGE_INLINE_FIELDS: value } }, () =>
-            expect(isPackageInlineFieldsEnabled()).toBe(true),
+            expect(isPackageInlineFieldsEnabled()).toBe(false),
          );
       }
    });
 
-   it("is off when off", () => {
-      withSettings({ env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "off" } }, () =>
-         expect(isPackageInlineFieldsEnabled()).toBe(false),
+   it("is on when on", () => {
+      withSettings({ env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" } }, () =>
+         expect(isPackageInlineFieldsEnabled()).toBe(true),
       );
    });
 

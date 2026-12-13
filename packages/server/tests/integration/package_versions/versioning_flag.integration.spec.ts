@@ -153,7 +153,7 @@ describe("package versioning, always on", () => {
       );
       expect([missing.status, missing.json.reason]).toEqual([
          400,
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
       ]);
       const invalid = await publish(
          "strict",
@@ -161,7 +161,7 @@ describe("package versioning, always on", () => {
       );
       expect([invalid.status, invalid.json.reason]).toEqual([
          400,
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
       ]);
       expect((await fetch(api("/strict"))).status).toBe(404);
    });

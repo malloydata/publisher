@@ -15,7 +15,7 @@
  */
 
 import { errorCodeOf } from "../../../error_code";
-import { redactStorageUrls } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { logger } from "../../../logger";
 import { recordAutoLoadOutcome, recordRebind } from "./run_telemetry";
@@ -25,7 +25,7 @@ import { resolveEnvironmentId } from "../../resolve_environment";
 import {
    newestIncrementalEntries,
    ServingReader,
-   storageBindingResolverFor,
+   runStoreBindingResolverFor,
    storedServingEntries,
    SUPERSEDED_TABLES_KEY,
 } from "../../versions/materialization_scope";
@@ -42,9 +42,11 @@ import {
    ManifestEntry,
    ManifestReference,
    SourceFailure,
+   entryDestination,
 } from "../domain/types";
 import { fetchManifestEntries, splitManifestEntries } from "./manifest_loader";
 import { type RunLifecycle } from "./run_lifecycle";
+import { readRunHistory } from "../../versions/run_history";
 
 /**
  * What a run records when it reaches MANIFEST_FILE_READY about its manifest
@@ -91,7 +93,7 @@ export function rebindsOwnVersionAfter(
 function recordServed(served: Served): void {
    if (served.metadata.autoLoad === "loaded") recordAutoLoadOutcome("success");
    else if (served.metadata.autoLoad === "failed") {
-      recordAutoLoadOutcome("failure");
+      recordAutoLoadOutcome("failed");
    }
 }
 
@@ -101,7 +103,7 @@ function recordServed(served: Served): void {
  */
 export function notServed(step: string, loadError: string): Served {
    // Read back by callers: no storage path in it.
-   const error = redactStorageUrls(loadError);
+   const error = redactSecrets(loadError);
    return {
       metadata: {
          autoLoad: "failed",
@@ -304,7 +306,7 @@ export class ManifestCommitter {
          // Only database entries: a storage entry here would substitute a
          // table on the source's OWN connection, where it does not exist.
          // Storage entries serve via the bindings below.
-         if (entry.physicalTableName && !entry.storageDestinationName) {
+         if (entry.physicalTableName && !entryDestination(entry)) {
             manifestEntries[sourceEntityId] = {
                tableName: entry.physicalTableName,
                // For dialect quoting at bind (Package.quoteBoundTableNames): the
@@ -316,6 +318,9 @@ export class ManifestCommitter {
                ...boundSchemaOf(entry.schema),
                ...boundNativeSchemaOf(entry.nativeSchema),
                ...freshnessFactsOf(entry),
+               // An incremental delta's late-row check, which the package
+               // warning names (`incremental-late-rows`).
+               ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
                ...(entry.contract !== undefined
                   ? { contract: entry.contract }
                   : {}),
@@ -333,7 +338,7 @@ export class ManifestCommitter {
          packageName,
          versionId,
          database: manifestEntries,
-         storage: builtEntries,
+         extracts: builtEntries,
          commit: async (outcome) => {
             if (outcome.loaded) {
                logger.info("Auto-run: loaded manifest into package models", {
@@ -369,7 +374,8 @@ export class ManifestCommitter {
       reader: ServingReader = {},
    ): Promise<Record<string, ManifestEntry>> {
       const list =
-         (await this.repository.listMaterializations(
+         (await readRunHistory(
+            this.repository,
             environmentId,
             packageName,
             reader.owned !== undefined ? { version: reader.owned } : undefined,
@@ -385,7 +391,8 @@ export class ManifestCommitter {
       reader: ServingReader = {},
    ): Promise<Record<string, ManifestEntry>> {
       const list =
-         (await this.repository.listMaterializations(
+         (await readRunHistory(
+            this.repository,
             environmentId,
             packageName,
             reader.owned !== undefined ? { version: reader.owned } : undefined,
@@ -395,7 +402,7 @@ export class ManifestCommitter {
 
    /**
     * The entries a rebind binds, read as a package load reads them
-    * (`storageBindingResolverFor`).
+    * (`runStoreBindingResolverFor`).
     */
    private boundEntries(
       environmentId: string,
@@ -404,7 +411,7 @@ export class ManifestCommitter {
    ): Promise<Record<string, ManifestEntry>> {
       // Read fresh each time, under the slot's lock the caller holds: what a
       // rebind binds is the store as of the bind, not as of the run's start.
-      return storageBindingResolverFor(this.repository, environmentId)(
+      return runStoreBindingResolverFor(this.repository, environmentId)(
          packageName,
          reader,
       );
@@ -497,7 +504,7 @@ export class ManifestCommitter {
       // Storage entries carry their full shape; database ones are rebuilt from
       // the tableName manifest.
       const bound: Record<string, ManifestEntry> = {
-         ...fetched.storageEntries,
+         ...fetched.extractEntries,
       };
       for (const [eid, e] of Object.entries(fetched.tableNameManifest)) {
          if (!bound[eid]) {
@@ -509,6 +516,8 @@ export class ManifestCommitter {
                // over it (incremental_upstream.ts).
                ...(e.builtAt ? { builtAt: e.builtAt } : {}),
                ...(e.ledger ? { ledger: e.ledger } : {}),
+               // How old its rows are, for an extract built over it.
+               ...(e.dataAsOf ? { dataAsOf: e.dataAsOf } : {}),
             };
          }
       }
@@ -565,7 +574,7 @@ export class ManifestCommitter {
          );
          recordRebind("store", "success");
       } catch (err) {
-         recordRebind("store", "failure");
+         recordRebind("store", "failed");
          logger.warn("Failed to rebind a run's own version", {
             packageName,
             versionId,
@@ -612,7 +621,7 @@ export class ManifestCommitter {
                  ? [] // A versioned package with nothing loaded: nothing to rebind.
                  : [undefined];
       } catch (err) {
-         recordRebind("store", "failure");
+         recordRebind("store", "failed");
          logger.warn("Failed to rebind serve bindings", {
             packageName,
             code: errorCodeOf(err),
@@ -641,17 +650,17 @@ export class ManifestCommitter {
             // Read and bound under the package's lock, which an unversioned
             // run is created under too: a run created before the read is
             // active, so the read binds no key check of a table it may be
-            // rewriting (storageBindingResolverFor); one created after the bind
+            // rewriting (runStoreBindingResolverFor); one created after the bind
             // forgets what was bound before it writes.
             await environment.rebindPackageFromStore(packageName, async () => {
-               const { tableNameManifest, storageEntries } =
+               const { tableNameManifest, extractEntries } =
                   splitManifestEntries(
                      await this.boundEntries(environmentId, packageName),
                      `rebind (package ${packageName})`,
                   );
                return {
                   database: tableNameManifest,
-                  storage: storageEntries,
+                  extracts: extractEntries,
                };
             });
          } catch (err) {
@@ -663,7 +672,7 @@ export class ManifestCommitter {
             );
          }
       }
-      recordRebind("store", rebound ? "success" : "failure");
+      recordRebind("store", rebound ? "success" : "failed");
       return rebound;
    }
 }
@@ -683,14 +692,9 @@ export function referenceManifestToEntries(
          sourceEntityId: ref.sourceEntityId,
          physicalTableName: ref.physicalTableName,
          connectionName: ref.connectionName,
-         ...(ref.storageDestinationName
-            ? { storageDestinationName: ref.storageDestinationName }
-            : {}),
          // What the altered-upstream check compares the table against
          // (database_column_read.ts, movedSinceBuild).
          ...(ref.nativeSchema ? { nativeSchema: ref.nativeSchema } : {}),
-         // What a storage= build stacked on it declares.
-         ...(ref.schema ? { schema: ref.schema } : {}),
          // How fresh it is, for a downstream with a freshness window.
          ...(ref.dataAsOf ? { dataAsOf: ref.dataAsOf } : {}),
          // Which build of it a downstream's builtFrom names.

@@ -12,7 +12,10 @@
  * - BigQuery: the dataset's metadata (`dataset(id, {projectId}).getMetadata()`),
  *   in the project the container names, else the billing project, where the
  *   build's unqualified DDL lands (see {@link billingProject}). A dataset in
- *   another location than the connection declares reads `otherLocation`.
+ *   another location than the connection declares reads `otherLocation`. A
+ *   found dataset also names its default collation, when it sets one, and
+ *   its location, which the plan also reads for the datasets a build reads
+ *   (`cross_connection_location`).
  * - Postgres: `pg_namespace` (every schema, not only those the user holds a
  *   privilege on), in the connection's database.
  * - Snowflake: `information_schema.schemata`, of the database the container
@@ -27,6 +30,8 @@
  * refuses nothing: it is logged, and the build finds out. Never throws.
  */
 
+import { trackBackgroundWork } from "../../background_work";
+import { runBounded } from "../domain/bounded_pool";
 import type { RunSQLOptions } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
@@ -39,6 +44,7 @@ import {
    type TargetContainerReading,
    type TargetContainerReadings,
 } from "../domain/target_containers";
+import { doubledQuoteString, quoteIdentifier } from "../../quoting";
 
 /** How long one container read may take: the upstream schema read's bound. */
 const CONTAINER_READ_TIMEOUT_MS = 15_000;
@@ -81,13 +87,16 @@ export async function readTargetContainerOrUnread(
    options: { runOptions?: RunSQLOptions; timeoutMs?: number } = {},
 ): Promise<TargetContainerReading> {
    try {
+      // Counted for the memory governor until the read itself settles: the
+      // timeout answers without cancelling it.
       return await withTimeout(
-         (async () =>
+         trackBackgroundWork(async () =>
             readTargetContainer(
                await connection(),
                target.container,
                options.runOptions,
-            ))(),
+            ),
+         ),
          options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS,
       );
    } catch (err) {
@@ -110,6 +119,7 @@ export async function readTargetContainer(
 ): Promise<TargetContainerReading> {
    const parts = container.split(".").map(unquoted);
    if (parts.some((p) => p === "")) return { unread: true };
+   const literal = doubledQuoteString;
    switch (capabilitiesOf(connection.dialectName).containerCatalog) {
       case "dataset":
          return readBigQueryDataset(connection, container);
@@ -141,7 +151,7 @@ export async function readTargetContainer(
          const catalog =
             database === undefined
                ? "information_schema"
-               : `"${database.replace(/"/g, '""')}".information_schema`;
+               : `${quoteIdentifier(database, connection.dialectName)}.information_schema`;
          return answer(
             await countRow(
                connection,
@@ -174,7 +184,11 @@ interface BigQueryInternals {
       dataset(
          id: string,
          options?: { projectId?: string },
-      ): { getMetadata(): Promise<[{ location?: unknown }, ...unknown[]]> };
+      ): {
+         getMetadata(): Promise<
+            [{ location?: unknown; defaultCollation?: unknown }, ...unknown[]]
+         >;
+      };
       projectId?: unknown;
    };
    billingProjectId?: unknown;
@@ -219,7 +233,7 @@ async function readBigQueryDataset(
    const dataset = unquoted(container.slice(lastDot + 1));
    const named = lastDot > 0 ? unquoted(container.slice(0, lastDot)) : "";
    const project = named !== "" ? named : billingProject(internals);
-   let metadata: { location?: unknown };
+   let metadata: { location?: unknown; defaultCollation?: unknown };
    try {
       [metadata] = await client
          .dataset(dataset, project !== undefined ? { projectId: project } : {})
@@ -246,7 +260,14 @@ async function readBigQueryDataset(
    ) {
       return { otherLocation: { location, expected } };
    }
-   return { found: true };
+   const defaultCollation = metadata?.defaultCollation;
+   return {
+      found: true,
+      ...(typeof defaultCollation === "string" && defaultCollation !== ""
+         ? { defaultCollation }
+         : {}),
+      ...(location !== "" ? { location } : {}),
+   };
 }
 
 /** Whether a Google API error says the resource does not exist. */
@@ -291,11 +312,6 @@ function answer(
    return n > 0 ? { found: true } : { notFound: true };
 }
 
-/** A SQL string literal. */
-function literal(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
-}
-
 /** A name segment without the quotes a `name=` may carry around it. */
 function unquoted(segment: string): string {
    const s = segment.trim();
@@ -319,21 +335,4 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
          timer = setTimeout(() => reject(new ContainerReadTimeout(ms)), ms);
       }),
    ]).finally(() => clearTimeout(timer));
-}
-
-/** Run `tasks`, at most `limit` at once. */
-async function runBounded(
-   tasks: (() => Promise<void>)[],
-   limit: number,
-): Promise<void> {
-   let next = 0;
-   const worker = async () => {
-      while (next < tasks.length) {
-         const task = tasks[next++];
-         await task();
-      }
-   };
-   await Promise.all(
-      Array.from({ length: Math.min(limit, tasks.length) }, worker),
-   );
 }

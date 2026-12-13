@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The probe compiler (materialization v2, the shared pieces): small generated
+ * The probe compiler: small generated
  * queries COMPILED against an author's model, never run, to ask the compiler
  * what an expression depends on that a caller sets. Three questions:
  *

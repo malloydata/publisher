@@ -8,9 +8,9 @@
  * live; a repeated (dt, campaign) fails the build, naming the combination;
  * repeats that hold a NULL meet no session, so they build; the wrong-answer
  * shapes (a key compared across types, a joined source invoked with
- * arguments) are refused and answer live; and a `storage=` extension of the
- * inlined parent, its join written over several lines, builds over the
- * parent's table and serves equal to live.
+ * arguments) are refused and answer live; and a materialized extension of
+ * the inlined parent, its join written over several lines, builds and
+ * serves equal to live.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -53,7 +53,7 @@ source: spend_dup is duckdb.table('spend_dup')
 source: spend_p(p::number is 0) is duckdb.table('spend') extend { where: cost > p }
 
 // Built in every scenario, so the companion compiles when sessions is refused.
-#(materialize) storage="lake"
+#(materialize)
 source: spend_copy is spend
 `;
 
@@ -63,7 +63,7 @@ function scenario(join: string, extra = "") {
       fixture = await buildScenario({
          files: {
             "m.malloy": `${JOINED}
-#(materialize) storage="lake" inline=["j"]
+#(materialize) inline=["j"]
 source: s is duckdb.table('sessions') extend {
   primary_key: id
   ${join}
@@ -208,21 +208,23 @@ describe("R4: inline= keyed by two columns over a source invoked with arguments 
    });
 });
 
-describe("R4: a storage= extension of a parent inlining a join keyed over several lines builds over the parent's table", () => {
+describe("R4: a materialized extension of a parent inlining a join keyed over several lines builds", () => {
    const fixture = scenario(
       "join_one: j is spend on\n    dt = j.dt\n    and campaign = j.campaign",
       `
-#(materialize) storage="lake"
+#(materialize)
 source: s_ext is s extend {
   dimension: cost_x2 is j.cost * 2
 }
 `,
    );
 
-   it("builds both, the extension over the parent's table", () => {
+   it("builds both", () => {
       expect(fixture().materializeRefusals).toEqual([]);
       expect(fixture().checkFailures).toEqual({});
-      expect(fixture().storedBuildSQL["s_ext"]).toBeDefined();
+      expect(Object.keys(fixture().physicalTables).sort()).toEqual(
+         ["s", "s_ext", "spend_copy"].sort(),
+      );
    });
 
    it("answers the extension equal to live", async () => {
@@ -240,7 +242,7 @@ describe("R4: inline= keyed on a string a COLLATE written in the instance may co
       fixture = await buildScenario({
          files: {
             "m.malloy": `source: nocase is duckdb.table('spend_nocase')
-#(materialize) storage="lake" inline=["j"]
+#(materialize) inline=["j"]
 source: s is duckdb.table('sessions') extend {
   primary_key: id
   join_one: j is nocase on dt = j.dt and campaign = j.campaign

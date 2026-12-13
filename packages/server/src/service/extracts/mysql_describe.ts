@@ -30,6 +30,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
+import { MYSQL_SESSION_SETUP_SQL } from "../dialects/mysql";
 import type { DescribeDeadline } from "./describe_timeout";
 import {
    type CastFamily,
@@ -321,64 +322,6 @@ export function mysqlOriginType(
    return { kind: "scalar", origin, duckdb: "VARCHAR", text };
 }
 
-/** The binary flag: a `_bin` collation's text carries it, as bytes do. */
-const BINARY_FLAG = 128;
-
-/** The protocol types text arrives as. */
-const TEXT_TYPES: ReadonlySet<number> = new Set([
-   T.VARCHAR,
-   T.VAR_STRING,
-   T.STRING,
-   T.TINY_BLOB,
-   T.MEDIUM_BLOB,
-   T.LONG_BLOB,
-   T.BLOB,
-]);
-
-/**
- * How a build reads column `f`, written `column` (quoted), so DuckDB's
- * `mysql` extension stores the type {@link mysqlOriginType} describes:
- *
- * - text under a `_bin` collation carries the binary flag, which the
- *   extension reads as a BLOB: converted to utf8mb4 for transport, so it
- *   arrives as VARCHAR, its characters unchanged;
- * - the extension types a DECIMAL two digits narrower than its length,
- *   which is one digit short for a scale of 0 and for an unsigned one: cast
- *   to the signed DECIMAL whose length the extension reads as the column's
- *   own precision and scale.
- *
- * Anything else is read as it is.
- */
-export function mysqlReadExpression(f: MysqlField, column: string): string {
-   const text =
-      f.characterSet !== BINARY_COLLATION &&
-      (f.flags & BINARY_FLAG) !== 0 &&
-      TEXT_TYPES.has(f.columnType);
-   if (text) return `CONVERT(${column} USING utf8mb4)`;
-   if (f.columnType === T.DECIMAL || f.columnType === T.NEWDECIMAL) {
-      const p = decimalPrecision(f);
-      const unsigned = (f.flags & UNSIGNED_FLAG) !== 0;
-      if (decimalType(p, f.decimals) && (f.decimals === 0 || unsigned)) {
-         const widened = f.decimals === 0 ? p + 1 : p;
-         return `CAST(${column} AS DECIMAL(${widened},${f.decimals}))`;
-      }
-   }
-   return column;
-}
-
-/**
- * Whether column `f` may hold MySQL's zero date (`0000-00-00`), which
- * DuckDB's `mysql` extension reads as NULL: a DATE, DATETIME or TIMESTAMP.
- */
-export function mysqlMayHoldZeroDate(f: MysqlField): boolean {
-   return (
-      f.columnType === T.DATE ||
-      f.columnType === T.NEWDATE ||
-      f.columnType === T.DATETIME ||
-      f.columnType === T.TIMESTAMP
-   );
-}
-
 /**
  * Each output column of `sql` (Malloy's compiled SQL for a MySQL origin) as
  * MySQL types it, on a session of the describe's own (see the module
@@ -403,7 +346,7 @@ export function describeMysqlColumns(
  * rolled back after `read` (further reads on the session) returns. SQL that
  * is not one statement with a result is refused as not one SELECT.
  */
-export async function withPreparedFields<T>(
+async function withPreparedFields<T>(
    session: MysqlDescribeSession,
    sql: string,
    deadline: DescribeDeadline,
@@ -411,6 +354,8 @@ export async function withPreparedFields<T>(
 ): Promise<T> {
    // A metadata lock the prepare waits on ends within the budget.
    const seconds = Math.max(1, Math.ceil(deadline.left("the describe") / 1000));
+   // String literals read as Malloy writes them, as on its own sessions.
+   await session.query(MYSQL_SESSION_SETUP_SQL);
    await session.query("SET SESSION time_zone = '+00:00'");
    // Unset, so each column definition names the collation the column
    // compares by; otherwise it names the result character set's default.

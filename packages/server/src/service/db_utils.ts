@@ -18,7 +18,7 @@ import {
    sqlInFilter,
    type SchemaField,
 } from "./introspection_helpers";
-import { sqlLiteral } from "./introspection_sql";
+import { sqlLiteralForType } from "./introspection_sql";
 import { ApiConnection } from "./model";
 import { RECORD_COLUMN_TYPE } from "./record_column_type";
 
@@ -27,7 +27,7 @@ export {
    columnsOfSchema,
    extractErrorDataFromError,
    sqlInFilter,
-   sqlLiteral,
+   sqlLiteralForType,
 };
 
 type ApiSchema = components["schemas"]["Schema"];

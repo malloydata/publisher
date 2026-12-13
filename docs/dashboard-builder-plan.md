@@ -15,11 +15,11 @@ document of its own.
 
 ### The format
 
-- **One document type, two layouts.** `layout=grid` places tiles across `dashboard { columns=N }`;
-  `layout=linear` stacks them in one column. The tag decides, never the folder.
+- **One document type, two layouts.** `layout="grid"` places tiles across `dashboard { columns=N }`;
+  `layout="linear"` stacks them in one column. The tag decides, never the folder.
 - **Query tiles** name a view (`"overview -> kpis"`) or a model-level query; their label, subtitle, chart
   and card come from the view's tags.
-- **Text tiles** are named `##|(markdown) name` blocks listed as `name { kind=text }`.
+- **Text tiles** are named `##|(markdown) name` blocks listed as `"name" { kind="text" }`.
 - **Layout on each tile's entry.** An entry can carry `row`, `col`, `colspan`, `rowspan` and `break`:
   `"overview -> kpis" { row=1 col=1 colspan=12 rowspan=3 }`. Entry values win over the view's
   `# colspan` and `# break`, so one view can sit at different widths on different reports.
@@ -28,7 +28,7 @@ document of its own.
 - **Free placement.** A report where any tile has a `row` is placed: rows are fixed tracks, each tile sits
   where it says, and empty cells stay empty. A placed tile with no `rowspan` is 5 rows (text 2); one with
   no `row` or `col` fills the first free cell. On a phone tiles stack top to bottom, then left to right.
-- **Filters** are `given:` declarations with their control contract in tags (`label`, `control=select` or
+- **Filters** are `given:` declarations with their control contract in tags (`label`, `control="select"` or
   `multiselect`, `suggest { … }`, ranges); other inputs follow the given's type. A report declares its own
   filters, binds the model's by name, and sets starting values in `## artifact { givens { … } }`.
 - **Drill.** `# drill { to=… given=… }` on a dimension makes its cells open another report, or this one,

@@ -28,6 +28,7 @@ import { BuildInstruction } from "../domain/types";
 import { isActiveRun } from "./run_status";
 import { KeyedLock } from "./keyed_lock";
 import { assertNoOwnedNameHeld } from "./table_ownership";
+import { readRunHistory } from "../../versions/run_history";
 
 /**
  * Which tables an active run of a package writes, so two runs never write one
@@ -73,7 +74,8 @@ export class TableClaims {
       if (wanted.size === 0) return;
       // Read under the table lock, never from a run's snapshot: what other
       // runs claim is what changes between a run's start and its claim.
-      const runs = await this.repository().listMaterializations(
+      const runs = await readRunHistory(
+         this.repository(),
          environmentId,
          packageName,
       );
@@ -162,6 +164,36 @@ export class TableClaims {
    }
 
    /**
+    * Record the tables run `id` writes (WRITES_TABLES_KEY) and where each
+    * lives (WRITES_TARGETS_KEY),
+    * under the package's table lock, which a reclaim of swept runs decides
+    * under: the reclaim reads either no record, and decides nothing, or this
+    * one, and keeps these tables.
+    */
+   async recordTargets(
+      environmentId: string,
+      packageName: string,
+      id: string,
+      instructions: BuildInstruction[],
+      targets: WriteTarget[],
+   ): Promise<void> {
+      await this.withTableLock(environmentId, packageName, async () => {
+         const run = await this.repository().getMaterializationById(id);
+         await this.repository().updateMaterialization(id, {
+            metadata: {
+               ...(run?.metadata ?? {}),
+               // Every table, by name: a target is recorded only for a
+               // source the package's plan knows, and the run's may differ.
+               [WRITES_TABLES_KEY]: [
+                  ...new Set(instructions.map((i) => i.physicalTableName)),
+               ],
+               [WRITES_TARGETS_KEY]: targets,
+            },
+         });
+      });
+   }
+
+   /**
     * Mark, on every other run of the package, the entries a run about to
     * write `instructions` makes stale: an entry naming one of those tables
     * built from another definition (another content address) no longer says
@@ -183,7 +215,8 @@ export class TableClaims {
          addresses.add(i.sourceEntityId);
          rebuilt.set(table, addresses);
       }
-      for (const m of await this.repository().listMaterializations(
+      for (const m of await readRunHistory(
+         this.repository(),
          environmentId,
          packageName,
       )) {
@@ -254,7 +287,8 @@ export class TableClaims {
    ): Promise<void> {
       if (tables.length === 0) return;
       await this.withTableLock(environmentId, packageName, async () => {
-         for (const m of await this.repository().listMaterializations(
+         for (const m of await readRunHistory(
+            this.repository(),
             environmentId,
             packageName,
          )) {

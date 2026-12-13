@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT
 > leads, plan the pages and the paths between them, write the findings, and leave things out.
 >
 > A data app is not a dashboard. In Publisher a dashboard is a report: a `.malloy` file with an `## artifact` tag
-> and `layout=grid`, built with the `malloy-reports` skill (`docs/choosing-a-surface.md`). `SKILL.md`, "When this is
+> and `layout="grid"`, built with the `malloy-reports` skill (`docs/choosing-a-surface.md`). `SKILL.md`, "When this is
 > the right tool", says which to build.
 
 ## The idea

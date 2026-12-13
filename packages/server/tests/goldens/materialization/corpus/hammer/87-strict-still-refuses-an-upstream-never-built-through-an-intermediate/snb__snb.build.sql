@@ -18,7 +18,6 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/snb/snb.malloy
 -- connection: orders_pg
--- reads: daily@<hammer>/snb/snb.malloy
 -- sourceEntityId: 8f067150c16e8a60bcd4fb8d4db1a38763cdf8254bc941872e56f2a680971e9f
 -- compiler key: 8f067150c16e8a60bcd4fb8d4db1a38763cdf8254bc941872e56f2a680971e9f (the sourceEntityId)
 -- build SQL:
@@ -39,26 +38,15 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM __stage1 as base
--- build SQL with every other planned source built:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     base."total_amount" as "total_amount"
-  FROM built.daily as base
-)
-SELECT 
-   COALESCE(SUM(base."total_amount"),0) as "grand_total"
-FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/snb/snb.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/snb/snb.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.snb_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -68,37 +56,18 @@ source: daily_wide is daily -> { select: * } extend {
   dimension: big_day is total_amount > 100
 }
 
-                                         
+                            
 source: rollup is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="snb_daily" storage=lake
-source: daily__persist is daily
-
-#@ persist name="snb_rollup" storage=lake
-source: rollup__persist is rollup
-
--- ==== <hammer>/snb/snb.malloy (text 2 of 2)
+-- ==== <hammer>/snb/snb.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
+import { daily__mat__base is daily } from 'snb.malloy'
+import { rollup__mat__base is rollup } from 'snb.malloy'
 
-source: orders is orders_pg.table('public.snb_orders')
+#@ persist name="snb_daily"
+source: daily__mat is daily__mat__base
 
-#@ persist name="snb_daily" storage=lake
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
-
-source: daily_wide is daily -> { select: * } extend {
-  dimension: big_day is total_amount > 100
-}
-
-                                         
-source: rollup is daily_wide -> {
-  aggregate: grand_total is total_amount.sum()
-}
-
-#@ persist name="snb_rollup" storage=lake
-source: rollup__persist is rollup
+#@ persist name="snb_rollup"
+source: rollup__mat is rollup__mat__base

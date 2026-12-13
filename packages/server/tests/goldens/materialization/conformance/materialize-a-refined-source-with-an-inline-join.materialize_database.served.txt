@@ -1,0 +1,45 @@
+// conformance: materialize: a refined source with an inline join [materialize_database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { persistence }
+##! experimental { virtual_source }
+type: enriched__served is {
+   id::number,
+   customer_id::number,
+   region::string,
+   status::string,
+   amount::number,
+   discount::number,
+   order_date::date,
+   created_at::timestamp,
+   order::number,
+   order_month::timestamp,
+   big::boolean
+}
+
+import "raw.malloy"
+
+#(materialize)
+source: enriched is duckdb.virtual('58628af49b4e48235c69d52e03ffa558cec96f5ed8cc67b5c1622215e2bf6909')::enriched__served extend {
+  internal rename:
+    order_month__stored is order_month
+  private rename:
+    id__stored is id
+    customer_id__stored is customer_id
+    order__stored is order
+  dimension:
+    id is id__stored::"BIGINT"
+    customer_id is customer_id__stored::"BIGINT"
+    order is order__stored::"BIGINT"
+  join_one: c is customers_raw extend {
+    dimension: seg_up is upper(segment)
+  } on customer_id = c.id
+  dimension:
+    #(doc) "Month of the order"
+    order_month is (order_month__stored::"DATE").month
+  measure: total is amount.sum()
+}
+
+source: enriched_ext is enriched extend {
+  measure: n is count()
+}

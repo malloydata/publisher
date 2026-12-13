@@ -18,7 +18,7 @@ import { TEXT_TILE_PLACEHOLDER } from "./TextTileBody";
 import { useReportEditor } from "./useReportEditor";
 import { dragEdge } from "./testing/resize";
 
-const SOURCE = `## artifact { title="Storefront" tiles=[intro { kind=text colspan=12 }, "a -> by_cat", empty { kind=text }] } dashboard { columns=12 }
+const SOURCE = `## artifact { title="Storefront" tiles=["intro" { kind="text" colspan=12 }, "a -> by_cat", "empty" { kind="text" }] } dashboard { columns=12 }
 import "../data_app.malloy"
 
 ##|(markdown) intro
@@ -102,7 +102,7 @@ describe("ReportBuilder: text tiles", () => {
       fireEvent.click(button("Save"));
       await waitFor(() => expect(written).toBeDefined());
       expect(written).toContain(
-         'tiles=[intro { kind=text colspan=12 }, "a -> by_cat", empty { kind=text }, text_1 { kind=text colspan=12 }]',
+         'tiles=["intro" { kind="text" colspan=12 }, "a -> by_cat", "empty" { kind="text" }, "text_1" { kind="text" colspan=12 }]',
       );
       expect(written).toContain("##|(markdown) text_1\n|##");
       // What was there is untouched.
@@ -144,7 +144,7 @@ describe("ReportBuilder: text tiles", () => {
 
       fireEvent.click(button("Save"));
       await waitFor(() => expect(written).toBeDefined());
-      expect(written).toContain("intro { kind=text colspan=6 }");
+      expect(written).toContain('"intro" { kind="text" colspan=6 }');
    });
 
    it("removes a text tile from its ×, block and entry together", async () => {
@@ -157,7 +157,9 @@ describe("ReportBuilder: text tiles", () => {
 
       fireEvent.click(button("Save"));
       await waitFor(() => expect(written).toBeDefined());
-      expect(written).toContain('tiles=["a -> by_cat", empty { kind=text }]');
+      expect(written).toContain(
+         'tiles=["a -> by_cat", "empty" { kind="text" }]',
+      );
       expect(written).not.toContain("##|(markdown) intro");
       expect(written).toContain("##|(markdown) empty");
    });

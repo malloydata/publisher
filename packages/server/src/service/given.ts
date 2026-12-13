@@ -10,8 +10,10 @@
 import {
    type GivenValue,
    isSourceDef,
+   Model as MalloyModel,
    type ModelDef,
    type NamedQueryDef,
+   type PreparedQuery,
 } from "@malloydata/malloy";
 import type { Annotations } from "@malloydata/malloy";
 import {
@@ -21,8 +23,11 @@ import {
    TemporalFilterExpression,
 } from "@malloydata/malloy-filter";
 import { BadRequestError } from "../errors";
+import { marksSecure, routeGroup } from "./annotation_reader";
 import { isReservedRoute } from "./annotations";
-import { referencedGivenNames } from "./authorize";
+import { gateGivens } from "./governance/gate";
+import { renderGivenType } from "./given_type";
+import { queryGivenUsageIds } from "./governance/ir/prepared_query";
 import { MARKDOWN_ROUTE } from "./notebook";
 import type { Tag } from "@malloydata/malloy-tag";
 import { motlyTag, tagNumeric, tagText } from "./motly";
@@ -145,7 +150,7 @@ export function readGivenControlSpec(
    const rangeMax = tagNumeric(tag, "range_max");
    if (rangeMax !== undefined) spec.rangeMax = rangeMax;
 
-   const suggest = tag.tag("suggest");
+   const suggest = routeGroup(tag, "suggest");
    if (suggest) {
       const parsed: GivenSuggestSpec = {};
       const query = presentText(suggest, "query");
@@ -168,7 +173,8 @@ export function readGivenControlSpec(
 }
 
 /** Whether a given declares no default: its parsed default and its rendered text are both absent. */
-function givenDeclaresNoDefault(given: MalloyGiven): boolean {
+export function givenDeclaresNoDefault(given: MalloyGiven): boolean {
+   // MALLOY-GAP(unfiled): Given.required
    const loose = given as unknown as {
       default?: unknown;
       _internal?: { default?: unknown; defaultText?: string };
@@ -190,13 +196,7 @@ function givenDeclaresNoDefault(given: MalloyGiven): boolean {
  *   valid Malloy.
  */
 export function malloyGivenToApi(given: MalloyGiven): MalloyGivenApi {
-   const type = given.type;
-   const renderedType =
-      type.type === "filter expression"
-         ? `filter<${type.filterType}>`
-         : type.type === "array" && type.elementTypeDef?.type
-           ? `${type.elementTypeDef.type}[]`
-           : type.type;
+   const renderedType = renderGivenType(given.type);
    const allNotes = given.annotations.forRoute(undefined);
    return {
       name: given.name,
@@ -211,11 +211,12 @@ export function malloyGivenToApi(given: MalloyGiven): MalloyGivenApi {
       // Reads the reserved plain-`#` notes the line above drops, which is where
       // the control tags live.
       ...readGivenControlSpec(allNotes.map((note) => note.text)),
-      ...(allNotes.some((note) => note.route === "secure") && { secure: true }),
+      ...(marksSecure(allNotes.map((note) => note.text)) && { secure: true }),
       // The rendered literal exists only on Malloy's private `_internal` (the
       // public `.default` is an AST). A local cast, because widening
       // `MalloyGiven` would collide with the SDK `Given`'s own `_internal` at
       // every `as MalloyGiven` site.
+      // MALLOY-GAP(unfiled): Given.defaultText
       default: (given as { _internal?: { defaultText?: string } })._internal
          ?.defaultText,
       // From the parsed default and the rendered text together, so neither
@@ -240,6 +241,31 @@ export function collectGivenRefs(value: unknown, into: Set<string>): void {
       into.add(node.refName);
    }
    for (const child of Object.values(node)) collectGivenRefs(child, into);
+}
+
+/**
+ * The givens a compiled query reads, in the order it reads them: each by the
+ * name its file binds it with (`PreparedQuery.givens`), or, for one the file
+ * does not surface (an imported source reads it, but the import does not bring
+ * it in), by its declared name. Those have no control; the lint names them.
+ */
+export function givensInReadOrder(prepared: PreparedQuery): string[] {
+   const surfaceName = new Map(
+      Array.from(prepared.givens, ([name, given]) => [given.id, name]),
+   );
+   // MALLOY-GAP: `PreparedQuery.givens` is in declaration order and leaves out
+   // a given the file does not surface; only the private usage ids keep the
+   // query's own order, and only the registry names the rest.
+   const registry = prepared._modelDef.givens ?? {};
+   const read = (queryGivenUsageIds(prepared) ?? []).flatMap((id) => {
+      const name = surfaceName.get(id) ?? registry[id]?.name;
+      return name === undefined ? [] : [name];
+   });
+   // Never fewer than Malloy's public answer, should the private list go.
+   return [
+      ...read,
+      ...[...surfaceName.values()].filter((n) => !read.includes(n)),
+   ];
 }
 
 /**
@@ -274,33 +300,34 @@ export function gateGivenSource(
  * Build the lookup a `suggest` is resolved against. A source's names are the
  * givens its own `where:` reads plus those its EFFECTIVE gates read; the
  * caller supplies the gates (see {@link gateGivenSource}) because inheritance
- * is resolved by `extractSourcesFromModelDef`. A named query adds its own
- * `givenUsage`. `surfaced` narrows every answer to names the entry can bind,
- * since any other yields an "unknown given" error.
+ * is resolved by `extractSourcesFromModelDef`. A named query adds Malloy's
+ * `PreparedQuery.givens`: everything it reads, joins included, by the names
+ * the entry binds. `surfaced` narrows every answer to names the entry can
+ * bind, since any other yields an "unknown given" error.
  */
 export function suggestGivenLookup(
    modelDef: ModelDef,
    gatesBySource: (source: string) => readonly string[] | undefined,
    surfaced?: ReadonlySet<string>,
 ): SuggestGivenLookup {
-   const registry = modelDef.givens ?? {};
+   const model = new MalloyModel(modelDef, [], []);
    const bySource = new Map<string, string[]>();
-   const byQuery = new Map<string, { own: string[]; source?: string }>();
-   for (const obj of Object.values(modelDef.contents)) {
+   const byQuery = new Map<string, { key: string; source?: string }>();
+   for (const [key, obj] of Object.entries(modelDef.contents)) {
       if (isSourceDef(obj)) {
          const name = obj.as || obj.name;
          const refs = new Set<string>();
          collectGivenRefs(obj.filterList, refs);
-         for (const expr of gatesBySource(name) ?? []) {
-            for (const given of referencedGivenNames(expr)) refs.add(given);
+         for (const given of gateGivens(gatesBySource(name) ?? [])) {
+            refs.add(given);
          }
          bySource.set(name, Array.from(refs));
       } else if (obj.type === "query") {
          const query = obj as NamedQueryDef;
          byQuery.set(query.as || query.name, {
-            own: (query.givenUsage ?? [])
-               .map((usage) => registry[usage.id]?.name)
-               .filter((n): n is string => n !== undefined),
+            key,
+            // MALLOY-GAP: no public API names a query's run target (a future
+            // `PreparedQuery` accessor); the gates are keyed by its name.
             source:
                typeof query.structRef === "string"
                   ? query.structRef
@@ -321,7 +348,7 @@ export function suggestGivenLookup(
          const found = byQuery.get(name);
          if (!found) return undefined;
          return narrow([
-            ...found.own,
+            ...givensInReadOrder(model.getPreparedQueryByName(found.key)),
             ...(found.source ? (bySource.get(found.source) ?? []) : []),
          ]);
       },

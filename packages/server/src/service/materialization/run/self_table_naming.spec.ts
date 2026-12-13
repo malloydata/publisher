@@ -1032,7 +1032,7 @@ describe("the one rename rule: what an auto-run offers to the reclaim", () => {
       ]);
    });
 
-   describe("a storage= destination changed", () => {
+   describe("a table an older release built in a storage destination", () => {
       let restore: () => void;
       beforeEach(() => {
          restore = installSettings({
@@ -1041,46 +1041,31 @@ describe("the one rename rule: what an auto-run offers to the reclaim", () => {
       });
       afterEach(() => restore());
 
-      const stored = (storage: string | undefined) =>
-         compiledWith(
+      it("is rebuilt in the source's own database and offered from its old place", () => {
+         const name = "pa__s__s__p0123abcd";
+         const r = deriveSelfInstructions(
+            compiledWith(
+               { s: fakeSource({ name: "s", sourceEntityId: "a1" }) },
+               [["s"]],
+            ),
+            undefined,
             {
-               s: fakeSource({
-                  name: "s",
-                  sourceEntityId: "a1",
-                  ...(storage ? { annotationFields: { storage } } : {}),
-               }),
+               a1: {
+                  ...prior(name, "a1"),
+                  storageDestinationName: "lake",
+               } as ManifestEntry,
             },
-            [["s"]],
+            undefined,
+            PKG,
          );
-
-      for (const [from, to] of [
-         ["lake", "lake2"],
-         ["lake", undefined],
-         [undefined, "lake"],
-      ] as const) {
-         it(`from ${from ?? "the source's own database"} to ${to ?? "the source's own database"}: offered from its old place`, () => {
-            const name = "pa__s__s__p0123abcd";
-            const r = deriveSelfInstructions(
-               stored(to),
-               undefined,
-               {
-                  a1: {
-                     ...prior(name, "a1"),
-                     ...(from ? { storageDestinationName: from } : {}),
-                  } as ManifestEntry,
-               },
-               undefined,
-               PKG,
-            );
-            expect(r.carried).toEqual({});
-            expect(r.renamed).toHaveLength(1);
-            expect(r.renamed[0]).toMatchObject({
-               previousName: name,
-               previousPlace: from ? { storageDestinationName: from } : {},
-               ...(to ? { storageDestinationName: to } : {}),
-            });
+         expect(r.carried).toEqual({});
+         expect(r.renamed).toHaveLength(1);
+         expect(r.renamed[0]).toMatchObject({
+            previousName: name,
+            previousPlace: { storageDestinationName: "lake" },
          });
-      }
+         expect(r.renamed[0].storageDestinationName).toBeUndefined();
+      });
    });
 
    it("nothing for a table carried, an edit to the SQL, or a name another source now takes", () => {

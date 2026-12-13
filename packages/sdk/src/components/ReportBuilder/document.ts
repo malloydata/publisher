@@ -65,7 +65,7 @@ export interface LocalGiven {
    label?: string;
    /** `# description="…"`: helper text under the control. */
    description?: string;
-   /** `control=select` / `multiselect`. */
+   /** `control="select"` / `"multiselect"`. */
    control?: string;
    /**
     * `suggest { source=products dimension=category }`, or `{ query=… }`: where
@@ -205,7 +205,7 @@ export interface QueryTile {
 
 /**
  * A markdown tile: prose between the query tiles, written as a `##|(markdown) <name>` block
- * and listed in `tiles=[…]` as `<name> { kind=text }`. Its layout lives on that list entry,
+ * and listed in `tiles=[…]` as `"<name>" { kind="text" }`. Its layout lives on that list entry,
  * as every tile's does.
  */
 export interface TextTile {
@@ -303,7 +303,7 @@ export interface DashboardDocument {
    description?: string;
    /** `# dashboard { columns=N }` as the file has it; a notebook's grid is one column whatever it says. */
    columns?: number;
-   /** `## artifact { autorun=false }`. Absent means autorun. */
+   /** `## artifact { autorun=@false }`. Absent means autorun. */
    autorun?: boolean;
    imports: DashboardImport[];
    sources: DashboardSource[];

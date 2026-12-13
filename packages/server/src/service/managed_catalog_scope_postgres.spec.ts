@@ -22,6 +22,7 @@ import { Client } from "pg";
 import type { components } from "../api";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { getSchemasForConnection, listTablesForSchema } from "./db_utils";
+import { authorSqlInventory } from "./author_sql_inventory";
 import { Package } from "./package";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -205,7 +206,13 @@ describe.skipIf(!PG_URL)(
          const pkg = Object.create(Package.prototype) as Package;
          Object.assign(pkg, {
             models: new Map([
-               ["m.malloy", { getModelDef: () => compiled._modelDef }],
+               [
+                  "m.malloy",
+                  {
+                     authorSqlInventory: () =>
+                        authorSqlInventory(compiled._modelDef),
+                  },
+               ],
             ]),
             getMalloyConnection: (name: string) =>
                env.malloyConfig.connections.lookupConnection(name),

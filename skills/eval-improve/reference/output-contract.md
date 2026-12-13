@@ -4,7 +4,7 @@
 
 WHAT YOUR EDIT MAY HAVE DONE TO OTHER CASES
 
-The full case file is {cases_file} -- all of them, not just this cluster's. Per
+The full case file is named in your prompt -- all of them, not just this cluster's. Per
 the skill's Step 4, if your edit changed what an entity MEANS, grep that file
 for the entity name and re-derive every golden that depends on it. Report them;
 do not repair them. Editing the answer key you are scored against is the one

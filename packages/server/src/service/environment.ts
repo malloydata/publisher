@@ -1,6 +1,23 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { settings } from "../settings";
+import {
+   contractsMalloyText,
+   decodeContract,
+   type PackageLoadInputs,
+   type VersionContract,
+} from "./inputs/contract";
+import {
+   assertContractLocationAllowed,
+   readContractLocation,
+} from "./inputs/contract_location";
+import { statusFinding, type LoadFinding } from "./inputs/binding_check";
+import type {
+   StoredVersionContract,
+   VersionContractStore,
+} from "../storage/DatabaseInterface";
+import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
    type DigestPeers,
    digestSharedConnections,
@@ -36,11 +53,14 @@ import {
 import {
    BadRequestError,
    BuildPlanRefreshingError,
+   ConflictError,
    ConnectionNotFoundError,
    DatabaseBusyError,
    DestinationNotFoundError,
    DryRunCapacityError,
    EnvironmentNotFoundError,
+   type ExtractDeclarationFinding,
+   ExtractDeclarationsRefusedError,
    InvalidModelPathError,
    ManifestBindFailedError,
    PackageAdmissionRefusedError,
@@ -50,18 +70,19 @@ import {
    WriteRollbackFailedError,
    WriteRolledBackError,
    WriteVerifyError,
+   withFilesystemPath,
 } from "../errors";
 import { isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
+import { emitEvent, jsonAttribute } from "./logs/events";
 import { errorCodeOf } from "../error_code";
 import {
    withoutAbsolutePaths,
    withPackageRelativeErrors,
 } from "../package_relative_text";
-import { redactPgSecrets } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import {
    isTransientDatabaseError,
-   refuseTransientlyUnread,
    TransientTableReadError,
 } from "../transient_database_errors";
 import { TransientRetries, type TransientFailure } from "./transient_retry";
@@ -79,19 +100,18 @@ import {
 import {
    FreshnessManifest,
    ManifestEntry,
+   entryDestination,
 } from "./materialization/domain/types";
 import {
    confinedPackagePath,
    errMessage,
    ImportOutsidePackageError,
-   readPackageURL,
 } from "../utils";
 import { isDeepStrictEqual } from "util";
 import { pathToFileURL } from "url";
 import {
    buildEnvironmentMalloyConfig,
    EnvironmentMalloyConfig,
-   isCatalogNotCreatedYet,
    InternalConnection,
 } from "./connection";
 import {
@@ -112,22 +132,25 @@ import type { KeptTable } from "./materialization/domain/types";
 import { ApiConnection } from "./model";
 import {
    destinationOverlaps,
+   extractSchemasCurrent,
    refuseListedDestinationSchema,
 } from "./destination_overlap";
 import {
    BUILD_PLAN_REFRESH_WAIT_MS,
-   destinationOfAlias,
-   type DestinationAbsence,
    type PackageMaterialization,
    SimulationCache,
    simulateBuild,
    simulationNoteMessage,
-   snapshotsChanging,
+   snapshotsChangingTables,
+   gateReadsOfSource,
+   queryFilterReadsOfQuery,
 } from "./materialization";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
+import { declaredPackageScope, readPackageManifest } from "./package_manifest";
 import type { ExtractEnvironment } from "./extracts/extract_binding";
+import { describeExtractColumns } from "./extracts/describe_extract";
 import { resolvePatchedSettings } from "./package_patch";
 import { environmentResource, packageResource } from "../api_resource";
 import { parsePackageName, type PackageName, VersionRef } from "./identity";
@@ -143,6 +166,7 @@ import {
    PackageLoadTracker,
    type StaleCompileError,
 } from "./package_lifecycle";
+import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import {
    compileSource,
@@ -150,7 +174,6 @@ import {
    type CompileSourceResult,
 } from "./compile_source";
 import { type OverlayFile } from "./request_overlay";
-import { destinationSchemaOf } from "./materialization/domain/storage_table_path";
 
 export {
    COMPILE_SCOPES,
@@ -164,8 +187,6 @@ import {
 } from "./configured_publish_retry";
 import { VersionRegistry, VersionService } from "./versions/version_service";
 import { StatusSnapshot } from "./status_snapshot";
-import { type MeteredSource, usageCatalog } from "./statement_usage";
-import { registerDestinationGeneration } from "./served_copy_metering";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
 import { readManifestVersion, VersionStore } from "./versions/version_store";
@@ -284,6 +305,13 @@ export function resetAdmissionTelemetryForTesting(): void {
  * throws to refuse it.
  */
 export type AdmitUpdate = (body: ApiPackage, target: ApiPackage) => ApiPackage;
+
+/** A fetched manifest's extract entries. */
+function extractEntriesOf(
+   entries: Record<string, ManifestEntry>,
+): ManifestEntry[] {
+   return Object.values(entries).filter((e) => e.extract !== undefined);
+}
 
 /** The publisher.json fields a metadata write may set. */
 type PackageManifestUpdate = {
@@ -507,13 +535,18 @@ export function manifestBindKey(
    manifestLocation: string,
    versionId: string | undefined,
    tableNameManifest: Readonly<Record<string, unknown>>,
-   storageEntries: Readonly<Record<string, unknown>>,
+   extractEntries: Readonly<Record<string, unknown>>,
    destinations: Readonly<Record<string, unknown>> = {},
 ): string {
+   // The hashed keys keep their spelling, so a bind key is stable.
    const entries = crypto
       .createHash("sha256")
       .update(
-         canonicalJson({ tableNameManifest, storageEntries, destinations }),
+         canonicalJson({
+            tableNameManifest,
+            storageEntries: extractEntries,
+            destinations,
+         }),
       )
       .digest("hex");
    return canonicalJson({
@@ -521,6 +554,15 @@ export function manifestBindKey(
       versionId: versionId ?? null,
       entries,
    });
+}
+
+/** A load failure's `#(extract)` declaration findings, as its record carries them. */
+export function extractFindingsOf(error: unknown): {
+   extractFindings?: readonly ExtractDeclarationFinding[];
+} {
+   return error instanceof ExtractDeclarationsRefusedError
+      ? { extractFindings: error.findings }
+      : {};
 }
 
 export class Environment {
@@ -545,7 +587,9 @@ export class Environment {
     * First loads, version rebinds and manifest binds a transient database
     * error stopped, each retried in the background up to a cap.
     */
-   private readonly transientRetries = new TransientRetries(redactPgSecrets);
+   private readonly transientRetries = new TransientRetries((s) =>
+      redactSecrets(s),
+   );
    /**
     * For each manifest bind's transient retry record, what the failures it
     * counts were binding (`retryManifestBindIfTransient`).
@@ -661,7 +705,7 @@ export class Environment {
    //
    // `reader` says who reads the runs: a published version (only its own runs
    // under `scope: version`) or the unversioned slot (see ServingReader).
-   private storageBindingResolver?: (
+   private runStoreBindingResolver?: (
       packageName: string,
       reader: ServingReader,
    ) => Promise<Record<string, ManifestEntry>>;
@@ -781,7 +825,9 @@ export class Environment {
          );
       } catch (err) {
          logger.error(`Failed to write README.md`, { error: err });
-         throw new Error(`Failed to update environment README`, { cause: err });
+         throw new Error(`Failed to update environment README`, {
+            cause: withFilesystemPath(err, readmePath),
+         });
       }
    }
 
@@ -798,6 +844,9 @@ export class Environment {
                        true,
                     );
             let nextMalloyConfig:
+               | ReturnType<typeof buildEnvironmentMalloyConfig>
+               | undefined;
+            let nextConnectionsOnly:
                | ReturnType<typeof buildEnvironmentMalloyConfig>
                | undefined;
             if (payloadConnections) {
@@ -821,6 +870,19 @@ export class Environment {
                   mergedConnections,
                   this.environmentPath,
                   isUpdateConnectionRequest,
+                  { destinations: nextDestinations ?? this.destinations },
+               );
+            } else if (
+               nextDestinations &&
+               !extractSchemasCurrent(this.apiConnections, nextDestinations)
+            ) {
+               // The extract schemas a managed connection reads follow the
+               // destinations over its catalog: re-attached with the new ones.
+               nextConnectionsOnly = buildEnvironmentMalloyConfig(
+                  this.apiConnections,
+                  this.environmentPath,
+                  true,
+                  { destinations: nextDestinations },
                );
             }
 
@@ -835,6 +897,9 @@ export class Environment {
             }
             if (nextDestinations) {
                this.applyStorageDestinations(nextDestinations);
+            }
+            if (nextConnectionsOnly) {
+               this.updateConnections(nextConnectionsOnly);
             }
             if (nextMalloyConfig) {
                this.updateConnections(nextMalloyConfig);
@@ -875,6 +940,8 @@ export class Environment {
       const malloyConfig = buildEnvironmentMalloyConfig(
          connections,
          environmentPath,
+         false,
+         { destinations: storageDestinations },
       );
 
       logger.info(
@@ -1133,27 +1200,12 @@ export class Environment {
    }
 
    /**
-    * Give a loaded package the destination connections its serve shapes
-    * compile against, resolved live so a list swap needs no reload. A push,
-    * not a `Package.create` argument, because a model's own compile config
-    * must never contain a destination. Missing it costs routing (queries go
-    * live), never correctness; it must run before serve bindings are pushed.
+    * Give a loaded package the environment's deployment facts, read live: a
+    * connection configured after the load clears its publish warning with no
+    * reload.
     */
-   private attachDestinationServeConfig(_package: Package): void {
-      _package
-         .materialization()
-         .setServeDestinationConfig(() =>
-            this.getStorageDestinationMalloyConfig(),
-         );
-      // Live too: a destination configured after the load clears its
-      // publish warning (P13) with no reload.
+   private attachDeploymentFacts(_package: Package): void {
       _package.materialization().setDeploymentFacts({
-         destinationNames: () =>
-            this.destinationsAuthoritative
-               ? this.namedDestinations().flatMap((d) =>
-                    d.name ? [d.name] : [],
-                 )
-               : undefined,
          connectionCanHoldTable: (connectionName) => {
             if (!this.connectionsAuthoritative) return undefined;
             const connection = this.apiConnections.find(
@@ -1171,14 +1223,6 @@ export class Environment {
                )?.ducklakeConnection,
             ),
       });
-      // Live, like the config: a destination list swap needs no reload.
-      _package
-         .materialization()
-         .setServeDestinationSchema((destinationName) =>
-            destinationSchemaOf(
-               this.namedDestinations().find((d) => d.name === destinationName),
-            ),
-         );
    }
 
    /**
@@ -1203,30 +1247,7 @@ export class Environment {
             named,
             destinationRoot,
             false,
-            {
-               origin: "storage-destination",
-               // A destination reopened after its instance died or lost its
-               // catalog: serve shapes compiled against the closed connection
-               // recompile.
-               onDuckDBReopened: () => this.invalidateCompiledLegs(),
-            },
-         );
-         // Where a read through this generation is metered, fixed with the
-         // configs its attaches are built from: a statement compiled over it
-         // runs on it (draining, once retired), so its record names this
-         // catalog even after a cutover or a removal (query_execution.ts).
-         const sources = new Map<string, MeteredSource>();
-         for (const d of named) {
-            if (d.name) {
-               sources.set(d.name, {
-                  connection: d.name,
-                  catalog: usageCatalog(d),
-               });
-            }
-         }
-         registerDestinationGeneration(
-            this.destinationMalloyConfig.malloyConfig,
-            sources,
+            { origin: "storage-destination" },
          );
       } catch (error) {
          logger.error(
@@ -1246,10 +1267,6 @@ export class Environment {
             `environment ${this.environmentName} destinations`,
             () => previous.releaseConnections(),
          );
-         // Memoized serve shapes hold the retired generation's connections but
-         // are keyed on the binding set, which this does not change; left in
-         // place, every routed query would quietly fall back to live.
-         this.invalidateCompiledLegs();
       }
    }
 
@@ -1357,13 +1374,16 @@ export class Environment {
          const retryFailed = this.planRefreshRetrying.delete(next);
          this.planRefreshesRunning++;
          const connections = this.lastChangedConnections;
-         next
-            .refreshBuildPlan({
+         // Counted for the memory governor: a re-derivation compiles in the
+         // load pool outside any package load.
+         trackBackgroundWork(() =>
+            next.refreshBuildPlan({
                retryFailed,
                // A version's files never change; only the unversioned package
                // a reload replaces can serve an older model than its files.
                isStale: () => this.servesOlderModel(next),
-            })
+            }),
+         )
             .then((derived) => {
                if (derived) {
                   const backoff = this.planRefreshBackoff.get(next);
@@ -1427,21 +1447,9 @@ export class Environment {
       }
    }
 
-   /** Drop every loaded model's memoized serve shape; the next query recompiles. */
-   private invalidateCompiledLegs(): void {
-      for (const _package of this.packages.values()) {
-         _package.materialization().invalidateCompiledLegs();
-      }
-      // Loaded versions too: they compiled against the destinations that just
-      // changed.
-      for (const [, , version] of this.versionService?.cache.entries() ?? []) {
-         version.materialization().invalidateCompiledLegs();
-      }
-   }
-
    /**
-    * The connections a serve shape may compile against. Never the same object
-    * as {@link getEnvironmentMalloyConfig}: the two resolve disjoint name sets.
+    * The storage destinations' connections. Never the same object as
+    * {@link getEnvironmentMalloyConfig}: the two resolve disjoint name sets.
     */
    public getStorageDestinationMalloyConfig() {
       return this.destinationMalloyConfig.malloyConfig;
@@ -1456,9 +1464,17 @@ export class Environment {
       return {
          environmentName: this.environmentName,
          destinations: () => this.namedDestinations(),
+         connections: () => this.apiConnections,
+         describe: describeExtractColumns,
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
          root: this.environmentPath,
-         snapshotsChanging,
+         snapshotsChangingTables,
+         gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
+         queryFilterReads: (runnable) =>
+            queryFilterReadsOfQuery(runnable, new Set(), {
+               fromStage: 0,
+               namedMeasures: true,
+            }),
       };
    }
 
@@ -1522,23 +1538,6 @@ export class Environment {
          );
       }
       return destination;
-   }
-
-   /**
-    * The storage destination a served copy, stored rollup or persisted view
-    * or query reads under `connectionName`, its internal alias, when it is
-    * one of this environment's destinations; undefined for any other name.
-    * Statement metering names a read served from storage by this, never by
-    * the alias (query_metadata.ts `meteringReaders`).
-    */
-   public storageDestinationOfServedAlias(
-      connectionName: string,
-   ): string | undefined {
-      const destinationName = destinationOfAlias(connectionName);
-      return destinationName !== undefined &&
-         this.hasStorageDestination(destinationName)
-         ? destinationName
-         : undefined;
    }
 
    public async getMalloyConnection(connectionName: string) {
@@ -1651,15 +1650,21 @@ export class Environment {
    }
 
    /**
-    * The packages this environment holds, as the API describes them.
+    * The packages this environment holds, as the API describes them. A
+    * metadata read: it never loads a package.
     *
     * A resident copy is described without its lock, so a reloading package is
     * listed with `status.loading` (its previous copy still serves) rather than
-    * vanishing. A registered package that is not resident is loaded here.
+    * vanishing. A registered package that is not resident (configured and
+    * waiting for its first load, or a versioned package whose `latest` is not
+    * in memory) is listed by name, `resource` and `status` only, with
+    * `status.serving` false; {@link loadRegisteredPackages} loads them, as the
+    * boot does.
     *
     * A first-time load has nothing to describe and is listed (name and
-    * `status` only) only under `includeLoading`, for orchestrators; otherwise
-    * a listed package always means one that can serve here.
+    * `status` only) only under `includeLoading`, for orchestrators. A caller
+    * that needs a package it can serve now reads `status.serving`: a registered
+    * package not in memory is listed with it false, and loads on first use.
     */
    public async listPackages(
       options: PackageListingOptions = {},
@@ -1672,115 +1677,169 @@ export class Environment {
             ...this.lifecycle.registeredNames(),
             ...(options.includeLoading ? this.loadsInFlight.names() : []),
          ]);
-         const packageMetadata: Array<ApiPackage | undefined> =
-            await Promise.all(
-               Array.from(names).map(async (packageName) => {
-                  const phase = this.lifecycle.phaseOf(packageName);
-                  if (phase === "unloading") {
-                     return undefined;
-                  }
-                  try {
-                     const resident = this.packages.get(packageName);
-                     // A versioned package is listed as its latest; every other
-                     // package from its single slot below.
-                     if (
-                        resident === undefined &&
-                        (await this.versionService?.isVersioned(packageName))
-                     ) {
-                        // `/status` lists each version instead (see
-                        // listVersionEntries), so it skips loading the latest.
-                        if (options.operational) return undefined;
-                        return await this.listedVersionedPackage(packageName);
-                     }
-                     // A slim `/status` entry reads only the binding, so it skips
-                     // the package's metadata and the warnings computed with it.
-                     const slim =
-                        options.operational === true &&
-                        !isPackageInlineFieldsEnabled();
-                     let metadata: ApiPackage | undefined;
-                     let loaded: Package | undefined;
-                     if (resident !== undefined) {
-                        loaded = resident;
-                        if (slim) return this.statusEntry(packageName, loaded);
-                        metadata = resident.getPackageMetadata();
-                     } else if (this.loadsInFlight.has(packageName)) {
-                        if (!options.includeLoading) {
-                           return undefined;
-                        }
-                        metadata = { name: packageName };
-                     } else if (phase === "loading") {
-                        // An interrupted load: reloading it from this read path
-                        // would repeat the work on every listing.
-                        return undefined;
-                     } else if (
-                        this.transientRetries.pending(
-                           transientKey("load", packageName),
-                        )
-                     ) {
-                        // A first load a transient error stopped, waiting on
-                        // its background retry: listed as not serving, never
-                        // loaded from this read path.
-                        if (slim)
-                           return this.statusEntry(packageName, undefined);
-                        if (!options.includeLoading) return undefined;
-                        metadata = { name: packageName };
-                     } else if (phase === "absent" || phase === "failed") {
-                        // Listed only as a load in flight, which has since failed
-                        // (one that succeeded is resident or versioned): its
-                        // caller has the error, and a read never loads it.
-                        return undefined;
-                     } else {
-                        loaded = await this.getPackage(
-                           parsePackageName(packageName),
-                           false,
-                        );
-                        if (slim) return this.statusEntry(packageName, loaded);
-                        metadata = loaded.getPackageMetadata();
-                     }
-                     metadata.name = packageName;
-                     if (
-                        options.operational ||
-                        isPackageInlineFieldsEnabled()
-                     ) {
-                        metadata.status =
-                           this.describePackageStatus(packageName);
-                     }
-                     return metadata;
-                  } catch (error) {
-                     logger.error(
-                        `Failed to load package: ${packageName} due to : ${error}`,
-                     );
-                     // A transient error the load is retrying is not a
-                     // failure yet (noteFirstLoadFailure records one once
-                     // the attempts run out).
-                     if (
-                        this.transientRetries.pending(
-                           transientKey("load", packageName),
-                        )
-                     ) {
-                        return undefined;
-                     }
-                     // Redacted because getStatus returns it in a response body,
-                     // and a Postgres/DuckLake ATTACH failure carries the
-                     // connection string (keyword `password=` or URI userinfo).
-                     this.transition(packageName, {
-                        type: "recordLoadError",
-                        message: redactPgSecrets(
-                           error instanceof Error
-                              ? error.message
-                              : String(error),
-                        ),
-                     });
-                     return undefined;
-                  }
-               }),
-            );
+         const packageMetadata = await Promise.all(
+            Array.from(names).map((packageName) =>
+               this.listedPackage(packageName, options, false),
+            ),
+         );
          return packageMetadata.filter(
             (metadata): metadata is ApiPackage => metadata !== undefined,
          );
       } catch (error) {
          logger.error("Error listing packages", { error });
          throw error;
+      }
+   }
+
+   /**
+    * Load every registered package that is not resident, as the boot does
+    * for the packages the database holds. A failed load is recorded against
+    * its package (see `recordLoadError`), never thrown.
+    */
+   public async loadRegisteredPackages(): Promise<void> {
+      await Promise.all(
+         this.lifecycle
+            .registeredNames()
+            .map((packageName) => this.listedPackage(packageName, {}, true)),
+      );
+   }
+
+   /**
+    * One registered package's entry as {@link listPackages} describes it,
+    * loading that package alone when it is not resident. Undefined when the
+    * name is not registered (or is not listable, as `listPackages` decides).
+    * A load that fails is recorded against this package only.
+    */
+   public async loadListedPackage(
+      packageName: string,
+   ): Promise<ApiPackage | undefined> {
+      if (!this.lifecycle.isRegistered(packageName)) return undefined;
+      return this.listedPackage(packageName, {}, true);
+   }
+
+   /**
+    * One package's listing entry. With `load`, a registered package that is
+    * not resident is loaded first (a failure is recorded against it and the
+    * entry is dropped); without, it is described from what is in memory.
+    */
+   private async listedPackage(
+      packageName: string,
+      options: PackageListingOptions,
+      load: boolean,
+   ): Promise<ApiPackage | undefined> {
+      const phase = this.lifecycle.phaseOf(packageName);
+      if (phase === "unloading") {
+         return undefined;
+      }
+      try {
+         const resident = this.packages.get(packageName);
+         // A package whose load failed is reported by its error
+         // (getFailedPackages, /status `loadErrors`), never listed beside
+         // it: a read that does not load leaves it out, as the load it
+         // replaced did by throwing. A failure can be recorded while the
+         // package stays registered, so its phase does not say so.
+         if (
+            !load &&
+            resident === undefined &&
+            !this.loadsInFlight.has(packageName) &&
+            this.lifecycle.hasFailure(packageName)
+         ) {
+            return undefined;
+         }
+         // A versioned package is listed as its latest; every other
+         // package from its single slot below.
+         if (
+            resident === undefined &&
+            (await this.versionService?.isVersioned(packageName))
+         ) {
+            // `/status` lists each version instead (see
+            // listVersionEntries), so it skips loading the latest.
+            if (options.operational) return undefined;
+            if (!load)
+               return await this.listedUnloadedVersionedPackage(packageName);
+            return await this.listedVersionedPackage(packageName);
+         }
+         // A slim `/status` entry reads only the binding, so it skips
+         // the package's metadata and the warnings computed with it.
+         const slim =
+            options.operational === true && !isPackageInlineFieldsEnabled();
+         let metadata: ApiPackage | undefined;
+         let loaded: Package | undefined;
+         let notResident = false;
+         if (resident !== undefined) {
+            loaded = resident;
+            if (slim) return this.statusEntry(packageName, loaded);
+            metadata = resident.getPackageMetadata();
+         } else if (this.loadsInFlight.has(packageName)) {
+            if (!options.includeLoading) {
+               return undefined;
+            }
+            metadata = { name: packageName };
+         } else if (phase === "loading") {
+            // An interrupted load: reloading it from this read path
+            // would repeat the work on every listing.
+            return undefined;
+         } else if (
+            this.transientRetries.pending(transientKey("load", packageName))
+         ) {
+            // A first load a transient error stopped, waiting on
+            // its background retry: listed as not serving, never
+            // loaded from this read path.
+            if (slim) return this.statusEntry(packageName, undefined);
+            if (!options.includeLoading) return undefined;
+            metadata = { name: packageName };
+         } else if (phase === "absent" || phase === "failed") {
+            // Listed only as a load in flight, which has since failed
+            // (one that succeeded is resident or versioned): its
+            // caller has the error, and a read never loads it.
+            return undefined;
+         } else if (!load) {
+            // Configured, not yet loaded: described by name, never loaded
+            // from a read.
+            if (slim) return this.statusEntry(packageName, undefined);
+            metadata = {
+               name: packageName,
+               resource: packageResource(this.environmentName, packageName),
+            };
+            notResident = true;
+         } else {
+            loaded = await this.getPackage(
+               parsePackageName(packageName),
+               false,
+            );
+            if (slim) return this.statusEntry(packageName, loaded);
+            metadata = loaded.getPackageMetadata();
+         }
+         metadata.name = packageName;
+         if (
+            options.operational ||
+            notResident ||
+            isPackageInlineFieldsEnabled()
+         ) {
+            metadata.status = this.describePackageStatus(packageName);
+         }
+         return metadata;
+      } catch (error) {
+         logger.error(
+            `Failed to load package: ${packageName} due to : ${error}`,
+         );
+         // A transient error the load is retrying is not a
+         // failure yet (noteFirstLoadFailure records one once
+         // the attempts run out).
+         if (this.transientRetries.pending(transientKey("load", packageName))) {
+            return undefined;
+         }
+         // Redacted because getStatus returns it in a response body,
+         // and a Postgres/DuckLake ATTACH failure carries the
+         // connection string (keyword `password=` or URI userinfo).
+         this.transition(packageName, {
+            type: "recordLoadError",
+            message: redactSecrets(
+               error instanceof Error ? error.message : String(error),
+            ),
+            ...extractFindingsOf(error),
+         });
+         return undefined;
       }
    }
 
@@ -1901,7 +1960,7 @@ export class Environment {
             resource,
             versionId: row.versionId,
             loaded: loaded !== undefined,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             status: this.describePackageStatus(packageName, row.versionId),
             ...loaded?.getOperationalFields(),
             ...servingVerdicts(loaded),
@@ -1941,10 +2000,12 @@ export class Environment {
       const generation = this.connectionGeneration;
       const tracked = async (): Promise<T> => {
          let result: T | undefined;
+         Environment.loadsRunning++;
          try {
             result = await fn();
             return result;
          } finally {
+            Environment.loadsRunning--;
             // Before the load is marked settled: what it committed or
             // changed in place, for /status.
             this.settleStatusSnapshot(packageName, result);
@@ -2190,7 +2251,7 @@ export class Environment {
          await fs.promises.rename(temporary, target);
       } catch (error) {
          await fs.promises.rm(temporary, { force: true });
-         throw error;
+         throw withFilesystemPath(error, target);
       }
    }
 
@@ -2370,6 +2431,17 @@ export class Environment {
    }
 
    /**
+    * Package loads running in this process, in every environment, including
+    * one whose environment was deleted while it ran (its download is not
+    * cancelled): what the memory governor's stuck rule reads.
+    */
+   public static packageLoadsRunning(): number {
+      return Environment.loadsRunning;
+   }
+
+   private static loadsRunning = 0;
+
+   /**
     * Attach (or detach with `null`) a callback run each time a package enters
     * the package map (boot, add, install, reload). It must only schedule work.
     */
@@ -2410,14 +2482,14 @@ export class Environment {
       this.keptTablesResolver = resolver;
    }
 
-   /** See {@link storageBindingResolver}. */
-   public setStorageBindingResolver(
+   /** See {@link runStoreBindingResolver}. */
+   public setRunStoreBindingResolver(
       resolver: (
          packageName: string,
          reader: ServingReader,
       ) => Promise<Record<string, ManifestEntry>>,
    ): void {
-      this.storageBindingResolver = resolver;
+      this.runStoreBindingResolver = resolver;
    }
 
    /**
@@ -2604,19 +2676,24 @@ export class Environment {
     * without this a restart serves materialized sources live until the next
     * build. Best-effort: a lookup failure leaves the package serving live.
     *
-    * Both tiers come from the same manifest ({@link splitManifestEntries}):
-    *  - database → {@link Package.bindDatabaseServeManifest}, a per-query
-    *    override with no recompile.
-    *  - storage= → {@link Package.bindStorageServeBindings}.
+    * The manifest's entries split ({@link splitManifestEntries}) into a
+    * stored table's, each in its source's own connection, and an extract's,
+    * in a storage destination; both bind through
+    * {@link BindingLifecycle.bindCompiled}.
     *
     * Skipped when the package has a `manifestLocation`: the host's manifest is
     * then authoritative, and this rebind (which runs after
     * {@link bindManifestIfConfigured}) would overwrite it with a possibly
     * staler local generation. Skipped too for a version a host owns with no
     * manifest bound ({@link isHostOwned}): the host cleared it to serve live.
+    *
+    * An unversioned package that does not restore from the store, reloaded
+    * over `replaces`, binds what `replaces` bound instead
+    * ({@link rebindFromReplaced}).
     */
    private async rebindServeBindingsFromLocalStore(
       pkg: Package,
+      replaces?: Package,
    ): Promise<void> {
       if (this.keptTablesResolver) {
          await this.keptTablesResolver(
@@ -2638,21 +2715,22 @@ export class Environment {
          if (await this.simulates(pkg)) await this.bindSimulation(pkg);
          return;
       }
-      if (!this.storageBindingResolver) return;
+      if (!this.runStoreBindingResolver) return;
       if (
          pkg.getVersionId() === undefined &&
          !this.restoreUnversionedFromLocalStore
       ) {
+         if (replaces) await this.rebindFromReplaced(pkg, replaces);
          return;
       }
       if (this.isHostOwned(pkg)) return;
       const packageName = pkg.getPackageName();
       try {
-         const rawEntries = await this.storageBindingResolver(
+         const rawEntries = await this.runStoreBindingResolver(
             packageName,
             servingReaderOf(pkg),
          );
-         const { tableNameManifest, storageEntries, signature } =
+         const { tableNameManifest, extractEntries, signature } =
             this.splitStoreEntries(pkg, rawEntries);
          if (pkg.getVersionId() !== undefined) {
             this.storeBindingReads.set(pkg, signature);
@@ -2666,13 +2744,9 @@ export class Environment {
                   .readDatabaseColumns(tableNameManifest),
             });
          }
-         if (Object.keys(storageEntries).length > 0) {
+         if (Object.keys(extractEntries).length > 0) {
             await pkg.materialization().bindCompiled({
-               storage: storageEntries,
-               storageObserved: await pkg
-                  .materialization()
-                  .readStorageColumns(storageEntries, this),
-               storageSite: this,
+               extracts: extractEntries,
             });
          }
       } catch (err) {
@@ -2683,6 +2757,52 @@ export class Environment {
                error: err instanceof Error ? err.message : String(err),
             },
          );
+      }
+   }
+
+   /**
+    * Bind a reloaded unversioned package to what the copy it replaces bound:
+    * its stored tables and its extracts' generations. Without it a reload
+    * (watch mode's, or `?reload=true`) takes every extract offline and sends
+    * every stored source live until the next build. Each entry is judged
+    * again against the new load: a stored table against its plan, an
+    * extract generation against the address it computes now, so an edit
+    * that moved either leaves that one unbound. Skipped for a package bound
+    * to a host manifest (bindManifestIfConfigured bound it). Best-effort: a
+    * failure leaves the package serving as its load left it.
+    */
+   private async rebindFromReplaced(
+      pkg: Package,
+      replaces: Package,
+   ): Promise<void> {
+      if (pkg.getManifestLocation()) return;
+      const bound = replaces.materialization().boundTables();
+      const database = bound.boundDatabaseEntries();
+      const extracts = bound.boundExtractEntries();
+      try {
+         if (database && Object.keys(database).length > 0) {
+            await pkg.materialization().bindCompiled({
+               database,
+               observed: await pkg
+                  .materialization()
+                  .readDatabaseColumns(database),
+            });
+         }
+         if (extracts.length > 0) {
+            await pkg.materialization().bindCompiled({
+               extracts: Object.fromEntries(
+                  extracts.map((e) => [
+                     e.sourceEntityId ?? e.physicalTableName,
+                     e,
+                  ]),
+               ),
+            });
+         }
+      } catch (err) {
+         logger.warn("Failed to rebind a reloaded package's serve bindings", {
+            packageName: pkg.getPackageName(),
+            error: errMessage(err),
+         });
       }
    }
 
@@ -2756,7 +2876,6 @@ export class Environment {
          this.simulationCaches.set(packageName, cache);
       }
       try {
-         const missing = new Map<string, ReturnType<DestinationAbsence>>();
          const simulatedAt = Date.now();
          const build = await simulateBuild({
             pkg,
@@ -2764,33 +2883,6 @@ export class Environment {
             packageName,
             packagePath: pkg.getPackagePath(),
             cache,
-            // A lookup attaches read-only and never creates a catalog. A
-            // `publisher` entry is never found by name, so nothing here
-            // builds into it.
-            destinationAbsence: (name) => {
-               let known = missing.get(name);
-               if (!known) {
-                  known = this.hasStorageDestination(name)
-                     ? this.getStorageDestinationMalloyConfig()
-                          .connections.lookupConnection(name)
-                          .then(
-                             () => undefined,
-                             (err) =>
-                                isCatalogNotCreatedYet(err)
-                                   ? ("catalog_missing" as const)
-                                   : undefined,
-                          )
-                     : Promise.resolve(
-                          this.destinations.some(
-                             (d) => d.name === name && isProxyDestination(d),
-                          )
-                             ? ("proxy" as const)
-                             : ("not_declared" as const),
-                       );
-                  missing.set(name, known);
-               }
-               return known;
-            },
          });
          finished.report = {
             environmentName: this.environmentName,
@@ -2810,7 +2902,7 @@ export class Environment {
             });
          }
          mz.applySimulation(build);
-         const { tableNameManifest, storageEntries } = splitManifestEntries(
+         const { tableNameManifest, extractEntries } = splitManifestEntries(
             build.entries,
             `simulated build (package ${packageName})`,
             { quiet: true },
@@ -2822,9 +2914,7 @@ export class Environment {
             await pkg.reloadAllModels(tableNameManifest);
          }
          await mz.bindCompiled({
-            storage: storageEntries,
-            storageObserved: await mz.readStorageColumns(storageEntries, this),
-            storageSite: this,
+            extracts: extractEntries,
          });
          logger.info(
             "Simulated materialization bound a package's predicted tables",
@@ -2832,7 +2922,7 @@ export class Environment {
                environmentName: this.environmentName,
                packageName,
                databaseTableCount: Object.keys(tableNameManifest).length,
-               storageTableCount: Object.keys(storageEntries).length,
+               storageTableCount: Object.keys(extractEntries).length,
             },
          );
       } catch (err) {
@@ -2986,11 +3076,36 @@ export class Environment {
    }
 
    /**
+    * A versioned package's listing entry without loading anything: its
+    * `latest` version's metadata when that version is in memory, otherwise
+    * name, `resource`, the version ids and `status` (not serving).
+    */
+   private async listedUnloadedVersionedPackage(
+      packageName: string,
+   ): Promise<ApiPackage> {
+      const loaded = this.versionService!.peekLatestLoaded(packageName);
+      if (loaded !== undefined) {
+         return {
+            ...(await this.describePackage(loaded)),
+            name: packageName,
+         };
+      }
+      const latest = await this.versionService!.latestOf(packageName);
+      return {
+         name: packageName,
+         resource: packageResource(this.environmentName, packageName),
+         versionId: latest,
+         latestVersion: latest,
+         status: this.describePackageStatus(packageName),
+      };
+   }
+
+   /**
     * For `/status`: every version each versioned package here holds, archived
     * and unloaded ones included, so a reconcile that reads it never mistakes
     * a version that is not in memory for one that is missing. A loaded
     * version carries its full metadata (manifest binding included); one that
-    * is not carries its name, version, `latestVersion`, `archiveStatus` and
+    * is not carries its name, version, `latestVersion`, `archived` and
     * status. Empty when no package here has versions.
     *
     * With `includeLoading`, a version being published that has no row yet (a
@@ -3032,7 +3147,7 @@ export class Environment {
             name: row.packageName,
             versionId: row.versionId,
             latestVersion: row.latest,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
          });
@@ -3204,8 +3319,8 @@ export class Environment {
     * memory: no package metadata is built, nothing is read from the database
     * and nothing is loaded. The same entries {@link serialize} with
     * `operational`, plus {@link listVersionEntries}, would give, except that a
-    * package registered from config and not loaded yet is not listed (that
-    * listing would load it).
+    * package registered from config and not loaded yet is not listed here
+    * (`/status` reports only what is in memory).
     */
    public describeForStatus(
       options: Pick<PackageListingOptions, "includeLoading"> = {},
@@ -3301,7 +3416,7 @@ export class Environment {
             name: row.packageName,
             versionId: row.versionId,
             latestVersion: row.latest,
-            archiveStatus: row.archiveStatus,
+            archived: row.archived,
             loaded: loaded !== undefined,
             status: this.describePackageStatus(row.packageName, row.versionId),
          });
@@ -3337,7 +3452,7 @@ export class Environment {
                versionId,
                latestVersion: list[0]?.latestVersion ?? null,
                // An archived version is unloaded, so a loaded one is in service.
-               archiveStatus: "unarchive",
+               archived: false,
                loaded: true,
                status: this.describePackageStatus(packageName, versionId),
             });
@@ -3378,8 +3493,6 @@ export class Environment {
          return {
             ...this.statusSnapshot.metadataOf(pkg),
             ...operational,
-            // Absent when nothing is bound from storage, so set either way.
-            storageServeBindings: operational.storageServeBindings,
             ...materializationDigestOf(pkg),
             ...extractStatusesOf(pkg),
          };
@@ -3434,13 +3547,21 @@ export class Environment {
             location: string,
          ): (stagingPath: string) => Promise<void>;
          /** A package went with its last version: drop what is kept on it. */
-         packageRemoved?(packageName: string): void;
+         packageRemoved?(packageName: string, purgeAttempted?: boolean): void;
+         /** Delete what is derived from the package on the transaction that deletes its row. */
+         purgeWithPackageRow?(
+            packageName: string,
+            tx: TransactionQueries,
+         ): Promise<void>;
+         /** Where a standalone server keeps its versions' input contracts. */
+         contracts?: VersionContractStore;
       },
    ): VersionService<Package> {
       if (this.versionService && this.boundEnvironmentId === environmentId) {
          return this.versionService;
       }
       this.boundEnvironmentId = environmentId;
+      this.contractStore = hooks.contracts;
       this.versionService = new VersionService<Package>(
          registry,
          environmentId,
@@ -3453,6 +3574,7 @@ export class Environment {
                      versionPath,
                      version,
                      options?.refreshSchemas === true,
+                     options?.contractLocation,
                   ),
                ),
             trackPublish: (packageName, fn) =>
@@ -3508,7 +3630,33 @@ export class Environment {
             reclaimOwedBy: async (packageName, versionId) => {
                await this.owedReclaimHook?.(packageName, versionId);
             },
-            packageRemoved: (packageName) => {
+            purgeWithPackageRow: hooks.purgeWithPackageRow
+               ? (packageName, tx) =>
+                    hooks.purgeWithPackageRow!(packageName, tx)
+               : undefined,
+            discardVersionContract: async (packageName, versionId) => {
+               const store = this.contractStore;
+               if (!store) return;
+               await store
+                  .deleteVersionContract(environmentId, packageName, versionId)
+                  .catch((error) =>
+                     logger.warn(
+                        "Could not discard a refused publish's contract",
+                        {
+                           packageName,
+                           versionId,
+                           code: errorCodeOf(error),
+                        },
+                     ),
+                  );
+            },
+            recordContractLocation: (packageName, version, location) =>
+               this.recordVersionContractLocation(
+                  packageName,
+                  version,
+                  location,
+               ),
+            packageRemoved: (packageName, purgeAttempted) => {
                for (const key of this.hostOwnedVersionKeys) {
                   if (key.startsWith(`${packageName}@`)) {
                      this.hostOwnedVersionKeys.delete(key);
@@ -3516,7 +3664,7 @@ export class Environment {
                }
                this.clearPackageLoadFailure(packageName);
                this.transition(packageName, { type: "unregister" });
-               hooks.packageRemoved?.(packageName);
+               hooks.packageRemoved?.(packageName, purgeAttempted);
             },
             recordsChanged: (packageName) =>
                this.refreshStatusVersions(packageName),
@@ -3537,6 +3685,467 @@ export class Environment {
    }
 
    private boundEnvironmentId: string | null = null;
+   /** Where this server keeps its versions' input contracts; none without a store. */
+   private contractStore: VersionContractStore | undefined;
+   /** `/status` `inputFindings` for this environment's loaded versions. */
+   public inputFindingsForStatus(): {
+      package: string;
+      versionId: string;
+      findings: LoadFinding[];
+   }[] {
+      // Read off the copies the cache holds: a version is reported only
+      // while an accepted copy of it is served (a refused publish's copy
+      // never enters the cache; an evicted or deleted one leaves it).
+      return (this.versionService?.cache.entries() ?? []).flatMap(
+         ([packageName, versionId, loaded]) => {
+            const findings = loaded.getInputFindings();
+            return findings.length > 0
+               ? [
+                    {
+                       package: packageName,
+                       versionId,
+                       findings: findings.map(statusFinding),
+                    },
+                 ]
+               : [];
+         },
+      );
+   }
+
+   /**
+    * Record where a version's host keeps its input contract, named on a bind
+    * or a reload (docs/inputs.md, §2): read now, so a location that does not
+    * hold a contract is refused, and read in place of capturing at the
+    * version's next load. A server with no store keeps none. Returns what
+    * puts the version's row back as it was, for a caller whose request fails
+    * after the location is recorded.
+    */
+   public async recordVersionContractLocation(
+      packageName: string,
+      version: { versionId: string; contentHash: string },
+      location: string,
+      /** Already checked and read by the caller, which need not be again. */
+      validated = false,
+   ): Promise<() => Promise<void>> {
+      if (!validated) {
+         await this.readContractLocationFor(location);
+      }
+      const store = this.contractStore;
+      const environmentId = this.boundEnvironmentId;
+      if (!store || environmentId === null) return async () => {};
+      const previous = await store.getVersionContract(
+         environmentId,
+         packageName,
+         version.versionId,
+      );
+      await store.setVersionContractLocation(
+         environmentId,
+         packageName,
+         version.versionId,
+         location,
+         version.contentHash,
+      );
+      // Restores only what this request wrote: a row that names another
+      // location now holds a newer write, which is never undone, and a row a
+      // capture filled since keeps its contract.
+      return async () => {
+         const current = await store.getVersionContract(
+            environmentId,
+            packageName,
+            version.versionId,
+         );
+         if (!current || current.contractLocation !== location) return;
+         if (previous === null && current.contract === null) {
+            await store.deleteVersionContract(
+               environmentId,
+               packageName,
+               version.versionId,
+            );
+            return;
+         }
+         await store.setVersionContractLocation(
+            environmentId,
+            packageName,
+            version.versionId,
+            previous?.contractLocation ?? null,
+            previous?.contentHash ?? version.contentHash,
+         );
+      };
+   }
+
+   /**
+    * The contract at `location`, which must be under this environment's
+    * package storage or a `contractLocationRoots` root
+    * (`assertContractLocationAllowed`): read at the path that was checked.
+    * Anything else is a 400.
+    */
+   public async readContractLocationFor(
+      location: string,
+   ): Promise<VersionContract> {
+      const resolved = await assertContractLocationAllowed(location, {
+         storageRoot: this.environmentPath,
+         roots: settings.get("contractLocationRoots"),
+      });
+      return readContractLocation(resolved);
+   }
+
+   /**
+    * A reload's input-contract requests for one published version (docs/
+    * inputs.md, §2): record the `contractLocation` its host names, then,
+    * with `strict`, run the capture load; a capture that fails puts the
+    * previous location back. Under the package's lock and then the
+    * version's (the order a publish takes them), so a record, a capture and
+    * its restore never interleave with another reload's, a manifest bind's
+    * or a placement's write of the same version's location.
+    */
+   public async reloadVersionInputs(
+      packageName: string,
+      version: { versionId: string; contentHash: string; hostOwned: boolean },
+      inputs: { strict?: boolean; contractLocation?: string },
+   ): Promise<ReturnType<Package["inputsAnswer"]>> {
+      const versions = this.versionService;
+      const locked = <T>(fn: () => Promise<T>): Promise<T> =>
+         this.withPackageLock(packageName, () =>
+            versions
+               ? versions.withVersionLock(packageName, version.versionId, fn)
+               : fn(),
+         );
+      return locked(async () => {
+         // Re-read under the locks: a version deleted and published again
+         // under the same id while this request waited is other content,
+         // and a location named for the content resolved before is not its.
+         if (versions) {
+            const now = await versions.getVersion(
+               packageName,
+               version.versionId,
+            );
+            if (now.contentHash !== version.contentHash) {
+               throw new ConflictError(
+                  `Version ${version.versionId} of package ${packageName} was published again while this reload waited; send it again.`,
+               );
+            }
+         }
+         const restoreLocation = inputs.contractLocation
+            ? await this.recordVersionContractLocation(
+                 packageName,
+                 version,
+                 inputs.contractLocation,
+              )
+            : undefined;
+         if (!inputs.strict) return {};
+         try {
+            return await this.captureVersionContractLocked(
+               packageName,
+               version,
+            );
+         } catch (error) {
+            await restoreLocation?.().catch((restoreError) =>
+               logger.error(
+                  "Could not restore a version's contract location after its capture load failed",
+                  {
+                     packageName,
+                     versionId: version.versionId,
+                     error: restoreError,
+                  },
+               ),
+            );
+            throw error;
+         }
+      });
+   }
+
+   /**
+    * A host's capture load (docs/inputs.md, §2 and §4): a one-time strict
+    * load of a published version that has no contract yet, from its own
+    * folder, which captures the contract and returns it, in both forms, for
+    * the host to keep and name as `contractLocation` from then on. The
+    * version being served is left as it is. Refused for a version that has a
+    * contract, stored or at a location.
+    */
+   public async captureVersionContract(
+      packageName: string,
+      version: { versionId: string; contentHash: string; hostOwned: boolean },
+   ): Promise<ReturnType<Package["inputsAnswer"]>> {
+      // Under the package's lock, so two capture loads of one version
+      // cannot both find no contract and both store one.
+      return this.withPackageLock(packageName, () =>
+         this.captureVersionContractLocked(packageName, version),
+      );
+   }
+
+   private async captureVersionContractLocked(
+      packageName: string,
+      version: { versionId: string; contentHash: string; hostOwned: boolean },
+   ): Promise<ReturnType<Package["inputsAnswer"]>> {
+      const { versionId } = version;
+      const stored = await this.storedContractOf(packageName, versionId);
+      if (stored === "unread") {
+         throw new Error(
+            `Could not read whether version ${versionId} of package ${packageName} has a contract; retry.`,
+         );
+      }
+      // Checked before the version is loaded: a standalone version's first
+      // load captures its contract, which is this request's capture, not
+      // one it had before.
+      const resident = this.versionService?.cache.peek(packageName, versionId);
+      // A host's version has a contract once its host names where it keeps
+      // it; until then a capture load may run again (its answer may have
+      // been lost). Standalone, once one is stored.
+      // A resident standalone copy that captured a contract the store never
+      // kept (its write failed) is no baseline yet: kept now, strictly, and
+      // answered, so a retry after storage recovers succeeds.
+      if (
+         !version.hostOwned &&
+         !stored?.contractLocation &&
+         !stored?.contract &&
+         resident?.capturedInputContract() &&
+         resident.getInputContract() !== undefined
+      ) {
+         await this.keepVersionContract(
+            packageName,
+            version,
+            resident,
+            undefined,
+            true,
+         );
+         return resident.inputsAnswer();
+      }
+      const hasContract =
+         Boolean(stored?.contractLocation) ||
+         (!version.hostOwned &&
+            (Boolean(stored?.contract) ||
+               resident?.getInputContract() !== undefined));
+      if (hasContract) {
+         throw new BadRequestError(
+            `Version ${versionId} of package ${packageName} already has a contract; strict=true reloads only a version with none.`,
+         );
+      }
+      const served = (
+         await this.versionService?.getLoaded(packageName, versionId)
+      )?.loaded;
+      if (!served) {
+         throw new Error(
+            `Version ${versionId} of package ${packageName} is not published here.`,
+         );
+      }
+      // The load just above captured it (a standalone version's first load):
+      // that is the capture, kept before it is answered.
+      if (
+         !version.hostOwned &&
+         served.capturedInputContract() &&
+         served.getInputContract() !== undefined
+      ) {
+         await this.keepVersionContract(
+            packageName,
+            version,
+            served,
+            undefined,
+            true,
+         );
+         return served.inputsAnswer();
+      }
+      const capture = await Package.create(
+         this.environmentName,
+         packageName,
+         served.getPackagePath(),
+         () => this.malloyConfig.malloyConfig,
+         false,
+         {
+            dryRun: true,
+            versionId,
+            extracts: this.extractEnvironment(),
+            refreshSchemas: true,
+            inputs: { capture: true },
+         },
+      );
+      try {
+         const answer = capture.inputsAnswer();
+         if (!answer.contract) {
+            throw new Error(
+               `Version ${versionId} of package ${packageName} loaded, but no contract was captured.`,
+            );
+         }
+         // The host keeps a host's version's contract; this server keeps a
+         // standalone one.
+         if (!version.hostOwned) {
+            await this.keepVersionContract(
+               packageName,
+               version,
+               capture,
+               undefined,
+               true,
+            );
+         }
+         return answer;
+      } finally {
+         await Environment.releasePackageConnections(
+            capture,
+            `capture load of ${packageName} ${versionId}`,
+         );
+      }
+   }
+
+   /**
+    * The input contract a version loads with (docs/inputs.md, §2): the one
+    * its host keeps at a `contractLocation` (named on this placement, or on
+    * an earlier placement, bind or reload), else the one this server stored
+    * for the version's content. With neither, a standalone server's load
+    * captures one; a version a host owns is loaded live, since a worker never
+    * infers a host's contract (the host's capture load does).
+    */
+   private async versionContractFor(
+      packageName: string,
+      version: {
+         versionId: string;
+         hostOwned: boolean;
+         contentHash?: string;
+         manifestPath: string | null;
+      },
+      contractLocation: string | undefined,
+   ): Promise<{ load: PackageLoadInputs; location?: string }> {
+      // One the request names is the caller's: refused (400) when it is not
+      // allowed or holds no contract, whatever the store holds.
+      if (contractLocation !== undefined) {
+         return {
+            load: {
+               contract: await this.readContractLocationFor(contractLocation),
+            },
+            location: contractLocation,
+         };
+      }
+      const read = await this.storedContractOf(packageName, version.versionId);
+      // A store that could not be read is not a version with no contract:
+      // compile live, and capture nothing that would replace its contract.
+      if (read === "unread") return { load: { capture: false } };
+      const stored = read;
+      // A recorded location is read only for the content it was recorded
+      // for (a publish refused after its load leaves one behind).
+      const recorded =
+         stored?.contractLocation &&
+         stored.contentHash !== null &&
+         version.contentHash !== undefined &&
+         stored.contentHash === version.contentHash
+            ? stored.contractLocation
+            : undefined;
+      // One recorded earlier that cannot be read now compiles live, as
+      // before contracts, and says so (observe mode).
+      if (recorded !== undefined) {
+         try {
+            return {
+               load: {
+                  contract: await this.readContractLocationFor(recorded),
+               },
+               location: recorded,
+            };
+         } catch (error) {
+            logger.warn(
+               "A version's recorded contract location could not be read; it compiles live",
+               {
+                  packageName,
+                  versionId: version.versionId,
+                  code: errorCodeOf(error),
+               },
+            );
+            return { load: { capture: false } };
+         }
+      }
+      if (
+         stored?.contract &&
+         (version.contentHash === undefined ||
+            stored.contentHash === version.contentHash)
+      ) {
+         try {
+            return {
+               load: { contract: decodeContract(JSON.parse(stored.contract)) },
+            };
+         } catch (error) {
+            logger.warn(
+               "A version's stored contract is unreadable; it is captured again",
+               {
+                  packageName,
+                  versionId: version.versionId,
+                  error: errMessage(error),
+               },
+            );
+         }
+      }
+      return { load: { capture: !version.hostOwned } };
+   }
+
+   /** This server's row for the version's contract; none without a store, or on a failed read. */
+   private async storedContractOf(
+      packageName: string,
+      versionId: string,
+   ): Promise<StoredVersionContract | null | "unread"> {
+      const store = this.contractStore;
+      const environmentId = this.boundEnvironmentId;
+      if (!store || environmentId === null) return null;
+      try {
+         return await store.getVersionContract(
+            environmentId,
+            packageName,
+            versionId,
+         );
+      } catch (error) {
+         logger.warn("Could not read a version's stored contract", {
+            packageName,
+            versionId,
+            error: errMessage(error),
+         });
+         return "unread";
+      }
+   }
+
+   /**
+    * Keep what a version's load settled about its contract: the location its
+    * host named, or, standalone, the contract the load captured, for the
+    * content it was captured from. A failed write is logged: the version
+    * still serves, and its next load captures again. `strict` (a capture
+    * load, whose answer promises a stored baseline) throws it instead.
+    */
+   private async keepVersionContract(
+      packageName: string,
+      version: { versionId: string; contentHash?: string },
+      loaded: Package,
+      location: string | undefined,
+      strict = false,
+   ): Promise<void> {
+      const store = this.contractStore;
+      const environmentId = this.boundEnvironmentId;
+      if (!store || environmentId === null) return;
+      try {
+         if (location !== undefined) {
+            await store.setVersionContractLocation(
+               environmentId,
+               packageName,
+               version.versionId,
+               location,
+               version.contentHash ?? null,
+            );
+            return;
+         }
+         const contract = loaded.getInputContract();
+         if (!contract || !loaded.capturedInputContract()) return;
+         await store.putCapturedVersionContract(
+            environmentId,
+            packageName,
+            version.versionId,
+            {
+               contentHash: version.contentHash ?? null,
+               contract: JSON.stringify(contract),
+               contractsMalloy: contractsMalloyText(contract),
+               capturedAt: contract.capturedAt,
+            },
+         );
+      } catch (error) {
+         if (strict) throw error;
+         logger.warn("Could not keep a version's contract", {
+            packageName,
+            versionId: version.versionId,
+            error: errMessage(error),
+         });
+      }
+   }
 
    /**
     * Compile one published version from its own folder. Its files are never
@@ -3551,12 +4160,19 @@ export class Environment {
          manifestPath: string | null;
          sourceLocation: string | null;
          hostOwned: boolean;
+         contentHash?: string;
       },
       refreshSchemas: boolean = false,
+      contractLocation?: string,
    ): Promise<Package> {
       // A failed load names the version's files package-relative, as a
       // failed reload does, never this server's version folder.
       return withPackageRelativeErrors(versionPath, async () => {
+         const inputs = await this.versionContractFor(
+            packageName,
+            version,
+            contractLocation,
+         );
          // Read the manifest while the version compiles, and compile it
          // once: its models hydrate over the database entries, so the bind
          // below binds them without the reload a bind after a plain load
@@ -3567,6 +4183,20 @@ export class Environment {
                ? this.fetchManifestEntriesWithTimeout(version.manifestPath)
                : undefined;
          manifest?.catch(() => undefined);
+         // With no manifest, the generations this server's own runs bound,
+         // read before the compile, so a bound generation outlasts an origin
+         // that cannot be described (a standalone restart).
+         const stored =
+            manifest || version.hostOwned
+               ? undefined
+               : declaredPackageScope(versionPath).then((scope) =>
+                    this.storeExtractEntries(packageName, {
+                       versionId: version.versionId,
+                       ...(scope === "version"
+                          ? { owned: version.versionId }
+                          : {}),
+                    }),
+                 );
          const loaded = await Package.create(
             this.environmentName,
             packageName,
@@ -3575,15 +4205,37 @@ export class Environment {
             false,
             {
                versionId: version.versionId,
-               extracts: this.extractEnvironment(),
+               extracts: {
+                  ...this.extractEnvironment(),
+                  ...(manifest
+                     ? {
+                          entriesAtLoad: manifest.then(
+                             (fetched) =>
+                                extractEntriesOf(fetched.extractEntries),
+                             () => [],
+                          ),
+                       }
+                     : stored
+                       ? { entriesAtLoad: stored }
+                       : {}),
+               },
                database: manifest?.then(
                   (fetched) => fetched.tableNameManifest,
                   () => undefined,
                ),
                ...(refreshSchemas ? { refreshSchemas } : {}),
+               inputs: inputs.load,
             },
          );
-         this.attachDestinationServeConfig(loaded);
+         // Only a location this request named: one read from the store is
+         // already recorded, and writing it back could undo a newer one.
+         await this.keepVersionContract(
+            packageName,
+            version,
+            loaded,
+            contractLocation,
+         );
+         this.attachDeploymentFacts(loaded);
          // The version's serving state lives on its registry row, not in its
          // immutable publisher.json: where it came from, which version it is,
          // and the manifest it is bound to.
@@ -3625,7 +4277,7 @@ export class Environment {
       if (simulationActive()) return;
       if (this.settledVersions.has(loaded)) return;
       this.settledVersions.add(loaded);
-      const resolver = this.storageBindingResolver;
+      const resolver = this.runStoreBindingResolver;
       if (!resolver) return;
       await this.rebindVersionFromStore(
          packageName,
@@ -3829,7 +4481,7 @@ export class Environment {
    ): FetchedManifest & { signature: string } {
       const packageName = pkg.getPackageName();
       const versionId = pkg.getVersionId();
-      const { tableNameManifest, storageEntries } = splitManifestEntries(
+      const { tableNameManifest, extractEntries } = splitManifestEntries(
          entries,
          versionId !== undefined
             ? `local store (package ${packageName} version ${versionId})`
@@ -3838,8 +4490,8 @@ export class Environment {
       );
       return {
          tableNameManifest,
-         storageEntries,
-         signature: storeBindingSignature(tableNameManifest, storageEntries),
+         extractEntries,
+         signature: storeBindingSignature(tableNameManifest, extractEntries),
       };
    }
 
@@ -3854,7 +4506,7 @@ export class Environment {
       pkg: Package,
       {
          tableNameManifest,
-         storageEntries,
+         extractEntries,
          signature,
       }: ReturnType<Environment["splitStoreEntries"]>,
    ): Promise<boolean> {
@@ -3868,11 +4520,7 @@ export class Environment {
          reloaded = true;
       }
       await pkg.materialization().bindCompiled({
-         storage: storageEntries,
-         storageObserved: await pkg
-            .materialization()
-            .readStorageColumns(storageEntries, this),
-         storageSite: this,
+         extracts: extractEntries,
       });
       if (pkg.getVersionId() !== undefined) {
          this.storeBindingReads.set(pkg, signature);
@@ -3904,9 +4552,9 @@ export class Environment {
          ((pkg.getVersionId() !== undefined && !this.isHostOwned(pkg)) ||
             (pkg.getVersionId() === undefined &&
                this.restoreUnversionedFromLocalStore));
-      if (this.storageBindingResolver && restores) {
+      if (this.runStoreBindingResolver && restores) {
          try {
-            entries = await this.storageBindingResolver(
+            entries = await this.runStoreBindingResolver(
                pkg.getPackageName(),
                servingReaderOf(pkg),
             );
@@ -3933,7 +4581,7 @@ export class Environment {
       if (!wasBound) return false;
       // Drop both tiers so nothing still routes to a materialized table.
       await pkg.reloadAllModels({});
-      await pkg.materialization().bindCompiled({ storage: {} });
+      await pkg.materialization().bindCompiled({ extracts: {} });
       return true;
    }
 
@@ -3995,10 +4643,7 @@ export class Environment {
             await this.markHostOwned(loaded);
             if (loaded.getManifestLocation()) return;
             const mz = loaded.materialization();
-            if (
-               mz.hasBoundTableNameManifest() ||
-               mz.hasStorageServeBindings()
-            ) {
+            if (mz.hasBoundTableNameManifest() || mz.hasBoundExtractEntries()) {
                // Never fails the run before it commits: its tables would
                // go unrecorded. A copy that does not recompile keeps its
                // database tables until it next loads, live (host-owned).
@@ -4010,7 +4655,7 @@ export class Environment {
                      { packageName, versionId, error: errMessage(error) },
                   );
                }
-               await mz.bindCompiled({ storage: {} });
+               await mz.bindCompiled({ extracts: {} });
             }
             mz.markServingLive();
          }),
@@ -4065,7 +4710,7 @@ export class Environment {
       }
       const wasBound =
          loaded.materialization().hasBoundTableNameManifest() ||
-         loaded.materialization().hasStorageServeBindings();
+         loaded.materialization().hasBoundExtractEntries();
       const previous = loaded.getManifestLocation() ?? null;
       const before = loaded.materialization().bindingState();
       loaded.updateStoredMetadata({ manifestLocation: manifestPath });
@@ -4360,11 +5005,18 @@ export class Environment {
                      () => this.malloyConfig.malloyConfig,
                      false,
                      {
-                        extracts: this.extractEnvironment(),
+                        extracts: {
+                           ...this.extractEnvironment(),
+                           entriesAtLoad: this.extractEntriesAtLoad(
+                              packageName,
+                              packagePath,
+                              existingPackage,
+                           ),
+                        },
                         ...(refreshSchemas ? { refreshSchemas } : {}),
                      },
                   );
-                  this.attachDestinationServeConfig(created);
+                  this.attachDeploymentFacts(created);
                   await this.commitLoadedPackage(packageName, created, {
                      bindServeState: true,
                      replaces: existingPackage,
@@ -4396,7 +5048,7 @@ export class Environment {
                        keepUnread: true,
                     })
                   : undefined;
-               const message = redactPgSecrets(
+               const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
                );
                this.transition(packageName, {
@@ -4409,6 +5061,7 @@ export class Environment {
                            : []),
                      ].join(" "),
                      failedAt: new Date().toISOString(),
+                     ...extractFindingsOf(error),
                   },
                });
             } else {
@@ -4499,7 +5152,7 @@ export class Environment {
       const { replaces } = options;
       if (options.bindServeState) {
          await this.bindManifestIfConfigured(pkg);
-         await this.rebindServeBindingsFromLocalStore(pkg);
+         await this.rebindServeBindingsFromLocalStore(pkg, replaces);
       }
       if (replaces) {
          this.retireConnectionGeneration(`package ${packageName}`, () =>
@@ -4522,8 +5175,16 @@ export class Environment {
 
    public async addPackage(
       packageName: string,
-      /** `refreshSchemas`: a publish refetches the schemas the package reads. */
-      options: { allowAdmission?: boolean; refreshSchemas?: boolean } = {},
+      /**
+       * `refreshSchemas`: a publish refetches the schemas the package reads.
+       * `validate`: the publish checks, run before the package is served; a
+       * message refuses it (400) and nothing is committed.
+       */
+      options: {
+         allowAdmission?: boolean;
+         refreshSchemas?: boolean;
+         validate?: (pkg: Package) => string | undefined;
+      } = {},
    ) {
       assertSafePackageName(packageName);
       const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
@@ -4551,17 +5212,26 @@ export class Environment {
       );
 
       return this.withPackageLock(packageName, () =>
-         this._addPackageLocked(packageName, options.refreshSchemas === true),
+         this._addPackageLocked(
+            packageName,
+            options.refreshSchemas === true,
+            options.validate,
+         ),
       );
    }
 
    private async _addPackageLocked(
       packageName: string,
       refreshSchemas: boolean,
+      validate: ((pkg: Package) => string | undefined) | undefined,
    ): Promise<Package | undefined> {
       const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
       const existingPackage = this.packages.get(packageName);
       if (existingPackage !== undefined) {
+         // Already served: the checks answer the request, and the served
+         // copy stays.
+         const refusal = validate?.(existingPackage);
+         if (refusal) throw new BadRequestError(refusal);
          return existingPackage;
       }
       await this.assertNotVersionedLocked(packageName, existingPackage);
@@ -4580,7 +5250,15 @@ export class Environment {
                   ...(refreshSchemas ? { refreshSchemas } : {}),
                },
             );
-            this.attachDestinationServeConfig(addedPackage);
+            this.attachDeploymentFacts(addedPackage);
+            const refusal = validate?.(addedPackage);
+            if (refusal) {
+               await Environment.releasePackageConnections(
+                  addedPackage,
+                  `refused load of ${packageName}`,
+               );
+               throw new BadRequestError(refusal);
+            }
             await this.commitLoadedPackage(packageName, addedPackage, {
                bindServeState: false,
             });
@@ -4653,6 +5331,8 @@ export class Environment {
       options: {
          validate?: (pkg: Package) => string | undefined;
          readVersion: boolean;
+         /** A host's contract to load with, in place of a capture. */
+         inputs?: PackageLoadInputs;
          describe: (
             pkg: Package,
             versionId: string | undefined,
@@ -4668,10 +5348,10 @@ export class Environment {
       }
       Environment.dryRunsInFlight++;
       try {
-         return await this.dryRunInstallAdmitted(
-            packageName,
-            downloader,
-            options,
+         // Counted for the memory governor: a dry run's load holds no query
+         // slot and no package-load entry.
+         return await trackBackgroundWork(() =>
+            this.dryRunInstallAdmitted(packageName, downloader, options),
          );
       } finally {
          Environment.dryRunsInFlight--;
@@ -4690,6 +5370,8 @@ export class Environment {
       options: {
          validate?: (pkg: Package) => string | undefined;
          readVersion: boolean;
+         /** A host's contract to load with, in place of a capture. */
+         inputs?: PackageLoadInputs;
          describe: (
             pkg: Package,
             versionId: string | undefined,
@@ -4711,7 +5393,11 @@ export class Environment {
             packageName,
             stagingPath,
             options.validate,
-            { dryRun: true, ...(versionId !== undefined ? { versionId } : {}) },
+            {
+               dryRun: true,
+               ...(versionId !== undefined ? { versionId } : {}),
+               ...(options.inputs ? { inputs: options.inputs } : {}),
+            },
          );
          try {
             // Awaited here: a preview compiles against the staged files.
@@ -4773,7 +5459,11 @@ export class Environment {
       packageName: string,
       treePath: string,
       validate: ((pkg: Package) => string | undefined) | undefined,
-      options: { dryRun: boolean; versionId?: string },
+      options: {
+         dryRun: boolean;
+         versionId?: string;
+         inputs?: PackageLoadInputs;
+      },
    ): Promise<Package> {
       const pkg = await Package.create(
          this.environmentName,
@@ -4793,9 +5483,10 @@ export class Environment {
             // are all explicit, so each reads its tables'
             // columns as the warehouse holds them now.
             refreshSchemas: true,
+            ...(options.inputs ? { inputs: options.inputs } : {}),
          },
       );
-      this.attachDestinationServeConfig(pkg);
+      this.attachDeploymentFacts(pkg);
       // Publish and dry run only (an install passes no validator). A
       // validator refuses by returning why (400) or by throwing its own error.
       let validationMsg: string | undefined;
@@ -5169,8 +5860,8 @@ export class Environment {
       versionId?: string;
       /** The database entries, compiled in as the build manifest. */
       database: FreshnessManifest;
-      /** The full entries, of which the `storage=` ones are bound. */
-      storage: Record<string, ManifestEntry>;
+      /** The full entries, of which the extracts are bound. */
+      extracts: Record<string, ManifestEntry>;
       commit: (outcome: RunManifestLoad) => Promise<void>;
    }): Promise<RunManifestLoad> {
       const { packageName, versionId } = params;
@@ -5238,11 +5929,7 @@ export class Environment {
          }
          try {
             await pkg.materialization().bindCompiled({
-               storage: params.storage,
-               storageObserved: await pkg
-                  .materialization()
-                  .readStorageColumns(params.storage, this),
-               storageSite: this,
+               extracts: params.extracts,
             });
          } catch (err) {
             return { loaded: false, step: "bind", error: errMessage(err) };
@@ -5258,11 +5945,11 @@ export class Environment {
                storeBindingSignature(
                   params.database,
                   splitManifestEntries(
-                     params.storage,
+                     params.extracts,
                      `run (package ${packageName} version ${versionId})`,
                      // Compared, not bound: the load bound these above.
                      { quiet: true },
-                  ).storageEntries,
+                  ).extractEntries,
                ),
             );
          }
@@ -5336,8 +6023,8 @@ export class Environment {
     * reload, an unversioned run's start) lands between the read and the
     * bind. The database entries recompile the models when there is
     * something to substitute or clear (a build's auto-load baked the
-    * substitution in); the `storage=` entries, when `read` returns them,
-    * replace the storage bindings, empty reverting to live. Used after a
+    * substitution in); the extract entries, when `read` returns them,
+    * replace the extract bindings, empty reverting to live. Used after a
     * run and after a delete, so a reclaimed table is not left routed.
     * Skipped under a `manifestLocation` (the host is authoritative), and a
     * logged no-op when the package is not loaded.
@@ -5346,7 +6033,7 @@ export class Environment {
       packageName: string,
       read: () => Promise<{
          database: FreshnessManifest;
-         storage?: Record<string, ManifestEntry>;
+         extracts?: Record<string, ManifestEntry>;
       }>,
    ): Promise<void> {
       assertSafePackageName(packageName);
@@ -5376,7 +6063,7 @@ export class Environment {
                );
                return;
             }
-            const { database, storage } = await read();
+            const { database, extracts } = await read();
             await this.replanIfContainersAppeared(pkg, { bind: true });
             if (
                Object.keys(database).length > 0 ||
@@ -5384,13 +6071,9 @@ export class Environment {
             ) {
                await pkg.reloadAllModels(database);
             }
-            if (storage) {
+            if (extracts) {
                await pkg.materialization().bindCompiled({
-                  storage: storage,
-                  storageObserved: await pkg
-                     .materialization()
-                     .readStorageColumns(storage, this),
-                  storageSite: this,
+                  extracts,
                });
             }
          }),
@@ -5420,7 +6103,16 @@ export class Environment {
     * nothing, unless `recompile` is `always`: a PATCH, whose reload also
     * re-reads the publisher.json it just wrote.
     */
-   private async bindManifest(
+   private bindManifest(
+      ...args: Parameters<Environment["bindManifestUncounted"]>
+   ): Promise<void> {
+      // Counted for the memory governor: a bind can recompile the models, and
+      // its retry runs outside any package load.
+      return trackBackgroundWork(() => this.bindManifestUncounted(...args));
+   }
+
+   /** {@link bindManifest}'s body. */
+   private async bindManifestUncounted(
       pkg: Package,
       manifestLocation: string,
       recompile: "always" | "if-changed" = "if-changed",
@@ -5464,7 +6156,7 @@ export class Environment {
          // Timed out to live, since binding runs before the package serves.
          fetchedManifest = await (fetched ??
             this.fetchManifestEntriesWithTimeout(manifestLocation));
-         const { tableNameManifest, storageEntries, digest } = fetchedManifest;
+         const { tableNameManifest, extractEntries, digest } = fetchedManifest;
          applying = true;
          // A table the host built once a container this plan refused for
          // was created: the plan must plan it before the bind can admit it.
@@ -5477,8 +6169,8 @@ export class Environment {
             manifestLocation,
             pkg.getVersionId(),
             tableNameManifest,
-            storageEntries,
-            this.storageDestinationsOf(storageEntries),
+            extractEntries,
+            this.storageDestinationsOf(extractEntries),
          );
          attemptKey = bindKey;
          rebindingBound =
@@ -5493,7 +6185,7 @@ export class Environment {
             pkg.materialization().markManifestBound(manifestLocation, digest);
             this.boundManifests.set(pkg, {
                uri: manifestLocation,
-               manifest: { tableNameManifest, storageEntries, digest },
+               manifest: { tableNameManifest, extractEntries, digest },
             });
             recordManifestBind("unchanged");
             logger.info("Build manifest unchanged; rebind skipped", {
@@ -5501,17 +6193,17 @@ export class Environment {
                packageName,
                manifestLocation,
                tableNameEntryCount: Object.keys(tableNameManifest).length,
-               storageEntryCount: Object.keys(storageEntries).length,
+               storageEntryCount: Object.keys(extractEntries).length,
             });
             return;
          }
 
-         // Storage entries bind without a recompile. Bind when there are any
+         // Extract entries bind without a recompile. Bind when there are any
          // or were any, so vanished entries drop their old bindings. Take both
          // `had*` reads before either tier applies, since each bind overwrites
          // what its guard reads.
-         const hasStorage = Object.keys(storageEntries).length > 0;
-         const hadStorage = pkg.materialization().hasStorageServeBindings();
+         const hasStorage = Object.keys(extractEntries).length > 0;
+         const hadStorage = pkg.materialization().hasBoundExtractEntries();
 
          // Database substitution is resolved at compile time, so it needs a
          // recompile, skipped when there is nothing to substitute or clear.
@@ -5530,19 +6222,9 @@ export class Environment {
          const keepServed = options.restoring
             ? new Set<string>()
             : pkg.materialization().servedTableIds();
-         // Read before the recompile, which applies the database tier, so a
-         // storage read that stops the bind stops it before anything moved.
-         const storageObserved =
-            hasStorage || hadStorage
-               ? await pkg
-                    .materialization()
-                    .readStorageColumns(storageEntries, this)
-               : undefined;
-         refuseTransientlyUnread(storageObserved, keepServed);
-
          // Recompile first: it is the only step that can throw, and the catch
          // reports "no manifest applied", which would be false if the new
-         // storage bindings were already routing.
+         // extract generations were already bound.
          const recompiled =
             (hasDatabase || hadDatabase) &&
             (await pkg.reloadAllModels(tableNameManifest, {
@@ -5554,11 +6236,9 @@ export class Environment {
          if (!(hasDatabase || hadDatabase))
             await pkg.rereadWithdrawnUpstreams();
 
-         if (storageObserved) {
+         if (hasStorage || hadStorage) {
             await pkg.materialization().bindCompiled({
-               storage: storageEntries,
-               storageObserved,
-               storageSite: this,
+               extracts: extractEntries,
             });
          }
 
@@ -5570,7 +6250,7 @@ export class Environment {
          const retryKey = transientKey("bind", packageName, pkg.getVersionId());
          this.transientRetries.succeeded(retryKey);
          this.bindRetryAttempts.delete(retryKey);
-         recordManifestBind("success");
+         recordManifestBind("bound");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks
          // nothing.
@@ -5580,14 +6260,14 @@ export class Environment {
          // refused manifest never stands in for the one before it.
          this.boundManifests.set(pkg, {
             uri: manifestLocation,
-            manifest: { tableNameManifest, storageEntries, digest },
+            manifest: { tableNameManifest, extractEntries, digest },
          });
          logger.info("Bound build manifest to package", {
             environmentName: this.environmentName,
             packageName,
             manifestLocation,
             tableNameEntryCount: Object.keys(tableNameManifest).length,
-            storageEntryCount: Object.keys(storageEntries).length,
+            storageEntryCount: Object.keys(extractEntries).length,
             recompiled,
          });
       } catch (err) {
@@ -5619,7 +6299,7 @@ export class Environment {
             );
             this.transientRetries.succeeded(retryKey);
             this.bindRetryAttempts.delete(retryKey);
-            recordManifestBind("failure");
+            recordManifestBind("failed");
             logger.warn(
                "Could not read the tables of the build manifest bound now again; it stays bound, serving them as last read",
                {
@@ -5632,7 +6312,7 @@ export class Environment {
             );
             return;
          }
-         recordManifestBind(timedOut ? "timeout" : "failure");
+         recordManifestBind(timedOut ? "timeout" : "failed");
          logger.warn(
             onFailure === "refuse"
                ? "Failed to bind build manifest; refused"
@@ -5804,7 +6484,7 @@ export class Environment {
    ): Record<string, ApiConnection | null> {
       const out: Record<string, ApiConnection | null> = {};
       for (const entry of Object.values(entries)) {
-         const name = entry.storageDestinationName;
+         const name = entryDestination(entry);
          if (!name || name in out) continue;
          try {
             out[name] = this.getStorageDestination(name);
@@ -5877,6 +6557,65 @@ export class Environment {
       });
    }
 
+   /**
+    * The extract entries an unversioned package's load will bind: those its
+    * running copy has bound (a reload), else those of the manifest its
+    * publisher.json names (a restart); none when it names none or the read
+    * fails, which its bind reports.
+    */
+   private async extractEntriesAtLoad(
+      packageName: string,
+      packagePath: string,
+      existing: Package | undefined,
+   ): Promise<readonly ManifestEntry[]> {
+      if (existing) {
+         return existing.materialization().boundTables().boundExtractEntries();
+      }
+      if (simulationActive()) return [];
+      let location: unknown;
+      try {
+         const read = await readPackageManifest(packagePath);
+         if (!("manifest" in read)) return [];
+         location = read.manifest.manifestLocation;
+      } catch {
+         return [];
+      }
+      if (typeof location !== "string" || location === "") {
+         // The generations this server's own runs bound, where an
+         // unversioned package restores its bindings from them.
+         return this.restoreUnversionedFromLocalStore
+            ? this.storeExtractEntries(packageName, {})
+            : [];
+      }
+      try {
+         return extractEntriesOf(
+            (await this.fetchManifestEntriesWithTimeout(location))
+               .extractEntries,
+         );
+      } catch {
+         return [];
+      }
+   }
+
+   /**
+    * The extract entries this server's run store has bound for `reader`,
+    * read before a compile; none when there is no store, under simulation,
+    * or when the read fails, which the bind after the compile reports.
+    */
+   private async storeExtractEntries(
+      packageName: string,
+      reader: ServingReader,
+   ): Promise<readonly ManifestEntry[]> {
+      if (!this.runStoreBindingResolver || simulationActive()) return [];
+      try {
+         return extractEntriesOf(
+            await this.runStoreBindingResolver(packageName, reader),
+         );
+      } catch {
+         return [];
+      }
+   }
+
    private async writePackageManifest(
       packageName: string,
       metadata: PackageManifestUpdate,
@@ -5901,10 +6640,13 @@ export class Environment {
          let existingManifest: Record<string, unknown> = {};
          let existingRead = false;
          try {
-            existingManifest = JSON.parse(
-               await readPackageURL(packagePath, pathToFileURL(manifestPath)),
-            );
-            existingRead = true;
+            const read = await readPackageManifest(packagePath);
+            if ("manifest" in read) {
+               existingManifest = read.manifest;
+               existingRead = true;
+            } else {
+               logger.warn(`Could not read manifest for ${packageName}`);
+            }
          } catch (_err) {
             logger.warn(`Could not read manifest for ${packageName}`);
          }
@@ -6267,7 +7009,7 @@ export class Environment {
       } else if (clears) {
          const wasBound =
             _package.materialization().hasBoundTableNameManifest() ||
-            _package.materialization().hasStorageServeBindings();
+            _package.materialization().hasBoundExtractEntries();
          // May recompile (which relints), so reported as loading.
          const recompiled = await this.trackPackageLoad(packageName, () =>
             this.bindLocalStoreOrLive(_package, wasBound),
@@ -6291,8 +7033,8 @@ export class Environment {
 
    /**
     * Register a package configured for this environment (from the config file
-    * or the database) before it is loaded: it is listed, and its first
-    * listing or request loads it.
+    * or the database) before it is loaded: it is listed, not serving, and its
+    * first request loads it (listing never loads).
     */
    public registerConfiguredPackage(packageName: string): void {
       this.transition(packageName, { type: "configure" });
@@ -6352,8 +7094,16 @@ export class Environment {
     * registered, so its lazy load later fails on a missing manifest, which
     * would hide a typo'd `location`.
     */
-   public setPackageMountError(packageName: string, message: string): void {
-      this.transition(packageName, { type: "recordMountError", message });
+   public setPackageMountError(
+      packageName: string,
+      message: string,
+      error?: unknown,
+   ): void {
+      this.transition(packageName, {
+         type: "recordMountError",
+         message,
+         ...extractFindingsOf(error),
+      });
    }
 
    /**
@@ -6539,9 +7289,10 @@ export class Environment {
             if (!this.noteConfiguredPublishFailure(packageName, error)) {
                this.transition(packageName, {
                   type: "recordLoadError",
-                  message: redactPgSecrets(
+                  message: redactSecrets(
                      error instanceof Error ? error.message : String(error),
                   ),
+                  ...extractFindingsOf(error),
                });
             }
          }
@@ -6620,6 +7371,17 @@ export class Environment {
     */
    public getFailedPackages(): ReadonlyMap<string, string> {
       return this.lifecycle.failures();
+   }
+
+   /**
+    * The `#(extract)` declaration findings of each package in
+    * {@link getFailedPackages} whose load failed on them.
+    */
+   public getFailedExtractFindings(): ReadonlyMap<
+      string,
+      readonly ExtractDeclarationFinding[]
+   > {
+      return this.lifecycle.failureExtractFindings();
    }
 
    /**
@@ -6829,8 +7591,9 @@ export class Environment {
                this.transition(packageName, { type: "unregister" });
             } else {
                // Registered but never loaded (configured at boot, not yet
-               // listed): it goes as a loaded one does, registration and
-               // folder, or the next listing loads and serves it again. One
+               // used): it goes as a loaded one does, registration and
+               // folder, or the next request or loadRegisteredPackages loads
+               // and serves it again. One
                // whose load failed is already unregistered, and keeps its
                // folder as before.
                let retiredPath: string | null = null;
@@ -7227,6 +7990,20 @@ function reportSimulationFinished(args: SimulationReport): void {
       timedOut,
       durationMs: args.durationMs,
    });
+   emitEvent("publisher.build_run", {
+      "publisher.build_run.environment": args.environmentName,
+      "publisher.build_run.package": args.packageName,
+      "publisher.build_run.event": "simulated",
+      "publisher.build_run.mode": "simulated",
+      "publisher.build_run.source_count": args.tables,
+      "publisher.build_run.duration_ms": args.durationMs,
+      "publisher.build_run.counts": jsonAttribute({
+         tables: args.tables,
+         read,
+         unread: failed + budgetSpent,
+         timedOut,
+      }),
+   });
 }
 
 /**
@@ -7306,22 +8083,47 @@ function servingVerdicts(pkg: Package | undefined): {
  * the backstop for every other record, such as a configured location that
  * did not mount.
  */
-function callerVisibleEvent(
+export function callerVisibleEvent(
    event: PackageLifecycleEvent,
 ): PackageLifecycleEvent {
    switch (event.type) {
       case "recordLoadError":
       case "recordMountError":
-         return { ...event, message: withoutAbsolutePaths(event.message) };
+         return {
+            ...event,
+            message: withoutAbsolutePaths(event.message),
+            ...callerVisibleFindings(event.extractFindings),
+         };
       case "reloadFailed":
          return {
             ...event,
             stale: {
                ...event.stale,
                message: withoutAbsolutePaths(event.stale.message),
+               ...callerVisibleFindings(event.stale.extractFindings),
             },
          };
       default:
          return event;
    }
+}
+
+/**
+ * `findings` naming no server path, in their messages or their `detail`:
+ * the detail keeps a table's and a host's names, for an operator, but not
+ * where this server keeps its files.
+ */
+function callerVisibleFindings(
+   findings: readonly ExtractDeclarationFinding[] | undefined,
+): { extractFindings?: readonly ExtractDeclarationFinding[] } {
+   if (!findings) return {};
+   return {
+      extractFindings: findings.map((f) => ({
+         ...f,
+         message: withoutAbsolutePaths(f.message),
+         ...(f.detail !== undefined
+            ? { detail: withoutAbsolutePaths(f.detail) }
+            : {}),
+      })),
+   };
 }

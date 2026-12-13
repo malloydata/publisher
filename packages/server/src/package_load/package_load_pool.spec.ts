@@ -17,6 +17,7 @@
  * share to keep per-test overhead low and to match the production
  * deployment, where the pool spawns workers up-front and reuses them.
  */
+import { backgroundWorkInFlight } from "../service/background_work";
 import {
    afterAll,
    afterEach,
@@ -501,13 +502,13 @@ describe("PackageLoadPool (main-thread work budget)", () => {
 source: orders is duckdb.sql("""
   SELECT 1 AS order_id, 10 AS amount, 'A' AS category
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
   # bar_chart
   view: by_category is { group_by: category; aggregate: total }
 }
 
-#@ persist name="by_category_table"
+#(materialize) name="by_category_table"
 source: by_category_table is orders -> by_category
 `,
       );
@@ -620,6 +621,36 @@ describe("PackageLoadPool (work for the main thread)", () => {
    }
 
    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+   it("counts this thread's schema read as background work until it settles, past the load's timeout", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "m.malloy"),
+         `source: s is duckdb.table('counted_t')\n`,
+      );
+      const before = backgroundWorkInFlight();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const { duckdb, load, tearDown } = await setUp(() => gate, {
+         jobTimeoutMs: 1_500,
+      });
+      try {
+         await duckdb.runSQL(
+            "create or replace table counted_t as select 1 as a",
+         );
+         // The load's deadline ends its worker; the read on this thread runs on.
+         await load(false).catch(() => undefined);
+         expect(backgroundWorkInFlight()).toBeGreaterThan(before);
+         release();
+         const deadline = Date.now() + 5_000;
+         while (backgroundWorkInFlight() > before && Date.now() < deadline) {
+            await sleep(20);
+         }
+         expect(backgroundWorkInFlight()).toBe(before);
+      } finally {
+         release();
+         await tearDown();
+      }
+   }, 20_000);
 
    it("starts a model once its own imports have compiled, not after unrelated ones (#1566)", async () => {
       // slow's table answers only once importer has asked for its own, and
@@ -824,7 +855,7 @@ source: t is base -> { group_by: a }
          `##! experimental { persistence composite_sources }
 
 source: orders is duckdb.table('limit_t') extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,
@@ -860,7 +891,7 @@ source: orders is duckdb.table('limit_t') extend {
          `##! experimental { persistence composite_sources }
 
 source: orders is duckdb.table('shared_t') extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `,

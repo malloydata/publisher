@@ -81,6 +81,25 @@ describe("doc parts by rules", () => {
       });
    });
 
+   it("keeps a link, a quoted value and Malloy code inside their sentence", () => {
+      const example = 'Example: run: orders -> { where: country = "U.S." }';
+      expect(splitDocByRules(`Amount. ${example}`)).toEqual({
+         what: "Amount.",
+         values: [],
+         rules: [],
+         examples: [example],
+      });
+      expect(splitDocByRules('Channel. Values: "Really? yes", "No".')).toEqual({
+         what: "Channel.",
+         values: ["Really? yes", "No"],
+         rules: [],
+         examples: [],
+      });
+      expect(splitDocByRules("Link to https://example.com/?q=x.").what).toBe(
+         "Link to https://example.com/?q=x.",
+      );
+   });
+
    it("does not read a prose colon as a list", () => {
       expect(
          listItems("Note: the amount is gross of tax and of shipping fees"),
@@ -105,6 +124,58 @@ describe("doc parts by the model", () => {
       "Order amount in dollars. Exclude test orders when summing.",
       "City name.",
    ];
+
+   it("preserves ASCII admission and uses Unicode for non-ASCII docs", async () => {
+      const sent = [
+         "Bestellbetrag in Euro. Über alle Währungen nie summieren.",
+         "Importe del pedido. ¿Incluye impuestos?",
+         "Сумма заказа в рублях. Исключайте тестовые заказы.",
+         "Ποσό παραγγελίας. Εξαιρέστε τις δοκιμαστικές παραγγελίες.",
+         "注文金額です。テスト注文は除外してください。",
+         "مبلغ الطلب. استبعد طلبات الاختبار.",
+         '"注文金額です。" "テスト注文は除外してください。"',
+         "Сумма заказа. **Исключайте тестовые заказы.**",
+         // A control: `sentencesOf` already finds two sentences here.
+         "Amount. (exclude test orders.)",
+         // Known limitation of the per-doc non-ASCII guard.
+         "Größe laut https://example.com/?q=x.",
+      ];
+      const notSent = [
+         "Сумма заказа в рублях.",
+         "注文金額です。",
+         // One sentence under the fixed "en" locale: Greek's ends one at ";".
+         "Ποσό παραγγελίας; Εξαιρέστε τις δοκιμαστικές.",
+         // Unicode ends a sentence inside each of these ASCII docs.
+         "Link to https://example.com/?q=x.",
+         'Example: run: orders -> { where: country = "U.S." }',
+         "Uses a ?? b as default",
+         "Run: orders -> { group_by: a; aggregate: b }",
+      ];
+      const chat = scriptedChat((prompt) =>
+         JSON.stringify({
+            results: numberedLines(prompt).map(([index, what]) => ({
+               index,
+               what,
+            })),
+         }),
+      );
+      const out = await resolveDocParts({
+         docs: [...sent, ...notSent],
+         llm: {
+            db,
+            environmentName: "env",
+            packageName: "p",
+            chat: chat.model,
+            instructions: "split",
+            concurrency: 1,
+            budget: new SyncRequestBudget(10),
+         },
+      });
+      expect(
+         chat.prompts.flatMap((p) => numberedLines(p).map(([, line]) => line)),
+      ).toEqual(sent);
+      expect(out.longDocs).toBe(sent.length);
+   });
 
    it("sends only multi-sentence docs, keeps the reply, and reuses it on the next build", async () => {
       const chat = scriptedChat((prompt) => {
@@ -513,93 +584,6 @@ describe("index build", () => {
             .get("measure:flights@travel.malloy:flight_count")
             ?.map((f) => f.facet),
       ).toEqual(["derived", "q1", "q2", "q3"]);
-   });
-
-   it("writes questionsPerNode rows with the chosen wording, and shows values only to the values wording", async () => {
-      const seen: string[] = [];
-      const chat = scriptedChat((prompt) => {
-         if (prompt.includes("<docs>")) {
-            return JSON.stringify({
-               results: numberedLines(prompt).map(([i, line]) => ({
-                  index: i,
-                  what: line.split(". ")[0],
-                  values: [],
-                  rules: [],
-                  examples: [],
-               })),
-            });
-         }
-         seen.push(prompt);
-         return JSON.stringify({
-            results: numberedLines(prompt).map(([i]) => ({
-               index: i,
-               questions: [1, 2, 3, 4, 5, 6].map((k) => `phrase ${k} of ${i}`),
-            })),
-         });
-      });
-      const run = (settings: typeof DEFAULT_FCJ_SETTINGS) =>
-         buildFcjIndex({
-            pkgIndex: fixture.pkgIndex,
-            db,
-            provider: stubEmbeddingProvider(),
-            environmentName: "env",
-            packageName: "fixture",
-            settings,
-            llm: { chat: chat.model, concurrency: 1, maxCallsPerSync: 100 },
-            // The two #(index) dimensions read these values, most frequent first.
-            valueRead: {
-               environmentStore: {} as never,
-               fetcher: async () => ({
-                  values: [
-                     { value: "Boston", count: 9 },
-                     { value: "Denver", count: 5 },
-                  ],
-                  truncated: false,
-               }),
-            },
-         });
-      const five = await run({
-         ...DEFAULT_FCJ_SETTINGS,
-         questionsPrompt: "phrases",
-         questionsPerNode: 5,
-      });
-      // Six came back; five are kept, so 39 nodes x 5 rows.
-      expect(five.report.vectors.rows).toBe(51 + 39 * 5);
-      expect(
-         five.vectors
-            .get("measure:flights@travel.malloy:flight_count")
-            ?.map((f) => f.facet),
-      ).toEqual(["derived", "q1", "q2", "q3", "q4", "q5"]);
-      expect(seen.every((p) => !p.includes(" Values: "))).toBe(true);
-      expect(seen[0]).toContain(
-         '"questions": ["...", "...", "...", "...", "..."]',
-      );
-      seen.length = 0;
-      // With value search off there are no stored values, so the values
-      // wording shows none.
-      await run({
-         ...DEFAULT_FCJ_SETTINGS,
-         questionsPrompt: "values",
-         values: false,
-      });
-      expect(seen.every((p) => !p.includes(" Values: "))).toBe(true);
-      seen.length = 0;
-      // With it on, an #(index) dimension shows its stored values on its
-      // line, so only those two lines are written again.
-      const withValues = await run({
-         ...DEFAULT_FCJ_SETTINGS,
-         questionsPrompt: "values",
-      });
-      expect(withValues.report.questions).toMatchObject({
-         written: 2,
-         reused: 37,
-      });
-      const lines = seen.flatMap((p) => numberedLines(p).map(([, l]) => l));
-      const shown = lines.filter((l) => l.includes(" Values: "));
-      expect(shown.length).toBe(2);
-      expect(shown.every((l) => l.endsWith(" Values: Boston, Denver."))).toBe(
-         true,
-      );
    });
 });
 

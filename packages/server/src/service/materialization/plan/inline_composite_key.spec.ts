@@ -38,7 +38,7 @@ source: sessions is duckdb.table('sessions_t') extend {
 
 /** `orders` inlining `j`, joined `on:` the condition given. */
 const inlining = (on: string, joined = "spend") => `${MODEL}
-#(materialize) storage="lake" inline=["j"]
+#(materialize) inline=["j"]
 source: orders is sessions extend {
   primary_key: id
   join_one: j is ${joined} on ${on}
@@ -238,7 +238,7 @@ describe("D5: a timestamptz key on Snowflake", () => {
 source: tzsessions is duckdb.sql("""
   select * from (values (1, timestamptz '2026-01-01 10:00+00', 'c1', 1)) as t(id, ts_at, campaign, n)
 """)
-#(materialize) storage="lake" inline=["j"]
+#(materialize) inline=["j"]
 source: orders is tzsessions extend {
   primary_key: id
   join_one: j is tzspend on `;

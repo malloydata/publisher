@@ -63,7 +63,7 @@ source: base is ev extend {
   dimension: base_hour is hour(ts)
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend {
   dimension: mine is org = $ORG
   dimension: label is pick 'mine' when mine else 'theirs'
@@ -77,7 +77,7 @@ source: orders is base extend {
   view: by_label is { group_by: label; aggregate: total }
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: local is ev extend {
   dimension: hr is hour(ts)
   dimension: on_day is ts.day
@@ -86,24 +86,24 @@ source: local is ev extend {
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: zonal is ev extend {
   dimension: hr is hour(ts)
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: zonal_ext is zonal extend {
   dimension: hr_next is hr + 1
   dimension: up is upper(org)
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: far is far_base extend {
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: since is ev extend {
   where: ts > @2026-01-05 12:00
   measure: total is amt.sum()
@@ -114,12 +114,12 @@ source: scoped_since_base is ev extend {
   where: ts > @2026-01-05 12:00
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: scoped_since is scoped_since_base extend {
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: headed is (ev extend { dimension: mine is org = $ORG }) extend {
   measure: total is amt.sum()
 }

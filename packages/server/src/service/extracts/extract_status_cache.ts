@@ -9,6 +9,7 @@
  * reads behind it.
  */
 
+import { outsideQueryPin } from "./extract_pin";
 import type { components } from "../../api";
 import type { ManifestEntry } from "../materialization/domain/types";
 
@@ -155,7 +156,9 @@ export class ExtractStatusCache {
          cache.bound !== bound ||
          Date.now() - cache.at > this.timing.staleMs
       ) {
-         void this.refresh(bound);
+         // A background read that outlives its caller: never under a
+         // query's pin.
+         void outsideQueryPin(() => this.refresh(bound));
       }
       if (!cache || cache.statuses.length === 0) return undefined;
       if (cache.bound === bound) {
@@ -175,7 +178,7 @@ export class ExtractStatusCache {
          if (s.state === "refused") return s;
          const {
             physicalTableName: _t,
-            storageDestinationName: _d,
+            destination: _d,
             generation: _g,
             dataAsOf: _a,
             snapshot: _s,
@@ -187,7 +190,7 @@ export class ExtractStatusCache {
          const generation = named.get(s.address);
          return {
             ...rest,
-            state: "not_built" as const,
+            state: "awaiting_build" as const,
             ...(generation !== undefined
                ? {
                     manifestGeneration: generation,

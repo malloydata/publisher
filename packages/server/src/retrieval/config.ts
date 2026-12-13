@@ -3,10 +3,12 @@
 
 /**
  * The `retrieval` block of publisher.config.json: the server operator's
- * settings for `get_context` (credentials live in environment variables, not
- * here). The package author's side is `publisher.json`; see
+ * settings for `get_context` (keys live in environment variables or in a
+ * credential file, never here). The package author's side is `publisher.json`; see
  * ../service/package_retrieval_settings.ts.
  */
+
+import path from "path";
 
 import {
    EMBEDDING_PROVIDER_NAMES,
@@ -47,6 +49,8 @@ export type RetrievalLlmConfig = {
     * fails with an error that names this setting.
     */
    maxCallsPerRequest: number;
+   /** A JSON file whose key, base URL and headers win, read again when it changes (llm/credential_file.ts). */
+   credentialFile?: string;
 };
 
 export type RetrievalEmbeddingConfig = {
@@ -61,6 +65,8 @@ export type RetrievalEmbeddingConfig = {
    queryPrefix: string;
    /** Text put before indexed text; a change re-embeds. Default ''. */
    documentPrefix: string;
+   /** A JSON file whose key, base URL and headers win, read again when it changes (llm/credential_file.ts). */
+   credentialFile?: string;
 };
 
 /**
@@ -188,6 +194,16 @@ function url(value: unknown, key: string, fix: string): string | undefined {
    return text.replace(/\/+$/, "");
 }
 
+/** A path, resolved against the working directory as every other path setting is. */
+function filePath(value: unknown, key: string): string | undefined {
+   const text = nonEmptyString(
+      value,
+      key,
+      `"credentialFile": "/run/secrets/retrieval.json"`,
+   );
+   return text === undefined ? undefined : path.resolve(text);
+}
+
 function block(
    raw: unknown,
    key: string,
@@ -236,6 +252,7 @@ function parseLlm(raw: unknown): RetrievalLlmConfig | undefined {
       "concurrency",
       "maxCallsPerSync",
       "maxCallsPerRequest",
+      "credentialFile",
       // Read by the settings registry (retrieval.llm.apiKey), not here.
       "apiKey",
    ];
@@ -292,12 +309,17 @@ function parseLlm(raw: unknown): RetrievalLlmConfig | undefined {
             `Fix: "llm": { "provider": "vertex", "model": "<model>", "projectId": "my-project", "location": "us-central1" }`,
       );
    }
+   const credentialFile = filePath(
+      obj.credentialFile,
+      "retrieval.llm.credentialFile",
+   );
    return {
       provider,
       model,
       ...(baseUrl ? { baseUrl } : {}),
       ...(projectId ? { projectId } : {}),
       ...(location ? { location } : {}),
+      ...(credentialFile ? { credentialFile } : {}),
       timeoutMs:
          positiveInt(
             obj.timeoutMs,
@@ -335,6 +357,7 @@ function parseEmbedding(raw: unknown): RetrievalEmbeddingConfig | undefined {
       "location",
       "queryPrefix",
       "documentPrefix",
+      "credentialFile",
       // Read by the settings registry (retrieval.embedding.*), not here.
       "apiKey",
       "minSimilarity",
@@ -400,10 +423,15 @@ function parseEmbedding(raw: unknown): RetrievalEmbeddingConfig | undefined {
       "retrieval.embedding.dimensions",
       "set it to e.g. 512",
    );
+   const credentialFile = filePath(
+      obj.credentialFile,
+      "retrieval.embedding.credentialFile",
+   );
    return {
       ...(provider ? { provider } : {}),
       ...(model ? { model } : {}),
       ...(dimensions !== undefined ? { dimensions } : {}),
+      ...(credentialFile ? { credentialFile } : {}),
       ...(baseUrl ? { baseUrl } : {}),
       ...(projectId ? { projectId } : {}),
       ...(location ? { location } : {}),

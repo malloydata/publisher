@@ -70,6 +70,8 @@ export const GRAINS = ['day', 'week', 'month', 'quarter', 'year']
 /**
  * The range a period covers. `period` is { preset } or { preset: 'custom', from, to } with `to` inclusive as a reader
  * types it. Anything outside the data's span is held to it; an empty or reversed custom range falls back to 4 weeks.
+ * A preset wholly before the data (last full month, when the data starts this month) keeps its own dates: an empty
+ * period, never one whose start is after its end.
  */
 export function resolve(period, span) {
   const { first, last } = span
@@ -80,7 +82,7 @@ export function resolve(period, span) {
   }
   const p = PRESETS[period.preset] || PRESETS.last_28
   const r = p.range(last, first)
-  return { from: r.from < first ? first : r.from, to: r.to }
+  return { from: r.from < first && first < r.to ? first : r.from, to: r.to }
 }
 
 /**

@@ -23,11 +23,23 @@
  */
 
 import { DUCKDB } from "../../dialects/duckdb";
+import { type RelationKind, relationKindWords } from "../../dialects/types";
 import { MOTHERDUCK } from "../../dialects/motherduck";
-import { sqlLiteral } from "../../introspection_sql";
-import { fromSubselect } from "../subselect";
-import { deltaPredicate, type DeltaBound } from "../domain/extract_watermark";
-import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
+import { fromSubselect, plainSubselect, type SqlSubselect } from "../subselect";
+import { SQLSERVER } from "../../dialects/sqlserver";
+import {
+   deltaPredicate,
+   type DeltaBound,
+   type DeltaRange,
+} from "../domain/watermark";
+import {
+   duckdbLiteral,
+   quoteIdentifier,
+   sqlString as dialectString,
+   sqlStringConstant,
+   TablePath,
+   UnquotableIdentifierError,
+} from "../../quoting";
 import {
    bigqueryColumnCollation,
    type Collation,
@@ -63,32 +75,19 @@ function unregistered(knownDialect: undefined): void {
 /**
  * A SQL string for `dialect`, as the marks and their probes write one: a
  * literal, except a MySQL value holding a backslash, which is an expression
- * (see {@link mysqlString}). An unknown dialect doubles the quote.
+ * (see {@link mysqlString}). Databricks keeps main's literal form, a
+ * backslash-escaped quote; every other dialect takes the one owner's
+ * literal ({@link dialectString}).
  */
 export function sqlString(value: string, dialect: string): string {
-   const knownDialect = registeredDialect(dialect);
-   switch (knownDialect) {
-      // Backslash is the escape character in these dialects' literals.
-      // A BigQuery quoted string cannot hold a raw newline.
-      case "standardsql":
-         return `'${bigQueryNewlines(value.replace(/\\/g, "\\\\").replace(/'/g, "\\'"))}'`;
-      case "databricks":
-         return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-      // Snowflake reads backslash escapes and the doubled quote.
-      case "snowflake":
-         return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
+   switch (registeredDialect(dialect)) {
       case "mysql":
          return mysqlString(value);
-      case "sqlserver":
-         return `N'${value.replace(/'/g, "''")}'`;
-      case "duckdb":
-      case "postgres":
-      case "trino":
-      case "presto":
-         return doubledQuoteString(value);
+      case "databricks":
+         // MALLOY-GAP(unfiled): Dialect.sqlLiteralString in a form Publisher's bounded statement reader reads the same way
+         return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
       default:
-         unregistered(knownDialect);
-         return doubledQuoteString(value);
+         return dialectString(value, dialect);
    }
 }
 
@@ -104,15 +103,19 @@ export function sqlString(value: string, dialect: string): string {
  * syntax error) and takes `\'`; its backslashes are escaped first so they
  * cannot pair with that escape.
  */
+// MALLOY-GAP(unfiled): Dialect.sqlLiteralString in a form Publisher's bounded statement reader reads the same way
 export function escapeSqlString(value: string, dialect?: string): string {
    const knownDialect = registeredDialect(dialect);
-   if (knownDialect === "standardsql") {
-      return bigQueryNewlines(
-         value.replace(/\\/g, "\\\\").replace(/'/g, "\\'"),
-      );
+   switch (knownDialect) {
+      case "standardsql":
+         return bigQueryNewlines(
+            value.replace(/\\/g, "\\\\").replace(/'/g, "\\'"),
+         );
+      case "snowflake":
+         return value.replace(/'/g, "''").replace(/\\/g, "\\\\");
+      default:
+         return value.replace(/'/g, "''");
    }
-   const quoted = value.replace(/'/g, "''");
-   return knownDialect === "snowflake" ? quoted.replace(/\\/g, "\\\\") : quoted;
 }
 
 /**
@@ -144,8 +147,8 @@ function doubledQuoteString(value: string): string {
    return `'${value.replace(/'/g, "''")}'`;
 }
 
-/** A column of a result row, whatever case the driver reports it in. */
-function field(row: Record<string, unknown>, key: string): unknown {
+/** A column of a result row, whatever case the driver reports it in; `key` is lower-case. */
+export function field(row: Record<string, unknown>, key: string): unknown {
    if (key in row) return row[key];
    const k = Object.keys(row).find((x) => x.toLowerCase() === key);
    return k === undefined ? undefined : row[k];
@@ -159,7 +162,7 @@ function field(row: Record<string, unknown>, key: string): unknown {
 class RelationProbeUnsupportedError extends Error {}
 
 function quotedPath(segments: string[], dialect: DialectName): string {
-   return quoteTablePath(segments.join("."), dialect);
+   return TablePath.render(segments, dialect);
 }
 
 /**
@@ -355,7 +358,7 @@ export function ownedTableProbeSql(
             : "current_schema";
       const from =
          segments.length === 3
-            ? `${quoteTablePath(segments[0], dialect)}.information_schema.tables`
+            ? `${quoteIdentifier(segments[0], dialect)}.information_schema.tables`
             : "information_schema.tables";
       return (
          `SELECT table_type AS kind, CAST(NULL AS varchar) AS comment, ` +
@@ -375,7 +378,7 @@ export function tableCommentSql(
    comment: string,
    dialect: string,
 ): string {
-   const table = quoteTablePath(segments.join("."), dialect);
+   const table = TablePath.render(segments, dialect);
    const literal = sqlString(comment, dialect);
    const commentOnTable = `COMMENT ON TABLE ${table} IS ${literal}`;
    const knownDialect = registeredDialect(dialect);
@@ -397,9 +400,12 @@ export function tableCommentSql(
             segments.length === 2
                ? sqlString(segments[0], dialect)
                : "SCHEMA_NAME()";
-         const name = sqlString(segments[segments.length - 1], dialect);
+         // An EXEC argument takes a constant, not the expression a line
+         // break makes of a SQL Server string.
+         const name = sqlStringConstant(segments[segments.length - 1], dialect);
+         const value = sqlStringConstant(comment, dialect);
          const property =
-            `@name = N'MS_Description', @value = ${literal}, @level0type = N'SCHEMA', ` +
+            `@name = N'MS_Description', @value = ${value}, @level0type = N'SCHEMA', ` +
             `@level0name = @schema, @level1type = N'TABLE', @level1name = ${name}`;
          return [
             `DECLARE @schema sysname = ${schema};`,
@@ -470,7 +476,7 @@ export function probeSelect(dialect: string, innerSelect: string): string {
  *    anything runs (0A000), so the text check only saves a round trip.
  *
  * Any other statement (CREATE, a plain INSERT, SET, ...) is tried only as
- * sent, as before the wrapper: it returns no rows, so it answers 200 with
+ * sent: it returns no rows, so it answers 200 with
  * none, where wrapped it would be a syntax error. Other dialects try every
  * statement only as sent.
  *
@@ -645,7 +651,7 @@ export function watermarkTextSql(
          return malloyType === "date"
             ? `TO_CHAR(${expression}, 'YYYY-MM-DD')`
             : `TO_CHAR(CONVERT_TIMEZONE('UTC', ${expression})::TIMESTAMP_NTZ, ` +
-                 `'YYYY-MM-DD HH24:MI:SS')`;
+                 `'YYYY-MM-DD HH24:MI:SS.FF9')`;
       case "standardsql":
          return `CAST(${expression} AS STRING)`;
       case "postgres":
@@ -655,7 +661,7 @@ export function watermarkTextSql(
          // source is rebuilt rather than started an hour late.
          return malloyType === "date"
             ? `to_char(${expression}, 'YYYY-MM-DD')`
-            : `to_char(${expression}, 'YYYY-MM-DD HH24:MI:SSOF')`;
+            : `to_char(${expression}, 'YYYY-MM-DD HH24:MI:SS.USOF')`;
       case "duckdb":
       case "databricks":
       case "trino":
@@ -762,27 +768,37 @@ export function targetColumnsProbeSql(
 ): string | undefined {
    const alias = quoteIdentifier("column_name", dialect);
    // Each column's type as the catalog spells it, which a delta's own types
-   // are compared with (delta_type_widening.ts).
+   // are compared with (domain/lossless_widening.ts).
    const typeAlias = quoteIdentifier("column_type", dialect);
    const knownDialect = registeredDialect(dialect);
    if (knownDialect === "duckdb") {
       // `duckdb_columns()`: an attached DuckLake catalog has no
       // `information_schema`, and `DESCRIBE` throws on an absent table where this
-      // function's contract needs an empty answer.
-      const table = segments[segments.length - 1];
-      // A two-segment path is in the catalog's default schema. Named explicitly
-      // because two schemas can hold the same table name, and probing the wrong
-      // one would describe a table this build never wrote.
-      const schema =
-         segments.length >= 3 ? segments[segments.length - 2] : "main";
-      // The catalog is the FIRST segment (the path is `<destination>.<name>`);
-      // counting from the end would misread a longer name's container.
-      const database = segments[0];
+      // function's contract needs an empty answer. The path resolves as DuckDB
+      // resolves the name the build created: a bare name in the session's
+      // catalog and schema; `a.b` a schema of the session's catalog, else a
+      // catalog's default schema; `a.b.c` a catalog, schema and table.
+      const lit = (v: string) => `'${escapeSqlString(v, dialect)}'`;
+      const table = lit(segments[segments.length - 1]);
+      const where =
+         segments.length >= 3
+            ? `database_name = ${lit(segments[segments.length - 3])}
+                AND schema_name = ${lit(segments[segments.length - 2])}`
+            : segments.length === 2
+              ? `((database_name = current_database()
+                  AND schema_name = ${lit(segments[0])})
+                OR (database_name = ${lit(segments[0])}
+                  AND schema_name = 'main'
+                  AND NOT EXISTS (SELECT 1 FROM duckdb_tables()
+                    WHERE database_name = current_database()
+                      AND schema_name = ${lit(segments[0])}
+                      AND table_name = ${table})))`
+              : `database_name = current_database()
+                AND schema_name = current_schema()`;
       return `SELECT column_name AS ${alias}, data_type AS ${typeAlias}
               FROM duckdb_columns()
-              WHERE database_name = '${escapeSqlString(database, dialect)}'
-                AND schema_name = '${escapeSqlString(schema, dialect)}'
-                AND table_name = '${escapeSqlString(table, dialect)}'
+              WHERE ${where}
+                AND table_name = ${table}
               ORDER BY column_index`;
    } else if (knownDialect === "postgres" || knownDialect === "snowflake") {
       const table = segments[segments.length - 1];
@@ -1065,6 +1081,20 @@ function informationSchemaType(row: Record<string, unknown>): string {
 }
 
 /**
+ * A table name's parts as the manifest reads them, so a quoted path finds the
+ * table its build wrote. A name the manifest cannot parse keeps its plain
+ * `.` split; every part is quoted either way.
+ */
+function catalogPathParts(name: string, dialect: string): string[] {
+   try {
+      return TablePath.manifestParts(name, dialect);
+   } catch (error) {
+      if (error instanceof UnquotableIdentifierError) return name.split(".");
+      throw error;
+   }
+}
+
+/**
  * The catalog query for a table's columns, how to read its rows, and, for a
  * read that can match more than one table, which table a row describes.
  * DuckDB's `DESCRIBE`, Postgres's `format_type`, and
@@ -1084,9 +1114,9 @@ export function nativeTypeCatalogRead(
    | undefined {
    const parts =
       typeof physicalTableName === "string"
-         ? physicalTableName.split(".")
+         ? catalogPathParts(physicalTableName, dialect)
          : [...physicalTableName];
-   const quoted = quotePathParts(parts, dialect);
+   const quoted = TablePath.render(parts, dialect);
    const table = parts[parts.length - 1];
    const knownDialect = registeredDialect(dialect);
    switch (knownDialect) {
@@ -1114,7 +1144,7 @@ export function nativeTypeCatalogRead(
          };
       case "standardsql": {
          if (parts.length < 2) return undefined;
-         const dataset = quotePathParts(parts.slice(0, -1), dialect);
+         const dataset = TablePath.render(parts.slice(0, -1), dialect);
          return {
             sql:
                `SELECT column_name, data_type FROM ${dataset}.INFORMATION_SCHEMA.COLUMNS ` +
@@ -1191,17 +1221,19 @@ function informationSchemaCatalogRead(
    // unqualified, the view is the session's, where a table of the same
    // schema and name would be read instead.
    const catalog =
-      parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
+      parts.length > 2
+         ? `${TablePath.render(parts.slice(0, -2), dialect)}.`
+         : "";
    const precision = informationSchemaPrecision(knownDialect);
    const schemaFilter = schema
-      ? ` AND lower(table_schema) = lower(${sqlString(schema, dialect)})`
+      ? ` AND ${catalogNameEquals("table_schema", schema, dialect)}`
       : unqualifiedSchemaFilter(knownDialect);
    return {
       sql:
          "SELECT table_catalog, table_schema, table_name, column_name, data_type" +
          precision +
          ` FROM ${catalog}information_schema.columns` +
-         ` WHERE lower(table_name) = lower(${sqlString(table, dialect)})` +
+         ` WHERE ${catalogNameEquals("table_name", table, dialect)}` +
          schemaFilter +
          " ORDER BY ordinal_position",
       read: (r) => ({
@@ -1297,7 +1329,7 @@ function groupBy<T>(items: readonly T[], keyOf: (t: T) => string): T[][] {
  * (`information_schema.columns ... table_name IN (...)` and the like), one
  * for every Postgres table, and DuckDB's in-process `DESCRIBE` per table.
  * Each literal is escaped for the dialect ({@link sqlString}) and each
- * identifier quoted ({@link quotePathParts}). A table the dialect cannot read
+ * identifier quoted ({@link TablePath.render}). A table the dialect cannot read
  * (an unqualified BigQuery name) is in no batch.
  *
  * The same reads, row for row, as {@link nativeTypeCatalogRead}'s.
@@ -1331,7 +1363,7 @@ export function nativeTypeCatalogBatches(
                `FROM (VALUES ${batch
                   .map(
                      (t) =>
-                        `(${lit(t.key)}, to_regclass(${lit(quotePathParts(t.parts, dialect))}))`,
+                        `(${lit(t.key)}, to_regclass(${lit(TablePath.render(t.parts, dialect))}))`,
                   )
                   .join(", ")}) AS r(k, oid) ` +
                "JOIN pg_attribute a ON a.attrelid = r.oid " +
@@ -1360,7 +1392,7 @@ export function nativeTypeCatalogBatches(
             chunks(group).map((batch) => ({
                sql:
                   "SELECT table_name, column_name, data_type FROM " +
-                  `${quotePathParts(batch[0].parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMNS ` +
+                  `${TablePath.render(batch[0].parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMNS ` +
                   `WHERE table_name IN (${batch.map((t) => lit(tableOf(t))).join(", ")}) ` +
                   "ORDER BY table_name, ordinal_position",
                keys: batch.map((t) => t.key),
@@ -1397,6 +1429,47 @@ export function nativeTypeCatalogBatches(
 }
 
 /**
+ * Whether a dialect folds an unquoted name (Snowflake to upper case): its
+ * catalog stores every name exactly as the engine resolves it, unquoted
+ * names folded and quoted ones as written, which is what each part already
+ * is (`foldedTablePathParts` for a model's name, and a name Publisher wrote,
+ * created quoted). Such a dialect may narrow an information_schema read only
+ * on a plain equality of its name columns: Snowflake's `lower(table_name)`
+ * scans every column of the database, which a large one times out on or
+ * refuses as too much data.
+ */
+function foldsNames(dialect: string): boolean {
+   return TablePath.foldUnquoted("aZ", dialect) !== "aZ";
+}
+
+/**
+ * `column` names `value` in an information_schema read: by plain equality
+ * where the dialect folds names ({@link foldsNames}), case-sensitive as the
+ * engine resolves a quoted name; otherwise case-insensitively.
+ */
+function catalogNameEquals(
+   column: string,
+   value: string,
+   dialect: string,
+): string {
+   const lit = sqlString(value, dialect);
+   return foldsNames(dialect)
+      ? `${column} = ${lit}`
+      : `lower(${column}) = lower(${lit})`;
+}
+
+/** A catalog row's name is `value`, as {@link catalogNameEquals} matches it. */
+function sameCatalogName(
+   catalog: string,
+   value: string,
+   dialect: string,
+): boolean {
+   return foldsNames(dialect)
+      ? catalog === value
+      : catalog.toLowerCase() === value.toLowerCase();
+}
+
+/**
  * {@link nativeTypeCatalogBatches} from `information_schema.columns`, for
  * tables in one catalog: the rows of every table asked, each matched back by
  * its schema and name as {@link informationSchemaCatalogRead} matches one.
@@ -1406,22 +1479,27 @@ function informationSchemaBatch(
    dialect: string,
    knownDialect: DialectName | undefined,
 ): CatalogBatch {
-   const lit = (v: string) => sqlString(v, dialect);
    const parts = batch[0].parts;
    const catalog =
-      parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
+      parts.length > 2
+         ? `${TablePath.render(parts.slice(0, -2), dialect)}.`
+         : "";
    const precision = informationSchemaPrecision(knownDialect);
    const named = batch.map((t) => ({
       key: t.key,
       table: t.parts[t.parts.length - 1],
       schema: t.parts.length > 1 ? t.parts[t.parts.length - 2] : undefined,
    }));
+   const equals = (column: string, value: string) =>
+      catalogNameEquals(column, value, dialect);
+   const same = (catalog: string, value: string) =>
+      sameCatalogName(catalog, value, dialect);
    const condition = named
       .map(
          (t) =>
-            `(lower(table_name) = lower(${lit(t.table)})` +
+            `(${equals("table_name", t.table)}` +
             (t.schema !== undefined
-               ? ` AND lower(table_schema) = lower(${lit(t.schema)})`
+               ? ` AND ${equals("table_schema", t.schema)}`
                : unqualifiedSchemaFilter(knownDialect)) +
             ")",
       )
@@ -1438,11 +1516,9 @@ function informationSchemaBatch(
          for (const t of named) {
             const own = rows.filter(
                (r) =>
-                  String(field(r, "table_name")).toLowerCase() ===
-                     t.table.toLowerCase() &&
+                  same(String(field(r, "table_name")), t.table) &&
                   (t.schema === undefined ||
-                     String(field(r, "table_schema")).toLowerCase() ===
-                        t.schema.toLowerCase()),
+                     same(String(field(r, "table_schema")), t.schema)),
             );
             if (own.length === 0) continue;
             const tables = new Set(
@@ -1525,7 +1601,7 @@ function snowflakeDatabaseQualifier(
  *   exclude it, and a text filter would misfire on a source that models
  *   Snowflake's query history.
  * - Aliases are QUOTED: Snowflake folds bare aliases to uppercase.
- * - The tag is escaped with `sqlLiteral`, not quote-doubling: it is JSON,
+ * - The tag is Snowflake's own literal, not quote-doubling: it is JSON,
  *   so backslashes arrive doubled and Snowflake consumes one as an escape.
  * - Always database-qualified: a database-less connection has no CURRENT
  *   database, so the unqualified form fails with `002004 (42601)`. The
@@ -1546,7 +1622,7 @@ export function snowflakeCostSQL(
              ROWS_PRODUCED  AS "rows_produced"
       FROM TABLE(${qualifier}.QUERY_HISTORY_BY_SESSION(
                  RESULT_LIMIT => ${SNOWFLAKE_HISTORY_LIMIT}))
-      WHERE QUERY_TAG = '${sqlLiteral(queryTag, "snowflake")}'
+      WHERE QUERY_TAG = ${sqlString(queryTag, "snowflake")}
         AND EXECUTION_STATUS = 'SUCCESS'`;
 }
 
@@ -1558,7 +1634,7 @@ export function snowflakeCostSQL(
  * Snowflake: the statement that sets `tag` as the `QUERY_TAG` of the build's
  * session, sent through the DuckDB passthrough on the secret `secretName`.
  *
- * <b>Escaped with `sqlLiteral` for the snowflake dialect, not by doubling
+ * <b>Written as Snowflake's own literal (`sqlString`), not by doubling
  * quotes.</b> A property value may contain a backslash — the contract admits
  * printable ASCII except `"` — and JSON renders one as `\\`. Snowflake treats
  * backslash as an escape inside a single-quoted literal, so quote-doubling alone
@@ -1570,10 +1646,9 @@ export function snowflakeSetQueryTagStatement(
    tag: string,
    secretName: string,
 ): string {
-   const inner = `ALTER SESSION SET QUERY_TAG = '${sqlLiteral(tag, "snowflake")}'`;
-   // The outer literal is parsed by DuckDB, which has no backslash escape, so
-   // the passthrough's own quote-doubling is the correct level here.
-   return `SELECT * FROM snowflake_query('${inner.replace(/'/g, "''")}', '${secretName.replace(/'/g, "''")}')`;
+   const inner = `ALTER SESSION SET QUERY_TAG = ${sqlString(tag, "snowflake")}`;
+   // The outer literal is parsed by DuckDB, so it is DuckDB's literal.
+   return `SELECT * FROM snowflake_query(${duckdbLiteral(inner)}, ${duckdbLiteral(secretName)})`;
 }
 
 /**
@@ -1659,7 +1734,7 @@ export function collationCatalogBatches(
                `FROM (VALUES ${batch
                   .map(
                      (t) =>
-                        `(${lit(t.key)}, to_regclass(${lit(quotePathParts(t.parts, dialect))}))`,
+                        `(${lit(t.key)}, to_regclass(${lit(TablePath.render(t.parts, dialect))}))`,
                   )
                   .join(", ")}) AS r(k, oid) ` +
                "JOIN pg_attribute a ON a.attrelid = r.oid " +
@@ -1704,7 +1779,7 @@ export function collationCatalogBatches(
             chunks(group).map((batch) => ({
                sql:
                   "SELECT table_name, column_name, collation_name FROM " +
-                  `${quotePathParts(batch[0].parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMNS ` +
+                  `${TablePath.render(batch[0].parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMNS ` +
                   `WHERE table_name IN (${batch.map((t) => lit(tableOf(t))).join(", ")})`,
                keys: batch.map((t) => t.key),
                collationsOf: (rows) => {
@@ -1974,32 +2049,18 @@ export function readsThroughDuckDBGate(dialect: string): boolean {
    }
 }
 
-/** What a relation is, as a metadata read judges it. */
-export type RelationKind =
-   | "table"
-   | "partitioned table"
-   | "materialized view"
-   | "view"
-   | "foreign table"
-   | "index"
-   | "partitioned index"
-   | "sequence"
-   | "TOAST table"
-   | "composite type"
-   | "relation";
-
 /** Postgres's `pg_class.relkind`, named. */
 const POSTGRES_RELKINDS: Readonly<Record<string, RelationKind>> = {
    r: "table",
-   p: "partitioned table",
-   m: "materialized view",
+   p: "partitioned_table",
+   m: "materialized_view",
    v: "view",
-   f: "foreign table",
+   f: "foreign_table",
    i: "index",
-   I: "partitioned index",
+   I: "partitioned_index",
    S: "sequence",
-   t: "TOAST table",
-   c: "composite type",
+   t: "toast_table",
+   c: "composite_type",
 };
 
 /**
@@ -2026,7 +2087,7 @@ export function relationKindRead(
          return {
             sql:
                "SELECT row_to_json(x) AS row FROM (SELECT c.relkind::text AS kind " +
-               `FROM pg_class c WHERE c.oid = to_regclass(${sqlString(quotePathParts(parts, dialect), dialect)})) x`,
+               `FROM pg_class c WHERE c.oid = to_regclass(${sqlString(TablePath.render(parts, dialect), dialect)})) x`,
             read: ([row]) => {
                const kind = row ? field(row, "kind") : undefined;
                if (typeof kind !== "string") return "not_found";
@@ -2093,7 +2154,7 @@ export function defaultCollationRead(
          if (parts.length < 2) return undefined;
          return {
             sql:
-               `SELECT option_value FROM ${quotePathParts(parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.TABLE_OPTIONS ` +
+               `SELECT option_value FROM ${TablePath.render(parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.TABLE_OPTIONS ` +
                `WHERE table_name = ${sqlString(parts[parts.length - 1], dialect)} ` +
                "AND option_name = 'default_collation_name'",
             // The option's value is a string literal, quotes and all.
@@ -2124,7 +2185,8 @@ export interface StatsNumbers {
 /**
  * What a stats read finds: the numbers, no such table, a name that matched
  * more than one, or a relation whose catalog keeps no size of its own (a
- * view, an index, an external table), named.
+ * view, an index, an external table), named in words for a message
+ * (`relationKindWords` where the warehouse's kind is a `RelationKind`).
  */
 type StatsFound =
    | StatsNumbers
@@ -2163,14 +2225,14 @@ export function catalogInstant(value: unknown): string | null {
  * as the warehouse's catalog stores them), or undefined when its dialect's
  * are not read or its name gives nothing to read (an unqualified BigQuery
  * name). Each literal is escaped ({@link sqlString}) and each identifier
- * quoted ({@link quotePathParts}). Every statement reads the catalog, but
+ * quoted ({@link TablePath.render}). Every statement reads the catalog, but
  * DuckDB's, which counts: its catalog keeps an estimate, not a count.
  */
 export function tableStatsRead(
    dialect: string,
    parts: readonly string[],
 ): StatsRead | undefined {
-   const quoted = quotePathParts(parts, dialect);
+   const quoted = TablePath.render(parts, dialect);
    switch (registeredDialect(dialect)) {
       case "postgres":
          return postgresStatsRead(sqlString(quoted, dialect));
@@ -2276,9 +2338,11 @@ function postgresStatsRead(quotedLiteral: string): StatsRead {
          const kind = String(field(row, "kind") ?? "");
          if (!["r", "p", "m"].includes(kind)) {
             return {
-               notATable: Object.hasOwn(POSTGRES_RELKINDS, kind)
-                  ? POSTGRES_RELKINDS[kind]
-                  : "relation",
+               notATable: relationKindWords(
+                  Object.hasOwn(POSTGRES_RELKINDS, kind)
+                     ? POSTGRES_RELKINDS[kind]
+                     : "relation",
+               ),
             };
          }
          return postgresStatsNumbers(row);
@@ -2318,11 +2382,14 @@ function postgresStatsNumbers(row: Record<string, unknown>): StatsNumbers {
    };
 }
 
-/** BigQuery's `__TABLES__.type`: a table, a view, an external table. */
-const BIGQUERY_TABLE_TYPES: Readonly<Record<string, string>> = {
+/**
+ * BigQuery's `__TABLES__.type` (a table, a view, an external table), named
+ * as a table read with `include=collations` names the same relation.
+ */
+const BIGQUERY_TABLE_TYPES: Readonly<Record<string, RelationKind>> = {
    "1": "table",
    "2": "view",
-   "3": "external table",
+   "3": "foreign_table",
 };
 
 /**
@@ -2339,14 +2406,19 @@ function bigqueryStatsRead(
    return {
       sql:
          "SELECT row_count, size_bytes, last_modified_time, type " +
-         `FROM ${quotePathParts(parts.slice(0, -1), dialect)}.__TABLES__ ` +
+         `FROM ${TablePath.render(parts.slice(0, -1), dialect)}.__TABLES__ ` +
          `WHERE table_id = ${sqlString(table, dialect)}`,
       method: "catalog",
       read: ([row]) => {
          if (row === undefined) return "not_found";
          const type = String(field(row, "type") ?? "1");
          if (type !== "1") {
-            return { notATable: BIGQUERY_TABLE_TYPES[type] ?? "relation" };
+            return {
+               notATable: relationKindWords(
+                  BIGQUERY_TABLE_TYPES[type] ?? "relation",
+                  dialect,
+               ),
+            };
          }
          return {
             rowCount: catalogNumber(field(row, "row_count")),
@@ -2371,7 +2443,9 @@ function snowflakeStatsRead(
    const table = parts[parts.length - 1];
    const schema = parts.length > 1 ? parts[parts.length - 2] : undefined;
    const catalog =
-      parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
+      parts.length > 2
+         ? `${TablePath.render(parts.slice(0, -2), dialect)}.`
+         : "";
    return {
       sql:
          'SELECT row_count AS "row_count", bytes AS "bytes", last_altered AS "last_altered", table_type AS "table_type" ' +
@@ -2394,7 +2468,7 @@ function snowflakeStatsRead(
 }
 
 // ---------------------------------------------------------------------------
-// An incremental extract's delta bound (domain/extract_watermark.ts)
+// An incremental extract's delta bound (domain/watermark.ts)
 // ---------------------------------------------------------------------------
 
 const MARK_NUMBER = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
@@ -2426,7 +2500,9 @@ export function watermarkLiteralSql(
    switch (type) {
       case "date":
          if (!MARK_DATE.test(text)) throw new Error(`not a date mark: ${text}`);
-         return `DATE '${text}'`;
+         return dialect === SQLSERVER.type
+            ? `CAST('${text}' AS date)`
+            : `DATE '${text}'`;
       case "timestamp":
       case "timestamptz":
          if (!MARK_TIMESTAMP.test(text)) {
@@ -2437,7 +2513,9 @@ export function watermarkLiteralSql(
          if (!MARK_NUMBER.test(text)) {
             throw new Error(`not a number mark: ${text}`);
          }
-         return text;
+         // Exact in the dialect: a BigQuery mark past INT64, or one a
+         // FLOAT64 does not hold exactly, is a NUMERIC literal.
+         return numberLiteralSql(text, dialect);
       default:
          return sqlString(text, dialect);
    }
@@ -2525,20 +2603,23 @@ export function bytewiseWatermarkSql(
 }
 
 /**
- * The rows of `selectSQL` (in its dialect) an extract's delta reads: those
- * at or past `literal` on `column`, and every one whose watermark no mark
- * bounds (domain/extract_watermark.ts, `deltaPredicate`). With no mark
- * (every stored watermark NULL), every row. Wrapped by `fromSubselect`, so
- * a trailing `--` comment or `;` in the extract's SQL cannot break it.
+ * The rows of `selectSQL` (in `dialect`) an extract's delta reads: those
+ * inside `range` on `column`, and every one whose watermark no range
+ * bounds (domain/watermark.ts, `deltaPredicate`). With no range (every
+ * stored watermark NULL), every row. Nested by the dialect's `subselect`
+ * (subselect.ts), so a trailing `--` comment or `;` in the extract's SQL
+ * cannot break it, and a dialect that hoists a WITH can.
  */
 export function extractDeltaSql(
    selectSQL: string,
    quotedColumn: string,
-   literal: string | undefined,
+   range: DeltaRange | undefined,
    bound: DeltaBound = {},
+   subselect: SqlSubselect = plainSubselect,
 ): string {
-   if (literal === undefined) return selectSQL;
-   return `SELECT * ${fromSubselect(selectSQL, "__d")} WHERE ${deltaPredicate(quotedColumn, literal, bound)}`;
+   if (range === undefined) return selectSQL;
+   const nested = subselect(selectSQL, "__d");
+   return `${nested.with}SELECT * ${nested.from} WHERE ${deltaPredicate(quotedColumn, range, bound)}`;
 }
 
 /** {@link watermarkLiteralSql}'s timestamp: a UTC instant when `zoned`. */
@@ -2565,8 +2646,11 @@ function timestampLiteral(
       case "trino":
       case "presto":
       case "mysql":
-      case "sqlserver":
          return zoned ? `TIMESTAMPTZ '${text}+00'` : `TIMESTAMP '${text}'`;
+      case "sqlserver":
+         return zoned
+            ? `CAST('${text}+00:00' AS datetimeoffset(7))`
+            : `CAST('${text}' AS datetime2(7))`;
       default:
          unregistered(knownDialect);
          return zoned ? `TIMESTAMPTZ '${text}+00'` : `TIMESTAMP '${text}'`;

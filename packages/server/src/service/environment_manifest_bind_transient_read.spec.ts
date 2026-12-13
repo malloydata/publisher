@@ -47,7 +47,7 @@ import { setTransientRetryPolicyForTesting } from "./transient_retry";
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
@@ -300,47 +300,6 @@ describe("a manifest bind whose read of its tables fails", () => {
          expect(await total(pkg)).toBe(42);
          expect(fields().manifestBindingStatus).toBe("bound");
          expect(fields().boundManifestDigest).toBe(boundDigest);
-      });
-
-      it("keeps serving the previous binding when a storage= table's read fails transiently, before the database tier moves", async () => {
-         // The destination read is stubbed: what matters is that its
-         // transient failure stops the bind before the recompile applies
-         // the database tier's new table.
-         const mz = pkg.materialization();
-         const served = spyOn(mz, "servedTableIds").mockReturnValue(
-            new Set([id, "stored"]),
-         );
-         const read = spyOn(mz, "readStorageColumns").mockImplementation(
-            async (entries) =>
-               new Map(
-                  Object.keys(entries).map((key) => [
-                     key,
-                     {
-                        unread: "connection_failed" as const,
-                        detail: "sorry, too many clients already",
-                        transient: true as const,
-                     },
-                  ]),
-               ),
-         );
-         try {
-            await writeManifest("summary_b", {
-               stored: {
-                  sourceEntityId: "stored",
-                  sourceName: "elsewhere",
-                  physicalTableName: "lake_table",
-                  storageDestinationName: "lake",
-               },
-            });
-            await bindManifest();
-            expect(read).toHaveBeenCalled();
-            expect(await total(pkg)).toBe(42);
-            expect(fields().manifestBindingStatus).toBe("bind_failed");
-            expect(fields().boundManifestDigest).toBe(boundDigest);
-         } finally {
-            read.mockRestore();
-            served.mockRestore();
-         }
       });
 
       it("refuses a version-manifest PUT with a 503, restoring nothing and reading nothing again", async () => {

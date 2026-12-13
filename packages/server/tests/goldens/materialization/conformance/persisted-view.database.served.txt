@@ -30,7 +30,7 @@ source: ov is orders_raw extend {
   # currency
   #(doc) "Revenue"
   measure: total is amount.sum()
-  #@ persist name="ov_by_region"
+  #(materialize) name="ov_by_region"
   view: by_region is { group_by: region; aggregate: total }
 }
 

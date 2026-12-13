@@ -187,6 +187,38 @@ describe("assertWithinModelByteLimit", () => {
    });
 });
 
+describe("the 413 names its cap as capType", () => {
+   const capTypeOf = (fn: () => unknown) => {
+      try {
+         fn();
+      } catch (error) {
+         return (error as PayloadTooLargeError).capType;
+      }
+      throw new Error("expected a throw");
+   };
+
+   it("rows, bytes and unserializable", () => {
+      expect(
+         capTypeOf(() => assertWithinModelRowLimit(1001, 1000, "model_query")),
+      ).toBe("rows");
+      expect(
+         capTypeOf(() =>
+            assertWithinModelByteLimit("x".repeat(500), 100, "model_query"),
+         ),
+      ).toBe("bytes");
+      expect(
+         capTypeOf(() =>
+            stringifyQueryResponse(
+               failingToSerialize(new RangeError("Invalid string length")),
+               100_000,
+               50_000_000,
+               "model_query",
+            ),
+         ),
+      ).toBe("unserializable");
+   });
+});
+
 describe("stringifyQueryResponse", () => {
    it("returns the same JSON as JSON.stringify for a serializable response", () => {
       const response = { data: [{ id: 1, name: "a" }], schema: {} };

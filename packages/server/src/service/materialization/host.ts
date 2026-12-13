@@ -10,6 +10,7 @@
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type {
+   Materialization,
    ResourceRepository,
    Version,
 } from "../../storage/DatabaseInterface";
@@ -17,9 +18,13 @@ import type { EnvironmentName, PackageName, VersionRef } from "../identity";
 import type { ApiConnection } from "../model";
 import type { ServingReader } from "../versions/materialization_scope";
 import type { BuildPlanPackage } from "./domain/plan_input";
-import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import type { ColumnContract } from "./domain/column_contract";
-import type { PlannedExtract } from "./domain/extract_generation";
+import type { ExtractDescription } from "../extracts/extract_types";
+import type {
+   extractTargetFormOf,
+   PlannedExtract,
+} from "./domain/extract_generation";
+
 import type { KeptTable, LateRows } from "./domain/types";
 import type {
    IncrementalCheckFinding,
@@ -51,12 +56,6 @@ export interface BoundTables {
     */
    boundExtractEntries(): readonly ManifestEntry[];
    /**
-    * Every bound storage entry, a `storage=` table's or an extract
-    * generation's: what a caller's drop of a destination table refuses
-    * (Reclaimer.dropDestinationTable).
-    */
-   boundStorageEntries(): readonly ManifestEntry[];
-   /**
     * The `lateRows` the bound entries report, by content address, which an
     * incremental delta carries until a rebuild.
     */
@@ -74,24 +73,8 @@ export interface BoundTables {
       string,
       Pick<ManifestEntry, "builtAt" | "ledger">
    >;
-   /** The stored columns bound for the upstream `sourceID` in `destination`. */
-   boundStorageColumns(
-      sourceID: string,
-      destination: string,
-   ): { name: string; type: string }[] | undefined;
-   /** The column contract bound for the upstream `sourceID` in `destination`. */
-   boundStorageContract(
-      sourceID: string,
-      destination: string,
-   ): ColumnContract | undefined;
-   /**
-    * The column contract bound for the table of `sourceID`: in `storage`
-    * when given, else its database table.
-    */
-   boundTableContract(
-      sourceID: string,
-      storage: string | undefined,
-   ): ColumnContract | undefined;
+   /** The column contract bound for the database table of `sourceID`. */
+   boundTableContract(sourceID: string): ColumnContract | undefined;
 }
 
 /** The package surface a run reads: its plan, its metadata, its connections. */
@@ -106,6 +89,38 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * a standalone run builds. Absent, or empty, it declares none.
     */
    getExtractPlan?(): readonly PlannedExtract[];
+   /**
+    * How an extract's origin describes its query now: a staged build's
+    * column types (run/extract_staged_build.ts). Absent, no origin with no
+    * passthrough is built.
+    */
+   describeExtractOrigin?: OriginDescribe;
+   /**
+    * The first package-file pattern `planned` reads whose files are not,
+    * now, the ones the package's load hashed into its address; undefined
+    * when each still is. Absent: nothing is checked.
+    */
+   extractPackageFilesChanged?(
+      planned: PlannedExtract,
+   ): Promise<string | undefined>;
+   /**
+    * An extract over stored tables' query routed over the stored tables
+    * `entries` name, never run: the SQL of the leg that answers, its
+    * connection and columns, and the tables it reads by content address;
+    * or why no leg answers. Absent, no such extract is built.
+    */
+   storedReadOf?(
+      planned: PlannedExtract,
+      entries: Record<string, ManifestEntry>,
+   ): Promise<
+      | {
+           sql: string;
+           connectionName: string | undefined;
+           columns: string[];
+           reads: ReadonlySet<string>;
+        }
+      | { notAnswered: string }
+   >;
    /**
     * Resolves once the plan reflects the current connections (a connection
     * edit re-derives it).
@@ -133,8 +148,10 @@ export interface MaterializationPackage extends BuildPlanPackage {
    /**
     * The bound tables a bind found incompatible with their contracts, by
     * address, which a standalone run rebuilds in full rather than carry.
+    * Required: a host object without it (one built against older types, or
+    * plain JS) has every table it would carry rebuilt in full.
     */
-   incompatibleTables?(
+   incompatibleTables(
       prior?: Readonly<Record<string, ManifestEntry>>,
    ): ReadonlySet<string>;
    /**
@@ -145,21 +162,9 @@ export interface MaterializationPackage extends BuildPlanPackage {
     */
    holdCarriedToContracts?(
       prior: Readonly<Record<string, ManifestEntry>>,
-      /** Where a `storage=` table is read (the environment's destinations). */
-      site?: {
-         getStorageDestination(destinationName: string): ApiConnection;
-         getEnvironmentPath(): string;
-      },
       /** The reads' overall budget, and the run's cancel signal. */
       options?: { budgetMs?: number; signal?: AbortSignal },
    ): Promise<{ moved: ReadonlySet<string>; unread: ReadonlySet<string> }>;
-   /**
-    * The text a chained `storage=` build compiles on its destination alone:
-    * the request's downstream, with each stored upstream the request carries
-    * re-rooted as the served copy re-roots it, from those entries alone and
-    * never the package's bound tables.
-    */
-   chainBuildText(request: ChainBuildRequest): ChainBuildText;
    /**
     * The drift handler, for a build that found an upstream's table not as
     * its plan recorded it: read the tables and derive the plan again.
@@ -208,26 +213,32 @@ export interface MaterializationPackage extends BuildPlanPackage {
       options?: { isStale?: () => boolean },
    ): Promise<boolean>;
    /**
+    * Re-derive the package's plan when a run found sources dispatched at
+    * addresses of it (`dispatched`) compiling to others now
+    * (`definition_changed`), so the plan the host reads next names them
+    * (see Package.replanWhereDefinitionChanged). Nothing when the plan
+    * names none of them.
+    */
+   replanWhereDefinitionChanged?(
+      dispatched: readonly string[],
+      options?: { isStale?: () => boolean },
+   ): Promise<boolean>;
+   /**
     * The physical names of the database tables this copy is bound to now,
     * as the bind wrote them (possibly quoted): a caller's drop refuses any of
-    * them (Reclaimer.dropConnectionTable).
+    * them (Reclaimer.dropConnectionTable). Required: a host object without
+    * it is taken to be bound to every table, so no drop it could serve goes
+    * through.
     */
-   boundTableNames?(): string[];
-   /**
-    * The extract targets this package declares into `connectionName`, lower
-    * case, or "every" when its declarations cannot be read: a run's
-    * `storage=` build is refused over them (run/storage_build_strategy.ts).
-    */
-   extractTargetsOf?(
-      connectionName: string,
-   ): Promise<ReadonlySet<string> | "every">;
+   boundTableNames(): string[];
    /**
     * The tables in storage destination `destination` (every destination
     * when absent) this copy is bound to
-    * now, a `storage=` table's or an extract generation's, by bare name: a
+    * now, an extract generation's, by bare name: a
     * caller's drop refuses any of them (Reclaimer.dropDestinationTable).
+    * Required, as {@link boundTableNames} is.
     */
-   boundStorageTableNames?(destination?: string): string[];
+   boundStorageTableNames(destination?: string): string[];
 }
 
 /** The part of an environment's version registry a run consults. */
@@ -267,6 +278,8 @@ export interface MaterializationEnvironment {
    getEnvironmentPath(): string;
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
+   /** Every configured storage destination (see `BuildEnvironment`). */
+   listStorageDestinations?(): readonly ApiConnection[];
    getMalloyConnection(connectionName: string): Promise<MalloyConnection>;
 
    getPackage(
@@ -320,7 +333,7 @@ export interface MaterializationEnvironment {
       packageName: string;
       versionId?: string;
       database: FreshnessManifest;
-      storage: Record<string, ManifestEntry>;
+      extracts: Record<string, ManifestEntry>;
       commit: (outcome: RunManifestLoad) => Promise<void>;
    }): Promise<RunManifestLoad>;
    /** Bind a freshly built database manifest into a slot's models. */
@@ -338,7 +351,7 @@ export interface MaterializationEnvironment {
       packageName: string,
       read: () => Promise<{
          database: FreshnessManifest;
-         storage?: Record<string, ManifestEntry>;
+         extracts?: Record<string, ManifestEntry>;
       }>,
    ): Promise<void>;
    rebindVersionFromStore(
@@ -367,7 +380,9 @@ export type RunStore = Pick<
    | "getVersion"
    | "listEnvironmentMaterializations"
    | "listMaterializations"
+   | "listRunHistory"
    | "listVersionsByEnvironment"
+   | "renewMaterializationLease"
    | "updateMaterialization"
    | "updateMaterializationFrom"
    | "upsertIncrementalLedgerEntry"
@@ -380,7 +395,14 @@ export type RunStore = Pick<
  */
 export interface MaterializationHost {
    /** The handle the run store (materializations, ledgers, versions) is read through. */
-   readonly storageManager: { getRepository(): RunStore };
+   readonly storageManager: {
+      getRepository(): RunStore;
+      /**
+       * Hand each run a store sweep settles (lease lapsed, or interrupted by
+       * a restart) to the run lifecycle. Absent: such runs are not counted.
+       */
+      onRunsSwept?(listener: (runs: readonly Materialization[]) => void): void;
+   };
    getEnvironment(
       environmentName: EnvironmentName,
       reload?: boolean,
@@ -388,3 +410,20 @@ export interface MaterializationHost {
    /** The environments in memory, without loading any. */
    getLoadedEnvironments(): MaterializationEnvironment[];
 }
+
+/**
+ * How an origin describes an extract query's columns now
+ * (extracts/describe_extract.ts `describeExtractColumns`): what a staged
+ * build reads its column types from (run/extract_staged_build.ts). The
+ * package supplies it, since the describe reads the materialization
+ * facade.
+ */
+export type OriginDescribe = (
+   connection: MalloyConnection,
+   sql: string,
+   options: {
+      file: string;
+      target: ReturnType<typeof extractTargetFormOf>;
+      exactCompare: readonly string[];
+   },
+) => Promise<ExtractDescription>;

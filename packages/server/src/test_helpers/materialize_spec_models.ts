@@ -92,7 +92,7 @@ source: lines is duckdb.sql("""
 }
 `;
 export const pairSource = (keys: string, extra = "") => `${DATED}
-#(materialize) storage="lake" inline=["lines"] refresh="incremental" ${keys}
+#(materialize) inline=["lines"] refresh="incremental" ${keys}
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lines on lines.order_id = id${extra}
@@ -108,7 +108,7 @@ source: lines_picked is lines extend {
 }
 `;
 export const pathSource = (keys: string) => `${PICKED}
-#(materialize) storage="lake" inline=["lp.picks"] refresh="incremental" ${keys}
+#(materialize) inline=["lp.picks"] refresh="incremental" ${keys}
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lp is lines_picked on lp.order_id = id

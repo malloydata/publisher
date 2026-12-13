@@ -83,7 +83,7 @@ export interface CellReportProps {
     * with what the cells actually ran with, which is what makes the URL a link
     * that reproduces the view.
     *
-    * That is every committed change. Under `## autorun=false` a change is
+    * That is every committed change. Under `## autorun=@false` a change is
     * committed on Apply, so reports are batched; otherwise every change is
     * committed. A changed value waits `GIVEN_SETTLE_MS` before anything is
     * dispatched, so a burst of changes produces one run. A run that
@@ -105,7 +105,7 @@ export interface CellReportProps {
     * links fall back to plain absolute anchors, so no react-router context is
     * required to render one.
     *
-    * It does NOT carry drill. A `# drill { to=self }` filters this report
+    * It does NOT carry drill. A `# drill { to="self" }` filters this report
     * through `given:` state and needs no handler at all, and a drill naming a
     * report goes through {@link onDrillNavigate}, which takes a destination
     * rather than a URL.
@@ -165,10 +165,10 @@ export function CellRunnerView({
 
    // Model-level `given:` declarations, and the state behind their controls:
    // the same hook a grid uses, so both layouts get URL-addressable
-   // parameters, Apply batching and `to=self` drill from one implementation.
+   // parameters, Apply batching and `to="self"` drill from one implementation.
    const declaredGivens = useModelGivens(notebook);
-   // A file-level `## autorun=false` arrives as `ReportCells.autorun`, the same
-   // field with the same default a grid's `## artifact { autorun=false }`
+   // A file-level `## autorun=@false` arrives as `ReportCells.autorun`, the same
+   // field with the same default a grid's `## artifact { autorun=@false }`
    // produces. Batching matters more here than on a grid: one control change
    // re-runs every cell in the document.
    const autorun = notebook.autorun !== false;
@@ -388,7 +388,7 @@ export function CellRunnerView({
    );
 
    // Run the cells on load, and again whenever the applied parameters change.
-   // Applied, not draft: under `## autorun=false` the cells wait for Apply.
+   // Applied, not draft: under `## autorun=@false` the cells wait for Apply.
    //
    // One effect covers both, keyed on exactly what would go over the wire plus
    // which report it is. Keying on the encoded givens means a change that

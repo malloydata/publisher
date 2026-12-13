@@ -180,3 +180,105 @@ describe("instructions the build plan refuses", () => {
       });
    }
 });
+
+describe("a stored table names no storage destination", () => {
+   const plan = {
+      graphs: [],
+      sources: {
+         "orders@file:///m.malloy": {
+            name: "orders",
+            sourceID: "orders@file:///m.malloy",
+            sourceEntityId: "e1",
+            connectionName: "duckdb",
+            refresh: null,
+         },
+         "orders_x@file:///m.malloy": {
+            name: "orders_x",
+            sourceID: "orders_x@file:///m.malloy",
+            sourceEntityId: "e3",
+            connectionName: "duckdb",
+            refresh: null,
+            extract: { target: "lake.orders_x" },
+         },
+      },
+   } as unknown as BuildPlan;
+
+   function refusalOf(
+      instructions: Record<string, unknown>[],
+      ledger?: Record<string, unknown>[],
+   ): unknown {
+      try {
+         validateInstructions(plan, instructions as never, ledger as never);
+      } catch (error) {
+         return error;
+      }
+      return undefined;
+   }
+
+   it("refuses a non-extract instruction's destination 400 BUILD_INSTRUCTIONS_INVALID", () => {
+      const refused = refusalOf([
+         {
+            ...INSTRUCTION,
+            sourceID: "orders@file:///m.malloy",
+            destination: "lake",
+         },
+      ]);
+      expect((refused as Error).message).toBe(
+         "Instruction for 'orders@file:///m.malloy' names destination 'lake': " +
+            "BuildInstruction.destination is retired for a stored table, " +
+            "which builds only in its source's own connection. Omit " +
+            "destination; a storage destination holds only extracts.",
+      );
+      expect(answerOf(refused).json).toMatchObject({
+         code: 400,
+         reason: "BUILD_INSTRUCTIONS_INVALID",
+      });
+   });
+
+   it("names the content address when the instruction carries no sourceID", () => {
+      const refused = refusalOf([{ ...INSTRUCTION, destination: "lake" }]);
+      expect((refused as Error).message).toBe(
+         "Instruction for 'e1' names destination 'lake': " +
+            "BuildInstruction.destination is retired for a stored table, " +
+            "which builds only in its source's own connection. Omit " +
+            "destination; a storage destination holds only extracts.",
+      );
+   });
+
+   it("still accepts an extract instruction that names its destination", () => {
+      expect(
+         refusalOf([
+            {
+               sourceEntityId: "e3",
+               sourceID: "orders_x@file:///m.malloy",
+               physicalTableName: "orders_x_g1",
+               realization: "COPY",
+               destination: "lake",
+            },
+         ]),
+      ).toBeUndefined();
+   });
+
+   it("refuses a ledger entry's storageDestinationName 400 BUILD_INSTRUCTIONS_INVALID", () => {
+      const refused = refusalOf(
+         [INSTRUCTION],
+         [
+            {
+               sourceEntityId: "e1",
+               connectionName: "duckdb",
+               physicalTableName: "t1",
+               storageDestinationName: "lake",
+            },
+         ],
+      );
+      expect((refused as Error).message).toBe(
+         "Ledger entry for table 't1' names storageDestinationName 'lake', " +
+            "which is retired: a stored table builds only in its source's " +
+            "own connection.",
+      );
+      expect(answerOf(refused).json).toMatchObject({
+         code: 400,
+         reason: "BUILD_INSTRUCTIONS_INVALID",
+      });
+   });
+});

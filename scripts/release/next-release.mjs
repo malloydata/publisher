@@ -5,7 +5,7 @@
 // What releasing a commit would publish: each line's next version, its tags,
 // and the notes.
 //
-//   node scripts/release/next-release.mjs [--ref <sha>] [--out <dir>]
+//   node scripts/release/next-release.mjs [--ref <sha>] [--out <dir>] [--version <x.y.z>]
 //
 // Each line (Publisher, skills, the scaffolder) counts its notes from its last
 // finished release: the shipped PRs since it decide its level, and a line with
@@ -14,6 +14,8 @@
 // version's changes are in the next release's notes. The scaffolder pins the
 // Publisher version, so it is released with every Publisher release.
 //
+// --version plans the Publisher line at an admin's chosen version, as the
+// release workflow's `version` input does (unchecked here: this only plans).
 // Writes plan.json and notes.md to --out, or prints the plan. Which commit a
 // release takes is release-candidate.mjs's decision; this plans any commit.
 
@@ -58,6 +60,11 @@ function touches(entry, line) {
  * @param finished         tag → whether its release finished (has a published
  *                         GitHub Release). Notes count from the last finished
  *                         release; the version goes past the newest tag.
+ * @param version          an admin's chosen Publisher version, which replaces
+ *                         the computed one (checked by overrideProblems
+ *                         first). The other lines keep their own rules, and
+ *                         the notes are unchanged: a breaking change is still
+ *                         listed as one.
  */
 export function nextRelease({
   ref = "HEAD",
@@ -66,6 +73,7 @@ export function nextRelease({
     throw new Error("no fallback version");
   },
   finished = () => true,
+  version: chosen = null,
 } = {}) {
   const { sha, committedAt } = commitOf(ref, cwd);
   const anchor = lastRelease(PUBLISHER_LINE, { ref, accept: finished, cwd });
@@ -124,7 +132,68 @@ export function nextRelease({
     }
     l.version = version;
   }
-  return { sha, committedAt, anchor, lines };
+  let override = null;
+  if (chosen) {
+    if (!publisher.version) {
+      throw new Error(
+        `the Publisher line ships nothing new, so there is no release to number ${chosen}`,
+      );
+    }
+    override = { computed: publisher.version, version: chosen };
+    publisher.version = chosen;
+  }
+  return { sha, committedAt, anchor, lines, override };
+}
+
+const PLAIN_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+/**
+ * The problems with numbering the next Publisher release `version`, by hand.
+ * Fails closed: the version must be a plain major.minor.patch, chosen by a
+ * repository admin, above npm's `latest` of every Publisher package and above
+ * every Publisher tag (finished or not), and not yet claimed by a tag, a
+ * GitHub Release or an npm version.
+ *
+ * @param permission  the dispatcher's repository permission
+ * @param latest      package → its npm `latest`
+ * @param onNpm       (package, version) → whether npm has that version
+ * @param tags        the Publisher line's tag versions
+ * @param releases    the GitHub Releases' tag names
+ */
+export function overrideProblems({
+  version,
+  permission,
+  latest = {},
+  onNpm = () => false,
+  tags = [],
+  releases = [],
+}) {
+  if (permission !== "admin") {
+    return [`a version override is for repository admins, not ${permission}`];
+  }
+  if (!PLAIN_VERSION.test(version ?? "")) {
+    return [`"${version}" is not a plain major.minor.patch version`];
+  }
+  const problems = [];
+  for (const [name, current] of Object.entries(latest)) {
+    if (compareVersions(version, current) <= 0) {
+      problems.push(`${version} is not above ${name}'s npm latest ${current}`);
+    }
+  }
+  const newest = [...tags].sort(compareVersions).at(-1);
+  if (newest && compareVersions(version, newest) <= 0) {
+    problems.push(
+      `${version} is not above the newest Publisher tag v${newest}`,
+    );
+  }
+  const tag = `${PUBLISHER_LINE.tagPrefix}${version}`;
+  if (tags.includes(version)) problems.push(`${tag} is already a tag`);
+  if (releases.includes(tag))
+    problems.push(`${tag} is already a GitHub Release`);
+  for (const name of PUBLISHER_LINE.packages) {
+    if (onNpm(name, version)) problems.push(`${name}@${version} is on npm`);
+  }
+  return problems;
 }
 
 /**
@@ -174,6 +243,7 @@ export function releasePlan(next, { repoUrl, authors = new Map() }) {
     : "";
   return {
     sha: next.sha,
+    override: next.override ?? null,
     abandoned,
     committedAt: next.committedAt,
     releases: released.map((l) => ({
@@ -236,6 +306,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     nextRelease({
       ref: option("ref", "HEAD"),
       fallbackVersion: npmLatest,
+      version: option("version", null),
     }),
   );
   if (out) writePlan(out, plan);

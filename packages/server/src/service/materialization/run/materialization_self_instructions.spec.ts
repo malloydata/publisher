@@ -112,7 +112,7 @@ describe("deriveSelfInstructions", () => {
       ).toBeDefined();
    });
 
-   it("instructs a storage rollup over a storage= base beside the base, each to its own table", () => {
+   it("instructs a rollup over its base beside the base, each to its own table", () => {
       const { restore } = installSettings({
          env: {},
       });
@@ -122,12 +122,10 @@ describe("deriveSelfInstructions", () => {
                orders: fakeSource({
                   name: "orders",
                   sourceEntityId: "aa11aa11aa11aa11aa11",
-                  annotationFields: { storage: "lake" },
                }),
                rollup: fakeSource({
                   name: "rollup",
                   sourceEntityId: "cc33cc33cc33cc33cc33",
-                  annotationFields: { storage: "lake" },
                }),
             },
             [["orders", "rollup"]],
@@ -167,7 +165,7 @@ describe("deriveSelfInstructions", () => {
       }
    });
 
-   it("self-assigns the name= verbatim for a storage= source, exactly as a database build", () => {
+   it("self-assigns the name= verbatim, and the source name when there is none", () => {
       const { restore } = installSettings({
          env: {},
       });
@@ -177,7 +175,7 @@ describe("deriveSelfInstructions", () => {
                lake_src: fakeSource({
                   name: "lake_src",
                   sourceEntityId: "aa11aa11aa11aa11aa11",
-                  annotationFields: { storage: "lake", name: "daily" },
+                  annotationFields: { name: "daily" },
                }),
                wh_src: fakeSource({
                   name: "wh_src",
@@ -200,11 +198,10 @@ describe("deriveSelfInstructions", () => {
          );
          const lake = byId["aa11aa11aa11aa11aa11"];
          const wh = byId["bb22bb22bb22bb22bb22"];
-         // storage= → the `name=` value verbatim in the destination (no
-         // content-hash decoration); only the destination differs from a database build.
-         expect(lake.destination).toBe("lake");
+         // The `name=` value verbatim (no content-hash decoration).
+         expect(lake.destination).toBeUndefined();
          expect(lake.physicalTableName).toBe("daily");
-         // database → the plain logical (source) name, no destination.
+         // No `name=` → the plain logical (source) name.
          expect(wh.destination).toBeUndefined();
          expect(wh.physicalTableName).toBe("wh_src");
       } finally {
@@ -302,24 +299,6 @@ describe("deriveSelfInstructions", () => {
          );
          expect(() => derive(compiled)).not.toThrow();
       });
-
-      it("still refuses a storage= authorize-gated source via the existing path, unchanged", () => {
-         restoreSettings = installSettings({
-            env: {},
-         }).restore;
-         const storageGated = fakeSource({
-            name: "s1",
-            sourceEntityId: "f1f1f1f1f1f1f1f1",
-            annotationFields: { storage: "lake" },
-            sourceDef: { blockNotes: ["#(authorize) true"] },
-         });
-         const compiled = compiledWith({ s1: storageGated }, [["s1"]]);
-         // Same message as assertMaterializationEligible's storage-destination
-         // refusal (no double-refusal, no changed message from the database path).
-         expect(() => derive(compiled)).toThrow(
-            /cannot be materialized into a storage destination/,
-         );
-      });
    });
 
    describe("a refused source beside admitted ones", () => {
@@ -370,36 +349,6 @@ describe("deriveSelfInstructions", () => {
             tier: "database",
          });
          expect(refused.refused.message).toMatch(/authorize/i);
-      });
-
-      it("records a refused storage= source under the storage tier", () => {
-         const { restore } = installSettings({
-            env: {},
-         });
-         try {
-            const compiled = compiledWith(
-               {
-                  ok,
-                  lake: fakeSource({
-                     name: "lake",
-                     sourceEntityId: "f1f1f1f1f1f1f1f1",
-                     annotationFields: { storage: "lake" },
-                     sourceDef: { blockNotes: ["#(authorize) true"] },
-                  }),
-               },
-               [["lake", "ok"]],
-            );
-
-            const { instructions, refused } = deriveWith(compiled);
-
-            expect(instructions).toHaveLength(1);
-            expect(refused.lake.tier).toBe("storage");
-            expect(refused.lake.message).toMatch(
-               /cannot be materialized into a storage destination/,
-            );
-         } finally {
-            restore();
-         }
       });
 
       it("does not throw when every admitted source is reused rather than rebuilt", () => {
@@ -570,7 +519,7 @@ describe("deriveSelfInstructions", () => {
    });
 
    it("still carries forward an incremental source the delta path cannot act on", () => {
-      // Same declaration on DuckDB, which is off the incremental dialect
+      // Same declaration on Trino, which is off the incremental dialect
       // allowlist. The delta will not run, so exempting it would rebuild the
       // table in full on every run in the name of an incremental refresh that
       // never happens.
@@ -579,6 +528,7 @@ describe("deriveSelfInstructions", () => {
             s1: fakeSource({
                name: "s1",
                sourceEntityId: "b1aaaaaaaaaaaaaa",
+               dialectName: "trino",
                annotationFields: {
                   refresh: "incremental",
                   watermark: "order_date",

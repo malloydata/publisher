@@ -67,7 +67,9 @@ The signature covers the multi-platform manifest list, which references each pla
 |---|---|
 | `/publisher/` | `WORKDIR`. The server reads `<WORKDIR>/publisher.config.json` by default — that's the file you mount. |
 | `/publisher/packages/server/dist/` | The bundled server (built by `bun run build` in CI). |
-| `/publisher/packages/app/dist/` | The static SPA the server serves. |
+| `/publisher/packages/server/dist/app/` | The static SPA the server serves. |
+| `/publisher/packages/server/dist/bundled-packages.cdx.json` | The CycloneDX list of the packages compiled into `server.mjs`, plus the Console's dependency closure (a superset of what it ships), which image scanners and the image's SBOM read. |
+| `/publisher/node_modules/` | The packages the bundled server loads at run time and the packages they depend on. |
 | `/publisher/publisher_data/` | Per-environment package clones, DuckDB extension cache, and per-package sandbox DBs. Created at runtime; **persist this as a named volume if you want first-run sample clones to survive a container restart.** |
 | `/home/bun/.duckdb/` | DuckDB CLI + extension install dir. Bundled into the image. |
 
@@ -92,7 +94,7 @@ The image runs the server as `bun`, uid 1000 and gid 1000, the user the `oven/bu
 
 Every application file is root-owned, so the server cannot modify one in place. It writes to three places, all owned by uid 1000:
 
-- `/publisher/`, the server root, where it creates `publisher.db`. Because it owns this directory, the server can also rename aside and replace any of its top-level entries: `package.json`, `bun.lock`, and the `packages/` and `node_modules/` directories. Such a change lasts as long as the container. Some storage drivers, Docker's default overlayfs among them, refuse to rename a directory that comes from an image layer, but that is the driver's limit, not the image's.
+- `/publisher/`, the server root, where it creates `publisher.db`. Because it owns this directory, the server can also rename aside and replace any of its top-level entries: the `packages/` and `node_modules/` directories. Such a change lasts as long as the container. Some storage drivers, Docker's default overlayfs among them, refuse to rename a directory that comes from an image layer, but that is the driver's limit, not the image's.
 - `/publisher/publisher_data/`.
 - `/publisher/ducklake_data/`, when a DuckLake storage destination's `bucketUrl` points there.
 - `/home/bun/.duckdb/extensions/`, for an extension the image did not bake.

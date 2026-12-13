@@ -53,3 +53,6 @@ publisher-multitenant-security-review.md
 
 # hammer/store: installed releases and scratch server roots
 .hammer-store/
+
+# The recorded optimization app, downloaded by examples/feederwatch-evals/scripts/fetch-recording.sh
+examples/feederwatch-evals/recorded-run/feederwatch-optimization/

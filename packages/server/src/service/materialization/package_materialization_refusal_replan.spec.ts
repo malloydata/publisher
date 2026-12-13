@@ -73,6 +73,8 @@ async function facade(plan: BuildPlan) {
       prepareServedCopy: async () => {},
       prepareServedCopyOver: async () => {},
       refreshStringCapabilities: async () => {},
+      servedCopyStale: () => false,
+      recordScopeFactsOver: async () => {},
    } as unknown as Model;
    const m = new PackageMaterialization({
       packageName: () => "pkg",
@@ -174,7 +176,7 @@ describe("a run's plan that plans what the package's plan refused", () => {
 
    it("declines the run's table under the refusing plan, and binds it once the plan is derived again", async () => {
       const m = await facade(refusingPlan("container_not_found"));
-      m.bind({ database: RUN_ENTRY });
+      await m.bindCompiled({ database: RUN_ENTRY });
       expect(m.getBuildManifestEntries()?.[ADDRESS]).toBeUndefined();
 
       const { derived, result } = await replan(m, new Set([X]), async () =>
@@ -184,7 +186,7 @@ describe("a run's plan that plans what the package's plan refused", () => {
       expect(m.isBuildPlanStale()).toBe(false);
       expect(m.getBuildPlan()?.refusedSources ?? {}).toEqual({});
 
-      m.bind({ database: RUN_ENTRY });
+      await m.bindCompiled({ database: RUN_ENTRY });
       // Quoted for its dialect at bind.
       expect(m.getBuildManifestEntries()?.[ADDRESS]?.tableName).toBe(
          '"analytics"."orders_tbl"',
@@ -209,7 +211,7 @@ describe("a run's plan that plans what the package's plan refused", () => {
             }),
          ),
       );
-      m.bind({ database: RUN_ENTRY });
+      await m.bindCompiled({ database: RUN_ENTRY });
       expect(m.getBuildManifestEntries()?.[ADDRESS]).toBeUndefined();
    });
 

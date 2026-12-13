@@ -2,76 +2,128 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A MySQL origin's exact read (extract_origin_read.ts): the extract's SQL,
- * prepared (never run) on a session of the read's own to learn each
- * column's MySQL type, then read through DuckDB's `mysql` extension with
- * each column as `mysqlReadExpression` writes it, so the copy holds the
- * type the load's describe predicted, plus a check column per DATE,
- * DATETIME or TIMESTAMP column that is 0 on a row holding MySQL's zero date
- * (`0000-00-00`), which the extension would store as NULL: the build fails
- * before it commits rather than store it.
+ * A MySQL origin's exact read (extract_origin_read.ts), run through DuckDB's
+ * `mysql` extension (dialects/mysql.ts, on a session pinned to UTC), from
+ * the query's columns as MySQL describes them at build (mysql_describe.ts):
  *
- * Every name in the SQL is a column name the prepare returned, quoted; no
- * caller text is spliced into it.
+ *  - **Text is converted to utf8mb4.** The extension reads text under a
+ *    `_bin` collation, which carries the binary flag, as a BLOB; converted,
+ *    it arrives as VARCHAR, its characters unchanged. Every text column is
+ *    converted, so no collation's flags decide the copy's type.
+ *  - **A DECIMAL is cast to the width the extension reads.** The extension
+ *    types a DECIMAL two digits narrower than its length, a digit short for
+ *    a scale of 0 and for an unsigned one, and fails on a full-width value:
+ *    each is cast to the signed DECIMAL whose length it reads as the
+ *    column's own precision and scale.
+ *  - **Checks.** One per DATE, DATETIME or TIMESTAMP column, 0 on a row
+ *    holding MySQL's zero date (`0000-00-00`), which the extension stores as
+ *    NULL; and one, 0 on every row, when the read's own session reads `\`
+ *    in a string literal as itself (`NO_BACKSLASH_ESCAPES`), as Malloy's SQL
+ *    does not (its sessions clear it: dialects/mysql.ts). A flagged row
+ *    fails the build before it commits, not retryable.
+ *
+ * Every name in the SQL is a described column name, quoted; no caller text
+ * is spliced into it.
  */
 
-import type { components } from "../../../api";
+import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { MYSQL } from "../../dialects/mysql";
-import { DescribeDeadline } from "../../extracts/describe_timeout";
-import {
-   type MysqlField,
-   mysqlMayHoldZeroDate,
-   mysqlReadExpression,
-   withMysqlSession,
-   withPreparedFields,
-} from "../../extracts/mysql_describe";
 import { quoteIdentifier } from "../../quoting";
 import type { PlannedExtract } from "../domain/extract_generation";
-import { fromSubselect } from "../subselect";
+import { subselectFor } from "../subselect";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 
-type ApiConnection = components["schemas"]["Connection"];
-
-/** How long the read's prepare may take. */
-const PREPARE_TIMEOUT_MS = 30_000;
-
-/**
- * A MySQL origin's read, in extract_origin_read.ts's shape: its SQL, its
- * check columns, and what their first values fail the build with (a zero
- * date throws; no finding code names one).
- */
-export interface MysqlOriginRead {
-   readonly sql: string;
-   readonly checks: readonly string[];
+/** The read, as extract_origin_read.ts's `ExtractOriginRead` takes it. */
+interface MysqlRead {
+   wrap(sql: string): string;
+   checks: string[];
    findings(row: Record<string, unknown>): never[];
 }
 
-/** {@link mysqlOriginRead}'s SQL and checks over prepared `fields`. */
-export function mysqlReadOf(
+/** The check that the read's session parses string literals as Malloy writes them. */
+const ESCAPES_CHECK = "__publisher_escapes";
+
+/** A described column's DuckDB `DECIMAL(p,s)`, as its precision and scale. */
+function decimalOf(
+   c: ExtractDescribedColumn,
+): { p: number; s: number } | undefined {
+   const m = /^DECIMAL\((\d+),(\d+)\)$/.exec(c.duckdbType ?? "");
+   return m ? { p: Number(m[1]), s: Number(m[2]) } : undefined;
+}
+
+/**
+ * How the read writes described column `c`, written `column` (quoted), so
+ * the extension stores the type the describe chose (see the module comment).
+ */
+export function mysqlReadExpression(
+   c: ExtractDescribedColumn,
+   column: string,
+): string {
+   if (c.duckdbType === "VARCHAR") return `CONVERT(${column} USING utf8mb4)`;
+   const decimal = decimalOf(c);
+   if (decimal) {
+      const unsigned = /\bunsigned\b/i.test(c.originType);
+      if (decimal.s === 0 || unsigned) {
+         const widened = decimal.s === 0 ? decimal.p + 1 : decimal.p;
+         return `CAST(${column} AS DECIMAL(${widened},${decimal.s}))`;
+      }
+   }
+   return column;
+}
+
+/**
+ * Whether described column `c` may hold MySQL's zero date: one the copy
+ * stores as a DATE or TIMESTAMP (a MySQL DATE, DATETIME or TIMESTAMP).
+ */
+function mayHoldZeroDate(c: ExtractDescribedColumn): boolean {
+   return c.duckdbType === "DATE" || c.duckdbType === "TIMESTAMP";
+}
+
+/**
+ * The exact read of `planned` from a MySQL origin, given its `described`
+ * columns (the build describes them; absent, the build cannot run).
+ */
+export function mysqlOriginRead(
    planned: PlannedExtract,
-   fields: readonly MysqlField[],
-): MysqlOriginRead {
+   described?: readonly ExtractDescribedColumn[],
+): MysqlRead {
+   if (described === undefined) {
+      throw new ExtractBuildRefusedError(
+         `its origin ${planned.originConnection} is described at build, which this run cannot`,
+      );
+   }
    const q = (name: string) => quoteIdentifier(name, MYSQL.type);
    // By position: a check named after its column could meet another's.
    const checkOf = (i: number) => `__publisher_zero_date_${i}`;
-   const dated = fields.filter(mysqlMayHoldZeroDate);
-   const columns = fields.map((f) => {
-      const read = mysqlReadExpression(f, `__o.${q(f.name)}`);
-      return read === `__o.${q(f.name)}` ? read : `${read} AS ${q(f.name)}`;
+   const dated = described.filter(mayHoldZeroDate);
+   const columns = described.map((c) => {
+      const column = `__o.${q(c.name)}`;
+      const read = mysqlReadExpression(c, column);
+      return read === column ? read : `${read} AS ${q(c.name)}`;
    });
-   const checks = dated.map((f, i) => {
-      const c = `__o.${q(f.name)}`;
-      return `CASE WHEN ${c} IS NOT NULL AND (MONTH(${c}) = 0 OR DAYOFMONTH(${c}) = 0) THEN 0 ELSE 1 END AS ${q(checkOf(i))}`;
-   });
+   const checks = [
+      ...dated.map((c, i) => {
+         const v = `__o.${q(c.name)}`;
+         return `CASE WHEN ${v} IS NOT NULL AND (MONTH(${v}) = 0 OR DAYOFMONTH(${v}) = 0) THEN 0 ELSE 1 END AS ${q(checkOf(i))}`;
+      }),
+      `CASE WHEN @@SESSION.sql_mode LIKE '%NO_BACKSLASH_ESCAPES%' THEN 0 ELSE 1 END AS ${q(ESCAPES_CHECK)}`,
+   ];
    const label = planned.label ?? planned.queryName;
+   const flagged = (v: unknown) =>
+      v !== null && v !== undefined && Number(v) === 0;
    return {
-      sql: `SELECT ${[...columns, ...checks].join(", ")} ${fromSubselect(planned.sql, "__o")}`,
-      checks: dated.map((_, i) => checkOf(i)),
+      wrap: (sql) => {
+         const nested = subselectFor(MYSQL.type)(sql, "__o");
+         return `${nested.with}SELECT ${[...columns, ...checks].join(", ")} ${nested.from}`;
+      },
+      checks: [...dated.map((_, i) => checkOf(i)), ESCAPES_CHECK],
       findings: (row) => {
-         const zero = dated.find((_, i) => {
-            const v = row[checkOf(i)];
-            return v !== null && v !== undefined && Number(v) === 0;
-         });
+         if (flagged(row[ESCAPES_CHECK])) {
+            throw new ExtractBuildRefusedError(
+               `its read's session on ${planned.originConnection} reads \\ in a string literal as itself (sql_mode NO_BACKSLASH_ESCAPES), where the extract's SQL escapes with it: clear NO_BACKSLASH_ESCAPES from the server's global sql_mode`,
+            );
+         }
+         const zero = dated.find((_, i) => flagged(row[checkOf(i)]));
          if (zero) {
             throw new ExtractBuildRefusedError(
                `${label}.${zero.name} holds a zero date on ${planned.originConnection}, a value MySQL allows outside its date range and no DuckDB date holds: clear it at the origin, or leave ${zero.name} out of the query`,
@@ -80,20 +132,4 @@ export function mysqlReadOf(
          return [];
       },
    };
-}
-
-/**
- * The exact read of `planned` from the MySQL connection `origin`: its SQL
- * prepared on a session of `origin`'s own, then {@link mysqlReadOf}.
- */
-export function mysqlOriginRead(
-   planned: PlannedExtract,
-   origin: ApiConnection,
-): Promise<MysqlOriginRead> {
-   const deadline = new DescribeDeadline(PREPARE_TIMEOUT_MS);
-   return withMysqlSession(origin.mysqlConnection, deadline, (session) =>
-      withPreparedFields(session, planned.sql, deadline, async (fields) =>
-         mysqlReadOf(planned, fields),
-      ),
-   );
 }

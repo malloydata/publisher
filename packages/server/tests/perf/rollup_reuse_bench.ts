@@ -7,7 +7,7 @@
  * ROWS rows, counting the run's statements that scan the raw rows and timing
  * the rollup's build, then timing the same rollup built from the warehouse
  * (its planned SQL) on the same connection. Two bases: a `#@ persist` one
- * grouped to 50k rows with a `#@ preaggregate` rollup, and a `#(materialize)`
+ * grouped to 50k rows with a `#(rollup)` rollup, and a `#(materialize)`
  * one that stores the raw rows with a computed dimension, with a
  * `#(rollup)` rollup at that dimension.
  *
@@ -43,9 +43,9 @@ source: daily is raw -> {
   group_by: cat, sub
   aggregate: total is amt.sum(), n is count()
 } extend {
-  #@ preaggregate grain="cat"
+  #(rollup) grain=["cat"]
   measure: grand is total.sum()
-  #@ preaggregate grain="cat"
+  #(rollup) grain=["cat"]
   measure: rows is n.sum()
 }
 `;

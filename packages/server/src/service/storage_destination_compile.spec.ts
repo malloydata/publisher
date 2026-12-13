@@ -3,22 +3,21 @@
 
 /**
  * The property this whole split exists for: a storage destination is
- * reachable from the serve path and from nowhere a tenant can author.
+ * reachable from nowhere a tenant can author.
  *
  * Driven through a REAL Package (the worker-pool harness the other package
  * integration specs use) loaded against a REAL Environment, wired exactly as
  * `Environment.loadPackage` wires it — the package resolves connections through
- * `getEnvironmentMalloyConfig`, and the serve shape through the destination
- * config. A stub of either side would prove nothing here, because the bug being
- * defended against is precisely those two being the same thing.
+ * `getEnvironmentMalloyConfig`, and the destinations are a separate config. A
+ * stub of either side would prove nothing here, because the bug being defended
+ * against is precisely those two being the same thing.
  *
  * How a name in scope is told apart from one that is not, with no live warehouse:
  * Malloy answers an unknown name with `No connection named "…" found in config`
  * before any I/O, while a name it does hold gets past resolution and fails trying
  * to reach the warehouse. The destinations here point at a catalog that does not
  * exist, so "resolved, then could not connect" is the observable proof that a name
- * IS in a namespace. The end-to-end pair — a real catalog, a real materialized
- * table, a real routed query — lives in the hammer scenarios.
+ * IS in a namespace.
  */
 import { unrecordedAudit } from "./access_record";
 import {
@@ -29,7 +28,6 @@ import {
    describe,
    expect,
    it,
-   spyOn,
 } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -47,14 +45,8 @@ import {
 import { installSettings } from "../test_helpers/settings_env";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { Environment } from "./environment";
-import { Model } from "./model";
-import { ServedCopyServe } from "./materialization/serve/served_copy_serve";
 import { Package } from "./package";
-import {
-   writeTempPackage,
-   writePackageFiles,
-} from "../test_helpers/temp_package";
-import { parsePackageName } from "./identity";
+import { writeTempPackage } from "../test_helpers/temp_package";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -281,134 +273,6 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
             query: `run: ${DESTINATION_NAME}.sql('SELECT 1 AS x') -> { select: x }`,
          }),
       ).rejects.toThrow();
-   });
-
-   it("compiles the served copy against the destinations, not the package's own connections", async () => {
-      // What the Environment EXPOSES being disjoint is not the same claim as the
-      // serve path being wired to the right one of the two. Without this, handing
-      // `getEnvironmentMalloyConfig()` to the serve path — the whole bug — passes
-      // every other test in this file.
-      //
-      // Told apart by which failure comes back for a binding onto the
-      // destination: wired correctly, the name resolves and the unreachable
-      // catalog is what fails; wired to the package's connections, the name is not
-      // there at all.
-      const environment = makeEnvironment();
-      const packageDir = path.join(envDir, "pkg");
-      writePackageFiles(packageDir, {
-         "plain.malloy": `source: nums is duckdb.sql("SELECT 1 AS a")`,
-      });
-
-      // Observed at the Model's public seams, so nothing reaches a private: the
-      // provider the load hands `setServeDestinationConfig`, and the
-      // `ServedCopyServe` collaborator a routed query compiles through.
-      const configured = spyOn(Model.prototype, "setServeDestinationConfig");
-      const shapes = spyOn(ServedCopyServe.prototype, "loadQuery");
-      let restoreMode: (() => void) | undefined;
-      const providerOf = (target: Model) => {
-         const call = configured.mock.contexts.lastIndexOf(target);
-         return call < 0 ? undefined : configured.mock.calls[call][0];
-      };
-      try {
-         // The real production wiring: the environment's own load path is what
-         // attaches the serve config.
-         const pkg = await environment.getPackage(parsePackageName("pkg"));
-         const model = pkg.getModel("plain.malloy")!;
-         // The package's own files and connections, as its bind sets them.
-         model.setServedCopyContext(packageDir, pkg.getMalloyConfig());
-         model.setServeBindings([
-            {
-               kind: "persist",
-               tier: "storage",
-               sourceName: "nums",
-               destinationName: DESTINATION_NAME,
-               virtualHandle: "h",
-               tablePath: `${DESTINATION_NAME}.mz_nums`,
-               schema: [{ name: "a", type: "BIGINT" }],
-            },
-         ]);
-
-         // The load handed the model a provider, and it yields the DESTINATION
-         // config — not the one the package's own models fall through to.
-         // Asserted by identity because that is the actual question: Malloy
-         // reports an unresolvable connection and an unreachable one with the
-         // same "cannot determine dialect" text, so no error message can tell
-         // these two wirings apart.
-         const serveProvider = providerOf(model);
-         expect(serveProvider).toBeDefined();
-         expect(serveProvider!()).toBe(
-            environment.getStorageDestinationMalloyConfig(),
-         );
-         expect(serveProvider!()).not.toBe(
-            environment.getEnvironmentMalloyConfig(),
-         );
-
-         // And it is live wiring, not a captured snapshot: replacing the
-         // destination list is reflected without reloading the package.
-         const before = serveProvider!();
-         environment.setStorageDestinations([
-            ducklakeDestination(DESTINATION_NAME),
-         ]);
-         expect(serveProvider!()).not.toBe(before);
-         expect(serveProvider!()).toBe(
-            environment.getStorageDestinationMalloyConfig(),
-         );
-
-         // Behaviourally, a routed query's served copy does reach for the destination:
-         // it gets as far as needing that connection's dialect, which it can only
-         // ask for after the name has resolved. The catalog is unreachable, so
-         // the query itself falls back to live and still answers.
-         restoreMode = installSettings({
-            env: { ...BASE_ENV },
-         }).restore;
-         const answered = await model.runQuery(unrecordedAudit(), {
-            query: "run: nums -> { select: a }",
-         });
-         expect(answered.compactResult).toEqual([{ a: 1 }]);
-         expect(shapes).toHaveBeenCalledTimes(1);
-         await expect(shapes.mock.results[0].value).rejects.toThrow();
-         // The served copy reads a destination under its own alias, never a
-         // name a tenant could author.
-         expect(JSON.stringify(model.servedCopyProblems())).toContain(
-            "Cannot determine dialect for connection '__publisher_storage_",
-         );
-
-         // A compiled served copy holds the connections of the generation it
-         // compiled against. Replacing the destination list retires those, so
-         // the compile has to be dropped — its key is the BINDING set, which a
-         // destination change does not touch, so nothing else would invalidate
-         // it and every routed query for this package would fail over to live
-         // until the package reloaded.
-         const copy = shapes.mock.contexts[0] as ServedCopyServe;
-         expect(copy.problems().length).toBeGreaterThan(0);
-         expect(copy.isStale()).toBe(false);
-         environment.setStorageDestinations([
-            ducklakeDestination(DESTINATION_NAME),
-            ducklakeDestination(SHARED_NAME),
-            ducklakeDestination("added_later"),
-         ]);
-         // Dropped: no query reuses it, and the package compiles it again.
-         // What it judged stays readable until then, so a verdict never
-         // reads a copy that has not judged.
-         expect(copy.isCurrent()).toBe(false);
-         expect(copy.isStale()).toBe(true);
-         expect(copy.problems().length).toBeGreaterThan(0);
-
-         // A reload rebuilds every model, so it has to re-apply the wiring — or
-         // serve routing would quietly stop at the first reload.
-         await pkg.reloadAllModels({});
-         const reloaded = pkg.getModel("plain.malloy")!;
-         expect(reloaded).not.toBe(model);
-         const reloadedProvider = providerOf(reloaded);
-         expect(reloadedProvider).toBeDefined();
-         expect(reloadedProvider!()).toBe(
-            environment.getStorageDestinationMalloyConfig(),
-         );
-      } finally {
-         configured.mockRestore();
-         shapes.mockRestore();
-         restoreMode?.();
-      }
    });
 
    it("keeps the two compiles' connection namespaces disjoint", async () => {

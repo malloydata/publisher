@@ -59,12 +59,14 @@ Raise a shard count (the matrix and the `/M` in the same job) when a group's slo
 about ten minutes of tests; the build in front of it is about two more.
 
 The Postgres-gated server specs (`PUBLISHER_TEST_POSTGRES_URL` and the rest) skip in these jobs and
-run against real services in `connection-integration-tests.yml`. That workflow runs as three
-parallel jobs, each with its own services, setup and 15-minute limit, because one job kept hitting
-its limit on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the
-admin catalog specs, and the Postgres-gated materialization specs, each on a Postgres of its own. A
-final `Connection Integration Tests` job passes only when all three passed (or all were skipped, on a
-fork PR). Every spec runs in exactly one job; a new Postgres-gated spec goes in the job whose step it
+run against real services in `connection-integration-tests.yml`. That workflow runs as parallel
+jobs, each with its own services and setup and a 15-minute limit (25 for the Postgres-gated
+integration job), because one job kept hitting its limit
+on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the admin
+catalog specs, the Postgres-gated materialization, component and integration specs, and the
+conformance fixture's extract variant, each on a Postgres of its own. A final `Connection Integration
+Tests` job passes only when all of them passed (or all were skipped, on a fork PR). Every spec runs
+in exactly one job; a new Postgres-gated spec goes in the job whose step it
 fits, and a part that again nears 15 minutes is split the same way.
 
 A nightly failure is reported the way every scheduled run is today, by GitHub's own notification of
@@ -151,7 +153,65 @@ its number and a new push cancels the one in flight, while every other event (pu
 replaced and every merged commit is tested. `push:` triggers are `main` only, so a PR branch runs
 once, through `pull_request`. Path filters are not used on `build.yml` or `app-playwright.yml`:
 their jobs are required status checks on `main`, and a filtered-out workflow leaves a required check
-pending forever. A docs-only skip needs an always-run gate job first.
+pending forever.
+
+**A test gate lets the suites skip while their required checks still pass.** Both workflows start
+with a `Test gate` job: a checkout with full history, then the local action `.github/actions/test-gate`
+(`scripts/ci/test-gate.mjs`), which outputs `skip` and a one-line `reason`. It skips for two reasons:
+
+- **A documentation-only change**, on a pull request or in the queue (`scripts/ci/docs-only.mjs`):
+  every file is `.coderabbit.yaml` or a Markdown file at the top level or under `docs/`,
+  `changelog/`, `.changeset/` or `.github/`, added or modified. A deleted or renamed doc, Markdown
+  under `skills/`, `packages/` or `examples/`, and the docs a spec reads (`CHECKED_DOCS`: the root
+  `README.md` and five under `docs/`) all run the suites. `scripts/ci/checked-docs.spec.ts` fails
+  when a spec reads a top-level or `docs/` Markdown file that `CHECKED_DOCS` leaves out. The diff is from the pull request's base
+  (the merge's first parent, as the `Release` check reads it) or the queue's `base_sha`. In the
+  queue that base is `main` or, when entries are queued ahead, the entry ahead, so the diff holds
+  only this entry's changes. The skip relies on the queue's ALLGREEN grouping (the `main-2`
+  ruleset), under which every entry ahead passes its own run; revisit it before any move to
+  HEADGREEN.
+- **In the merge queue only, a run the pull request already did.** A `pull_request` run tests the
+  head merged with its base as it was then, which is the head's own tree only when that merge added
+  nothing. The run records it: its `Test gate` job runs a step, "Tested the head's own tree", only
+  when the merge's tree is the head's (`HEAD^{tree}` equals `HEAD^2^{tree}`). The queue reuses this
+  workflow's newest `pull_request` run at the queued head when three things hold: the queue commit's
+  tree is the head's tree, that step succeeded, and every job the workflow names succeeded in the
+  run's latest attempt. Then the run tested exactly the content being queued. A head that never had
+  a base commit X, tested together with X, is not reused even after X is reverted on `main`. The run
+  and its jobs and steps are read through the Actions API (`actions: read`), not from check runs by
+  name, which any token with `checks: write` could post. Each workflow names only jobs that test:
+  `build.yml` the Linux groups, `Typecheck`, `Lint and check formatting`, `Docker smoke test`,
+  `npx test` and `bun-direct test` (in a run that tested, those two are `runtime_test`), and
+  `app-playwright.yml` the shards. The two gates, `Platform: (ubuntu-latest)` and
+  `Playwright (packages/app)`, also pass on the skip path, so they prove nothing for reuse.
+
+When it skips:
+
+- `Typecheck`, `Lint and check formatting` and `Docker smoke test` are skipped by their `if:`, which
+  a required check counts as passed.
+- `npx test` and `bun-direct test` come from `runtime_test_skipped`, which passes without running.
+  A matrix job skipped by `if:` reports its name unexpanded (`${{ matrix.runtime }} test`), which
+  would leave the required `npx test` pending, so `runtime_test` is skipped and this job takes the
+  names.
+- `cross-platform-tests.yml` takes `skip_tests: true`: the Linux groups skip and
+  `Platform: (ubuntu-latest)` passes. The Playwright shards skip and `Playwright (packages/app)`
+  passes.
+- `Release` and `DCO` are untouched: they run on every change.
+
+The action runs `test-gate.mjs` and `docs-only.mjs` as the target branch has them: the merge's first
+parent on a pull request, and `main` itself (`origin/<base_ref>`) in the queue, never an entry queued
+ahead. So neither a pull request nor an entry ahead can edit the gate to skip tests: an edit takes
+effect once it merges, and a target branch without the gate runs everything. The action file and the workflows come from the change, like every workflow edit, so
+they rest on review.
+
+Every gated job uses `!cancelled() && needs.test_gate.outputs.skip != 'true'`, so a failed gate leaves
+`skip` empty and everything runs, as does anything the script cannot resolve (no pull request number,
+an unfetchable head, no run of the workflow at the head, a job missing or not green): it fails
+closed. A push to `main` always runs
+everything. Another workflow behind a required check reuses the gate the same way, naming the jobs
+that test in the action's `checks` input. A new required check needs the same treatment, and
+a new spec that reads a top-level or `docs/` Markdown file adds it to `CHECKED_DOCS`
+(`checked-docs.spec.ts` fails until it does).
 
 The merge queue runs the required checks again on the queue's own commit, `main` with the PRs
 queued ahead and the PR itself, before it merges. So every workflow behind a required check
@@ -274,7 +334,7 @@ it is the merge base and not the tag.
   | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
   | schedule (`21 7 * * *` today) | `plan`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
   | hourly | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
-  | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
+  | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).
@@ -296,7 +356,13 @@ was staged).
   count, and drafts are addressed by id (`draft.mjs`), never by tag name. Otherwise it takes the newest of `main`'s last 200
   first-parent commits since the newest release tag whose gate marks are both successes, and plans it
   with `next-release.mjs`, counting the notes from the last finished release (so an abandoned
-  version's changes are listed) and the version past the newest tag. Only a token that can write
+  version's changes are listed) and the version past the newest tag. A dispatch's `version` replaces
+  the Publisher line's computed version once `overrideProblems` passes it (an admin, plain `X.Y.Z`,
+  above npm `latest` and every Publisher tag, claimed by no tag, GitHub Release or npm version); the
+  plan's `override` and the `computed_version` output carry both versions, and `tag` writes them
+  into the record (`override <computed> <chosen>`). A resumed release keeps its record's version,
+  and a `version` that differs from it fails the plan. Under `hold-release` a dispatch with `version`
+  fails, where any other release run stops green. Only a token that can write
   contents sees drafts, so this job holds the release App's token; it installs nothing.
 - **`stage-npm`** checks out the planned commit, writes every package's version and the notes,
   builds and checks the packages (`build-packages.sh`, with the scaffolder's smoke test), and packs
@@ -372,7 +438,9 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 
 - **The release App** (`vars.RELEASE_APP_CLIENT_ID`, `secrets.RELEASE_APP_PRIVATE_KEY`, in the
   `release` environment) writes the tags, the GitHub Releases and the release-status comments. It
-  needs Contents and Pull requests, read and write.
+  needs Contents, Pull requests and Workflows, read and write. Only `stage-draft` and `tag` ask for
+  Workflows: GitHub refuses an App a draft release or a tag ref at a commit whose `.github/workflows/`
+  differ from `main`'s without it, and the commit a release takes is often behind `main`.
 - **The CI evidence App** (`vars.CI_EVIDENCE_CLIENT_ID`, `secrets.CI_EVIDENCE_PRIVATE_KEY`, in the
   `ci-evidence` environment) posts the marks. It needs Commit statuses, read and write, and nothing
   else. Both Apps are installed on this repository only.

@@ -1,0 +1,96 @@
+{
+  "extracts": [
+    {
+      "target": "credible.a_summary",
+      "targetKind": "source",
+      "queryName": "summary",
+      "modelPath": "a.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.b_summary",
+      "targetKind": "source",
+      "queryName": "summary",
+      "modelPath": "b.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "summary in a.malloy",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "t": 354
+          },
+          {
+            "region": "north",
+            "t": 440
+          },
+          {
+            "region": "south",
+            "t": 467.25
+          },
+          {
+            "region": "west",
+            "t": 375.75
+          },
+          {
+            "region": null,
+            "t": 21.25
+          }
+        ]
+      },
+      {
+        "query": "summary in b.malloy",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "t": 331.5
+          },
+          {
+            "region": "north",
+            "t": 456
+          },
+          {
+            "region": "south",
+            "t": 503
+          },
+          {
+            "region": "west",
+            "t": 331.75
+          },
+          {
+            "region": null,
+            "t": 14.5
+          }
+        ]
+      }
+    ]
+  ]
+}

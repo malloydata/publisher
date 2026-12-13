@@ -9,11 +9,9 @@
  * name, a record of the joined source's fields over those columns. A hidden
  * join's renames and record carry its modifier.
  *
- * One emitter for both readers of a stored table: the served copy, which
- * reads an inlined join from its source's own table (`serve/served_copy.ts`),
- * and a `storage=` extension table's build over its parent's stored table
- * (`plan/build_file_generator.ts`, `storedChainText`), which reads the
- * parent's inlined join the same way. A leaf, so both import it.
+ * The emitter for the served copy, which reads an inlined join from its
+ * source's own table (`serve/served_copy.ts`); the `#(materialize)` build
+ * copy shares its join-dropping. A leaf, so both import it.
  *
  * Pure.
  */

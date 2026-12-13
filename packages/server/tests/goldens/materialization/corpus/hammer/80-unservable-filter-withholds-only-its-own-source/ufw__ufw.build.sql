@@ -22,11 +22,10 @@ SELECT order_id, amount, region_id FROM public.ufw_orders
 
 -- ==== <hammer>/ufw/ufw.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: regions is orders_pg.table('public.ufw_regions')
 
-                                      
+                         
 source: big_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.ufw_orders') extend {
   where: amount >= 100
 
@@ -37,14 +36,19 @@ source: big_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM pub
   }
 }
 
-                                        
+                           
 source: north_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.ufw_orders') extend {
   join_one: regions on region_id = regions.region_id
   where: regions.region_name = 'North'
 }
 
-#@ persist name="ufw_big" storage=lake
-source: big_orders__persist is big_orders
+-- ==== <hammer>/ufw/ufw.malloy.materialize.malloy
+##! experimental.persistence
+import { big_orders__mat__base is big_orders } from 'ufw.malloy'
+import { north_orders__mat__base is north_orders } from 'ufw.malloy'
 
-#@ persist name="ufw_north" storage=lake
-source: north_orders__persist is north_orders
+#@ persist name="ufw_big"
+source: big_orders__mat is big_orders__mat__base
+
+#@ persist name="ufw_north"
+source: north_orders__mat is north_orders__mat__base

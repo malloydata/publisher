@@ -240,7 +240,7 @@ describe("ReportBuilder: the dashboard's filters", () => {
       );
       await waitFor(() => expect(written).toBeDefined());
       expect(written).toContain(
-         '# label="Brand" control=select suggest { source=scoped_orders dimension="brand" }\n' +
+         '# label="Brand" control="select" suggest { source="scoped_orders" dimension="brand" }\n' +
             "given: BRAND :: filter<string> is f''",
       );
       expect(written).toContain(
@@ -826,7 +826,7 @@ source: a is scoped_orders extend {
       await waitFor(() => expect(saved).not.toBe(""));
       expect(saved).toContain(
          `  # label="Category"
-  # drill { to=["self", "regions"] given=CATEGORY }
+  # drill { to=["self", "regions"] given="CATEGORY" }
   dimension: cat is products.category`,
       );
    });

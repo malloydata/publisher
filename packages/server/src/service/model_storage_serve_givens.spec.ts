@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The property the whole storage tier turns on once a tenant-scoped source is
+// The property the served copy turns on once a tenant-scoped source is
 // admitted: ONE artifact holding every caller's rows, read per caller.
 //
 // The build leaves an extend-block `where:` out, so the stored table is every
@@ -15,7 +15,6 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
    InMemoryURLReader,
-   MalloyConfig,
    modelDefToModelInfo,
    Runtime,
 } from "@malloydata/malloy";
@@ -68,9 +67,9 @@ const STORED = `CREATE OR REPLACE TABLE mz_scoped AS
 
 const BINDING: Binding = {
    kind: "persist",
-   tier: "storage",
+   tier: "database",
    sourceName: "scoped",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "h_scoped",
    tablePath: "mz_scoped",
    schema: [
@@ -111,9 +110,6 @@ async function buildModel(): Promise<Model> {
       givens: Array.from(compiled.givens.values()).map(malloyGivenToApi),
       modelInfo: modelDefToModelInfo(modelDef),
    });
-   const serveConfig = new MalloyConfig({ connections: {} });
-   serveConfig.wrapConnections(() => new FixedConnectionMap(connMap, "duckdb"));
-   model.setServeDestinationConfig(() => serveConfig);
    model.setServedCopyContext(files.dir, connMap);
    // The table's contract, as its build records it: the gate's `org_id`
    // stored exact.
@@ -143,7 +139,7 @@ async function sumFor(
    return Number(rows[0].t ?? 0);
 }
 
-describe("storage= serving of a given-scoped source", () => {
+describe("served copy of a given-scoped source", () => {
    it("answers each caller from their own rows in one shared artifact", async () => {
       useDefaultSettings();
       const model = await buildModel();

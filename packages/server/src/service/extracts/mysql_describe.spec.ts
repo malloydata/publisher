@@ -9,6 +9,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import { MYSQL_SESSION_SETUP_SQL } from "../dialects/mysql";
 import { DescribeDeadline } from "./describe_timeout";
 import { judgeExtractColumns } from "./extract_types";
 import {
@@ -279,7 +280,7 @@ describe("the describe's session", () => {
       return { s, statements };
    };
 
-   it("pins UTC, bounds lock waits, prepares in a read-only transaction and rolls it back", async () => {
+   it("clears NO_BACKSLASH_ESCAPES, pins UTC, bounds lock waits, prepares in a read-only transaction and rolls it back", async () => {
       const { s, statements } = session(async () => [
          field({ name: "id", columnType: 3, characterSet: 63 }),
       ]);
@@ -295,11 +296,15 @@ describe("the describe's session", () => {
             type: { kind: "scalar", origin: "int", duckdb: "INTEGER" },
          },
       ]);
-      expect(statements[0]).toBe("SET SESSION time_zone = '+00:00'");
-      expect(statements[1]).toBe("SET SESSION character_set_results = NULL");
-      expect(statements[2]).toBe("SET SESSION lock_wait_timeout = 30");
-      expect(statements[3]).toBe("START TRANSACTION READ ONLY");
-      expect(statements[4]).toBe("PREPARE SELECT id FROM d.t");
+      expect(statements.slice(0, 6)).toEqual([
+         // String literals read as Malloy writes them, as on its sessions.
+         MYSQL_SESSION_SETUP_SQL,
+         "SET SESSION time_zone = '+00:00'",
+         "SET SESSION character_set_results = NULL",
+         "SET SESSION lock_wait_timeout = 30",
+         "START TRANSACTION READ ONLY",
+         "PREPARE SELECT id FROM d.t",
+      ]);
       expect(statements.at(-1)).toBe("ROLLBACK");
    });
 

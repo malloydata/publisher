@@ -367,6 +367,256 @@ describe("ConnectionController metadata operations", () => {
       expect(stats).toMatchObject({ method: "host", rowCount: 9 });
       expect(opened.called).toBe(false);
    });
+
+   it("relays a host's nested fields and where it read them, even a field its own listing leaves out", async () => {
+      globalThis.fetch = (async (url: unknown) => {
+         const collations = String(url).endsWith("?include=collations");
+         return new Response(
+            JSON.stringify({
+               resource: "s.t",
+               source: '{"fields":[]}',
+               // The table's own listing names the record but not its field.
+               columns: [{ name: "req", type: "record" }],
+               ...(collations
+                  ? {
+                       asOf: "2026-11-28T00:00:00.000Z",
+                       relationKind: "table",
+                       collationRead: "information_schema",
+                       defaultCollation: "binary",
+                       columns: [
+                          {
+                             name: "req",
+                             type: "record",
+                             nativeType: "STRUCT<url STRING>",
+                             collation: null,
+                          },
+                          {
+                             name: "req.url",
+                             type: "string",
+                             nativeType: "STRING",
+                             collation: "bigquery:und:ci",
+                          },
+                       ],
+                    }
+                  : {}),
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+         );
+      }) as typeof fetch;
+      // The proxy's own listing names the record but not its field.
+      const malloy = {
+         name: "lake",
+         dialectName: "standardsql",
+         fetchTableSchema: async (name: string, tablePath: string) => ({
+            type: "table",
+            name,
+            tablePath,
+            connection: "lake",
+            dialect: "standardsql",
+            fields: [
+               {
+                  type: "record",
+                  name: "req",
+                  join: "one",
+                  dialect: "standardsql",
+                  fields: [],
+               },
+            ],
+         }),
+      } as unknown as Connection;
+      const { controller } = controllerOn(
+         {
+            name: "lake",
+            type: "publisher",
+            publisherConnection: {
+               connectionUri:
+                  "https://host.example/api/v0/projects/p/connections/lake",
+            },
+         },
+         malloy,
+      );
+      const table = await controller.getTable(
+         "e",
+         "lake",
+         "s",
+         "s.t",
+         undefined,
+         undefined,
+         COLLATIONS,
+      );
+      expect(table).toMatchObject({
+         method: "host",
+         relationKind: "table",
+         collationRead: "information_schema",
+      });
+      expect(
+         table.columns?.map((c) => [c.name, c.nativeType, c.collation]),
+      ).toEqual([
+         ["req", "STRUCT<url STRING>", null],
+         ["req.url", "STRING", "bigquery:und:ci"],
+      ]);
+   });
+
+   it("places a field its listing leaves out after its record, typed as Malloy reads it", async () => {
+      globalThis.fetch = (async (_url: unknown) =>
+         new Response(
+            JSON.stringify({
+               resource: "s.t",
+               source: '{"fields":[]}',
+               asOf: "2026-11-28T00:00:00.000Z",
+               relationKind: "table",
+               collationRead: "information_schema",
+               defaultCollation: "binary",
+               columns: [
+                  {
+                     name: "req",
+                     nativeType:
+                        "STRUCT<url STRING, `two words` STRUCT<x STRING>>",
+                     collation: null,
+                  },
+                  { name: "id", nativeType: "INT64", collation: null },
+                  // Deeper first: it still lands under the field it extends.
+                  {
+                     name: "req.two words.x",
+                     nativeType: "STRING",
+                     collation: "binary",
+                  },
+                  {
+                     name: "req.url",
+                     nativeType: "STRING",
+                     collation: "bigquery:und:ci",
+                  },
+                  {
+                     name: "req.two words",
+                     nativeType: "STRUCT<x STRING>",
+                     collation: null,
+                  },
+                  // A type Malloy does not know stays native, never string.
+                  {
+                     name: "req.shape",
+                     nativeType: "GEOGRAPHY",
+                     collation: null,
+                  },
+                  {
+                     name: "req.tags",
+                     nativeType: "ARRAY<STRING>",
+                     collation: "binary",
+                  },
+                  {
+                     name: "req.price",
+                     nativeType: "NUMERIC(10, 2)",
+                     collation: null,
+                  },
+               ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+         )) as typeof fetch;
+      // The proxy's own listing names the record and a column after it.
+      const malloy = {
+         name: "lake",
+         dialectName: "standardsql",
+         fetchTableSchema: async (name: string, tablePath: string) => ({
+            type: "table",
+            name,
+            tablePath,
+            connection: "lake",
+            dialect: "standardsql",
+            fields: [
+               {
+                  type: "record",
+                  name: "req",
+                  join: "one",
+                  dialect: "standardsql",
+                  fields: [],
+               },
+               { type: "number", name: "id" },
+            ],
+         }),
+      } as unknown as Connection;
+      const { controller } = controllerOn(
+         {
+            name: "lake",
+            type: "publisher",
+            publisherConnection: {
+               connectionUri:
+                  "https://host.example/api/v0/projects/p/connections/lake",
+            },
+         },
+         malloy,
+      );
+      const table = await controller.getTable(
+         "e",
+         "lake",
+         "s",
+         "s.t",
+         undefined,
+         undefined,
+         COLLATIONS,
+      );
+      expect(table.columns?.map((c) => [c.name, c.type, c.collation])).toEqual([
+         ["req", "record", null],
+         ["req.url", "string", "bigquery:und:ci"],
+         ["req.two words", "record", null],
+         ["req.two words.x", "string", "binary"],
+         ["req.shape", "sql native", null],
+         ["req.tags", "array", "binary"],
+         ["req.price", "number", null],
+         ["id", "number", null],
+      ]);
+   });
+
+   it("lists a column once when the read spells its name in another case", async () => {
+      globalThis.fetch = (async (_url: unknown) =>
+         new Response(
+            JSON.stringify({
+               resource: "s.t",
+               source: '{"fields":[]}',
+               asOf: "2026-11-28T00:00:00.000Z",
+               relationKind: "table",
+               collationRead: "information_schema",
+               defaultCollation: "binary",
+               columns: [
+                  { name: "region", nativeType: "STRING", collation: "binary" },
+               ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+         )) as typeof fetch;
+      const malloy = {
+         name: "lake",
+         dialectName: "standardsql",
+         fetchTableSchema: async (name: string, tablePath: string) => ({
+            type: "table",
+            name,
+            tablePath,
+            connection: "lake",
+            dialect: "standardsql",
+            fields: [{ type: "string", name: "Region" }],
+         }),
+      } as unknown as Connection;
+      const { controller } = controllerOn(
+         {
+            name: "lake",
+            type: "publisher",
+            publisherConnection: {
+               connectionUri:
+                  "https://host.example/api/v0/projects/p/connections/lake",
+            },
+         },
+         malloy,
+      );
+      const table = await controller.getTable(
+         "e",
+         "lake",
+         "s",
+         "s.t",
+         undefined,
+         undefined,
+         COLLATIONS,
+      );
+      expect(
+         table.columns?.map((c) => [c.name, c.nativeType, c.collation]),
+      ).toEqual([["Region", "STRING", "binary"]]);
+   });
 });
 
 describe("a locked environment DuckDB connection's metadata reads", () => {

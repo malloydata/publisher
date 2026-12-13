@@ -51,7 +51,7 @@ source: raw is warehouse.sql("""
   ) AS t(id, category)
 """)
 
-#@ persist name="dbs_plain"
+#(materialize) name="dbs_plain"
 source: p_plain is raw -> {
   group_by: category, tenant is concat(category, '-x')
   aggregate: n is count()

@@ -42,19 +42,19 @@ const LATER = "2025-01-25 00:00:00";
 const files = {
    "m.malloy": `source: ev is duckdb.table('ev')
 
-#(materialize) storage="lake"
+#(materialize)
 source: m_last7 is ev extend {
   where: ts ~ f'last 7 days'
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: m_dim is ev extend {
   dimension: this_week is ts ~ f'last 7 days'
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: m_2025 is ev extend {
   where: ts ~ f'2025'
   measure: n is count()
@@ -74,9 +74,9 @@ source: r_2025 is ev extend {
 
 source: v is ev extend {
   measure: n is count()
-  #@ persist storage="lake"
+  #@ persist
   view: last7 is { where: ts ~ f'last 7 days'; group_by: id; aggregate: n }
-  #@ persist storage="lake"
+  #@ persist
   view: in2025 is { where: ts ~ f'2025'; group_by: g; aggregate: n }
 }
 `,
@@ -115,13 +115,13 @@ describe("a relative filter string under v2 materialization", () => {
          malloy: "run: v -> last7",
       });
       expect(rowDifference(atBuild.live, atBuild.served)).toBeUndefined();
-      expect(atBuild.servedFrom).toBe("storage");
+      expect(atBuild.servedFrom).toBe("database");
       fixture.setClock(LATER);
       const later = await fixture.run({
          name: "v.last7 later",
          malloy: "run: v -> last7",
       });
-      expect(later.servedFrom).toBe("storage");
+      expect(later.servedFrom).toBe("database");
       expect(later.served).toEqual(atBuild.served);
       expect(rowDifference(later.live, later.served)).toBeDefined();
    });
@@ -154,9 +154,9 @@ describe("a relative filter string under v2 materialization", () => {
             const run = await fixture.run({ name: `${src} at ${at}`, malloy });
             expect(rowDifference(run.live, run.served)).toBeUndefined();
             if (stored) {
-               expect(run.servedFrom).toBe("storage");
+               expect(run.servedFrom).toBe("database");
             } else {
-               expect(run.servedFrom).not.toBe("storage");
+               expect(run.servedFrom).not.toBe("database");
                expect(run.servedBy?.kind).not.toBe("rollup");
             }
          });
@@ -187,7 +187,7 @@ describe("a relative filter string under v2 materialization", () => {
       ] as const) {
          const run = await fixture.run({ name: src, malloy });
          expect(rowDifference(run.live, run.served)).toBeUndefined();
-         expect(run.servedFrom).toBe("storage");
+         expect(run.servedFrom).toBe("database");
       }
       const rollup = await fixture.run({
          name: "r_2025",

@@ -2,45 +2,19 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * DEPRECATED: the report vocabulary older clients still read. Report code
- * imports nothing from this module. What imports it, and so what a removal has
- * to touch: `controller/compile.controller.ts` (`kind` on a compiled
- * document), `routes/spa.ts` (the Console's `dashboards/<name>` and
- * `notebooks/<name>` alias) and `service/package.ts` (which implements
- * {@link ReportViewPackage}).
- *
- * What only these have: `kind`, the layout in the old vocabulary
- * (`dashboard` for grid, `notebook` for linear), synthesized here and nowhere
- * else.
+ * DEPRECATED: the Console's `dashboards/<name>` and `notebooks/<name>` alias
+ * of a report. Report code imports nothing from this module. What imports it,
+ * and so what a removal has to touch: `routes/spa.ts` and `service/package.ts`
+ * (which implements {@link ReportViewPackage}).
  */
 
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
-import type { CompiledDocument } from "./compile_document";
-import { reportName, type ReportLayout } from "./report";
+import { reportName } from "./report";
 
 /** What the Console alias reads from a package. `Package` implements it. */
 export interface ReportViewPackage {
    isServedReport(modelPath: string): boolean;
    servedReportPaths(): IterableIterator<string>;
-}
-
-/** The old name of a layout. */
-export type LegacyKind = "dashboard" | "notebook";
-
-export function legacyKindOf(layout: ReportLayout): LegacyKind {
-   return layout === "grid" ? "dashboard" : "notebook";
-}
-
-/**
- * A compiled document with the old `kind` beside `layout`, on it and on its
- * manifest, as `POST …/compile` answers it for older clients.
- */
-export function withLegacyDocumentKind(
-   document: CompiledDocument,
-): CompiledDocument & { kind: LegacyKind } {
-   const kind = legacyKindOf(document.layout);
-   const manifest = document.manifest && { ...document.manifest, kind };
-   return { ...document, kind, ...(manifest && { manifest }) };
 }
 
 /**

@@ -41,7 +41,7 @@ stored answer is wrong in a way nothing reports. The right answer is 350:
 
 source: orders is orders_pg.table('public.pow_orders')
 
-#@ persist name="pow_daily" storage=lake
+#@ persist name="pow_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -51,12 +51,12 @@ source: daily is orders -> {
 
 source: daily_wide is daily -> { select: * }
 
-#@ persist name="pow_rollup" storage=lake
+#@ persist name="pow_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="pow_rollup_wide" storage=lake
+#@ persist name="pow_rollup_wide"
 source: rollup_wide is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -64,9 +64,9 @@ source: rollup_wide is daily_wide -> {
 
 ## Publish
 
-expect binding: daily -> lake
-expect binding: rollup -> lake
-expect binding: rollup_wide -> lake
+expect binding: daily -> orders_pg
+expect binding: rollup -> orders_pg
+expect binding: rollup_wide -> orders_pg
 expect upstreams: rollup -> reused
 expect upstreams: rollup_wide -> reused
 
@@ -118,8 +118,8 @@ Expect:
 
 Both rollups alone, over the stored `daily`.
 
-- rollup -> pow_rollup__g2 @ lake (reused)
-- rollup_wide -> pow_rollup_wide__g2 @ lake (reused)
+- rollup -> pow_rollup__g2 (reused)
+- rollup_wide -> pow_rollup_wide__g2 (reused)
   reference: daily
 
 ## Bind pow

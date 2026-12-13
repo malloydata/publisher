@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-max-birds-checklist-2021",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2022'; group_by: SUB_ID; aggregate: n is HOW_MANY.sum() } -> { aggregate: value is n.max() }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2022'; group_by: SUB_ID, SPECIES_CODE; aggregate: c is HOW_MANY.sum() } -> { group_by: SUB_ID; aggregate: n is c.sum() } -> { select: value is n; order_by: value desc; limit: 1 }",
+ "truthRows": [
+  {
+   "value": 5273
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 5273
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

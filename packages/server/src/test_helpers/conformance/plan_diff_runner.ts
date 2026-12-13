@@ -24,17 +24,10 @@ import {
    incrementalRejectionsOf,
    incrementalTwinRows,
    onlyExpectedOrAccepted,
-   rollupTwinDifferences,
-   strippedBaseRows,
    withAccepted,
    type DiffRow,
 } from "./plan_diff";
-import {
-   incrementalTwinText,
-   preaggregateStrippedText,
-   rollupTwinText,
-   writeTwin,
-} from "./plan_diff_twins";
+import { incrementalTwinText, writeTwin } from "./plan_diff_twins";
 import { normalizer, type PlanSnapshot } from "./plan_snapshot";
 
 /** The conformance runner, relative to a checkout's root. */
@@ -148,10 +141,8 @@ async function snapshotWith(
 }
 
 /**
- * The rows the twins add, proving E11 and E12 rather than assuming them
- * (plan_diff_twins.ts): for an E11 package, every difference between the
- * candidate's plan and its plan of the `#(rollup)` twin; for an E12 package,
- * every unexpected difference between the base's plan and the candidate's
+ * The rows the twin adds, proving E12 rather than assuming it
+ * (plan_diff_twins.ts): for an E12 package, every unexpected difference between the base's plan and the candidate's
  * plan of the package with those sources' incremental keys removed. A twin
  * that cannot be written is itself an unexpected row.
  */
@@ -185,59 +176,6 @@ async function twinRows(args: {
          fs.rmSync(dir, { recursive: true, force: true });
       }
    };
-   if (args.rows.some((r) => r.class === "E11_preaggregate_judged_as_rollup")) {
-      const twin = await twinOf("candidate (#(rollup) twin)", rollupTwinText);
-      out.push(
-         ...(twin === undefined
-            ? [
-                 {
-                    sourceID: "",
-                    class: "unexpected" as const,
-                    detail:
-                       "E11 is not proven: a #@ preaggregate line has no #(rollup) twin (a clearing line or the nested form)",
-                 },
-              ]
-            : rollupTwinDifferences(twin, args.candidate)),
-      );
-   }
-   // A base that failed to load only on the dropped rules compared none of
-   // the package's other sources: plan it without its #@ preaggregate lines.
-   if (
-      args.base.loadFailed &&
-      !args.candidate.loadFailed &&
-      args.rows.some(
-         (r) =>
-            r.class === "E11_preaggregate_judged_as_rollup" &&
-            r.sourceID === "",
-      )
-   ) {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-twin-"));
-      try {
-         const twin = path.join(dir, path.basename(args.packageDir));
-         writeTwin(args.packageDir, twin, preaggregateStrippedText);
-         const baseTwin = await snapshotWith(
-            "base (#@ preaggregate lines removed)",
-            args.baseRoot,
-            twin,
-            args.stage,
-            args.profile,
-         );
-         out.push(
-            ...(baseTwin.loadFailed
-               ? [
-                    {
-                       sourceID: "",
-                       class: "unexpected" as const,
-                       detail:
-                          "E11 is not proven: the base still fails to load with its #@ preaggregate lines removed",
-                    },
-                 ]
-               : strippedBaseRows(baseTwin, args.candidate)),
-         );
-      } finally {
-         fs.rmSync(dir, { recursive: true, force: true });
-      }
-   }
    if (args.rows.some((r) => r.class === "E12_incremental_judged_on_refused")) {
       const names = incrementalRejectionsOf(args.candidate);
       const twin = await twinOf("candidate (incremental keys removed)", (t) =>

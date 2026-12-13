@@ -34,6 +34,7 @@ import {
 } from "./duckdb_instance_sharing";
 import { attachmentDigest } from "./connection";
 import {
+   ConnectionError,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    ServiceUnavailableError,
@@ -727,6 +728,162 @@ describe("a connection edit to a file-backed DuckDB connection", () => {
       }
    });
 
+   // A transaction setupSQL leaves open would be closed open (duckdb_open_transaction.ts).
+   it("refuses a setupSQL that leaves a transaction open, and keeps one that ends it", async () => {
+      const env = await Environment.create("testEnv", envPath, [
+         duck("BEGIN TRANSACTION;\nCREATE TABLE t AS SELECT 1 AS v;\nCOMMIT"),
+      ]);
+      try {
+         const ended = (await env.getMalloyConnection(
+            "duck",
+         )) as unknown as DuckDBConnection;
+         expect((await ended.runSQL("SELECT v FROM t")).rows).toEqual([
+            { v: 1 },
+         ]);
+
+         // On the same locked instance, the path a joining connection takes.
+         await env.update({
+            name: "testEnv",
+            connections: [duck("BEGIN TRANSACTION;\nSELECT 1")],
+         } as never);
+         const refused = (async () =>
+            (
+               (await env.getMalloyConnection(
+                  "duck",
+               )) as unknown as DuckDBConnection
+            ).runSQL("SELECT v FROM t"))();
+         const error = await refused.then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(error).toBeInstanceOf(ConnectionError);
+         expect((error as ConnectionError).callerSafe).toBe(true);
+         expect((error as Error).message).toBe(
+            'The setupSQL of DuckDB connection "duck" leaves a transaction open. End every transaction it begins with COMMIT or ROLLBACK.',
+         );
+      } finally {
+         await env.closeAllConnections();
+      }
+   });
+
+   it("a connection joining the instance a refused setupSQL locked opens on it", async () => {
+      const env = await Environment.create("testEnv", envPath, [
+         duck("BEGIN TRANSACTION"),
+      ]);
+      try {
+         const refused = (await env.getMalloyConnection(
+            "duck",
+         )) as unknown as DuckDBConnection;
+         await expect(refused.runSQL("SELECT 1")).rejects.toThrow(
+            /leaves a transaction open/,
+         );
+         await env.update({
+            name: "testEnv",
+            connections: [duck("SELECT 1")],
+         } as never);
+         const joiner = (await env.getMalloyConnection(
+            "duck",
+         )) as unknown as DuckDBConnection;
+         expect(instanceOf(joiner)).toBe(instanceOf(refused));
+         expect((await joiner.runSQL("SELECT 2 AS v")).rows).toEqual([
+            { v: 2 },
+         ]);
+      } finally {
+         await env.closeAllConnections();
+      }
+   });
+
+   /** Whether `connection`'s own native connection has a transaction open: a BEGIN inside one fails. */
+   const transactionOpen = (connection: DuckDBConnection) =>
+      (
+         connection as unknown as {
+            connection: { run(sql: string): Promise<unknown> };
+         }
+      ).connection
+         .run("BEGIN; ROLLBACK")
+         .then(
+            () => false,
+            () => true,
+         );
+
+   it("rolls back a setupSQL that fails after its own BEGIN, on the connection's own instance and on a locked one", async () => {
+      const failing = "BEGIN TRANSACTION;\nSELECT * FROM no_such_table";
+      const own = open({
+         databasePath: path.join(dir, "failed-setup.duckdb"),
+         setupSQL: failing,
+      });
+      await expect(own.runSQL("SELECT 1")).rejects.toThrow(/no_such_table/);
+      expect(await transactionOpen(own)).toBe(false);
+
+      const env = await Environment.create("testEnv", envPath, [
+         duck("SELECT 1"),
+      ]);
+      try {
+         await (
+            (await env.getMalloyConnection(
+               "duck",
+            )) as unknown as DuckDBConnection
+         ).runSQL("SELECT 1");
+         await env.update({
+            name: "testEnv",
+            connections: [duck(failing)],
+         } as never);
+         const joiner = (await env.getMalloyConnection(
+            "duck",
+         )) as unknown as DuckDBConnection;
+         await expect(joiner.runSQL("SELECT 1")).rejects.toThrow(
+            /no_such_table/,
+         );
+         expect(await transactionOpen(joiner)).toBe(false);
+      } finally {
+         await env.closeAllConnections();
+      }
+   });
+
+   it("does not probe for a transaction on a shareable connection's idle re-attach, which runs no setupSQL", async () => {
+      const connection = open({
+         databasePath: path.join(dir, "shareable.duckdb"),
+         shareable: true,
+         setupSQL: "SELECT 1",
+      });
+      const probes = () =>
+         ran.mock.calls.filter(([sql]) => sql === "BEGIN; ROLLBACK").length;
+      const ran = spyOn(
+         connection as unknown as { runDuckDBQuery(sql: string): unknown },
+         "runDuckDBQuery",
+      );
+      await connection.runSQL("SELECT 1");
+      expect(probes()).toBe(1);
+      await connection.idle();
+      await connection.runSQL("SELECT 1");
+      expect(probes()).toBe(1);
+   });
+
+   it("still refuses a shareable connection's setupSQL that leaves a transaction open after an idle()", async () => {
+      const connection = open({
+         databasePath: path.join(dir, "shareable-open-txn.duckdb"),
+         shareable: true,
+         setupSQL: "BEGIN TRANSACTION",
+      });
+      await expect(connection.runSQL("SELECT 1")).rejects.toThrow(
+         /leaves a transaction open/,
+      );
+      await connection.idle();
+      await expect(connection.runSQL("SELECT 1")).rejects.toThrow(
+         /leaves a transaction open/,
+      );
+   });
+
+   it("refuses a setupSQL that leaves a transaction open on a connection's own instance", async () => {
+      const connection = open({
+         databasePath: path.join(dir, "open-txn.duckdb"),
+         setupSQL: "BEGIN TRANSACTION",
+      });
+      await expect(connection.runSQL("SELECT 1")).rejects.toThrow(
+         /leaves a transaction open/,
+      );
+   });
+
    /** A connection whose attached bucket is keyed `key`: an edit changes its setup. */
    const withBucket = (key: string) =>
       ({
@@ -1158,7 +1315,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
             logs.filter(
                (meta) =>
                   (meta as { code?: string } | undefined)?.code ===
-                  "duckdb_connection_unrecoverable",
+                  "duckdb_instance_unrecoverable",
             ),
          ).toEqual([
             expect.objectContaining({
@@ -1324,7 +1481,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
          });
          expect(logs).toContainEqual(
             expect.objectContaining({
-               code: "duckdb_connection_unrecoverable",
+               code: "duckdb_instance_unrecoverable",
                source: "file_instance",
                instance,
             }),

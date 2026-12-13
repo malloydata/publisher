@@ -185,7 +185,9 @@ source: accounts is duckdb.sql("select 1 as account_id, 'EU' as region") include
 #(carries) ["none", "pii"]
 source: subs is duckdb.sql("select 10 as sub_id, 1 as account_id") include {
   #(classification) "none"
-  public: sub_id, account_id
+  public: sub_id
+  #(classification) "none"
+  public: account_id
 } extend {
   primary_key: sub_id
   join_one: account is accounts with account_id

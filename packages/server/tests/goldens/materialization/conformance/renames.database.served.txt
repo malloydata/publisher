@@ -5,8 +5,8 @@
 ##! experimental { virtual_source }
 type: daily_r__served is {
    area::string,
-   order_date::date,
-   total::number
+   total::number,
+   order_date::date
 }
 
 import "raw.malloy"

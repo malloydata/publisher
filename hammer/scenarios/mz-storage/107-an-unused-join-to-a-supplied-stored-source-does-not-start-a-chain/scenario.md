@@ -10,16 +10,14 @@ SPDX-License-Identifier: MIT
 
 # An unused join to a supplied stored source does not start a chain
 
-`rollup` is a `storage=` source over the database `daily`, and it declares
-`join_one: c is counts` to a source stored in `lake` — a join it never
-reads. `counts` is supplied by reference. The compiler prunes the unused
-join, so `rollup`'s SQL reads `daily`'s warehouse table and nothing in the
-lake: a passthrough build, as before the join was declared.
+`rollup` is a persist source over the database `daily`, and it declares
+`join_one: c is counts` to a stored source — a join it never reads.
+`counts` is supplied by reference. The compiler prunes the unused join, so
+`rollup`'s SQL reads `daily`'s table and nothing of `counts`, as before the
+join was declared.
 
-Whether a build stacks on a parent is decided by what its SQL reads, not by
-what the model declares. Were the declared join enough to start a chained
-attempt, that attempt would find `daily` outside the destination and strict
-would refuse a build the passthrough completes.
+Which upstreams a build reads is decided by what its SQL reads, not by what
+the model declares.
 
 ## Publisher
 
@@ -38,7 +36,7 @@ would refuse a build the passthrough completes.
 
 source: orders is orders_pg.table('public.ujs_orders')
 
-#@ persist name="ujs_counts" storage=lake
+#@ persist name="ujs_counts"
 source: counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
@@ -50,7 +48,7 @@ source: daily is orders -> {
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="ujs_rollup" storage=lake
+#@ persist name="ujs_rollup"
 source: rollup is daily extend {
   join_one: c is counts on order_date = c.order_date
 } -> {
@@ -60,8 +58,8 @@ source: rollup is daily extend {
 
 ## Publish
 
-expect binding: counts -> lake
-expect binding: rollup -> lake
+expect binding: counts -> orders_pg
+expect binding: rollup -> orders_pg
 
 ## Query rollup
 
@@ -87,7 +85,7 @@ Strict: `rollup` alone, `daily` and `counts` by reference. The SQL reads
 `daily`'s table and never `counts`; the build is the passthrough, from the
 stale table.
 
-- rollup -> ujs_rollup__g2 @ lake (reused)
+- rollup -> ujs_rollup__g2 (reused)
   reference: daily
   reference: counts
 

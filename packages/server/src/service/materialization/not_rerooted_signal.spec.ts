@@ -35,13 +35,13 @@ import type { FreshnessManifest } from "./domain/types";
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
 }
 
-#@ persist name="other"
+#(materialize) name="other"
 source: other is base -> {
   group_by: a
   aggregate: m is count()

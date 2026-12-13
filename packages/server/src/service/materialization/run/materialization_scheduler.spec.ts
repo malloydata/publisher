@@ -40,7 +40,7 @@ interface FakeVersion {
    packageName: string;
    versionId: string;
    dirName: string;
-   archiveStatus: "archive" | "unarchive";
+   archived: boolean;
    manifestPath: string | null;
    hostOwned?: boolean;
    /** Its publisher.json. */
@@ -56,7 +56,7 @@ function fakeVersion(
       packageName: "v",
       versionId,
       dirName: versionId,
-      archiveStatus: "unarchive",
+      archived: false,
       manifestPath: null,
       manifest,
       ...overrides,
@@ -77,7 +77,7 @@ function fakeEnv(
             ? null
             : {
                  activeVersions: async () =>
-                    versions.filter((v) => v.archiveStatus !== "archive"),
+                    versions.filter((v) => !v.archived),
                  publishedManifestOf: async (v: FakeVersion) => v.manifest,
               },
    };
@@ -233,6 +233,35 @@ describe("MaterializationScheduler", () => {
       // The next tick runs as usual.
       await sched.tick(t0 + 2);
       expect(service.calls.length).toBe(1);
+   });
+
+   it("fires nothing from a sweep that resumes after stop()", async () => {
+      // A shutdown stops the scheduler while a sweep waits on its anchor read.
+      const service = fakeService({ lastFireAt: new Date(t0 - 10 * 60_000) });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const blocked = new Promise<void>((resolve) => (entered = resolve));
+      const anchor = service.getLatestScheduledFireAt.bind(service);
+      service.getLatestScheduledFireAt = (async (
+         ...args: Parameters<typeof anchor>
+      ) => {
+         entered();
+         await gate;
+         return anchor(...args);
+      }) as typeof anchor;
+      const sched = makeScheduler(
+         [fakePackage("p", { schedule: "* * * * *" })],
+         service,
+      );
+      const sweep = sched.tick(t0);
+      // Stopped while the sweep is blocked inside its anchor read, past the
+      // checks that come before it.
+      await blocked;
+      sched.stop();
+      release();
+      await sweep;
+      expect(service.calls.length).toBe(0);
    });
 
    it("does not catch up a never-fired schedule on first arm", async () => {
@@ -501,11 +530,11 @@ describe("MaterializationScheduler: published versions", () => {
       const sched = versionScheduler([v1], service);
       await sched.tick(t0);
 
-      v1.archiveStatus = "archive";
+      v1.archived = true;
       await sched.tick(dueLater);
       expect(service.calls).toEqual([]);
 
-      v1.archiveStatus = "unarchive";
+      v1.archived = false;
       // Armed afresh: not due on the arming tick.
       await sched.tick(dueLater + 1);
       expect(service.calls).toEqual([]);

@@ -24,7 +24,7 @@
  */
 
 import { isSourceDef } from "@malloydata/malloy";
-import { isOnRoute } from "../../annotation_reader";
+import { governanceRouteOf } from "../../annotation_reader";
 
 /** The routes whose checks read what a query reads, or which source it reaches. */
 const GOVERNING_ROUTES = [
@@ -267,7 +267,9 @@ export function governsAccess(root: unknown): boolean {
             const text = isObject(note) ? note.text : undefined;
             if (
                typeof text === "string" &&
-               GOVERNING_ROUTES.some((route) => isOnRoute(text, route))
+               (GOVERNING_ROUTES as readonly string[]).includes(
+                  governanceRouteOf(text) ?? "",
+               )
             ) {
                return true;
             }

@@ -47,74 +47,6 @@ export class Rest {
       return `${this.baseUrl}/api/v0/environments/${this.env}/packages/${pkg}${suffix}`;
    }
 
-   private destinationUrl(dest: string, suffix = ""): string {
-      return `${this.baseUrl}/api/v0/environments/${this.env}/storageDestinations/${dest}${suffix}`;
-   }
-
-   /** `GET …/storageDestinations/{dest}/schemas/{schema}/tables` — table names. */
-   async listDestinationTables(
-      dest: string,
-      schema: string,
-   ): Promise<string[]> {
-      const res = await fetch(
-         this.destinationUrl(dest, `/schemas/${schema}/tables`),
-      );
-      if (!res.ok)
-         throw new Error(
-            `listDestinationTables ${dest}.${schema} ${res.status}: ${await res.text()}`,
-         );
-      const rows = (await res.json()) as { name: string }[];
-      return rows.map((r) => r.name);
-   }
-
-   /** The listing's HTTP status alone, for a listing expected to be refused. */
-   async listDestinationTablesStatus(
-      dest: string,
-      schema: string,
-   ): Promise<{ status: number; body: string }> {
-      const res = await fetch(
-         this.destinationUrl(dest, `/schemas/${schema}/tables`),
-      );
-      return { status: res.status, body: await res.text() };
-   }
-
-   /** `DELETE …/storageDestinations/{dest}/schemas/{schema}/tables/{table}`. */
-   async dropDestinationTable(
-      dest: string,
-      schema: string,
-      table: string,
-   ): Promise<number> {
-      const res = await fetch(
-         this.destinationUrl(dest, `/schemas/${schema}/tables/${table}`),
-         { method: "DELETE" },
-      );
-      if (!res.ok)
-         throw new Error(
-            `dropDestinationTable ${dest}.${schema}.${table} ${res.status}: ${await res.text()}`,
-         );
-      return res.status;
-   }
-
-   /** `POST …/storageDestinations/{dest}/fileCleanups` — what it reclaimed. */
-   async createFileCleanup(
-      dest: string,
-      body: { snapshotsOlderThan: string; filesOlderThan: string },
-   ): Promise<{ expiredSnapshots: number; deletedFiles: number }> {
-      const res = await fetch(this.destinationUrl(dest, "/fileCleanups"), {
-         method: "POST",
-         headers: { "Content-Type": "application/json" },
-         body: JSON.stringify(body),
-      });
-      if (res.status !== 201)
-         throw new Error(
-            `createFileCleanup ${dest} ${res.status}: ${await res.text()}`,
-         );
-      return (await res.json()) as {
-         expiredSnapshots: number;
-         deletedFiles: number;
-      };
-   }
-
    async status(): Promise<{
       operationalState?: string;
       loadErrors?: unknown;
@@ -194,17 +126,17 @@ export class Rest {
    }
 
    /** PATCH …/versions/{v}: archive or unarchive one version. */
-   async setArchiveStatus(
+   async setArchived(
       pkg: string,
       versionId: string,
-      archiveStatus: "archive" | "unarchive",
+      archived: boolean,
    ): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
       const res = await fetch(
          this.pkgUrl(pkg, `/versions/${encodeURIComponent(versionId)}`),
          {
             method: "PATCH",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ archiveStatus }),
+            body: JSON.stringify({ archived }),
          },
       );
       return {
@@ -217,7 +149,7 @@ export class Rest {
    /** GET …/versions: the package's published versions, highest first. */
    async listVersions(
       pkg: string,
-   ): Promise<{ id: string; latest: boolean; archiveStatus: string }[]> {
+   ): Promise<{ id: string; latest: boolean; archived: boolean }[]> {
       const res = await fetch(this.pkgUrl(pkg, "/versions"));
       if (!res.ok)
          throw new Error(
@@ -226,7 +158,7 @@ export class Rest {
       return (await res.json()) as {
          id: string;
          latest: boolean;
-         archiveStatus: string;
+         archived: boolean;
       }[];
    }
 
@@ -287,6 +219,32 @@ export class Rest {
       return (await res.json()) as Record<string, unknown>;
    }
 
+   /** `GET …/packages/{pkg}/status`: the package's serving fields and materialization summary. */
+   /** GET …/build-plan: the package's build plan. */
+   async getBuildPlan(pkg: string): Promise<Record<string, unknown>> {
+      const res = await fetch(this.pkgUrl(pkg, "/build-plan"));
+      if (!res.ok)
+         throw new Error(
+            `getBuildPlan ${pkg} ${res.status}: ${await res.text()}`,
+         );
+      return (await res.json()) as Record<string, unknown>;
+   }
+
+   async getPackageStatus(
+      pkg: string,
+      opts: { versionId?: string } = {},
+   ): Promise<Record<string, unknown>> {
+      const qs = opts.versionId
+         ? `?versionId=${encodeURIComponent(opts.versionId)}`
+         : "";
+      const res = await fetch(this.pkgUrl(pkg, `/status${qs}`));
+      if (!res.ok)
+         throw new Error(
+            `getPackageStatus ${pkg} ${res.status}: ${await res.text()}`,
+         );
+      return (await res.json()) as Record<string, unknown>;
+   }
+
    /**
     * Compile-check a model on demand (POST /compile). `source` is appended to the
     * target model for namespace context (pass "" to compile the model as-is).
@@ -338,12 +296,12 @@ export class Rest {
 
    /** Map sourceName -> sourceEntityId from the package build plan. */
    async sourceEntityIds(pkg: string): Promise<Record<string, string>> {
-      const p = (await this.getPackage(pkg)) as {
-         buildPlan?: { sources?: Record<string, { sourceEntityId?: string }> };
+      const plan = (await this.getBuildPlan(pkg)) as {
+         sources?: Record<string, { sourceEntityId?: string }>;
       };
       const out: Record<string, string> = {};
       // Keys are sourceIDs ("sourceName@modelURL"); index by the bare source name.
-      for (const [sourceID, s] of Object.entries(p.buildPlan?.sources ?? {})) {
+      for (const [sourceID, s] of Object.entries(plan.sources ?? {})) {
          if (s.sourceEntityId) out[sourceID.split("@")[0]] = s.sourceEntityId;
       }
       return out;

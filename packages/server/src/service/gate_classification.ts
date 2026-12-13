@@ -27,8 +27,7 @@ import { ModelCompilationError } from "../errors";
 import { logger } from "../logger";
 import {
    annotationTexts,
-   modelAnnotations,
-   ownLevelNoteTexts,
+   modelNoteTexts,
    type AnnotationNote,
    type AnnotationsDef,
 } from "./annotations";
@@ -37,7 +36,6 @@ import {
    gateFilterText,
    isLegacyQuotedPayload,
    liftProbeFilterCondition,
-   referencedGivenNames,
    type AuthorizeMap,
    type AuthorizeOwnNotesMap,
    type RowLevelGateClassification,
@@ -54,13 +52,14 @@ import {
 } from "./authorize_grammar";
 import { AUTHORIZE_ROUTE } from "./authorize_routes";
 import type { CallerJoinPath } from "./caller_joins";
-import { expandRefSummaryGivenIds } from "./gate_dimension";
+import { expandRefSummaryGivenIds, surfaceGivensById } from "./gate_dimension";
 import {
    ANCESTOR_WALK_MAX_DEPTH,
    gatePlan,
    modelDefGateGraph,
 } from "./governance/gate_plan";
 import { resolveDeclaredSource } from "./governance/ir/source_graph";
+import { gateGivens } from "./governance/gate";
 
 /** One reachable authorize gate found by {@link collectEntryPointGates}. */
 export type GateEntry = {
@@ -345,7 +344,7 @@ export async function resolveGateShape(
         condition: FilterCondition;
         /** The givens the gate compares. */
         givenNames: readonly string[];
-        /** Given id → name, resolved against the model the lift ran through. */
+        /** Given id → the name callers send for it in the model the lift ran through. */
         givenNamesById: ReadonlyMap<string, string>;
      }
    | { shape: "rejected"; cause?: RowLevelGateRejectionCause }
@@ -429,11 +428,15 @@ export async function resolveGateShape(
    let cached = deps.gateShapeCache.get(cacheKey);
    if (!cached) {
       let condition: FilterCondition;
+      let surfaceGivens: ReturnType<typeof surfaceGivensById>;
       try {
          condition = await liftGateCondition(
             liftTarget,
             filterText,
             graftScope.materializer,
+         );
+         surfaceGivens = surfaceGivensById(
+            (await graftScope.materializer.getModel()).givens,
          );
       } catch (err) {
          // A legacy quoted-string gate (`#(authorize) "org_id = 999"`) that
@@ -513,16 +516,20 @@ export async function resolveGateShape(
                   detail: `this gate references \`${expansion.unresolvedPath}\`, which could not be resolved on the graft target`,
                };
             } else {
+               // The name a caller sends for each id is its surface name in
+               // the model the lift ran through, which an importer's rename
+               // makes differ from the declaration's. An id off that surface
+               // has no name here, and the check below denies it.
                const givenNamesById = new Map<string, string>();
                for (const id of expansion.givenIds) {
-                  const name = graftScope.modelDef.givens?.[id]?.name;
+                  const name = surfaceGivens.get(id)?.name;
                   if (name) givenNamesById.set(id, name);
                }
                const givenNames = Array.from(givenNamesById.values());
                // Belt-and-braces: every `$NAME` literally in the filter text
                // must be among the resolved names; a mismatch means the IR
                // walk missed something, so fail closed.
-               const literalNames = referencedGivenNames(filterText);
+               const literalNames = gateGivens([filterText]);
                const accountedFor = new Set(givenNames);
                const unaccounted = literalNames.filter(
                   (name) => !accountedFor.has(name),
@@ -992,17 +999,20 @@ export function assertNoFanoutFieldPath(
  * Checks own notes and, via {@link reachesRetiredRouteTagBelow}, the rest of
  * a source's IR, plus top-level `query:` statements and the model's file-level
  * annotations (the same positions `assertNoMisplacedAuthorizeAnnotations`
- * covers for `#(authorize)`).
+ * covers for `#(authorize)`). `modelNotes` are the model's `##` note texts
+ * at every level of its import lineage, as `extractSourcesFromModelDef`
+ * takes them.
  */
 export function collectRetiredRouteMarkers(
    modelDef: ModelDef | undefined,
+   modelNotes?: readonly string[],
 ): string[] {
    const found: string[] = [];
    if (!modelDef) return found;
 
-   const fileMatch = containsRetiredRouteTag(
-      ownLevelNoteTexts(modelAnnotations(modelDef)),
-   );
+   const fileMatch = containsRetiredRouteTag([
+      ...(modelNotes ?? modelNoteTexts(modelDef)),
+   ]);
    if (fileMatch) {
       found.push(
          `the model itself declares a retired \`##(${fileMatch})\` annotation`,

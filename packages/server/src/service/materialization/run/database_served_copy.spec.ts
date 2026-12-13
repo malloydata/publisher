@@ -17,7 +17,7 @@ import { Environment } from "../../environment";
 import { parsePackageName, VersionRef } from "../../identity";
 import { QueryPrivileges } from "../../model_query_request";
 import type { Package } from "../../package";
-import { storageBindingResolverFor } from "../../versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../versions/materialization_scope";
 import { MaterializationService } from "./materialization_service";
 import {
    openTempStorage,
@@ -46,8 +46,8 @@ interface Tier {
    config: Record<string, unknown>;
    /** Where the spec's tables live: the seed and every built table. */
    schema?: string;
-   /** Incremental refresh is proven on Postgres, not DuckDB. */
-   incremental: boolean;
+   /** Whether the tier runs the Postgres-only SQL of the big-number delta. */
+   postgres: boolean;
 }
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
@@ -61,7 +61,7 @@ const TIERS: Tier[] = [
          type: "duckdb",
          duckdbConnection: { setupSQL: "SELECT 1" },
       },
-      incremental: false,
+      postgres: false,
    },
    ...(POSTGRES_URL
       ? [
@@ -73,7 +73,7 @@ const TIERS: Tier[] = [
                  postgresConnection: { connectionString: POSTGRES_URL },
               },
               schema: SCHEMA,
-              incremental: true,
+              postgres: true,
            },
         ]
       : []),
@@ -84,8 +84,7 @@ let modelOverride: ((q: (name: string) => string) => string) | undefined;
 
 function modelFor(tier: Tier): string {
    const q = (name: string) => (tier.schema ? `${tier.schema}.${name}` : name);
-   const incremental = tier.incremental
-      ? `
+   const incremental = `
 #(materialize) name="${q("ev_inc")}" refresh="incremental" watermark="d"
 source: ev_inc is ev extend {
   measure: total is amt.sum(), n is count()
@@ -96,8 +95,7 @@ source: ev_recent is ev extend {
   where: d >= now - 30 days
   measure: total is amt.sum(), n is count()
 }
-`
-      : "";
+`;
    return `source: ev is warehouse.table('${q("ev")}') extend {
   dimension: tier is pick 'high' when amt > 10 else 'low'
 }
@@ -275,7 +273,9 @@ for (const tier of TIERS)
                await fs.promises.cp(location, stagingPath, { recursive: true });
             },
          });
-         env.setStorageBindingResolver(storageBindingResolverFor(repo, ENV_ID));
+         env.setRunStoreBindingResolver(
+            runStoreBindingResolverFor(repo, ENV_ID),
+         );
          service = serviceOverEnvironment(
             () => repo,
             () => env,
@@ -316,9 +316,7 @@ for (const tier of TIERS)
          ev_recent:
             "run: ev_recent -> { group_by: region; aggregate: total, n }",
       } as const;
-      const built: (keyof typeof QUERIES)[] = tier.incremental
-         ? ["ev_all", "ev_inc", "ev_recent"]
-         : ["ev_all"];
+      const built: (keyof typeof QUERIES)[] = ["ev_all", "ev_inc", "ev_recent"];
 
       async function expectServedEqualsLive(
          source: keyof typeof QUERIES,
@@ -401,9 +399,9 @@ source: ev_own is ev extend {
             expect(failures.map((f) => f.sourceName)).toEqual(["ev_taken"]);
             // Refused by the ownership check (table_ownership.ts), which
             // runs before the database name= preflight.
-            expect(failures[0].reason).toContain("table-owned-elsewhere");
+            expect(failures[0].reason).toContain("table_owned_elsewhere");
             // The code as a field, so a client never parses the prose.
-            expect(failures[0].code).toBe("table-owned-elsewhere");
+            expect(failures[0].code).toBe("table_owned_elsewhere");
             expect(failures[0].reason).toContain(
                "a table with no Publisher mark",
             );
@@ -423,7 +421,7 @@ source: ev_own is ev extend {
          { timeout: 60_000 },
       );
 
-      it.skipIf(!tier.incremental)(
+      it(
          "refreshes an incremental database source and an incremental rolling window with a delta, each still equal to live",
          async () => {
             await publish("1.0.0");
@@ -449,7 +447,10 @@ source: ev_own is ev extend {
             // The second build's clock passes them.
             await new Promise((resolve) => setTimeout(resolve, 2100));
             const second = await build();
-            expect(second.status).toBe("MANIFEST_FILE_READY");
+            expect([second.status, second.error]).toEqual([
+               "MANIFEST_FILE_READY",
+               null,
+            ]);
             const entries = Object.values(
                (second.manifest as { entries?: Record<string, unknown> })
                   ?.entries ?? {},
@@ -468,7 +469,7 @@ source: ev_own is ev extend {
          { timeout: 60_000 },
       );
 
-      it.skipIf(!tier.incremental)(
+      it.skipIf(!tier.postgres)(
          "refreshes a number watermark past 2^53 with a delta, reading a source whose SQL ends in a -- comment",
          async () => {
             // Ids a JS Number cannot hold: 9007199254740993 reads as …992.
@@ -512,9 +513,9 @@ source: big_inc is big extend {
             expect(ledgerOf(second)?.ledger?.coveredThrough).toBe(
                "9007199254740995",
             );
-            // The range is [993, 995): half-open at the frontier, so 995 waits
-            // for the next run. Through a JS Number its end read as …996 and
-            // took 995 early, past the boundary the ledger records.
+            // The range is past 993 and through 995, read exactly: through
+            // a JS Number its end read as …996 and recorded past the rows
+            // the table holds.
             const rows = await sql(
                `SELECT row_to_json(t) AS row FROM (SELECT id::text AS id FROM ${table(
                   "big_inc",
@@ -524,6 +525,7 @@ source: big_inc is big extend {
                "9007199254740991",
                "9007199254740993",
                "9007199254740994",
+               "9007199254740995",
             ]);
          },
          { timeout: 60_000 },

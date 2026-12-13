@@ -62,6 +62,7 @@ export function instructedTable(
  */
 export interface TableRecord {
    connectionName?: string | null;
+   destination?: string | null;
    storageDestinationName?: string | null;
    physicalTableName: string;
 }
@@ -71,9 +72,10 @@ export interface TableRecord {
  * has one, else on its connection.
  */
 export function entryTable(entry: TableRecord): PhysicalTable {
+   const destination = entryDestination(entry);
    return {
-      place: entry.storageDestinationName
-         ? { kind: "destination", name: entry.storageDestinationName }
+      place: destination
+         ? { kind: "destination", name: destination }
          : { kind: "connection", name: entry.connectionName ?? "" },
       name: entry.physicalTableName,
    };
@@ -103,9 +105,19 @@ export function tableKey(t: PhysicalTable, foldsCase: boolean): string {
 export function recordedTableKey(row: TableRecord): string {
    return JSON.stringify([
       row.connectionName ?? "",
-      row.storageDestinationName ?? "",
+      entryDestination(row) ?? "",
       row.physicalTableName,
    ]);
+}
+
+/**
+ * The key a reclaim holds a table a committed run still references under, in
+ * its place: case-folded in a destination (DuckDB folds), exactly as written
+ * on a connection, whose dialect is not known there. A case variant on a
+ * folding warehouse is still kept, by its table segment ({@link leafKey}).
+ */
+export function referencedTableKey(entry: TableRecord): string {
+   return tableKey(entryTable(entry), !!entryDestination(entry));
 }
 
 /**
@@ -141,4 +153,18 @@ export function mayBeSameTable(a: string, b: string): boolean {
  */
 function foldedSegments(name: string): string[] {
    return name.split(".").map((s) => s.replace(/["`[\]]/g, "").toLowerCase());
+}
+
+/**
+ * The storage destination an entry's table lives in: an extract's
+ * `destination`, or the place an earlier release's storage build recorded
+ * (`storageDestinationName`, retained; this release also accepts it on an
+ * extract's entry, as an input alias for `destination`). Absent on a database
+ * entry, whose table lives in its `connectionName`.
+ */
+export function entryDestination(entry: {
+   destination?: string | null;
+   storageDestinationName?: string | null;
+}): string | undefined {
+   return entry.destination ?? entry.storageDestinationName ?? undefined;
 }

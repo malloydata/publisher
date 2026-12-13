@@ -34,11 +34,10 @@ ORDER BY 1 desc NULLS LAST
 
 -- ==== <hammer>/xpn/xpn.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: orders is orders_pg.table('public.xpn_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate:
@@ -46,14 +45,18 @@ source: daily is orders -> {
     num_orders is count()
 }
 
-                                                 
+                                    
 source: daily_with_avg is daily extend {
   dimension: avg_order_value is total_amount / num_orders
 }
 
-#@ persist name="daily_tbl" storage=lake
-source: daily__persist is daily
+-- ==== <hammer>/xpn/xpn.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'xpn.malloy'
+import { daily_with_avg__mat__base is daily_with_avg } from 'xpn.malloy'
 
-#@ persist name="daily_tbl" storage=lake
-#@ persist name="daily_with_avg_tbl" storage=lake
-source: daily_with_avg__persist is daily_with_avg
+#@ persist name="daily_tbl"
+source: daily__mat is daily__mat__base
+
+#@ persist name="daily_with_avg_tbl"
+source: daily_with_avg__mat is daily_with_avg__mat__base

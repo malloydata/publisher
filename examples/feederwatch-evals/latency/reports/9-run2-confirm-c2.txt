@@ -1,0 +1,59 @@
+# no [published] in eval.toml: the served model is not compared with the published version
+[l-261210155008_1f735c-3] 1/32 adhoc-cats-sparrows                          748.0 ms
+[l-261210155008_1f735c-3] 2/32 adhoc-raptors-by-density                     402.0 ms
+[l-261210155008_1f735c-3] 3/32 adhoc-warblers                               392.0 ms
+[l-261210155008_1f735c-3] 4/32 by-month-since-2010                           14.0 ms
+[l-261210155008_1f735c-3] 5/32 calendar-2023-by-date                       2056.0 ms
+[l-261210155008_1f735c-3] 6/32 cl-20plus-by-season                           30.0 ms
+[l-261210155008_1f735c-3] 7/32 cl-avg-species-state-2023                     23.0 ms
+[l-261210155008_1f735c-3] 8/32 cl-richness-buckets                          125.0 ms
+[l-261210155008_1f735c-3] 9/32 dash-checklists-state-2023                    18.0 ms
+[l-261210155008_1f735c-3] 10/32 dash-country-avg-species                      52.0 ms
+[l-261210155008_1f735c-3] 11/32 dash-decade                                   16.0 ms
+[l-261210155008_1f735c-3] 12/32 dash-richness-state-2023                      20.0 ms
+[l-261210155008_1f735c-3] 13/32 dash-season                                   26.0 ms
+[l-261210155008_1f735c-3] 14/32 dash-sites-density-2023                       23.0 ms
+[l-261210155008_1f735c-3] 15/32 dash-sites-season                             49.0 ms
+[l-261210155008_1f735c-3] 16/32 dash-top-species-2023                        456.0 ms
+[l-261210155008_1f735c-3] 17/32 drill-CA-ON                                  240.0 ms
+[l-261210155008_1f735c-3] 18/32 drill-US-CA                                  224.0 ms
+[l-261210155008_1f735c-3] 19/32 drill-US-NY                                  256.0 ms
+[l-261210155008_1f735c-3] 20/32 drill-US-PA                                  243.0 ms
+[l-261210155008_1f735c-3] 21/32 drill-US-TX                                  221.0 ms
+[l-261210155008_1f735c-3] 22/32 export-site-seasons                          164.0 ms
+[l-261210155008_1f735c-3] 23/32 heavy-first-seen                            2627.0 ms
+[l-261210155008_1f735c-3] 24/32 heavy-group-trend                          12508.0 ms
+[l-261210155008_1f735c-3] 25/32 heavy-raptor-seasons                          18.0 ms
+[l-261210155008_1f735c-3] 26/32 heavy-state-profile                        16245.0 ms
+[l-261210155008_1f735c-3] 27/32 heavy-yoy-growth                              23.0 ms
+[l-261210155008_1f735c-3] 28/32 map-grid-cells                                19.0 ms
+[l-261210155008_1f735c-3] 29/32 near-lab-by-season                            31.0 ms
+[l-261210155008_1f735c-3] 30/32 share-of-checklists-2023                     823.0 ms
+[l-261210155008_1f735c-3] 31/32 state-season-top3                          10743.0 ms
+[l-261210155008_1f735c-3] 32/32 widespread-species                            15.0 ms
+
+query replay of team-rewritten.jsonl: 32 queries, 0 errors, version 0.0.1 (unpublished)
+p50 144.5 ms   p95 11537.2 ms   max 16245 ms   total 48850 ms
+  source observations                    25 queries     48530.0 ms
+  source checklists                       5 queries       248.0 ms
+  source sites                            2 queries        72.0 ms
+  surface heavy                           6 queries      15 runs      113099.0 ms weighted
+  surface dashboard                      10 queries     340 runs       34820.0 ms weighted
+  surface adhoc                           4 queries      10 runs       12616.0 ms weighted
+  surface drill                           5 queries      50 runs       11840.0 ms weighted
+  surface analysis                        6 queries      28 runs        1128.0 ms weighted
+  surface export                          1 queries       1 runs         164.0 ms weighted
+
+speed: l-261210155008_1f735c-3 vs l-261210155008_1f735c-1, over 32 queries with the same text (band 20%, ignoring changes under 10 ms)
+  rows differ, but the query is not deterministic: heavy-state-profile
+  compared across a rewrite of the caller (rows must match the old text's): by-month-since-2010, calendar-2023-by-date, export-site-seasons, heavy-yoy-growth, near-lab-by-season, widespread-species
+  faster  by-month-since-2010                             2017.0 ->      14.0 ms  x0.007
+  faster  export-site-seasons                             1927.0 ->     164.0 ms  x0.085
+  faster  heavy-yoy-growth                                4081.0 ->      23.0 ms  x0.006
+  faster  near-lab-by-season                              1818.0 ->      31.0 ms  x0.017
+  faster  widespread-species                              4944.0 ->      15.0 ms  x0.003
+  5 faster, 0 slower, 26 within the band; total 47193.0 -> 32605.0 ms (x0.691)
+  build cost: 12 table(s), 49874 ms to build   (baseline: 6 table(s), 33002 ms to build)
+
+run directory: <workdir>/runs/l-261210155008_1f735c-3
+# 6 rewritten callers were compared with the baseline's rows for their old text (by-month-since-2010, calendar-2023-by-date, export-site-seasons, heavy-yoy-growth, near-lab-by-season, widespread-species)

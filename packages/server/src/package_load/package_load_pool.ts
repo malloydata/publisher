@@ -25,6 +25,8 @@
  *   ready and idle now, with nothing queued, and never queues or spawns: a
  *   query may be waiting on it, and its caller compiles inline instead.
  */
+import { trackBackgroundWork } from "../service/background_work";
+import { errorCodeOf } from "../error_code";
 import {
    upstreamTableKey,
    type UpstreamSchemaReader,
@@ -104,7 +106,10 @@ import {
    checkLoadPackageResult,
 } from "./protocol_decode";
 import { extractBinderOf } from "../service/extracts/extract_binding";
-import { withGeneratedNamesMapped } from "../service/extracts/extract_scan";
+import {
+   boundExtractFiles,
+   withGeneratedNamesMapped,
+} from "../service/extracts/extract_scan";
 import {
    connectionTypeOf,
    managedSchemasOf,
@@ -117,6 +122,10 @@ import {
    type RetryPolicy,
 } from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
+import {
+   outsidePackageSandboxUse,
+   withPackageSandboxUse,
+} from "../service/package_sandbox_use";
 
 // ──────────────────────────────────────────────────────────────────────
 // Configuration
@@ -168,6 +177,24 @@ const WORKER_SPAWN_TIMEOUT_MS = 30_000;
 // ──────────────────────────────────────────────────────────────────────
 
 interface JobContext {
+   /**
+    * The upstream tables' catalog readings this job made, by
+    * `upstreamTableKey`: a later ask for the same table answers from them.
+    */
+   upstreamReadings?: Map<string, UpstreamSchemaReading>;
+   /** The binding check's own fresh readings (`UpstreamSchemasRequest.fresh`). */
+   checkReadings?: Map<string, UpstreamSchemaReading>;
+   /**
+    * Keys of {@link upstreamReadings} whose read failed and stand on the
+    * table's last reading (`UpstreamSchemasRequest.current` omits them).
+    */
+   upstreamStale?: Set<string>;
+   /**
+    * Keys of {@link upstreamReadings} a capture read without recording
+    * (`UpstreamSchemasRequest.current`): a plan that consumes one records it
+    * then, as its own read would have, and none is recorded otherwise.
+    */
+   unrecordedReadings?: Set<string>;
    jobId: string;
    pw: PoolWorker;
    connections: LookupConnection<InfoConnection>;
@@ -316,7 +343,7 @@ export interface LoadPackageJob {
    /**
     * Reads the catalog types of the tables a build reads, for the address
     * fingerprint (materialization's `readUpstreamSchemas`). Absent, every
-    * table reads as `unread: "no_catalog"`: a caller that compiles no
+    * table reads as `unread: "unparseable"`: a caller that compiles no
     * materialization (a dry run, a test) need not pass it.
     */
    upstreamSchemas?: UpstreamSchemaReader;
@@ -342,16 +369,22 @@ export interface LoadPackageJob {
    rewrites?: { modelPath: string; source: string }[];
    /** See {@link LoadPackageRequest.extractReaderStored}. */
    extractReaderStored?: LoadPackageRequest["extractReaderStored"];
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: LoadPackageRequest["extractBound"];
    /** Return non-fatal compiler diagnostics for dry-run reporting. */
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
    computeBuildPlan?: boolean;
+   /** See {@link LoadPackageRequest.refuseInvalidAnnotations}. */
+   refuseInvalidAnnotations?: boolean;
    /** See {@link LoadPackageRequest.publishedVersion}. */
    publishedVersion?: boolean;
    /** See {@link LoadPackageRequest.withEntities}. */
    withEntities?: boolean;
    /** See {@link LoadPackageRequest.readWorkflows}. */
    readWorkflows?: { bundledSkillNames: readonly string[] };
+   /** See {@link LoadPackageRequest.inputs}. */
+   inputs?: LoadPackageRequest["inputs"];
    /**
     * Background work (a connection edit's build-plan re-derivation): stays on
     * this thread's queue behind every foreground job, so a publish or reload
@@ -382,6 +415,8 @@ export interface CompileServedCopyJob {
    files: ReadonlyMap<string, string>;
    /** See {@link CompileServedCopyRequest.virtualMap}. */
    virtualMap?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: LoadPackageRequest["extractBound"];
    /** Never background work: a query may be waiting on it. */
    background?: undefined;
 }
@@ -428,8 +463,14 @@ export interface LoadPackageOutcome {
    indexReach?: LoadPackageResult["indexReach"];
    /** See {@link LoadPackageResult.fileDigests}. */
    fileDigests?: Readonly<Record<string, string>>;
+   /** See {@link LoadPackageResult.notebookDigests}. */
+   notebookDigests?: Readonly<Record<string, string>>;
    /** See {@link LoadPackageResult.sourceContentSha}. */
    sourceContentSha?: string;
+   /** See {@link LoadPackageResult.refused}. */
+   refused?: LoadPackageResult["refused"];
+   /** See {@link LoadPackageResult.inputs}. */
+   inputs?: LoadPackageResult["inputs"];
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -559,7 +600,7 @@ export class PackageLoadPool {
       ).catch((error: unknown) => {
          throw mapNames ? withNamesMapped(error, mapNames) : error;
       });
-      await adopt?.();
+      adopt?.();
       return mapNames ? withDiagnosticNamesMapped(outcome, mapNames) : outcome;
    }
 
@@ -702,6 +743,9 @@ export class PackageLoadPool {
             modelPath: qj.request.modelPath,
             defaultConnectionName: qj.request.defaultConnectionName,
             files: [...qj.request.files],
+            ...(qj.request.extractBound
+               ? { extractBound: qj.request.extractBound }
+               : {}),
             ...(qj.request.virtualMap
                ? {
                     virtualMap: [...qj.request.virtualMap].map(
@@ -760,8 +804,14 @@ export class PackageLoadPool {
          ...(qj.request.extractReaderStored
             ? { extractReaderStored: qj.request.extractReaderStored }
             : {}),
+         ...(qj.request.extractBound
+            ? { extractBound: qj.request.extractBound }
+            : {}),
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
+         ...(qj.request.refuseInvalidAnnotations
+            ? { refuseInvalidAnnotations: true }
+            : {}),
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
          // Decided here, for every load that plans, so no caller can miss it.
          ...(qj.request.computeBuildPlan &&
@@ -775,6 +825,7 @@ export class PackageLoadPool {
             ? { readWorkflows: qj.request.readWorkflows }
             : {}),
          mainThreadWorkBudgetMs: this.mainThreadWorkBudgetMs,
+         ...(qj.request.inputs ? { inputs: qj.request.inputs } : {}),
          ...(qj.request.refreshSchemas
             ? { refreshTimestamp: nextRefreshTimestamp() }
             : {}),
@@ -830,10 +881,14 @@ export class PackageLoadPool {
     * ({@link withMetrics}): a spawn reached from a simulated build's reload
     * would otherwise leave the worker, on Node, delivering every later
     * message, and so serving every later job and RPC, unmetered, and its
-    * exit's respawn would spread that to the next.
+    * exit's respawn would spread that to the next. Likewise made outside any
+    * package sandbox use ({@link outsidePackageSandboxUse}), or every later
+    * RPC would inherit the trigger of the lookup that spawned it.
     */
    private spawnWorker(): PoolWorker {
-      return withMetrics(() => this.spawnWorkerMetered());
+      return outsidePackageSandboxUse(() =>
+         withMetrics(() => this.spawnWorkerMetered()),
+      );
    }
 
    /** {@link spawnWorker}'s work. */
@@ -905,7 +960,7 @@ export class PackageLoadPool {
 
       worker.on("error", (err) => {
          logger.error(`PackageLoadPool: worker #${id} errored`, {
-            error: err,
+            code: errorCodeOf(err),
          });
          clearTimeout(spawnTimer);
          // An uncaught error ends the worker; until its exit event it would
@@ -964,20 +1019,57 @@ export class PackageLoadPool {
          case "load-package-error":
             this.errorJob(pw, msg);
             return;
+         // A compile's lookups and schema reads are a package's upkeep, not
+         // its queries; an unnamed lookup says so (package_sandbox_use.ts).
+         // The trigger is set either way, so none is inherited.
          case "connection-metadata":
-            this.answerWorker(pw, msg, this.handleConnectionMetadata(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse(
+                  {
+                     upkeep: true,
+                     trigger: msg.defaulted ? "unnamed_default" : undefined,
+                  },
+                  () => this.handleConnectionMetadata(pw, msg),
+               ),
+            );
             return;
          case "schema-for-tables":
-            this.answerWorker(pw, msg, this.handleSchemaForTables(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  this.handleSchemaForTables(pw, msg),
+               ),
+            );
             return;
          case "schema-for-sql":
-            this.answerWorker(pw, msg, this.handleSchemaForSql(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  this.handleSchemaForSql(pw, msg),
+               ),
+            );
             return;
          case "upstream-schemas":
-            this.answerWorker(pw, msg, this.handleUpstreamSchemas(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  this.handleUpstreamSchemas(pw, msg),
+               ),
+            );
             return;
          case "target-containers":
-            this.answerWorker(pw, msg, this.handleTargetContainers(pw, msg));
+            this.answerWorker(
+               pw,
+               msg,
+               withPackageSandboxUse({ upkeep: true }, () =>
+                  this.handleTargetContainers(pw, msg),
+               ),
+            );
             return;
          case "read-url":
             this.answerWorker(pw, msg, this.handleReadUrl(pw, msg));
@@ -1031,7 +1123,7 @@ export class PackageLoadPool {
             `PackageLoadPool: worker #${pw.id} sent a result this server cannot read`,
             {
                requestId: msg.requestId,
-               error: error instanceof Error ? error.message : String(error),
+               code: errorCodeOf(error),
             },
          );
          ctx.reject(error as Error);
@@ -1065,7 +1157,7 @@ export class PackageLoadPool {
       } catch (error) {
          logger.warn(
             `PackageLoadPool: dropped an answer to worker #${pw.id}, which has stopped`,
-            { error: error instanceof Error ? error.message : String(error) },
+            { code: errorCodeOf(error) },
          );
       }
    }
@@ -1084,7 +1176,7 @@ export class PackageLoadPool {
             `PackageLoadPool: answering worker #${pw.id}'s ${msg.type} request failed`,
             {
                requestId: msg.requestId,
-               error: error instanceof Error ? error.message : String(error),
+               code: errorCodeOf(error),
             },
          );
       });
@@ -1418,19 +1510,93 @@ export class PackageLoadPool {
                Object.fromEntries(
                   tables.map((t) => [
                      upstreamTableKey(t),
-                     { unread: "no_catalog" } as UpstreamSchemaReading,
+                     { unread: "unparseable" } as UpstreamSchemaReading,
                   ]),
                ));
-         const readings = await read({
-            tables: msg.tables,
-            // The job's own connections, on this thread: real ones, which
-            // run SQL (the lookup's type is the compile's narrower view).
-            connection: async (name) =>
-               (await ctx.connections.lookupConnection(
-                  name,
-               )) as unknown as Connection,
-            refresh: ctx.refreshRequestedAt !== undefined,
-         });
+         // A table this job already read answers from that reading: the
+         // contract's capture and the plan share one read per table, fresh
+         // under a refreshing load (docs/inputs.md, §2).
+         // The binding check's reads are its own, fresh, and never stand in
+         // a last reading for a failed one.
+         const known = msg.fresh
+            ? (ctx.checkReadings ??= new Map())
+            : (ctx.upstreamReadings ??= new Map());
+         const unread = msg.tables.filter(
+            (t) => !known.has(upstreamTableKey(t)),
+         );
+         const failures = new Map<
+            string,
+            { transient: boolean; detail?: string }
+         >();
+         const connection = async (name: string) =>
+            (await ctx.connections.lookupConnection(
+               name,
+            )) as unknown as Connection;
+         // A plan's ask for a table a capture read unrecorded: the reading
+         // becomes the table's last one now, read for nothing.
+         if (!msg.fresh && !msg.current && ctx.unrecordedReadings?.size) {
+            const consumed = msg.tables.filter((t) =>
+               ctx.unrecordedReadings!.has(upstreamTableKey(t)),
+            );
+            if (consumed.length > 0) {
+               const kept = await read({
+                  tables: consumed,
+                  connection,
+                  refresh: ctx.refreshRequestedAt !== undefined,
+                  remember: Object.fromEntries(
+                     consumed.map((t) => [
+                        upstreamTableKey(t),
+                        known.get(upstreamTableKey(t))!,
+                     ]),
+                  ),
+               });
+               for (const t of consumed) {
+                  const key = upstreamTableKey(t);
+                  ctx.unrecordedReadings!.delete(key);
+                  // Another job may have recorded a reading meanwhile, which
+                  // then stands (outside a refresh, no address moves): this
+                  // job's plan reads the reading the connection now keeps.
+                  if (kept[key]) known.set(key, kept[key]);
+               }
+            }
+         }
+         const fresh =
+            unread.length === 0
+               ? {}
+               : await read({
+                    failures,
+                    tables: unread,
+                    // The job's own connections, on this thread: real ones,
+                    // which run SQL (the lookup's type is the compile's
+                    // narrower view).
+                    connection,
+                    refresh:
+                       msg.fresh === true ||
+                       ctx.refreshRequestedAt !== undefined,
+                    // The check's reads are its own: never recorded as a
+                    // table's last reading, which a later plan would read.
+                    ...(msg.fresh
+                       ? { keepLastOnFailure: false, recordReading: false }
+                       : {}),
+                    // A capture's reads are kept for this job only, until a
+                    // plan consumes them.
+                    ...(msg.current ? { recordReading: false } : {}),
+                 });
+         for (const [key, reading] of Object.entries(fresh)) {
+            known.set(key, reading);
+            if (msg.current) (ctx.unrecordedReadings ??= new Set()).add(key);
+            // A failed read answered from the table's last reading.
+            if (!msg.fresh && failures.has(key) && "columns" in reading) {
+               (ctx.upstreamStale ??= new Set()).add(key);
+            }
+         }
+         const readings = Object.fromEntries(
+            msg.tables
+               .map((t) => upstreamTableKey(t))
+               .filter((key) => known.has(key))
+               .filter((key) => !(msg.current && ctx.upstreamStale?.has(key)))
+               .map((key) => [key, known.get(key)!]),
+         );
          reply({
             type: "upstream-schemas-response",
             requestId: msg.requestId,
@@ -1499,26 +1665,37 @@ export class PackageLoadPool {
             return;
          }
          const options = buildFetchOptions(msg.options);
-         const result = await this.retryingRefusedReads(
-            ctx,
-            msg.connectionName,
-            msg.tables,
-            (tables, retryRequestedAt) =>
-               options.refreshTimestamp !== undefined &&
-               ctx.refreshRequestedAt !== undefined
-                  ? this.refetchTables(
-                       conn,
-                       tables,
-                       options,
-                       retryRequestedAt ?? ctx.refreshRequestedAt,
-                    )
-                  : conn.fetchSchemaForTables(tables, options),
+         // Counted for the memory governor until the read settles: a load's
+         // deadline ends the worker, not this main-thread read.
+         const result = await trackBackgroundWork(() =>
+            this.retryingRefusedReads(
+               ctx,
+               msg.connectionName,
+               msg.tables,
+               (tables, retryRequestedAt) =>
+                  msg.diagnostic &&
+                  diagnosticReadRoute(
+                     conn,
+                     ctx.refreshRequestedAt !== undefined,
+                  ) !== "refetch"
+                     ? diagnosticTableRead(conn, tables, options)
+                     : options.refreshTimestamp !== undefined &&
+                         ctx.refreshRequestedAt !== undefined
+                       ? this.refetchTables(
+                            conn,
+                            tables,
+                            options,
+                            retryRequestedAt ?? ctx.refreshRequestedAt,
+                         )
+                       : conn.fetchSchemaForTables(tables, options),
+            ),
          );
-         this.noteRefusal(
-            ctx,
-            msg.connectionName,
-            Object.values(result.errors),
-         );
+         if (!msg.diagnostic)
+            this.noteRefusal(
+               ctx,
+               msg.connectionName,
+               Object.values(result.errors),
+            );
          reply({
             type: "schema-for-tables-response",
             requestId: msg.requestId,
@@ -1527,7 +1704,8 @@ export class PackageLoadPool {
             errors: result.errors,
          });
       } catch (error) {
-         this.noteRefusal(ctx, msg.connectionName, [error]);
+         if (!msg.diagnostic)
+            this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1649,6 +1827,12 @@ export class PackageLoadPool {
          }> => {
             let result: { structDef?: unknown; error?: string };
             if (
+               msg.diagnostic &&
+               diagnosticReadRoute(conn, requestedAt !== undefined) !==
+                  "refetch"
+            ) {
+               result = await diagnosticSqlRead(conn, sentence, options);
+            } else if (
                options.refreshTimestamp !== undefined &&
                requestedAt !== undefined
             ) {
@@ -1697,7 +1881,8 @@ export class PackageLoadPool {
             read.errors.sql !== undefined
                ? { error: read.errors.sql }
                : { structDef: read.schemas.sql };
-         this.noteRefusal(ctx, msg.connectionName, [result.error]);
+         if (!msg.diagnostic)
+            this.noteRefusal(ctx, msg.connectionName, [result.error]);
          if (result.error !== undefined) {
             reply({
                type: "schema-for-sql-response",
@@ -1714,7 +1899,8 @@ export class PackageLoadPool {
             });
          }
       } catch (error) {
-         this.noteRefusal(ctx, msg.connectionName, [error]);
+         if (!msg.diagnostic)
+            this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1798,6 +1984,159 @@ export const REFUSED_READ_RETRY: RefusedReadRetry = {
    random: Math.random,
 };
 
+/**
+ * A diagnostic read (the binding check's) past a connection's schema cache
+ * and without writing it, so the check never moves what a later compile
+ * reads: Malloy's own uncached fetches, on a connection whose cached fetch is
+ * Malloy's base one. Undefined for a connection that overrides it (an
+ * extract binding's), which is read as before.
+ */
+function uncachedReader(conn: unknown):
+   | {
+        tables(tables: Record<string, string>): Promise<{
+           schemas: Record<string, unknown>;
+           errors: Record<string, string>;
+        }>;
+        sql(
+           sentence: unknown,
+        ): Promise<{ structDef?: unknown; error?: string }>;
+     }
+   | undefined {
+   type Base = {
+      checkSchemaCache?: unknown;
+      fetchSchemaForTables?: unknown;
+      fetchSchemaForSQLStruct?: unknown;
+      fetchTableSchema?: (name: string, path: string) => Promise<unknown>;
+      fetchSelectSchema?: (sentence: unknown) => Promise<unknown>;
+   };
+   const c = conn as Base | null;
+   if (!c || typeof c !== "object") return undefined;
+   // Malloy's BaseConnection is the prototype that defines checkSchemaCache.
+   let base: Base | null = Object.getPrototypeOf(c) as Base | null;
+   while (
+      base &&
+      !Object.prototype.hasOwnProperty.call(base, "checkSchemaCache")
+   ) {
+      base = Object.getPrototypeOf(base) as Base | null;
+   }
+   if (
+      !base ||
+      c.fetchSchemaForTables !== base.fetchSchemaForTables ||
+      c.fetchSchemaForSQLStruct !== base.fetchSchemaForSQLStruct ||
+      typeof c.fetchTableSchema !== "function" ||
+      typeof c.fetchSelectSchema !== "function"
+   ) {
+      return undefined;
+   }
+   const fetchTable = c.fetchTableSchema.bind(c);
+   const fetchSelect = c.fetchSelectSchema.bind(c);
+   const answer = (value: unknown) =>
+      typeof value === "string" ? { error: value } : { schema: value };
+   return {
+      async tables(tables) {
+         const schemas: Record<string, unknown> = {};
+         const errors: Record<string, string> = {};
+         for (const [key, path] of Object.entries(tables)) {
+            try {
+               const a = answer(await fetchTable(key, path));
+               if ("error" in a) errors[key] = a.error as string;
+               else schemas[key] = a.schema;
+            } catch (error) {
+               errors[key] =
+                  error instanceof Error ? error.message : String(error);
+            }
+         }
+         return { schemas, errors };
+      },
+      async sql(sentence) {
+         try {
+            const a = answer(await fetchSelect(sentence));
+            return "error" in a
+               ? { error: a.error as string }
+               : { structDef: a.schema };
+         } catch (error) {
+            return {
+               error: error instanceof Error ? error.message : String(error),
+            };
+         }
+      },
+   };
+}
+
+/**
+ * How the binding check's (diagnostic) schema read on `conn` is made:
+ * `uncached`, past its schema cache without writing it (Malloy's base
+ * fetch); `cached`, from its cache with no refresh (a connection that
+ * overrides the fetch, outside a refreshing load); `refetch`, as a
+ * refreshing load refetches (an overriding connection inside one, which may
+ * move addresses anyway).
+ */
+export function diagnosticReadRoute(
+   conn: unknown,
+   refreshing: boolean,
+): "uncached" | "cached" | "refetch" {
+   if (uncachedReader(conn)) return "uncached";
+   return refreshing ? "refetch" : "cached";
+}
+
+/**
+ * The binding check's (diagnostic) read of `tables`, which never changes
+ * what a later compile on the connection reads: past and without writing
+ * its schema cache where Malloy's base fetch allows ({@link uncachedReader});
+ * on a connection that overrides that fetch (an extract binding's), from
+ * its cache with no refresh, so a cached schema stays as the compile left
+ * it. Outside a refreshing load; a refreshing load may move addresses.
+ */
+export async function diagnosticTableRead(
+   conn: unknown,
+   tables: Record<string, string>,
+   options: FetchSchemaOptions,
+): Promise<{
+   schemas: Record<string, unknown>;
+   errors: Record<string, string>;
+}> {
+   const uncached = uncachedReader(conn);
+   if (uncached) return uncached.tables(tables);
+   notCheckedFresh(conn);
+   return (conn as InfoConnection).fetchSchemaForTables(
+      tables,
+      withoutRefresh(options),
+   );
+}
+
+/** {@link diagnosticTableRead} for an `.sql()` source's output. */
+export async function diagnosticSqlRead(
+   conn: unknown,
+   sentence: Parameters<InfoConnection["fetchSchemaForSQLStruct"]>[0],
+   options: FetchSchemaOptions,
+): Promise<{ structDef?: unknown; error?: string }> {
+   const uncached = uncachedReader(conn);
+   if (uncached) return uncached.sql(sentence);
+   notCheckedFresh(conn);
+   return (conn as InfoConnection).fetchSchemaForSQLStruct(
+      sentence,
+      withoutRefresh(options),
+   );
+}
+
+function withoutRefresh(options: FetchSchemaOptions): FetchSchemaOptions {
+   const rest = { ...options };
+   delete rest.refreshTimestamp;
+   return rest;
+}
+
+/** Logged once per connection: its binding check reads its cached schemas. */
+const cachedCheckLogged = new WeakSet<object>();
+function notCheckedFresh(conn: unknown): void {
+   if (typeof conn !== "object" || conn === null) return;
+   if (cachedCheckLogged.has(conn)) return;
+   cachedCheckLogged.add(conn);
+   logger.info(
+      "The binding check reads this connection's cached schemas, not fresh ones: its fetch is its own, and a fresh read would refresh the schemas its compiles read",
+      { connectionName: (conn as { name?: unknown }).name },
+   );
+}
+
 function buildFetchOptions(options: {
    refreshTimestamp?: number;
 }): FetchSchemaOptions {
@@ -1820,7 +2159,7 @@ function buildFetchOptions(options: {
  */
 async function compileConnections(request: LoadPackageJob): Promise<{
    connections: LookupConnection<InfoConnection>;
-   adopt?: () => Promise<void>;
+   adopt?: () => void;
    /** A diagnostic's text with the re-roots' generated query names mapped to the views they stand for. */
    mapNames?: (text: string) => string;
    /** The request, with each extract target it declares re-rooted on its table. */
@@ -1849,6 +2188,7 @@ async function compileConnections(request: LoadPackageJob): Promise<{
       request: {
          ...request,
          ...(rewrites.length > 0 ? { rewrites } : {}),
+         extractBound: boundExtractFiles(scan),
          ...(readerStored.length > 0
             ? { extractReaderStored: readerStored }
             : {}),
@@ -1970,9 +2310,14 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
       buildPlan: result.buildPlan,
       ...(result.indexReach ? { indexReach: result.indexReach } : {}),
       ...(result.fileDigests ? { fileDigests: result.fileDigests } : {}),
+      ...(result.notebookDigests
+         ? { notebookDigests: result.notebookDigests }
+         : {}),
       ...(result.sourceContentSha !== undefined
          ? { sourceContentSha: result.sourceContentSha }
          : {}),
+      ...(result.refused ? { refused: result.refused } : {}),
+      ...(result.inputs ? { inputs: result.inputs } : {}),
    };
 }
 

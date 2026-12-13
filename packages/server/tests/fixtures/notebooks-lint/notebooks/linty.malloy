@@ -1,4 +1,4 @@
-## artifact { layout=linear title="Linty" tiles=["b -> v"] }
+## artifact { layout="linear" title="Linty" tiles=["b -> v"] }
 source: a is duckdb.sql("select 1 as x")
 
 ##| markdown

@@ -8,23 +8,23 @@
       },
       {
         "name": "stored",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "by_given",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "east",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "renamed",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "east_big",
-        "tier": "storage"
+        "tier": "database"
       }
     ],
     "verdicts": [
@@ -146,20 +146,21 @@
           "sourceName": "stored"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "4c8462933bea4ad5a18f5d69a16f80e4a82f7387ef86f18ce8632d17f3c62de7",
-          "tableSql": "sha256:be5905f7c7492a14",
-          "tier": "storage",
+          "tableSql": "sha256:30ef002239de3e03",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "the parent",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -256,20 +257,21 @@
           "sourceName": "east"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "00d0e92abe259082227975f4087359ecee8908192038e4bd8b47020dd75a8d13",
-          "tableSql": "sha256:381ef1ddb391d78c",
-          "tier": "storage",
+          "tableSql": "sha256:da82987e133bb1c9",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "an extension with a fixed where:",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -313,37 +315,11 @@
       "path": {
         "considered": [
           {
-            "code": "served_copy",
-            "declineCode": "served_copy_row_scope_inexact",
-            "detail": "the query's source scopes its rows by a column a stored table does not hold exactly",
             "kind": "materialized",
             "origin": "materialize",
-            "outcome": "skipped",
-            "reason": "NOT_SERVED",
+            "outcome": "used",
             "sourceName": "east_big",
             "tableId": "42ab988725be5a10da59d4dfcfd9cf0eb6186ac3109d553bc8a362d8cd308dc5"
-          },
-          {
-            "code": "served_copy",
-            "declineCode": "served_copy_row_scope_inexact",
-            "detail": "the query's source scopes its rows by a column a stored table does not hold exactly",
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "skipped",
-            "reason": "NOT_SERVED",
-            "sourceName": "east",
-            "tableId": "00d0e92abe259082227975f4087359ecee8908192038e4bd8b47020dd75a8d13"
-          },
-          {
-            "code": "served_copy",
-            "declineCode": "served_copy_row_scope_inexact",
-            "detail": "the query's source scopes its rows by a column a stored table does not hold exactly",
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "skipped",
-            "reason": "NOT_SERVED",
-            "sourceName": "stored",
-            "tableId": "4c8462933bea4ad5a18f5d69a16f80e4a82f7387ef86f18ce8632d17f3c62de7"
           }
         ],
         "notConsidered": [
@@ -382,13 +358,21 @@
           "sourceName": "east_big"
         },
         "servedBy": {
-          "kind": "live"
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "42ab988725be5a10da59d4dfcfd9cf0eb6186ac3109d553bc8a362d8cd308dc5",
+          "tableSql": "sha256:6e8f04c92af75e4c",
+          "tier": "database",
+          "via": "served_copy"
         },
         "warnings": []
       },
       "query": "two deep",
-      "servedBy": "live",
-      "servedFrom": null,
+      "servedBy": "materialized",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -490,20 +474,21 @@
           "sourceName": "by_given"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "89346a5441a6acebb9ed864a77a0577a19037eaf9209176e639247880b52728a",
-          "tableSql": "sha256:51ca98bfda73ac18",
-          "tier": "storage",
+          "tableSql": "sha256:8546a419cc3f6c08",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a given-reading extension",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -600,20 +585,21 @@
           "sourceName": "renamed"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "d5200d694f4551cc166e0f821e6651d42d736db4be01c931f45b8a3fbb918bda",
-          "tableSql": "sha256:60f84ee8c0e9375d",
-          "tier": "storage",
+          "tableSql": "sha256:a738b5b39250be48",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a rename",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -718,6 +704,7 @@
           "sourceName": "database_ext"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

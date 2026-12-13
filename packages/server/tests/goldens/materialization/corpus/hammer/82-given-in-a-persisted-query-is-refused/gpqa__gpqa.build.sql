@@ -17,7 +17,6 @@ WHERE base."org_id"=1
 -- generated files
 
 -- ==== <hammer>/gpqa/gpqa.malloy
-##! experimental.persistence
 ##! experimental { persistence givens parameters }
 given: ORG_ID :: number is 1
 
@@ -27,5 +26,9 @@ source: scoped(x::number) is raw extend { where: org_id = x }
                           
 source: arg_bound is scoped(x is $ORG_ID) -> { select: * }
 
+-- ==== <hammer>/gpqa/gpqa.malloy.materialize.malloy
+##! experimental.persistence
+import { arg_bound__mat__base is arg_bound } from 'gpqa.malloy'
+
 #@ persist name="gpqa_arg"
-source: arg_bound__persist is arg_bound
+source: arg_bound__mat is arg_bound__mat__base

@@ -45,6 +45,15 @@ export interface ExtractDescribeColumn {
       /** The column aggregated, when it is a plain column. */
       readonly operand?: ExtractColumnRef;
    };
+   /**
+    * The window calculation (a `calculate:` output) the output is: the window
+    * functions it calls (`lead`), and whether it is more than one call of
+    * one (`round(lead(x), 2)`, `lead(x) - lag(x)`).
+    */
+   readonly calculation?: {
+      readonly functions: readonly string[];
+      readonly wrapped?: true;
+   };
 }
 
 interface IrNode {
@@ -57,6 +66,7 @@ interface IrNode {
 
 interface IrField {
    type?: unknown;
+   expressionType?: unknown;
    name?: unknown;
    as?: unknown;
    e?: unknown;
@@ -230,6 +240,57 @@ function codeAt(struct: IrField, path: readonly string[]): string | undefined {
    return undefined;
 }
 
+/** Whether `e` is a call of a window function (`lead`, `rank`). */
+function isWindowCall(e: {
+   node?: unknown;
+   name?: unknown;
+   overload?: unknown;
+}): e is { node: "function_call"; name: string } {
+   const returnType = (
+      e.overload as { returnType?: { expressionType?: unknown } } | undefined
+   )?.returnType;
+   return (
+      e.node === "function_call" &&
+      typeof e.name === "string" &&
+      typeof returnType?.expressionType === "string" &&
+      returnType.expressionType.endsWith("_analytic")
+   );
+}
+
+/** The window functions `e` calls, each once, outermost first. */
+function windowCallsIn(e: unknown, found: string[] = [], hops = 0): string[] {
+   if (!e || typeof e !== "object" || hops > MAX_HOPS) return found;
+   const n = e as { node?: unknown; name?: unknown; kids?: unknown };
+   const kids = Object.values(n.kids ?? {});
+   if (isWindowCall(n) && !found.includes(n.name)) found.push(n.name);
+   for (const kid of kids) {
+      for (const k of Array.isArray(kid) ? kid : [kid]) {
+         windowCallsIn(k, found, hops + 1);
+      }
+   }
+   return found;
+}
+
+/**
+ * A `calculate:` output's window calculation: the window functions it calls,
+ * and whether it is more than one call of one (`round(lead(x), 2)`).
+ */
+function calculationOf(
+   field: IrField,
+): ExtractDescribeColumn["calculation"] | undefined {
+   if (
+      typeof field.expressionType !== "string" ||
+      !field.expressionType.endsWith("_analytic")
+   ) {
+      return undefined;
+   }
+   const functions = windowCallsIn(field.e);
+   const alone =
+      functions.length === 1 &&
+      isWindowCall((field.e ?? {}) as { node?: unknown });
+   return { functions, ...(alone ? {} : { wrapped: true as const }) };
+}
+
 interface Stage {
    queryFields?: unknown;
 }
@@ -267,6 +328,14 @@ function stageColumn(
    );
    if (!field || hops > MAX_HOPS) return { name };
    const ownCode = typeof field.code === "string" ? field.code : undefined;
+   const calculation = calculationOf(field);
+   if (calculation) {
+      return {
+         name,
+         ...(ownCode !== undefined ? { code: ownCode } : {}),
+         calculation,
+      };
+   }
    if (index === 0) {
       if (field.type === "fieldref") {
          const path = stringPath(field.path) ?? [];
@@ -318,4 +387,34 @@ export function extractColumnShapes(
       .map(queryFieldName)
       .filter((n): n is string => n !== undefined)
       .map((name) => stageColumn(source, stages, last, name, 0));
+}
+
+/**
+ * The names of a prepared query's nested results: each output field a
+ * `nest:` (or a view used as one) produces, as Malloy's result shape records
+ * it (a repeated record the query made, `resultMetadata.fieldKind`
+ * `struct`). A record or array column the query only selects is not one.
+ */
+export function extractNestedOutputs(prepared: unknown): string[] {
+   const explore = (
+      prepared as {
+         getPreparedResult?: () => { resultExplore?: { allFields?: unknown } };
+      }
+   ).getPreparedResult?.().resultExplore;
+   const fields = Array.isArray(explore?.allFields) ? explore.allFields : [];
+   return fields.flatMap((f) => {
+      const field = f as {
+         name?: unknown;
+         _structDef?: {
+            type?: unknown;
+            resultMetadata?: { fieldKind?: unknown };
+         };
+      };
+      const def = field._structDef;
+      return def?.type === "array" &&
+         def.resultMetadata?.fieldKind === "struct" &&
+         typeof field.name === "string"
+         ? [field.name]
+         : [];
+   });
 }

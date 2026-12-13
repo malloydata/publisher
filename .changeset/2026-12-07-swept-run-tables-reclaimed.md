@@ -1,0 +1,7 @@
+---
+"@malloy-publisher/server": patch
+---
+
+A swept run's tables are reclaimed the next time its package's plan is derived
+
+**[fix] The tables a swept run wrote no longer stay in the warehouse with nothing that names them.** A sweep fails a run that no process is running: the restart sweep (its server died mid-run) or the lease sweep (it stopped renewing its lease). The sweep still drops nothing. The run's tables are now dropped the next time its package's build plan is derived, when the package loads or reloads and when a run of it starts, through the checks every reclaim makes: a table another committed run of the package names, a table a live run records writing, a table any loaded package is bound to, and a table another package has marked as its own are all kept, and so is a table at an author's `name=`. While another run of the package has not yet recorded what it writes, or a loaded package cannot say which tables it is bound to, nothing is dropped, and the next derivation decides. To make this possible, every auto-run now records where each of its tables lives before it builds; a run swept on an earlier release recorded this only for a `scope: version` version, so a table such a run left behind elsewhere stays. An orchestrated run's tables are its caller's and are never dropped. Each pass logs `materialization.reclaim.finished` with `pass: "swept"` (a new value) when it dropped or kept a table.

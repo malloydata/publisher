@@ -18,6 +18,7 @@
  * inside it (see protocol.ts).
  */
 
+import { decodeContract } from "../service/inputs/contract";
 import type {
    CompileServedCopyResult,
    LoadPackageResult,
@@ -90,6 +91,9 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["renderTagResultsDigest", "string"],
    ["entities", "object"],
    ["governsAccess", "boolean"],
+   ["annotationFindings", "array"],
+   ["authorSql", "object"],
+   ["physicalTableReads", "array"],
 ];
 
 /** The arrays a planned `SerializedModel.entities` carries. */
@@ -221,6 +225,20 @@ export function decodeSerializedModel(raw: unknown): SerializedModel {
          }
       }
    }
+   if (Array.isArray(raw.physicalTableReads)) {
+      for (const read of raw.physicalTableReads) {
+         if (
+            !isRecord(read) ||
+            typeof read.connection !== "string" ||
+            typeof read.table !== "string" ||
+            typeof read.what !== "string"
+         ) {
+            throw new PackageLoadProtocolError(
+               `${where} has a physical table read that is not { connection, table, what }`,
+            );
+         }
+      }
+   }
    if (isRecord(raw.entities)) {
       checkEntitiesPlan(where, raw.modelPath, raw.entities);
    }
@@ -248,6 +266,19 @@ function checkProtocolVersion(raw: Record<string, unknown>): void {
             `was built from a different revision than the server`,
       );
    }
+}
+
+/** One model's entry in a refusal's author SQL: its path and its inventory. */
+function isAuthorSqlEntry(entry: unknown): boolean {
+   if (!Array.isArray(entry) || entry.length !== 2) return false;
+   const [modelPath, inventory] = entry;
+   return (
+      typeof modelPath === "string" &&
+      isRecord(inventory) &&
+      ["sqlSources", "tablePaths", "expressions", "byConnection"].every((key) =>
+         Array.isArray(inventory[key]),
+      )
+   );
 }
 
 /**
@@ -318,6 +349,17 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
       );
    }
    if (
+      raw.notebookDigests !== undefined &&
+      !(
+         isRecord(raw.notebookDigests) &&
+         Object.values(raw.notebookDigests).every((d) => typeof d === "string")
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has notebookDigests that are not strings`,
+      );
+   }
+   if (
       raw.sourceContentSha !== undefined &&
       typeof raw.sourceContentSha !== "string"
    ) {
@@ -351,6 +393,36 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
       throw new PackageLoadProtocolError(
          `a load-package-result has a workflowsRead that is not a walk`,
       );
+   }
+   if (
+      raw.refused !== undefined &&
+      !(
+         isRecord(raw.refused) &&
+         typeof raw.refused.gateText === "string" &&
+         raw.refused.gateText !== "" &&
+         Array.isArray(raw.refused.authorSql) &&
+         raw.refused.authorSql.every(isAuthorSqlEntry)
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has a refused that is not a refusal`,
+      );
+   }
+   if (raw.inputs !== undefined) {
+      if (!isRecord(raw.inputs)) {
+         throw new PackageLoadProtocolError(
+            `a load-package-result has inputs that are not an object`,
+         );
+      }
+      if (raw.inputs.contract !== undefined) {
+         try {
+            decodeContract(raw.inputs.contract);
+         } catch (error) {
+            throw new PackageLoadProtocolError(
+               `a load-package-result has an unreadable contract: ${(error as Error).message}`,
+            );
+         }
+      }
    }
    for (const model of raw.models) decodeSerializedModel(model);
    return raw as unknown as LoadPackageResult;

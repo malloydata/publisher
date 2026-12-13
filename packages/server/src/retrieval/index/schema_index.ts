@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { createHash } from "crypto";
+import { noCredentialIn } from "../llm/credential_file";
 import type { EmbeddingModel } from "../llm/types";
 import lunr from "lunr";
 import { logger } from "../../logger";
@@ -435,11 +436,15 @@ async function tryRankSemantically(args: {
       scored.sort((a, b) => b.score - a.score);
       return { hits: scored.slice(0, limit), matched: scored.length };
    } catch (error) {
-      caches.cooldownUntilMs.set(
-         cacheKey,
-         Date.now() + PROVIDER_FAILURE_COOLDOWN_MS,
-      );
-      pruneCooldowns(caches.cooldownUntilMs);
+      // No key in the credential file is not a provider failure: no request
+      // was sent, and a key written next must be used at the next call.
+      if (!noCredentialIn(error)) {
+         caches.cooldownUntilMs.set(
+            cacheKey,
+            Date.now() + PROVIDER_FAILURE_COOLDOWN_MS,
+         );
+         pruneCooldowns(caches.cooldownUntilMs);
+      }
       // The message can carry a provider body excerpt but never the API key,
       // which stays in the Authorization header.
       logger.warn(

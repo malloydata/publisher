@@ -9,6 +9,7 @@ import {
    collectAuthorizeNearMisses,
    collectAuthorizeNearMissesAllRoutes,
    containsAuthorizeAnnotationTag,
+   gateGrammarRefusalsInText,
    parseAuthorizeAnnotation,
    referencedGivenNames,
 } from "./authorize";
@@ -52,6 +53,19 @@ describe("referencedGivenNames", () => {
          "ROLE",
       ]);
       expect(referencedGivenNames('"$A $B $C"')).toEqual([]);
+   });
+
+   it("reads a gate body's givens from its grammar terms, never a `$` inside a backticked field name", () => {
+      expect(referencedGivenNames("`cost $C` = $ROLE")).toEqual(["ROLE"]);
+      expect(referencedGivenNames("`$x`.id = $ROLE")).toEqual(["ROLE"]);
+      expect(
+         referencedGivenNames("'admin' in $ROLES and org_id in $ORGS"),
+      ).toEqual(["ROLES", "ORGS"]);
+      expect(referencedGivenNames("false")).toEqual([]);
+   });
+
+   it("strips backticked names when the text is outside the grammar too", () => {
+      expect(referencedGivenNames("`cost $C` != $ROLE")).toEqual(["ROLE"]);
    });
 });
 
@@ -486,5 +500,37 @@ describe("collectAuthorizeNearMisses — per route", () => {
             `#(row-authorize) org_id in $GROUPS`,
          ].sort(),
       );
+   });
+});
+
+describe("gateGrammarRefusalsInText", () => {
+   const OR = (role: string) => `#(access_filter) $ROLE = '${role}' or n = 1`;
+   const sourcesOf = (refusals: string[]) =>
+      refusals.map((r) => /^Source "([^"]+)"/.exec(r)?.[1]);
+
+   it("names the next source each note sits on, a quoted name unquoted", () => {
+      const text = [
+         OR("a"),
+         OR("b"),
+         "source: alpha is duckdb.table('x')",
+         OR("c"),
+         "// source: not_this",
+         "source: `beta` is duckdb.table('y')",
+         OR("d"),
+      ].join("\n");
+      // The last note has no source after it, so the load never reads it.
+      expect(sourcesOf(gateGrammarRefusalsInText(text))).toEqual([
+         "alpha",
+         "alpha",
+         "beta",
+      ]);
+   });
+
+   it("is empty when every gate parses", () => {
+      expect(
+         gateGrammarRefusalsInText(
+            "#(access_filter) n = $ROLE\nsource: alpha is duckdb.table('x')",
+         ),
+      ).toEqual([]);
    });
 });

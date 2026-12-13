@@ -11,11 +11,8 @@
  */
 
 import { originOf } from "../service/materialization/domain/table_plans";
-import { isPersistedQuerySourceID } from "../service/materialization/domain/table_plans";
-import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
-   FixedConnectionMap,
-   MalloyConfig,
+   type MalloyConfig,
    type ModelDef,
    type ModelMaterializer,
 } from "@malloydata/malloy";
@@ -64,8 +61,6 @@ export interface PersistedResultFixture {
 
 /** What a fixture's legs read that a spec may vary. */
 export interface PersistedResultOptions {
-   /** The destinations a `storage=` table is read from, by destination name. */
-   destinations?: Record<string, DuckDBConnection>;
    /** Skip the build plan (a model it would refuse); the catalog is then empty. */
    noBuildPlan?: boolean;
 }
@@ -104,24 +99,10 @@ export async function persistedResultFixture(
    );
    const materializer = runtime.loadModel(modelURL);
    const modelDef = (await materializer.getModel())._modelDef;
-   const destinations = options.destinations;
-   const destinationConfig = destinations
-      ? (() => {
-           const config = new MalloyConfig({ connections: {} });
-           const map = new Map(Object.entries(destinations));
-           const [first] = map.keys();
-           config.wrapConnections(
-              () => new FixedConnectionMap(map, first ?? "lake"),
-           );
-           return config;
-        })()
-      : undefined;
    const host = {
       modelPath: () => "m.malloy",
       modelDef: () => modelDef,
       modelMaterializer: () => materializer,
-      serveDestinationConfig: () =>
-         destinationConfig ? () => destinationConfig : undefined,
       catalog: () => catalog,
       planModelPersistedViews,
       planModelPersistedQueries,
@@ -132,8 +113,6 @@ export async function persistedResultFixture(
       ...host,
       planSourceRollups,
       rollupGateEnforcedAtRead,
-      // No served copy, so no join branch.
-      joinRollupBasis: async () => undefined,
    });
    views.setContext(packagePath, malloyConfig);
    queries.setContext(packagePath, malloyConfig);
@@ -172,22 +151,4 @@ export function pinnedOf(
    asOf = new Date(),
 ): Pinned {
    return pin(makeSnapshot(bindings, entries), asOf);
-}
-
-/** A `storage=` view-kind binding of `buildSourceID`, in destination `lake`. */
-export function storedViewBinding(
-   buildSourceID: string,
-   overrides: Partial<Binding> = {},
-): Binding {
-   return {
-      kind: isPersistedQuerySourceID(buildSourceID) ? "query" : "view",
-      tier: "storage",
-      sourceName: buildSourceID.split("@")[0],
-      sourceIDs: [buildSourceID],
-      destinationName: "lake",
-      virtualHandle: "vh_1",
-      tablePath: "main.stored_view_t",
-      schema: [],
-      ...overrides,
-   };
 }
