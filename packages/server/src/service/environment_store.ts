@@ -2075,10 +2075,9 @@ export class EnvironmentStore
          logger.info(`Synced package: ${pkg.name}`);
       } catch (err: unknown) {
          const error = err as Error;
-         if (
-            error.message?.includes("UNIQUE") ||
-            error.message?.includes("Constraint")
-         ) {
+         // The catalog's driver tells a duplicate key; its message differs
+         // between DuckDB and Postgres.
+         if (this.storageManager.getCatalogDriver().isUniqueViolation(err)) {
             await this.updatePackage(
                pkgs.name,
                environmentId,

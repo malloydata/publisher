@@ -186,6 +186,23 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       expect(Number(local[0].n)).toBe(0);
    });
 
+   it("tells a second create of the same package as a duplicate, which the package sync then updates", async () => {
+      const m = manager();
+      await m.initialize();
+      const repo = m.getRepository();
+      const env = await repo.createEnvironment({
+         name: `dup_${Date.now()}`,
+         path: "/tmp/dup",
+      });
+      const pkg = { environmentId: env.id, name: "p", manifestPath: "/tmp/p" };
+      await repo.createPackage(pkg);
+      const err = await repo.createPackage(pkg).catch((e: unknown) => e);
+      expect(m.getCatalogDriver().isUniqueViolation(err)).toBe(true);
+      // Postgres's own words, which a message match on "UNIQUE" or
+      // "Constraint" missed.
+      expect(/UNIQUE|Constraint/.test((err as Error).message)).toBe(false);
+   });
+
    it("--initialize-storage resets the Postgres catalog", async () => {
       const m = manager();
       await m.initialize();
