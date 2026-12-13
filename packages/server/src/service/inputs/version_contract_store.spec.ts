@@ -1111,6 +1111,37 @@ describe("what a version's binding check reports", () => {
       ).toBeUndefined();
    });
 
+   it("keeps the verdicts a manifest bind reached past the copy's eviction", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      const served = await version(env, "1.0.0");
+      expect(served.refusedInputCount()).toBe(0);
+      const row = await repo.getVersion(ENV_ID, PKG, "1.0.0");
+      const lastVerdictsFor = (
+         env as unknown as {
+            lastVerdictsFor(
+               p: string,
+               v: { versionId: string; contentHash?: string },
+            ): ReadonlyMap<string, { verdict: string }> | undefined;
+         }
+      ).lastVerdictsFor.bind(env);
+      // The column goes, and a manifest bind of the served copy refuses it.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\n1,a\n",
+      );
+      await served.reloadAllModels({});
+      expect(served.refusedInputCount()).toBe(1);
+      env.unloadVersionForMemory(PKG, "1.0.0");
+      const kept = lastVerdictsFor(PKG, {
+         versionId: "1.0.0",
+         contentHash: row!.contentHash,
+      });
+      expect([...(kept?.values() ?? [])].map((v) => v.verdict)).toEqual([
+         "refused",
+      ]);
+   });
+
    it("forgets a version's last verdicts when its whole package is deleted", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       fs.writeFileSync(

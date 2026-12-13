@@ -792,6 +792,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private loadedContractLocation: string | undefined;
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
    private inputRecheck: (() => void) | undefined;
+   /** What a manifest bind's check tells of the verdicts it reached. */
+   private inputVerdictsChanged:
+      | ((verdicts: ReadonlyMap<string, InputVerdict> | undefined) => void)
+      | undefined;
    /**
     * Each input's binding (docs/inputs.md, §3): bound, or refused by its
     * binding check, by {@link inputKey}. Undefined when nothing is refused
@@ -2763,6 +2767,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          this.inputs?.contract !== undefined &&
          inputCheckMode() === "enforce"
       );
+   }
+
+   /** What a manifest bind's check calls with the verdicts it reached. */
+   public setInputVerdictsListener(
+      listener: (
+         verdicts: ReadonlyMap<string, InputVerdict> | undefined,
+      ) => void,
+   ): void {
+      this.inputVerdictsChanged = listener;
    }
 
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
@@ -5342,6 +5355,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          recordInputCheckIncomplete(incompleteInputCount(this.inputFindings));
          this.inputsChecked = true;
          this.applyInputVerdicts(undefined, at);
+         this.inputVerdictsChanged?.(this.inputVerdicts);
       }
       // A version's binding is serving state on its registry row, which a
       // reload keeps; its publisher.json is immutable content. Only a package

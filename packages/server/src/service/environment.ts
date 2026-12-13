@@ -4587,16 +4587,32 @@ export class Environment {
          loaded.setLoadedContractLocation(inputs.location);
          // Kept past an eviction, for the next load's check that does not
          // finish.
-         const verdicts = loaded.getInputVerdicts();
          const verdictKey = versionInputsKey(packageName, version.versionId);
-         if (verdicts) {
-            this.lastVerdicts.set(verdictKey, {
-               contentHash: version.contentHash,
-               verdicts,
-            });
-         } else {
-            this.lastVerdicts.delete(verdictKey);
-         }
+         const keepVerdicts = (
+            verdicts: ReadonlyMap<string, InputVerdict> | undefined,
+         ) => {
+            if (verdicts) {
+               this.lastVerdicts.set(verdictKey, {
+                  contentHash: version.contentHash,
+                  verdicts,
+               });
+            } else {
+               this.lastVerdicts.delete(verdictKey);
+            }
+         };
+         keepVerdicts(loaded.getInputVerdicts());
+         // A manifest bind checks the copy's inputs again: what it reached is
+         // kept too, while this copy is the one served.
+         loaded.setInputVerdictsListener((verdicts) => {
+            if (
+               this.versionService?.cache.peek(
+                  packageName,
+                  version.versionId,
+               ) === loaded
+            ) {
+               keepVerdicts(verdicts);
+            }
+         });
          // A query the warehouse rejects (a column or table gone) checks the
          // version's inputs again (docs/inputs.md, §4, "At query time").
          loaded.setInputRecheck(() =>
