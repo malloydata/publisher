@@ -258,7 +258,7 @@ describe("an extract on a curated surface", () => {
    });
 });
 
-describe("one plan (materialization-architecture divergence 1)", () => {
+describe("one plan, one status (materialization-architecture divergences 1 and 7)", () => {
    it("the one build plan holds every kind; the stored form, an explicit skip, holds none of the extracts", async () => {
       const m = facade();
       await m.refreshExtractPlan(async () => [
@@ -281,5 +281,22 @@ describe("one plan (materialization-architecture divergence 1)", () => {
       ]);
       // The package declares no stored table.
       expect(m.getBuildPlan({ mechanism: "stored" })).toBeNull();
+   });
+
+   it("the live serveVerdicts has a row for each extract its load did not refuse, as the preview and the summary do", async () => {
+      const m = facade();
+      await m.refreshExtractPlan(async () => [
+         extract("orders"),
+         extract("geo", true),
+      ]);
+      const live = m.serveVerdicts();
+      expect(
+         live.map((v) => [v.sourceName, v.origin, v.tier, v.verdict]),
+      ).toEqual([["orders_extract", "extract", "extract", "awaiting_build"]]);
+      expect(live).toEqual(await m.previewServeVerdicts());
+      // The summary judges over the same rows, never twice.
+      expect(
+         m.materializationSummary(undefined, live)?.items.map((i) => i.name),
+      ).toEqual(["orders_extract", "geo_extract"]);
    });
 });

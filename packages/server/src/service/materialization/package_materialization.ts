@@ -850,11 +850,18 @@ export class PackageMaterialization {
 
    // ---- Verdicts (ServeVerdicts) ------------------------------------------
 
-   /** See {@link ServeVerdicts.verdicts}. */
+   /**
+    * One verdict per table of every kind: each stored table's
+    * ({@link ServeVerdicts.verdicts}) and each `#(extract)`'s its load did
+    * not refuse ({@link withExtractVerdicts}), the same rows a dry run's
+    * preview judges.
+    */
    serveVerdicts(): ServeVerdict[] {
-      return this.withAsOfBuild(this.verdicts.verdicts());
+      return this.withExtractVerdicts(
+         this.withAsOfBuild(this.verdicts.verdicts()),
+         this.plannedExtracts(),
+      );
    }
-
 
    // ---- The materialization summary ---------------------------------------
 

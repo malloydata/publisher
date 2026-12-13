@@ -1259,10 +1259,13 @@ then drops it through the admin API's catalog route (`DELETE
 
 ### `/status`: extracts per version
 
-Each loaded version that declares extracts carries `extracts`, one `ExtractStatus` per target: on
-its `GET /status` entry in v0 (`PackageStatusEntryFields.extracts`), and on `VersionStatus.extracts`
-in v1. It is absent on a version that declares none, on one not loaded, and on one whose load failed
-on a declaration finding (`loadErrors` names it).
+Each loaded version that declares extracts reports one `ExtractStatus` per target. In v0 it is the
+`GET /status` entry's `extracts` (`PackageStatusEntryFields.extracts`), and since 0.25.0 each extract
+its load did not refuse also has a row in the package's `serveVerdicts`, beside its stored tables
+(`tier` `extract`, `serves` or `awaiting_build`). In v1 there is one list, `VersionStatus.serveVerdicts`,
+a row per planned table of every kind, and each extract's row carries its `ExtractStatus` as
+`extract`. Neither is present on a version that declares none, on one not loaded, or on one whose
+load failed on a declaration finding (`loadErrors` names it).
 
 **Publisher is one replica and reports only its own state.** The control plane aggregates. Its
 activation gate, which waits for an extract to be built AND bound on every serving replica, holds

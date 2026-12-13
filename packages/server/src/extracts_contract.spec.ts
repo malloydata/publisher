@@ -381,13 +381,35 @@ describe("the extracts contract", () => {
       });
 
       it(`${name}: /status lists this replica's extracts per version`, () => {
-         const holder =
-            name === "v0"
-               ? schemas.PackageStatusEntryFields
-               : schemas.VersionStatus;
-         const field = holder.properties?.extracts;
-         expect(field?.type).toBe("array");
-         expect(field?.items?.$ref).toBe(ref("ExtractStatus"));
+         if (name === "v0") {
+            const field = schemas.PackageStatusEntryFields.properties?.extracts;
+            expect(field?.type).toBe("array");
+            expect(field?.items?.$ref).toBe(ref("ExtractStatus"));
+         } else {
+            // v1: one verdict list for every kind, each extract's row
+            // carrying its ExtractStatus (materialization-architecture
+            // divergence 7); no list of extracts beside it.
+            expect(schemas.VersionStatus.properties?.extracts).toBeUndefined();
+            const field = schemas.VersionStatus.properties?.serveVerdicts;
+            expect(field?.type).toBe("array");
+            expect(field?.items?.$ref).toBe(ref("ServeVerdict"));
+            const verdict = schemas.ServeVerdict;
+            for (const key of [
+               "address",
+               "target",
+               "generation",
+               "manifestGeneration",
+               "physicalTableName",
+               "state",
+               "problem",
+               "kind",
+            ]) {
+               expect(verdict.properties?.[key]).toBeDefined();
+            }
+            expect(verdict.properties?.extract?.$ref).toBe(
+               ref("ExtractStatus"),
+            );
+         }
          const status = schemas.ExtractStatus;
          expect(keys(status)).toEqual(
             sorted([
