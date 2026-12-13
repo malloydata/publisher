@@ -514,7 +514,7 @@ source: kept_models is measurement_named extend {
     content_hash is pick content_hash when content_hash != '' else null
 }
 
-#(doc) One row per try of a full quality measurement: every question of the set, not a rerun of chosen questions, not focus questions, run to the end. A try measured in parts is one row (`run_ids` lists the parts, `run_id` is the first). Its answers split into right, near match, unsure, wrong and no verdict, which add up to `answers`; a near match and an unsure answer are neither right nor wrong (score_rules.NEITHER). The same for the working (dev) and holdout questions.
+#(doc) One row per try of a full quality measurement: every question of the set, not a rerun of chosen questions, not focus questions, run to the end. A try measured in parts is one row (`run_ids` lists the parts, `run_id` is the first). Its answers split into right, unsure, wrong and no verdict, which add up to `answers`; an unsure answer (the judges were not sure) is neither right nor wrong. The same for the working (dev) and holdout questions.
 source: quality_try_rows is measurement_labelled extend {
   join_many: a is answer on a.run_id = run_id
 } -> {
@@ -541,10 +541,9 @@ source: quality_try_rows is measurement_labelled extend {
     content_hash is max(content_hash) { where: content_hash != '' }
     answers is count(a.`key`)
     right_answers is count(a.`key`) { where: a.outcome_code = 'pass' }
-    near_answers is count(a.`key`) { where: a.outcome_code = 'near' }
     unsure_answers is count(a.`key`) { where: a.outcome_code = 'unsure' }
     wrong_answers is count(a.`key`) { where: a.outcome_code = 'fail' }
-    no_verdict_answers is count(a.`key`) { where: not ((a.outcome_code ?? 'none') = 'pass' | 'near' | 'unsure' | 'fail') }
+    no_verdict_answers is count(a.`key`) { where: not ((a.outcome_code ?? 'none') = 'pass' | 'unsure' | 'fail') }
     working_answers is count(a.`key`) { where: a.split = 'dev' }
     working_right is count(a.`key`) { where: a.split = 'dev' and a.outcome_code = 'pass' }
     holdout_answers is count(a.`key`) { where: a.split = 'holdout' }
@@ -581,12 +580,10 @@ source: quality_check_rows is quality_try_rows extend {
     content_hash is max(content_hash)
     answers is max(answers)
     right_avg is avg(right_answers)
-    near_avg is avg(near_answers)
     wrong_avg is avg(wrong_answers)
     unsure_avg is avg(unsure_answers)
     decided_avg is avg(right_answers + wrong_answers)
     no_verdict_avg is avg(no_verdict_answers)
-    near_total is sum(near_answers)
     unsure_total is sum(unsure_answers)
     right_tries is string_agg(right_answers::string, ', ') { order_by: side, started_at }
     working_answers is max(working_answers)
@@ -607,7 +604,7 @@ source: quality_state_rows is quality_check_rows extend {
     and (km.model_sha = model_sha or km.content_hash = content_hash)
 } -> {
   group_by: check_key, open_run_id, target, workflow_run_id, check_n, started_at, ended_at, role, candidate_id, tries,
-    answers, right_avg, near_avg, wrong_avg, unsure_avg, decided_avg, no_verdict_avg, near_total, unsure_total,
+    answers, right_avg, wrong_avg, unsure_avg, decided_avg, no_verdict_avg, unsure_total,
     right_tries, working_answers, working_right_avg, working_tries, holdout_answers, holdout_right_avg,
     holdout_tries, try_run_ids
     candidate_name is pick s.title when s.candidate_id is not null else null
@@ -630,7 +627,7 @@ source: quality_states is quality_state_rows extend {
     else null
 } -> {
   group_by: check_key, open_run_id, target, workflow_run_id, check_n, started_at, ended_at, role, candidate_id, tries,
-    answers, right_avg, near_avg, wrong_avg, unsure_avg, decided_avg, no_verdict_avg, near_total, unsure_total,
+    answers, right_avg, wrong_avg, unsure_avg, decided_avg, no_verdict_avg, unsure_total,
     right_tries, working_answers, working_right_avg, working_tries, holdout_answers, holdout_right_avg,
     holdout_tries, try_run_ids, candidate_name, in_use, state_n
   calculate:
@@ -661,12 +658,12 @@ source: quality_history is quality_states extend {
       (state_n is null and state_before is null) or state_n = state_before) ?? false
     #(doc) The target's latest measurement of the model people use: "after".
     is_latest is in_use and nth_desc = 1
-  #(doc) Before and after: the first and the latest full measurement of the model people use, one row each (one row with both flags when there is only one). right_avg of answers, right_tries per try; near_avg, unsure_avg and wrong_avg make up the rest (decided_avg is right and wrong: the pass rate's whole), and near_total and unsure_total add the tries up in whole answers; working_ and holdout_ the same split by question group.
+  #(doc) Before and after: the first and the latest full measurement of the model people use, one row each (one row with both flags when there is only one). right_avg of answers, right_tries per try; unsure_avg and wrong_avg make up the rest (decided_avg is right and wrong: the pass rate's whole), and unsure_total adds the tries up in whole answers; working_ and holdout_ the same split by question group.
   view: first_and_latest is {
     where: is_first or is_latest
     select: check_key, is_first, is_latest, started_at, ended_at, workflow_run_id, check_n, role, candidate_id,
-      state_n, state_label, state_change_title, tries, answers, right_avg, right_tries, right_share, near_avg,
-      near_total, unsure_total,
+      state_n, state_label, state_change_title, tries, answers, right_avg, right_tries, right_share,
+      unsure_total,
       unsure_avg, decided_avg, wrong_avg, no_verdict_avg, working_answers, working_right_avg, working_tries, holdout_answers,
       holdout_right_avg, holdout_tries, open_run_id, try_run_ids
     order_by: started_at
@@ -675,8 +672,8 @@ source: quality_history is quality_states extend {
   view: over_time is {
     where: in_use
     select: check_key, started_at, workflow_run_id, check_n, role, candidate_id, state_n, state_label,
-      state_change_title, measured_again, tries, answers, right_avg, right_tries, right_share, near_avg, wrong_avg,
-      near_total, unsure_total,
+      state_change_title, measured_again, tries, answers, right_avg, right_tries, right_share, wrong_avg,
+      unsure_total,
       unsure_avg, decided_avg, no_verdict_avg, working_answers, working_right_avg, working_tries, holdout_answers, holdout_right_avg,
       holdout_tries, is_first, is_latest, open_run_id, try_run_ids
     order_by: started_at
@@ -692,14 +689,14 @@ source: quality_history is quality_states extend {
   }
 }
 
-#(doc) One row per try of a full quality measurement (every question of the set; not a rerun of chosen questions). right_answers + near_answers + unsure_answers + wrong_answers + no_verdict_answers = answers. near_answers are the near matches and unsure_answers the answers the judges were not sure of: neither right nor wrong, so outside the share right.
+#(doc) One row per try of a full quality measurement (every question of the set; not a rerun of chosen questions). right_answers + unsure_answers + wrong_answers + no_verdict_answers = answers. unsure_answers are the answers the judges were not sure of: neither right nor wrong, so outside the share right.
 source: quality_tries is quality_try_rows extend {
   primary_key: try_key
   join_one: quality_history on check_key = quality_history.check_key
-  #(doc) Each try's answers, split into right, near match, wrong and no verdict, which add up to answers; and the same right count for the working and holdout questions; which model it measured (state_label) and whether that is the model people use (in_use). Filter by run_id for one measurement, or by check_key for the tries of one check.
+  #(doc) Each try's answers, split into right, unsure, wrong and no verdict, which add up to answers; and the same right count for the working and holdout questions; which model it measured (state_label) and whether that is the model people use (in_use). Filter by run_id for one measurement, or by check_key for the tries of one check.
   view: outcomes is {
     select: try_key, check_key, run_id, run_ids, workflow_run_id, check_n, side, started_at, role, candidate_id,
-      answers, right_answers, near_answers, unsure_answers, wrong_answers, no_verdict_answers,
+      answers, right_answers, unsure_answers, wrong_answers, no_verdict_answers,
       working_answers, working_right, holdout_answers, holdout_right,
       state_label is quality_history.state_label, in_use is quality_history.in_use,
       tries is quality_history.tries
@@ -857,7 +854,7 @@ source: candidates is candidate_listed extend {
   #(doc) Each candidate with where it got to and its effect: the Changes page's rows, newest first.
   view: candidate_row is {
     group_by: candidate_id, workflow_run_id, kind, target, base_version, base_candidate_id, option_id,
-      target_qids, status, summary, gates, why, run_caveat,
+      target_qids, status, summary, gates, why, run_caveat, edit_kind, attested_source,
       candidate_status.title, candidate_status.titled, candidate_status.n,
       candidate_status.undecided, candidate_status.stop_reason_label,
       candidate_status.base_a, candidate_status.base_b, candidate_status.cand_a, candidate_status.cand_b,

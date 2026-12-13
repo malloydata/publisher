@@ -15,14 +15,14 @@ source: answer_scorecard is scorecard extend {
   join_one: m is measurement on m.measurement_id = measurement_id
 } -> {
   where: m.run_id != m.measurement_id
-  group_by: scorecard_id, measurement_id, `at`, named_run is m.run_id
+  group_by: scorecard_id, measurement_id, `at`, named_run is m.run_id, routes_id
   calculate: nth is row_number() { partition_by: measurement_id; order_by: `at` asc, scorecard_id asc }
 } -> {
   where: nth = 1
-  select: scorecard_id, measurement_id, named_run
+  select: scorecard_id, measurement_id, named_run, routes_id
 }
 
-#(doc) One row per answer of a measurement the workflow named: its verdict, as a person's override corrected it (record.py answer_override: the person's outcome replaces the judge's, and its scorer reads `person`; the judge's own outcome stays beside it), and what the answerer did. The tries are separate runs, so `attempt` is 0.
+#(doc) One row per answer of a measurement the workflow named: its verdict, as a person's override corrected it (record.py answer_override: the person's outcome replaces the judge's, and its scorer reads `person`; the judge's own outcome stays beside it), and what the answerer did. The tries are separate runs, so `attempt` is 0. `try_outcome` is the try's outcome (score_rules.TRY_OUTCOMES, by name: the person's when the override states one), `wrong_tag` how a wrong one was wrong, `route_check` whether its final query took one of the golden's routes, `stale_routes` that it was right and search returned what its query read while the routes said search missed, and `routes_id` the routes Score read.
 source: answer is verdict extend {
   join_one: s is answer_scorecard on s.scorecard_id = scorecard_id
   join_one: m is measurement on m.run_id = s.named_run
@@ -49,10 +49,13 @@ source: answer is verdict extend {
     retrieval, retrieval_recall, retrieval_recall_exact, retrieval_needed, retrieval_found, model_gap,
     scorer is pick 'person' when o.outcome is not null else scorer ?? '', judge_votes, judge_agree, counts,
     search_group is o.search_group ?? search_group,
-    judge_outcome is outcome, overridden_by is o.reviewer, override_reason is o.reason
+    judge_outcome is outcome, overridden_by is o.reviewer, override_reason is o.reason,
+    try_outcome is pick o.try_outcome when (o.try_outcome ?? '') != '' else try_outcome ?? '',
+    wrong_tag is pick o.wrong_tag ?? '' when (o.try_outcome ?? '') != '' else wrong_tag ?? '',
+    route_check is route_check ?? '', stale_routes is stale_routes ?? false, routes_id is s.routes_id ?? ''
 } extend {
   primary_key: `key`
-  #(doc) Scored: pass or fail (score_rules.pass_rate). A near match, judges not sure, and an answer whose golden the judge says is wrong are none of them.
+  #(doc) Scored: pass or fail (score_rules.pass_rate). Judges not sure, and an answer whose golden the judge says is wrong, are neither.
   dimension: scored is outcome_code = 'pass' | 'fail'
 }
 
@@ -87,6 +90,8 @@ source: answers is answer extend {
     measurement_candidate is m.candidate_id
     check_n is m.check_n
     base_version is m.base_version
+    #(doc) The model version it was measured on: the package's content hash, else its version. A question's tries on one model version make its series (compare_rules.series_reading).
+    model_version is pick m.content_hash when (m.content_hash ?? '') != '' else m.base_version ?? ''
     draft is m.draft
     #(doc) Its flip's class (rules.json flip_classes has its words), when the other try disagreed.
     flip_cause is pick fa.flip_cause when fb.flip_cause is null pick fb.flip_cause when fa.flip_cause is null
@@ -101,10 +106,9 @@ source: answers is answer extend {
       pick 'left for a person' when outcome_code = 'unsure'
       pick 'right' when outcome_code = 'pass'
       pick 'wrong' when outcome_code = 'fail'
-      pick 'near match' when outcome_code = 'near'
       pick 'not counted: key judged wrong' when outcome_code = 'not_counted'
       else 'no verdict'
-    #(doc) What search delivered for it: complete, short, or not_checkable (a golden that names no entity is never found).
+    #(doc) What search delivered for it: complete, short, nothing_to_find (the model does not define a term the question rests on) or not_checkable (no route is written for this model version, or no search was recorded).
     retrieval_state is pick retrieval when (retrieval ?? '') != '' else 'not_checkable'
     #(doc) The share of the needed entities delivered, credited.
     recall is retrieval_recall
@@ -119,7 +123,7 @@ source: answers is answer extend {
   measure:
     answer_count is count()
     passed_count is count() { where: outcome_code = 'pass' }
-    #(doc) Scored: pass or fail (score_rules.pass_rate); a near match and judges not sure are neither.
+    #(doc) Scored: pass or fail (score_rules.pass_rate); judges not sure is neither.
     decided_count is count() { where: outcome_code = 'pass' | 'fail' }
     # percent
     pass_rate is count() { where: outcome_code = 'pass' } / nullif(count() { where: outcome_code = 'pass' | 'fail' }, 0)
@@ -127,14 +131,15 @@ source: answers is answer extend {
   view: by_run is {
     select: `key`, run_id, workflow_run_id, measurement_label, measured_at, measurement_role, measurement_rerun,
       measurement_candidate, split, verdict, passed, outcome, no_golden, flip_cause, `seconds`, turns,
-      retrieval_group, entities_needed, entities_found
+      retrieval_group, entities_needed, entities_found, try_outcome, wrong_tag, route_check, model_version
     order_by: measured_at desc, run_id
     limit: 2000
   }
   #(doc) One measurement's answers, filtered by run_id.
   view: by_question is {
     select: `key`, qid, question, split, verdict, passed, outcome, flip_cause, doubted, no_golden, `seconds`,
-      turns, tool_calls, input_tokens, output_tokens, retrieval_group, recall, entities_needed, entities_found
+      turns, tool_calls, input_tokens, output_tokens, retrieval_group, recall, entities_needed, entities_found,
+      try_outcome, wrong_tag
     order_by: split, qid
     limit: 5000
   }
@@ -144,7 +149,8 @@ source: answers is answer extend {
       golden_revision, doubted, no_golden, flip_cause, flip_owner, measurement_label, measured_at,
       measurement_role, base_version, draft, final_query, answer_text, judge_reason, `seconds`, turns,
       tool_calls, input_tokens, output_tokens, entities_required, entities_delivered, retrieval_state, recall,
-      entities_needed, entities_found, retrieval_group, scorer, judge_votes, judge_agree
+      entities_needed, entities_found, retrieval_group, scorer, judge_votes, judge_agree, try_outcome, wrong_tag,
+      route_check, stale_routes, model_version
   }
   #(doc) One measurement's answers that were not right, filtered by run_id, each with the judge's reason: the Quality page's "why not all of them".
   view: misses is {
@@ -235,7 +241,6 @@ source: retrieval_point_rows is measurement_labelled extend {
     missed_wrong is a.count() { where: a.retrieval_group = 'missed_wrong' }
     missed_neither is a.count() { where: a.retrieval_group = 'missed_neither' }
     not_checkable is a.count() { where: a.retrieval_group = 'not_checkable' }
-    near is a.count() { where: a.outcome_code = 'near' }
     unsure is a.count() { where: a.outcome_code = 'unsure' }
     not_scored is a.count() { where: a.retrieval_group = 'not_scored' }
     checked is a.count() { where: a.retrieval_group ~ r'^(found|missed)_(right|wrong|neither)$' }
@@ -266,7 +271,7 @@ source: retrieval_points is retrieval_point_rows extend {
     where: in_use = true or full_candidate = true
     select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, full_candidate, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
-      missed_wrong, missed_neither, not_checkable, near, unsure, not_scored, checked, found, mean_recall, found_share,
+      missed_wrong, missed_neither, not_checkable, unsure, not_scored, checked, found, mean_recall, found_share,
       entities_needed is entities_needed ?? 0, entities_found is entities_found ?? 0, entity_share, pass_rate
     order_by: started_at
     limit: 5000
@@ -275,7 +280,7 @@ source: retrieval_points is retrieval_point_rows extend {
   view: in_run is {
     select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
-      missed_wrong, missed_neither, not_checkable, near, unsure, not_scored, checked, found, mean_recall, found_share,
+      missed_wrong, missed_neither, not_checkable, unsure, not_scored, checked, found, mean_recall, found_share,
       entities_needed is entities_needed ?? 0, entities_found is entities_found ?? 0, entity_share, pass_rate
     order_by: started_at
     limit: 2000
@@ -285,7 +290,7 @@ source: retrieval_points is retrieval_point_rows extend {
     where: is_latest = true
     select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
       base_version, in_use, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
-      missed_wrong, missed_neither, not_checkable, near, unsure, not_scored, checked, found, mean_recall, found_share,
+      missed_wrong, missed_neither, not_checkable, unsure, not_scored, checked, found, mean_recall, found_share,
       entities_needed is entities_needed ?? 0, entities_found is entities_found ?? 0, entity_share, pass_rate
     order_by: target
     limit: 5000
@@ -322,6 +327,57 @@ source: retrieval_needs is search_need extend {
     group_by: miss_reason
     aggregate: need_count
     order_by: need_count desc
+  }
+}
+
+#(doc) The ways to answer a question on the model version an answer was measured on: the golden's routes Score read for it (golden_routes.py; one row per route, and one row with no query for a question with none). `route_source` is the source the route starts from, `joins` the joins it goes through, `fields_json` the fields it reads and `needs_json` what search has to return for it; `state` says whether it still gives the golden's value on this model version (golden_rules.ROUTE_STATES); `missing_json` lists the terms the model does not define, on every row of the question.
+source: answer_routes is answer extend {
+  join_many: r is route on r.routes_id = routes_id and r.qid = qid
+} -> {
+  where: r.routes_id is not null
+  select: answer_key is `key`, target, qid, seq is r.seq, question_state is r.question_state, query is r.query,
+    reading is r.reading, route_source is r.`source`, route_view is r.`view`, joins is r.joins,
+    fields_json is r.fields_json, needs_json is r.needs_json, state is r.state, why_state is r.why_state,
+    missing_json is r.missing_json
+} extend {
+  primary_key: route_key
+  dimension: route_key is concat(answer_key, '|', seq::string)
+  #(doc) One answer's routes, filtered by answer_key, in the order the golden lists them.
+  view: of_answer is {
+    select: seq, question_state, query, reading, route_source, route_view, joins, fields_json, needs_json, state,
+      why_state, missing_json
+    order_by: seq
+    limit: 200
+  }
+}
+
+#(doc) Each query an answer ran, in order (Measure's query_run rows, measure_rules.query_record): the source it entered, the view it ran, the joins it went through and the fields it read, whether it failed, and whether it is the answer's final query. `known` is false when the server could not say what the query read.
+source: answer_queries is query_run extend {
+  dimension: answer_key is concat(run_id, '|', qid, '|0')
+  #(doc) One answer's queries, filtered by answer_key.
+  view: of_answer is {
+    select: seq, query, model_path, query_source is `source`, query_view is `view`, joins, fields_json, failed,
+      error, final, known
+    order_by: seq
+    limit: 500
+  }
+}
+
+#(doc) Who has the authority over each revision of a question's golden (golden_rules.AUTHORITIES, by name): the row written last at that revision.
+source: golden_authority is golden -> {
+  group_by: target, qid, revision, authority, written_at is `at`
+  calculate: newest is row_number() { partition_by: target, qid, revision; order_by: written_at desc }
+} -> {
+  where: newest = 1
+  select: target, qid, revision, authority
+} extend {
+  primary_key: authority_key
+  dimension: authority_key is concat(target, '|', qid, '|', revision::string)
+  #(doc) One question's revisions, filtered by qid.
+  view: of_question is {
+    select: revision, authority
+    order_by: revision desc
+    limit: 200
   }
 }
 

@@ -48,9 +48,10 @@ export const GLOSSARY = [
   { term: 'Run', match: ['runs'], plain: 'One request to the eval loop, start to finish: for example "improve quality on this package".' },
   { term: 'Measurement', match: ['measurements'], plain: 'One pass over the questions (each answered once and judged) or over the workload queries (each timed).' },
   { term: 'Check', match: ['checks', 'try 1', 'try 2', 'tries'], plain: 'The same model measured twice, try 1 and try 2, so a lucky answer is not taken for a real change. A number from a check is the average of its two tries.' },
-  { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, a near match, or, when the judges disagreed or were not sure, left for a person to decide. The share right is right answers over right and wrong ones: a near match and one left for a person are neither right nor wrong, and are counted on their own.' },
-  { term: 'Near match', match: ['near matches'], plain: 'The judge found the answer close to the right one, but not the same. It is neither right nor wrong: left out of the share right, and counted on its own.' },
+  { term: 'Verdict', plain: 'The judge’s call on one answer: right or wrong, or, when the judges disagreed or were not sure, left for a person to decide. A close answer is wrong, and says how it was wrong. The share right is right answers over right and wrong ones: one left for a person is neither right nor wrong, and is counted on its own.' },
   { term: 'Right answer', match: ['key', 'keys', 'golden', 'golden'], plain: 'The answer a question should get, fixed ahead of time. Who settles it depends on the question: the data (two different queries on the raw data that agree), the model’s own definition (checked against the raw data), a definition or a figure a person gave, or nobody (then a right answer says which reading it took). The judge compares each answer’s result with it.' },
+  { term: 'Route', match: ['routes', 'another route'], plain: 'One way to answer a question on one version of the model: the source a query starts from, the joins it goes through and the fields it reads. A right answer lists the routes it expects. An answer that gets the right value another way is still right, and says “by another route”.' },
+  { term: 'Awaiting sign-off', match: ['sign-off'], plain: 'A question whose right answer changed during a run. The run leaves it out of its comparisons until a person approves the change, or a review agent that a person turned on does.' },
   { term: 'Split', match: ['working questions', 'test split'], plain: 'Each question’s one use, chosen once: a working question (the loop reads it to choose a change) or a holdout question.' },
   { term: 'Holdout', match: ['held-out', 'holdout questions'], plain: 'Questions the loop never looks at while choosing a change. They check that a change helps beyond the questions it studied.' },
   { term: 'Search found', match: ['search missed', 'not checkable'], plain: 'How much of what a question needs (the fields, sources and views its right answer uses) the search tool returned to the agent.' },
@@ -86,7 +87,8 @@ export const TERMS = [
   { re: /\bkeep rule\b/i, term: 'Keep rule' },
   { re: /\b(goldens?|golden|keys?)\b/i, term: 'Right answer' },
   { re: /\bcandidates?\b/i, term: 'Change' },
-  { re: /\bnear match(es)?\b/i, term: 'Near match' },
+  { re: /\broutes?\b/i, term: 'Route' },
+  { re: /\bsign-off\b/i, term: 'Awaiting sign-off' },
   { re: /\bAfter(?=:|\)| replay| check)/, term: 'After' },
   { re: /\b(typical query|p50)\b/i, term: 'Typical query' },
   { re: /\b(slowest 5%|p95)/i, term: 'Slowest 5%' },
@@ -132,7 +134,7 @@ export function examplesLine({ quality = false, latency = false } = {}) {
  * candidate, say): app.js fills it from the rows, and keeps `page` when the rows have none.
  */
 export const QUALITY_LOOP = [
-  { say: 'Questions with known right answers', page: ['quality-questions'], more: 'A set of questions, each with its right answer, worked out ahead of time from the raw data by two different queries that agree.' },
+  { say: 'Questions with known right answers', page: ['quality-questions'], more: 'A set of questions, each with its right answer, fixed ahead of time: worked out from the raw data by two different queries that agree, or given by the model’s own definition or by a person.' },
   { say: 'An agent answers each one', page: ['life-of-a-question'], more: 'An agent that never sees the right answers answers each question, searching the model the way a person’s agent would.' },
   { say: 'Each answer is scored', page: ['quality-score'], more: 'A judge compares each answer’s result with the right answer: right or not. The model is measured twice (two tries), so one lucky answer does not count. A question right on one try and wrong on the other counts as not right yet.' },
   { say: 'Check what search returned, for free', page: ['quality-search'], more: 'The searches the agent sent are run again and checked against the fields each right answer needs. It is free and takes seconds, and it shows which questions search let down.' },
@@ -304,7 +306,7 @@ export const range = (low, high) => (low === null || low === undefined ? '' : `$
 export const between = (lo, hi, n) => (lo === null || lo === undefined ? null : lo === hi ? `${lo} of ${n}` : `${lo} to ${hi} of ${n}`)
 /** A verdict in words, with a mark a reader can scan for. */
 export function outcomeText(outcome) {
-  return { right: '✓ Right', wrong: '✗ Wrong', 'no verdict': '– No verdict', 'near match': '~ Near match, neither right nor wrong', 'not counted: key judged wrong': '– Not counted: the judge says the right answer is wrong' }[outcome] || outcome || ''
+  return { right: '✓ Right', wrong: '✗ Wrong', 'no verdict': '– No verdict', 'not counted: key judged wrong': '– Not counted: the judge says the right answer is wrong' }[outcome] || outcome || ''
 }
 /** n things, with the word in the singular for one: plural(1, 'run') is "1 run". */
 export const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`
@@ -366,7 +368,7 @@ export const hitUnmatched = (h) => !isTrue(h?.matched)
 // The gates R candidate went past (record.py's CANDIDATE_GATES), in words, as rules.json says them (record.py GATE_WORDS).
 export const GATE_WORDS = new Proxy({}, { get: (_, k) => RULES?.gates?.[k] })
 /** "1 of 3 tries, 1 neither right nor wrong": the tries a question was wrong, from a decision row's `fails` (wrong) and `failed` (every try
- * that did not pass, a near match or an unsure judge included, which is neither right nor wrong). */
+ * that did not pass, an unsure judge included, which is neither right nor wrong). */
 export const wrongOfTries = (fails, failed, attempts) => {
   const neither = Number(failed || 0) - Number(fails || 0)
   return `${Number(fails || 0)} of ${plural(Number(attempts || 0), 'try', 'tries')}${neither > 0 ? `, ${neither} neither right nor wrong` : ''}`
@@ -585,18 +587,18 @@ export function notScored(q, latest) {
 // ---- Did search find what each answer needed (score_rules.SEARCH_SPLIT) ----
 /**
  * The six groups of answers with a verdict, in the order a person reads them, with who acts on each. Whether search
- * found what an answer needed does not depend on its verdict, so a near match and an unsure answer have groups too.
+ * found what an answer needed does not depend on its verdict, so an unsure answer has groups too.
  * The history model names each answer's group (`retrieval_group`); these are its words.
  */
 export const SEARCH_GROUPS = [
   { key: 'found_right', label: 'Right, and search found everything it needed', who: 'Nothing to fix.' },
   { key: 'found_wrong', label: 'Wrong, though search found everything it needed', who: 'The agent had the data and built or read the answer wrong.' },
   { key: 'found_neither', label: 'Neither right nor wrong, and search found everything it needed', who: 'A person reads the answer beside the golden: the judges called it close, or were not sure.' },
-  { key: 'missed_right', label: 'Right, though search missed something', who: 'The agent found the data another way, or the golden names more than the answer needs.' },
+  { key: 'missed_right', label: 'Right, though search missed something', who: 'The agent found the data another way, or the routes written for the question ask for more than the answer needs.' },
   { key: 'missed_wrong', label: 'Wrong, and search missed something', who: 'The model’s docs did not let search find what the question needs. The model owner can fix this.' },
   { key: 'missed_neither', label: 'Neither right nor wrong, and search missed something', who: 'The model’s docs may not have let search find what the question needs; a person reads the answer beside the golden.' },
 ]
-export const SEARCH_WORDS = { ...Object.fromEntries(SEARCH_GROUPS.map((g) => [g.key, g.label])), not_checkable: 'Not checked: the golden names nothing in the model', not_scored: 'Not scored' }
+export const SEARCH_WORDS = { ...Object.fromEntries(SEARCH_GROUPS.map((g) => [g.key, g.label])), not_checkable: 'Not checked: the model has no field for it, or no route is written for this model version', not_scored: 'Not scored' }
 /** "k of n entities found", for one answer or pooled over many. Null when nothing was needed. */
 export function entitiesFound(found, needed) {
   if (!needed) return null
@@ -618,7 +620,7 @@ export function searchHead(p, noun = 'question') {
   if (!p) return null
   const n = (k) => plural(k, noun)
   const unknown = p.not_checkable || 0
-  if (!p.checked || !p.entities_needed) return `Search was not checked: ${unknown ? `for the ${n(unknown)} scored, the right answer names nothing in the model or no search response was recorded.` : 'no answer was scored.'}`
+  if (!p.checked || !p.entities_needed) return `Search was not checked: ${unknown ? `for the ${n(unknown)} scored, the model has no field for a term it rests on, no route is written for this model version, or no search was recorded.` : 'no answer was scored.'}`
   // A pooled count: the things each checked answer's right answer needs, added over the answers (audit N-27).
   return `Search returned ${p.entities_found} of the ${p.entities_needed} things the answers to ${n(p.checked)} needed (${pct(p.entities_found / p.entities_needed)}).`
 }
@@ -636,15 +638,15 @@ export function groupsLine(splits) {
 }
 /**
  * Every answer the tries did not get right, each kind named in the words the measurement page adds up with: { n, text },
- * "2 wrong, 1 near match". `points` are retrieval_points rows, one per try. A count is right of all asked, so a near
- * match, an answer left for a person and one not scored are each not right.
+ * "2 wrong, 1 left for a person". `points` are retrieval_points rows, one per try. A count is right of all asked, so
+ * an answer left for a person and one not scored are each not right.
  */
 export function notRightWords(points) {
   const sum = (k) => (points || []).reduce((t, p) => t + (Number(p[k]) || 0), 0)
-  const answers = sum('answers'), right = sum('passed'), near = sum('near'), unsure = sum('unsure')
+  const answers = sum('answers'), right = sum('passed'), unsure = sum('unsure')
   const wrong = sum('scored') - right
-  const none = answers - sum('scored') - near - unsure
-  const text = [wrong ? `${wrong} wrong` : '', near ? plural(near, 'near match', 'near matches') : '', unsure ? `${unsure} left for a person` : '',
+  const none = answers - sum('scored') - unsure
+  const text = [wrong ? `${wrong} wrong` : '', unsure ? `${unsure} left for a person` : '',
     none ? `${none} not scored` : ''].filter(Boolean).join(', ')
   return { n: answers - right, text }
 }
@@ -664,7 +666,7 @@ export function searchRest(p, noun = 'question') {
     line += ` It found every one for ${n(p.found)}; ${p.found_right} of those ${were(p.found_right)} answered right.`
     if (missed) line += ` For the other ${missed} it missed something; ${p.missed_right} of those ${were(p.missed_right)} right anyway.`
   }
-  if (unknown) line += ` ${n(unknown)} could not be checked: the right answer names nothing in the model, or a search response was not recorded.`
+  if (unknown) line += ` ${n(unknown)} could not be checked: the model has no field for a term it rests on, no route is written for this model version, or no search was recorded.`
   return line.trim()
 }
 
@@ -752,7 +754,7 @@ export const stoppedEarly = (w) => recordedNothing(w) && !w.steps_running && !(w
 export function measuredOnce(ms) {
   const m = list(ms).filter((x) => x.kind === 'quality' && x.passed != null).at(-1)
   if (!m) return null
-  return `one measurement, not a check of two tries, so no number over time: ${scoreLine({ right: m.passed, asked: m.questions, decided: m.decided, near: m.near, unsure: m.unsure })}`
+  return `one measurement, not a check of two tries, so no number over time: ${scoreLine({ right: m.passed, asked: m.questions, decided: m.decided, unsure: m.unsure })}`
 }
 /**
  * What a run found, in one plain sentence: "Answers right 77.5 → 83.5 of 88; one change kept.", "No change: none of
@@ -861,11 +863,11 @@ export function trafficLine({ queries = 0, runs = 0, sources = 0, asks = 0 } = {
   if (asks) parts.push(`${runs ? 'and asked' : 'People asked'} ${plural(asks, 'question')}`)
   return parts.length ? `${parts.join(', ')}.` : null
 }
-/** One scored try of the model in use, in Score's one line: "18 of 22 right; the rate is 18 of 20 (90%); left out of the rate: 2 near match, 0 unsure. Search found 84% of what they needed." */
+/** One scored try of the model in use, in Score's one line: "18 of 22 right; the rate is 18 of 20 (90%); left out of the rate: 2 unsure. Search found 84% of what they needed." */
 export function qualityNow(p) {
   if (!p || !p.scored) return null
   const found = p.entities_needed ? ` Search found ${pct(p.entities_found / p.entities_needed)} of what they needed.` : ''
-  return `${scoreLine({ right: p.passed, asked: p.answers ?? p.scored, decided: p.scored, near: p.near, unsure: p.unsure })}.${found}`
+  return `${scoreLine({ right: p.passed, asked: p.answers ?? p.scored, decided: p.scored, unsure: p.unsure })}.${found}`
 }
 /** The latest replay in a sentence: "Typical query 0.84 s, slowest 5% 3.20 s; 22% of runs take over 1 second." */
 export function latencyNow(m) {
@@ -1941,7 +1943,7 @@ export const voidedWords = (m) => (isTrue(m?.voided)
   ? `This measurement does not count: ${m.void_why || 'no reason was given'}${m.voided_by ? ` (set aside by ${m.voided_by})` : ''}. It is left out of every number, chart and latest measurement.`
   : null)
 /**
- * One measurement's answers, as parts that add up to the whole: right, near match, wrong, and no verdict, each part
+ * One measurement's answers, as parts that add up to the whole: right, left for a person, wrong, and no verdict, each part
  * left out when it has none (right is always said). `rows` are answers with `outcome` in words.
  */
 export function verdictParts(rows) {
@@ -1949,7 +1951,6 @@ export function verdictParts(rows) {
   const n = (k) => list.filter((a) => verdictKey(a) === k).length
   const parts = [
     { key: 'right', n: n('right'), word: () => 'right' },
-    { key: 'near', n: n('near'), word: (k) => (k === 1 ? 'near match' : 'near matches') },
     { key: 'human', n: n('human'), word: () => 'left for a person' },
     { key: 'wrong', n: n('wrong'), word: () => 'wrong' },
     { key: 'none', n: n('none'), word: () => 'with no verdict' },
@@ -1957,13 +1958,13 @@ export function verdictParts(rows) {
   return { parts, total: list.length }
 }
 /**
- * Which part of the whole one answer is in: right, near (a near match), human (the judges disagreed, or were not sure
+ * Which part of the whole one answer is in: right, human (the judges disagreed, or were not sure
  * enough, and left it to a person: verdict `needs_human`, neither right nor wrong), wrong or none. A person's override
  * (outcome right or wrong) wins over the judges' verdict.
  */
 export function verdictKey(a) {
   if (a?.verdict === 'needs_human' && !['right', 'wrong'].includes(a?.outcome)) return 'human'
-  return { right: 'right', wrong: 'wrong', 'near match': 'near' }[a?.outcome] || 'none'
+  return { right: 'right', wrong: 'wrong' }[a?.outcome] || 'none'
 }
 /**
  * Why one answer was left for a person: `judge_agree` false is a split vote, true is votes that agreed but were
@@ -1971,15 +1972,163 @@ export function verdictKey(a) {
  */
 export const humanWhy = (a) => (a?.judge_agree === false ? 'the judges disagreed'
   : a?.judge_agree === true ? 'the judges agreed but were not sure' : 'the judges disagreed, or were not sure')
-/** One answer's verdict in words, with a mark a reader can scan for. */
+/** One answer's verdict in words, with a mark a reader can scan for. A try with an outcome says it in the framework's words ("✓ Right, by another route", "✗ Wrong: another population"). */
 export const verdictText = (a) => (a?.no_golden ? '– Not scored: no right answer to compare with'
-  : { right: '✓ Right', wrong: '✗ Wrong', near: '~ Near match, neither right nor wrong', human: `? Left for a person to decide, because ${humanWhy(a)} (neither right nor wrong)`, none: '– No verdict' }[verdictKey(a)])
+  : tryOutcomeWords(a) && VERDICT_MARK[verdictKey(a)] ? `${VERDICT_MARK[verdictKey(a)]} ${tryOutcomeWords(a)}`
+  : { right: '✓ Right', wrong: '✗ Wrong', human: `? Left for a person to decide, because ${humanWhy(a)} (neither right nor wrong)`, none: '– No verdict' }[verdictKey(a)])
+const VERDICT_MARK = { right: '✓', wrong: '✗' }
+
+// ---- One try's outcome, and what its page lists (the framework's words: rules.json `framework`, written from the
+// boxes' rules files; reference/framework.md states them). Nothing here retypes a label or a rule. ----
+const framework = () => {
+  if (!RULES?.framework) throw new Error('rules.json has no framework words: build the history package again')
+  return RULES.framework
+}
+const lowerFirst = (s) => String(s ?? '').replace(/^./, (c) => c.toLowerCase())
+/**
+ * One try's outcome in the framework's words (score_rules.TRY_OUTCOMES): "Right", "Right, by another route", "Handled
+ * an unclear question as the set asks", and for a wrong one how it was wrong (WRONG_TAGS): "Wrong: another population".
+ * Null when Score gave the try no outcome (the judges were not sure, or it has no verdict).
+ */
+export function tryOutcomeWords(a) {
+  const f = framework()
+  const words = a?.try_outcome ? f.try_outcomes?.[a.try_outcome] : null
+  if (!words) return null
+  const tag = a.wrong_tag ? f.wrong_tags?.[a.wrong_tag] : null
+  return tag ? `${words}: ${lowerFirst(tag)}` : words
+}
+/**
+ * Why the keep rule set a question aside, on a change's page. `why` is what Compare stored with it. One whose golden
+ * changed since the run began awaits sign-off (compare_rules.AWAITING_SIGNOFF, which the stored words begin with):
+ * those words are shown as stored, with the two hashes. Any other is a question or right answer that changed between
+ * the tries.
+ */
+export const setAsideWords = (why) => (why && RULES?.framework?.awaiting_signoff && String(why).startsWith(RULES.framework.awaiting_signoff)
+  ? `Set aside, ${why}` : 'Set aside: its question or right answer changed')
+/**
+ * The kind of edit a change states (propose_rules.KINDS_OF_EDIT, by name) and, for one that adds business meaning, the
+ * source that attests it: "Kind of edit: define. Its source: the question list (as-received/questions.md)." Null for a
+ * change that states none.
+ */
+export function editKindLine(c) {
+  const words = c?.edit_kind ? framework().kinds_of_edit?.[c.edit_kind] : null
+  if (!words) return null
+  const source = String(c.attested_source || '').trim().replace(/[.]$/, '')
+  return `Kind of edit: ${lowerFirst(words)}.${source ? ` Its source: ${source}.` : ''}`
+}
+/** Who settles a right answer, in the framework's words (golden_rules.AUTHORITIES, by name). Null for a golden that states none. */
+export const authorityWords = (name) => (name ? framework().authorities?.[name] ?? null : null)
+/** Whether the try's final query took one of the right answer's routes, as the script decided it (score_rules.ROUTE_CHECKS). Null with none. */
+export const routeCheckWords = (a) => (a?.route_check ? framework().route_checks?.[a.route_check] ?? null : null)
+/**
+ * What search did for one answer: { key, label, words } (score_rules.ANSWER_SEARCH_WORDS). Routes that are stale, and a
+ * question the model has nothing to find for, are said as such and never as a miss. Null when the answer has no status.
+ */
+export function answerSearch(a) {
+  const key = isTrue(a?.stale_routes) ? 'stale_routes' : a?.retrieval_state
+  const said = framework().answer_search?.[key]
+  return said ? { key, ...said } : null
+}
+/**
+ * A question's reading over its tries (compare_rules.SERIES_READINGS). The rule is compare_rules.series_reading: the
+ * app only looks the reading up, by the outcomes the tries had, in the table rules.json holds (`series_of`). A try
+ * with no outcome is not a try. Null with no try.
+ */
+export function seriesReading(outcomes) {
+  const had = [...new Set((outcomes || []).filter(Boolean))].sort()
+  return had.length ? framework().series_of?.[had.join('+')] ?? null : null
+}
+/**
+ * One question's tries on the model version of answer `a`, oldest first, and what they read as: { tries: [{ key,
+ * words }], reading, words, failure }. `rows` are the question's answers (answers -> by_run). Null when `a` names no
+ * model version or none of its tries has an outcome.
+ */
+export function seriesOf(rows, a) {
+  if (!a?.model_version) return null
+  const tries = (rows || []).filter((x) => x.model_version === a.model_version && x.try_outcome)
+    .sort((x, y) => new Date(x.measured_at) - new Date(y.measured_at))
+  const reading = seriesReading(tries.map((x) => x.try_outcome))
+  if (!reading) return null
+  const f = framework()
+  return { tries: tries.map((x) => ({ key: x.key, words: tryOutcomeWords(x) })), reading, words: f.series?.[reading] ?? reading, failure: (f.series_failures || []).includes(reading) }
+}
+/** "Tried three times on this model version: right; right, by another route; wrong: another population." */
+export function seriesTriesLine(s) {
+  if (!s) return null
+  const n = s.tries.length
+  return `Tried ${n === 1 ? 'once' : n === 2 ? 'twice' : `${numberWord(n)} times`} on this model version: ${s.tries.map((x) => lowerFirst(x.words)).join('; ')}.`
+}
+/**
+ * What the right answer rests on, one row per term: { term, labels, field, detail, text }. `golden` is the golden's stored rest
+ * (its `definitions`: term, source, and the field or the set's convention it names), `routes` the answer's route rows
+ * (their `missing_json` lists the terms the model does not define), `conventions` the set's (set.json). The labels are
+ * score_rules.RESTS_ON_WORDS: a definition by where it comes from, and a term the model lacks.
+ */
+export function restsOn(golden, routes = [], conventions = []) {
+  const said = framework().rests_on || {}
+  const rows = []
+  const row = (term) => { let r = rows.find((x) => x.term === term); if (!r) { r = { term, labels: [], field: '', detail: [] }; rows.push(r) } return r }
+  const sentence = (s) => { const x = String(s).trim().replace(/^./, (c) => c.toUpperCase()); return /[.!?]$/.test(x) ? x : `${x}.` }
+  for (const d of Array.isArray(golden?.definitions) ? golden.definitions : []) {
+    if (!d || !d.term) continue
+    const r = row(String(d.term))
+    if (said[d.source]) r.labels.push(said[d.source])
+    if (d.field) r.field = entityName(d.field)
+    const c = d.convention ? (conventions || []).find((x) => x && x.id === d.convention) : null
+    if (c?.means) r.detail.push(sentence(c.means))
+    const from = c?.source ? [c.source.document, c.source.by, c.source.when].filter(Boolean).join(', ') : ''
+    if (from) r.detail.push(`From ${from}.`)
+  }
+  for (const m of parse(routes?.[0]?.missing_json) || []) {
+    if (!m || !m.term) continue
+    const r = row(String(m.term))
+    if (said.missing) r.labels.push(said.missing)
+    if (m.why) r.detail.push(sentence(m.why))
+  }
+  // "Definition from the question list. The model does not define this term. Summer is ..."
+  return rows.map((r) => ({ ...r, text: [`${r.labels.join('. ')}${r.field ? ` (${r.field})` : ''}.`, ...r.detail].join(' ') }))
+}
+/**
+ * The right answer's routes on this model version, grouped by the source each starts from: [{ source, routes: [{ fields,
+ * joins, view, query, state, stateWords, why }] }]. `stateWords` says a route that no longer gives the value
+ * (golden_rules.ROUTE_STATES); null for one that does. A row with no query (a question with no route) is left out.
+ */
+export function routesBySource(rows) {
+  const states = framework().route_states || {}
+  // The first state in the order is the one that gives the value (golden_rules.ROUTE_STATE_ORDER): it needs no remark.
+  const good = (framework().route_state_order || [])[0]
+  const by = new Map()
+  for (const r of rows || []) {
+    if (!r.query) continue
+    const src = r.route_source || ''
+    if (!by.has(src)) by.set(src, [])
+    by.get(src).push({ fields: parse(r.fields_json) || [], joins: String(r.joins || '').split(',').filter(Boolean), view: r.route_view || '', query: r.query,
+      state: r.state || '', stateWords: r.state && r.state !== good ? states[r.state] ?? r.state : null, why: r.why_state || '' })
+  }
+  return [...by].map(([source, routes]) => ({ source, routes }))
+}
+/** What one route or query reads, after its source is named: "category and total_sales, through customers, in the view by_category". */
+export function readsLine(x) {
+  const fields = x.fields?.length ? andList(x.fields) : 'no field of the model'
+  return `${fields}${x.joins?.length ? `, through ${andList(x.joins)}` : ''}${x.view ? `, in the view ${x.view}` : ''}`
+}
+/**
+ * One query an answer ran, in a line (`answer_queries` rows, Measure's record of each query): "Query 2, its final
+ * query, started from order_items and read category and total_sales." A failed one says its error; one the server could not
+ * describe says so.
+ */
+export function queryRunLine(q) {
+  const name = `Query ${q.seq}${isTrue(q.final) ? ', its final query,' : ''}`
+  if (isTrue(q.failed)) return `${name} failed${q.error ? `: ${q.error}` : ''}.`
+  if (!isTrue(q.known)) return `${name} ran. What it read is not known: the server could not say.`
+  const fields = parse(q.fields_json) || []
+  const joins = String(q.joins || '').split(',').filter(Boolean)
+  return `${name} started from ${q.query_source || 'a source it did not name'} and read ${readsLine({ fields, joins, view: q.query_view })}.`
+}
 /** What a verdict left to a person means, said wherever one is counted. */
 export const NEEDS_HUMAN = 'The judges disagreed, or were not sure enough, so the answer is left for a person to check. Until one does, it is neither right nor wrong: left out of the share right.'
-/** "81 right + 1 near match + 6 wrong = 88". */
+/** "81 right + 1 left for a person + 6 wrong = 88". */
 export const addsUpLine = ({ parts, total }) => `${parts.map((p) => p.text).join(' + ')} = ${total}`
-/** What a near match is, said wherever one is counted. */
-export const NEAR_MATCH = 'The judge found the answer close to the right one, but not the same. It is neither right nor wrong: left out of the share right, and counted on its own.'
 /** Why an answer that was not right went wrong, in one line, from what search returned for it. */
 export function notRightReason(a) {
   const g = String(a?.retrieval_group || '')
@@ -2297,18 +2446,17 @@ export function tryPlace(m, links = (i) => `Try ${i + 1}`) {
 }
 /**
  * Score's one line, filled from rules.json (`score_line`, written from eval-loop/scripts/boxes/score_rules.py) the way R
- * fills it: "8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 near match, 0 unsure". `p` is { right, asked,
- * decided, near, unsure }, whole answers of one try. `from` 1 leaves out the first part, for a sentence that already
- * says how many were right. With `tries` above one, `p` holds near and unsure added up over the tries, and the line is
- * the one a number averaged over tries carries beside it: "over its two tries, 1 near match and 0 unsure were left out
- * of the rate".
+ * fills it: "8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 unsure". `p` is { right, asked,
+ * decided, unsure }, whole answers of one try. `from` 1 leaves out the first part, for a sentence that already
+ * says how many were right. With `tries` above one, `p` holds unsure added up over the tries, and the line is
+ * the one a number averaged over tries carries beside it: "over its two tries, 1 unsure were left out of the rate".
  */
 export function scoreLine(p, from = 0, tries = 1) {
   const line = RULES?.score_line
   if (!line) throw new Error('rules.json has no score_line: build the history package again')
-  if (tries > 1) return line.tries.replace(/\{(\w+)\}/g, (_, k) => ({ tries: numberWord(tries), near: p.near ?? 0, unsure: p.unsure ?? 0 })[k])
+  if (tries > 1) return line.tries.replace(/\{(\w+)\}/g, (_, k) => ({ tries: numberWord(tries), unsure: p.unsure ?? 0 })[k])
   const decided = Number(p.decided) || 0
-  const said = { right: avgText(p.right ?? 0), asked: avgText(p.asked ?? 0), decided: avgText(decided), near: avgText(p.near ?? 0), unsure: avgText(p.unsure ?? 0), rate: decided ? `${Math.round((100 * Number(p.right)) / decided)}%` : '' }
+  const said = { right: avgText(p.right ?? 0), asked: avgText(p.asked ?? 0), decided: avgText(decided), unsure: avgText(p.unsure ?? 0), rate: decided ? `${Math.round((100 * Number(p.right)) / decided)}%` : '' }
   const parts = line.parts.map((t) => t.replace(/\{(\w+)\}/g, (_, k) => said[k]))
   if (!decided) parts[1] = line.none_decided
   return parts.slice(from).join('; ')
@@ -2320,8 +2468,8 @@ export function scoreLine(p, from = 0, tries = 1) {
 const pointScoreRest = (p) => {
   if (!p || p.decided_avg == null) return null
   const tries = Number(p.tries) || 1
-  return tries > 1 ? scoreLine({ near: p.near_total, unsure: p.unsure_total }, 0, tries)
-    : scoreLine({ right: p.right_avg, decided: p.decided_avg, near: p.near_avg, unsure: p.unsure_avg }, 1)
+  return tries > 1 ? scoreLine({ unsure: p.unsure_total }, 0, tries)
+    : scoreLine({ right: p.right_avg, decided: p.decided_avg, unsure: p.unsure_avg }, 1)
 }
 /** Beside the quality headline: what the latest measurement left out of the rate (and its rate, for one try). Null when it has none. */
 export function qualityScoreLine(points) {
@@ -2335,7 +2483,7 @@ export function measurementScoreLine(rows) {
   const list = rows || []
   if (!list.length) return null
   const n = (k) => list.filter((a) => verdictKey(a) === k).length
-  return `${scoreLine({ right: n('right'), asked: list.length, decided: n('right') + n('wrong'), near: n('near'), unsure: n('human') })}.`
+  return `${scoreLine({ right: n('right'), asked: list.length, decided: n('right') + n('wrong'), unsure: n('human') })}.`
 }
 /**
  * The quality headline's words: { first, latest } each "77.5 of 88", and the sentence's other parts. With one

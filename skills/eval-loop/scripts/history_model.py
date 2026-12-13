@@ -197,9 +197,9 @@ ANSWER_COUNTED = """select a.* from ({answer}) a
 
 
 # An answer is scored when its outcome is pass or fail (record.ANSWER_OUTCOMES):
-# the pass rate is passes over these, as score_rules.pass_rate says. A near
-# match, "judges not sure" (`unsure`) and an answer whose golden the judge says is
-# wrong (`not_counted`) are none of them. Every count of scored answers here
+# the pass rate is passes over these, as score_rules.pass_rate says. "Judges
+# not sure" (`unsure`) and an answer whose golden the judge says is wrong
+# (`not_counted`) are neither. Every count of scored answers here
 # uses this, and record.split_counts the same.
 SCORED = "outcome in ('pass', 'fail')"
 

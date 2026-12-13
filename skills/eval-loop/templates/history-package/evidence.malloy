@@ -87,12 +87,14 @@ source: candidate_evidence is decision_item extend {
     golden_revision_decided is dg.golden_revision_decided
     #(doc) When an agent's repair of the golden was stored, after the base was first measured and no later than the decision: some of the base's tries were judged under an earlier golden. Null when none was.
     golden_repaired_at is dg.golden_repaired_at
+    #(doc) Why Compare set the question aside, as it stored it (compare.pool): its question or golden changed between the tries, or its golden's fixed part changed since the run's first pin, so it awaits sign-off (compare_rules.AWAITING_SIGNOFF). Null for a question that was compared.
+    set_aside_why is i.why
   #(doc) One candidate's targets, regressions, lost questions and every question that failed on it, filtered by candidate_id.
   view: by_question is {
     where: is_target or regression or lost or candidate_failed > 0
     select: qid, question, split, role, is_target, regression, moved, flip, flip_title, base_failed, base_fails,
       base_attempts, candidate_failed, candidate_fails, candidate_attempts, failed_answer_key, failed_judge_reason,
-      decision_statistic, golden_revision_decided, golden_repaired_at
+      decision_statistic, golden_revision_decided, golden_repaired_at, set_aside_why
     order_by: is_target desc, regression desc, candidate_failed desc, qid
     limit: 2000
   }

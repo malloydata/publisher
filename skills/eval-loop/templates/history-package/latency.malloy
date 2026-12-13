@@ -144,7 +144,7 @@ source: measurements is measurement_totals extend {
       parts, rerun, selection, selection_label, selection_requested, selection_reason, selection_reason_label,
       selection_members, confirms_kept,
       base_version, draft, content_hash, retrieval_mode, started_at, ended_at, `seconds`, status,
-      answerer_model, judge_model, max_turns, questions, passed, decided, not_scored, near, unsure, try_passed,
+      answerer_model, judge_model, max_turns, questions, passed, decided, not_scored, unsure, try_passed,
       try_questions, turns_total, input_tokens, output_tokens, answers_with_tokens, queries,
       total_ms, failed, p50_ms, p95_ms, share_instant, share_slow, bytes_once, bytes_weighted, bytes_recorded,
       `package`, host, environment, published, test_package_words, from_storage, usable_replay,
@@ -155,7 +155,7 @@ source: measurements is measurement_totals extend {
     select: run_id, label, seq, kind, kind_label, role, candidate_id, check_n, side, slice, part, parts, draft,
       base_version, started_at, status, rerun, selection, selection_label, selection_requested,
       selection_reason_label, selection_members, confirms_kept,
-      passed, decided, near, unsure, questions, try_passed, try_questions, turns_total, input_tokens, output_tokens,
+      passed, decided, unsure, questions, try_passed, try_questions, turns_total, input_tokens, output_tokens,
       total_ms, queries, failed, p50_ms, p95_ms, bytes_weighted, bytes_recorded, `seconds`, usable_replay,
       voided, void_why
     order_by: seq, started_at

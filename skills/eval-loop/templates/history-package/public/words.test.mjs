@@ -62,13 +62,16 @@ test('a golden splits into its measurement and question', () => {
   assert.deepEqual(answerKey('q-w-1a|some-question|0'), { run: 'q-w-1a', qid: 'some-question', attempt: '0' })
 })
 test('every verdict has words', () => {
-  for (const o of ['right', 'wrong', 'no verdict', 'near match']) assert.notEqual(outcomeText(o), o)
+  for (const o of ['right', 'wrong', 'no verdict']) assert.notEqual(outcomeText(o), o)
+  // Near match is gone as an outcome: a close answer is wrong, with a tag for how.
+  assert.equal(outcomeText('near match'), 'near match')
 })
 test('the glossary defines each word once, in a sentence', () => {
   const terms = GLOSSARY.map((g) => g.term.toLowerCase())
   assert.equal(new Set(terms).size, terms.length)
   for (const g of GLOSSARY) assert.match(g.plain, /\.$/, g.term)
-  for (const word of ['run', 'step', 'measurement', 'check', 'change', 'split', 'flip', 'right answer', 'verdict', 'near match', 'holdout']) assert.ok(terms.some((t) => t.startsWith(word)), word)
+  for (const word of ['run', 'step', 'measurement', 'check', 'change', 'split', 'flip', 'right answer', 'verdict', 'holdout']) assert.ok(terms.some((t) => t.startsWith(word)), word)
+  assert.ok(!terms.includes('near match'))
 })
 test('a range of times carries its unit once, and never runs into the next word', () => {
   assert.equal(secsRange(5820, 7603), '5.82–7.60 s')
@@ -223,7 +226,7 @@ test('what a run found is one plain sentence', async () => {
   const quick = { kinds: kinds(['measure_quality', 'done']), checks_total: 1, checks_unverified: 1, measurements_taken: 1, candidates: [] }
   assert.equal(runOutcome(quick), 'Its only check is unverified (one try, or part of the set), so it gives no number over time.')
   const { measuredOnce } = await import('./words.js')
-  const ms = [{ kind: 'quality', check_n: 1, passed: 11, decided: 12, near: 0, unsure: 0, questions: 12 }]
+  const ms = [{ kind: 'quality', check_n: 1, passed: 11, decided: 12, unsure: 0, questions: 12 }]
   assert.equal(measuredOnce(ms), 'one measurement, not a check of two tries, so no number over time: 11 of 12 right; the rate is 11 of 12 (92%); left out of the rate: 0 unsure')
   assert.equal(runOutcome(quick, { quality: measuredOnce(ms) }), 'One measurement, not a check of two tries, so no number over time: 11 of 12 right; the rate is 11 of 12 (92%); left out of the rate: 0 unsure.')
   assert.equal(measuredOnce([{ kind: 'latency' }]), null)
@@ -267,11 +270,11 @@ test('what search found leads, in the words of score_retrieval.split_line', () =
   assert.equal(searchLine({ found_right: 1, found_wrong: 1, missed_right: 0, missed_wrong: 0, not_checkable: 0, checked: 2, found: 2, entities_needed: 3, entities_found: 3 }, 'case'),
     'Search returned 3 of the 3 things the answers to 2 cases needed (100%). It found every one for 2 cases; 1 of those was answered right.')
   assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 1, checked: 1, found: 1, entities_needed: 2, entities_found: 2 })
-    .endsWith('1 question could not be checked: the right answer names nothing in the model, or a search response was not recorded.'))
-  // A near match whose search missed something is one of the other ones: search does not depend on the verdict.
+    .endsWith('1 question could not be checked: the model has no field for a term it rests on, no route is written for this model version, or no search was recorded.'))
+  // An unsure answer whose search missed something is one of the other ones: search does not depend on the verdict.
   assert.equal(searchLine({ found_right: 1, found_wrong: 0, found_neither: 0, missed_right: 0, missed_wrong: 0, missed_neither: 1, not_checkable: 0, checked: 2, found: 1, entities_needed: 3, entities_found: 2 }, 'case'),
     'Search returned 2 of the 3 things the answers to 2 cases needed (67%). It found every one for 1 case; 1 of those was answered right. For the other 1 it missed something; 0 of those were right anyway.')
-  assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'Search was not checked: for the 1 question scored, the right answer names nothing in the model or no search response was recorded.')
+  assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'Search was not checked: for the 1 question scored, the model has no field for a term it rests on, no route is written for this model version, or no search was recorded.')
   assert.equal(searchLine({ checked: 0, not_checkable: 0 }), 'Search was not checked: no answer was scored.')
   assert.equal(searchLine(null), null)
   assert.equal(searchHead(p), 'Search returned 210 of the 250 things the answers to 50 questions needed (84%).')
@@ -351,7 +354,7 @@ test('the Overview tells traffic, then quality, then latency, each in one senten
   assert.equal(trafficLine({ queries: 1, runs: 1, sources: 1, asks: 12 }), 'People ran 1 different query once a day, on 1 source, and asked 12 questions.')
   assert.equal(trafficLine({}), null)
   // Score's one line, as R prints it: the count right of all asked, the rate over decided, and what was neither.
-  assert.equal(qualityNow({ answers: 22, passed: 18, scored: 20, near: 2, unsure: 0, entities_needed: 50, entities_found: 42 }), '18 of 22 right; the rate is 18 of 20 (90%); left out of the rate: 0 unsure. Search found 84% of what they needed.')
+  assert.equal(qualityNow({ answers: 22, passed: 18, scored: 20, unsure: 0, entities_needed: 50, entities_found: 42 }), '18 of 22 right; the rate is 18 of 20 (90%); left out of the rate: 0 unsure. Search found 84% of what they needed.')
   assert.equal(qualityNow({ answers: 20, passed: 18, scored: 20, entities_needed: 0 }), '18 of 20 right; the rate is 18 of 20 (90%); left out of the rate: 0 unsure.')
   assert.equal(qualityNow({ scored: 0 }), null)
   assert.equal(latencyNow({ p50_ms: 840, p95_ms: 3200, share_instant: 0.78 }), 'Typical query 840 ms, slowest 5% 3.20 s; 22% of runs take over 1 second.')
@@ -1159,7 +1162,7 @@ test('every word a page defines on first use has a plain meaning, and each jargo
   for (const t of TERMS) assert.ok(plainOf(t.term), `TERMS names "${t.term}", which GLOSSARY does not define`)
   const caught = (text) => TERMS.find((t) => t.re.test(text))?.term ?? null
   for (const [text, term] of [['the holdout questions', 'Holdout'], ['held-out goldens', 'Holdout'], ['the keep rule', 'Keep rule'], ['its golden', 'Right answer'], ['golden', 'Right answer'],
-    ['a candidate', 'Change'], ['a near match', 'Near match'], ['After: built and replayed', 'After'], ['(After)', 'After'], ['the After replay', 'After'], ['p50', 'Typical query'], ['p95', 'Slowest 5%'],
+    ['a candidate', 'Change'], ['After: built and replayed', 'After'], ['(After)', 'After'], ['the After replay', 'After'], ['p50', 'Typical query'], ['p95', 'Slowest 5%'],
     ['a rollup', 'Stored table'], ['#@ persist', 'Persist'], ['#(materialize)', 'Materialize'], ['the baseline', 'Baseline'], ['voided', 'A voided run']]) assert.equal(caught(text), term, text)
   // "After" only where it names the measurement, never a sentence that starts with it.
   assert.equal(caught('After a build, the tables answer.'), null)
@@ -1241,15 +1244,15 @@ test('a measurement is titled from its label, and its answers add up', async () 
   const { measurementTitle, verdictParts, addsUpLine, notRightReason, verdictText, verdictKey } = await import('./words.js')
   assert.equal(measurementTitle('before any change · try 1 of 2'), 'Before any change · try 1 of 2')
   assert.equal(measurementTitle(''), null)
-  const rows = [...Array(81).fill({ outcome: 'right' }), { outcome: 'near match' }, ...Array(6).fill({ outcome: 'wrong' })]
+  const rows = [...Array(81).fill({ outcome: 'right' }), { outcome: 'left for a person', verdict: 'needs_human' }, ...Array(6).fill({ outcome: 'wrong' })]
   const v = verdictParts(rows)
-  assert.deepEqual(v.parts.map((p) => p.key), ['right', 'near', 'wrong'])
-  assert.equal(addsUpLine(v), '81 right + 1 near match + 6 wrong = 88')
+  assert.deepEqual(v.parts.map((p) => p.key), ['right', 'human', 'wrong'])
+  assert.equal(addsUpLine(v), '81 right + 1 left for a person + 6 wrong = 88')
   // A part with none is left out; right is always said.
   assert.equal(addsUpLine(verdictParts([{ outcome: 'wrong' }, { outcome: 'no verdict' }])), '0 right + 1 wrong + 1 with no verdict = 2')
-  assert.equal(addsUpLine(verdictParts([{ outcome: 'near match' }, { outcome: 'near match' }])), '0 right + 2 near matches = 2')
-  const h = verdictParts([{ outcome: 'right' }, { outcome: 'near match', verdict: 'needs_human' }, { outcome: 'near match', verdict: 'near_match' }])
-  assert.equal(addsUpLine(h), '1 right + 1 near match + 1 left for a person = 3')
+  // An old near match converts to wrong (convert_record.py); one the record still calls a near match has no part of its own.
+  const h = verdictParts([{ outcome: 'right' }, { outcome: 'left for a person', verdict: 'needs_human' }, { outcome: 'wrong', verdict: 'no_match' }])
+  assert.equal(addsUpLine(h), '1 right + 1 left for a person + 1 wrong = 3')
   // Votes that agreed but were not sure are not a disagreement.
   assert.equal(verdictText({ outcome: 'judges disagreed', verdict: 'needs_human', judge_agree: false }), '? Left for a person to decide, because the judges disagreed (neither right nor wrong)')
   assert.equal(verdictText({ outcome: 'judges not sure', verdict: 'needs_human', judge_agree: true }), '? Left for a person to decide, because the judges agreed but were not sure (neither right nor wrong)')
@@ -1562,12 +1565,12 @@ test('each group of questions counts right of all it asked, and always shows', a
 
 test('the answers not right are every one but the right ones, each kind named', async () => {
   const { notRightWords, searchNotRightLine } = await import('./words.js')
-  // The tour's latest measurement: 87 and 86 right of 88; one wrong in try 1, one wrong and one near match in try 2.
-  const tries = [{ answers: 88, passed: 87, scored: 88, near: 0, unsure: 0, found_wrong: 1, missed_wrong: 0, found_neither: 0, missed_neither: 0 },
-    { answers: 88, passed: 86, scored: 87, near: 1, unsure: 0, found_wrong: 0, missed_wrong: 0, found_neither: 0, missed_neither: 1 }]
-  assert.deepEqual(notRightWords(tries), { n: 3, text: '2 wrong, 1 near match' })
-  assert.deepEqual(notRightWords([{ answers: 6, passed: 0, scored: 3, near: 1, unsure: 1 }]), { n: 6, text: '3 wrong, 1 near match, 1 left for a person, 1 not scored' })
-  assert.deepEqual(notRightWords([{ answers: 2, passed: 2, scored: 2, near: 0, unsure: 0 }]), { n: 0, text: '' })
+  // Two tries of 88: 87 and 86 right; one wrong in try 1, one wrong and one left for a person in try 2.
+  const tries = [{ answers: 88, passed: 87, scored: 88, unsure: 0, found_wrong: 1, missed_wrong: 0, found_neither: 0, missed_neither: 0 },
+    { answers: 88, passed: 86, scored: 87, unsure: 1, found_wrong: 0, missed_wrong: 0, found_neither: 0, missed_neither: 1 }]
+  assert.deepEqual(notRightWords(tries), { n: 3, text: '2 wrong, 1 left for a person' })
+  assert.deepEqual(notRightWords([{ answers: 6, passed: 0, scored: 3, unsure: 1 }]), { n: 6, text: '3 wrong, 1 left for a person, 2 not scored' })
+  assert.deepEqual(notRightWords([{ answers: 2, passed: 2, scored: 2, unsure: 0 }]), { n: 0, text: '' })
   const sum = { found_wrong: 1, missed_wrong: 0, found_neither: 0, missed_neither: 1 }
   assert.equal(searchNotRightLine(sum, 2), '2 answers not right at the latest measurement, over its two tries: 1 where search missed something, 1 where it found everything.')
   assert.equal(searchNotRightLine({ found_wrong: 1 }, 1), '1 answer not right at the latest measurement: 0 where search missed something, 1 where it found everything.')
@@ -1706,23 +1709,23 @@ test('the app retypes no rule number: each comes from rules.json', async () => {
 // ---- Score's one line (eval-loop/scripts/boxes/score_rules.py score_line), the words R prints ----
 test('the app says a measurement the way R does, and names what is neither right nor wrong', async () => {
   const { scoreLine, qualityScoreLine, measurementScoreLine, runChange } = await import('./words.js')
-  // The live storefront run's first try: 8 right, 2 near matches, 2 wrong, of 12.
-  assert.equal(scoreLine({ right: 8, asked: 12, decided: 10, near: 2, unsure: 0 }), '8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 0 unsure')
-  assert.equal(scoreLine({ right: 0, asked: 1, decided: 0, near: 0, unsure: 1 }), '0 of 1 right; no answer was right or wrong, so no rate; left out of the rate: 1 unsure')
+  // One try of 12: 8 right, 2 wrong, 2 with no verdict.
+  assert.equal(scoreLine({ right: 8, asked: 12, decided: 10, unsure: 0 }), '8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 0 unsure')
+  assert.equal(scoreLine({ right: 0, asked: 1, decided: 0, unsure: 1 }), '0 of 1 right; no answer was right or wrong, so no rate; left out of the rate: 1 unsure')
   // From its answers, as the measurement page has them: a person's override wins, as verdictKey says.
-  const ans = [...Array(8)].map(() => ({ outcome: 'right' })).concat([{ outcome: 'near match' }, { outcome: 'near match' }, { outcome: 'wrong' }, { outcome: 'wrong' }])
+  const ans = [...Array(8)].map(() => ({ outcome: 'right' })).concat([{ outcome: 'no verdict' }, { outcome: 'no verdict' }, { outcome: 'wrong' }, { outcome: 'wrong' }])
   assert.equal(measurementScoreLine(ans), '8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 0 unsure.')
   // A check of two tries: the headline keeps "8 of 12" on average; beside it, the rest in whole answers over the tries,
-  // in R check's words. Nobody can have half a near match.
-  const pt = { answers: 12, tries: 2, right_avg: 8, decided_avg: 10.5, near_avg: 1.5, unsure_avg: 0, near_total: 3, unsure_total: 0, is_latest: true }
-  assert.equal(scoreLine({ near: 3, unsure: 0 }, 0, 2), 'over its two tries, 0 unsure were left out of the rate')
+  // in R check's words. Nobody can have half an unsure answer.
+  const pt = { answers: 12, tries: 2, right_avg: 8, decided_avg: 10.5, unsure_avg: 0, unsure_total: 0, is_latest: true }
+  assert.equal(scoreLine({ unsure: 0 }, 0, 2), 'over its two tries, 0 unsure were left out of the rate')
   assert.equal(qualityScoreLine([pt]), 'At the latest measurement, over its two tries, 0 unsure were left out of the rate.')
   assert.equal(qualityScoreLine([{ answers: 12, right_avg: 8 }]), null)
   assert.equal(runChange([{ ...pt, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12; over its two tries, 0 unsure were left out of the rate')
   assert.equal(runChange([{ answers: 12, right_avg: 6, workflow_run_id: 'w' }, { ...pt, workflow_run_id: 'w' }], 'w', 'quality'),
     'answers right 6 → 8 of 12; at the latest, over its two tries, 0 unsure were left out of the rate')
   // A measurement of one try keeps the whole line, in whole answers already.
-  const one = { answers: 12, tries: 1, right_avg: 8, decided_avg: 10, near_avg: 2, unsure_avg: 0, near_total: 2, unsure_total: 0, is_latest: true }
+  const one = { answers: 12, tries: 1, right_avg: 8, decided_avg: 10, unsure_avg: 0, unsure_total: 0, is_latest: true }
   assert.equal(qualityScoreLine([one]), 'At the latest measurement: the rate is 8 of 10 (80%); left out of the rate: 0 unsure.')
 })
 
@@ -1775,7 +1778,7 @@ test('the Search page names the change that ended the search phase early, with i
   assert.deepEqual(searchEndedBy(cands).map((c) => c.candidate_id), ['c1', 'c3'])
 })
 
-test('a question is wrong only on its fails: a near match is neither, and said so', async () => {
+test('a question is wrong only on its fails: a try the judges were not sure of is neither, and said so', async () => {
   const { wrongOfTries } = await import('./words.js')
   assert.equal(wrongOfTries(1, 2, 3), '1 of 3 tries, 1 neither right nor wrong')
   assert.equal(wrongOfTries(2, 2, 3), '2 of 3 tries')
@@ -1849,4 +1852,124 @@ test('a query a confirm left out of the comparison is listed with why, from its 
     'Left out of the comparison: 1.20 s → 800 ms')
   assert.equal(pairWords({ base_ms: 1200, candidate_ms: 800, saved_ms: 400, move: 'faster', candidate_status: 'same' }),
     'Faster, outside the noise: 1.20 s → 800 ms')
+})
+
+// ---- One answer's page: the try's outcome, the three lists, the series (reference/framework.md; rules.json `framework`) ----
+const FW = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')).framework
+
+test('a try says its outcome in the words of rules.json, and a wrong one how it was wrong', async () => {
+  const { tryOutcomeWords, verdictText, routeCheckWords, authorityWords, editKindLine } = await import('./words.js')
+  for (const [name, words] of Object.entries(FW.try_outcomes)) assert.equal(tryOutcomeWords({ try_outcome: name }), words)
+  assert.equal(tryOutcomeWords({ try_outcome: 'right_other_route' }), 'Right, by another route')
+  assert.equal(tryOutcomeWords({ try_outcome: 'wrong', wrong_tag: 'another_population' }), 'Wrong: another population')
+  for (const tag of Object.keys(FW.wrong_tags)) assert.match(tryOutcomeWords({ try_outcome: 'wrong', wrong_tag: tag }), /^Wrong: [a-z]/)
+  // A try the judges were not sure of has no outcome; the page then says the verdict as before.
+  assert.equal(tryOutcomeWords({ try_outcome: '' }), null)
+  assert.equal(tryOutcomeWords({}), null)
+  assert.equal(verdictText({ outcome: 'right', try_outcome: 'right_other_route' }), '✓ Right, by another route')
+  assert.equal(verdictText({ outcome: 'wrong', try_outcome: 'wrong', wrong_tag: 'statement_left_out' }), '✗ Wrong: a required statement left out')
+  assert.equal(verdictText({ outcome: 'right' }), '✓ Right')
+  assert.equal(verdictText({ outcome: 'left for a person', verdict: 'needs_human', try_outcome: '' }), '? Left for a person to decide, because the judges disagreed, or were not sure (neither right nor wrong)')
+  for (const [name, words] of Object.entries(FW.route_checks)) assert.equal(routeCheckWords({ route_check: name }), words)
+  assert.equal(routeCheckWords({ route_check: '' }), null)
+  assert.equal(authorityWords('business_definition'), FW.authorities.business_definition)
+  assert.equal(authorityWords(''), null)
+  assert.equal(editKindLine({ edit_kind: 'define', attested_source: 'the question list (questions.md).' }), 'Kind of edit: define. Its source: the question list (questions.md).')
+  assert.equal(editKindLine({ edit_kind: 'describe', attested_source: '' }), 'Kind of edit: describe.')
+  assert.equal(editKindLine({ edit_kind: '' }), null)
+})
+
+test('nothing to find and stale routes are said as such, never as a search miss', async () => {
+  const { answerSearch } = await import('./words.js')
+  assert.equal(answerSearch({ retrieval_state: 'complete' }).label, 'found')
+  assert.equal(answerSearch({ retrieval_state: 'short' }).label, 'missed')
+  const none = answerSearch({ retrieval_state: 'nothing_to_find' })
+  assert.deepEqual([none.key, none.label], ['nothing_to_find', 'nothing to find'])
+  assert.equal(none.words, FW.answer_search.nothing_to_find.words)
+  // Stale routes win over what the routes said: the answer was right and its fields came back.
+  for (const state of ['short', 'complete']) {
+    const stale = answerSearch({ retrieval_state: state, stale_routes: true })
+    assert.equal(stale.key, 'stale_routes')
+    assert.doesNotMatch(stale.label, /miss/)
+    assert.match(stale.words, /never a search miss/)
+  }
+  assert.equal(answerSearch({ retrieval_state: 'not_checkable' }).label, 'not checked')
+  assert.equal(answerSearch({}), null)
+})
+
+test('a question’s tries read as the rule reads them, looked up by the outcomes they had', async () => {
+  const { seriesReading, seriesOf, seriesTriesLine } = await import('./words.js')
+  // Every set of outcomes has a reading, and every reading has words.
+  for (const [had, reading] of Object.entries(FW.series_of)) {
+    assert.equal(seriesReading(had.split('+')), reading)
+    assert.equal(seriesReading([...had.split('+')].reverse()), reading)
+    assert.ok(FW.series[reading], reading)
+  }
+  assert.equal(seriesReading(['right', 'right_other_route', 'right']), 'changing_routes')
+  assert.equal(seriesReading(['right_other_route', 'right_other_route']), 'steady_other_route')
+  assert.equal(seriesReading(['right', null, '']), 'steady_right')
+  assert.equal(seriesReading([]), null)
+  const rows = [
+    { key: 'b', model_version: 'm1', try_outcome: 'wrong', wrong_tag: 'another_population', measured_at: '2026-12-11T01:00:00Z' },
+    { key: 'a', model_version: 'm1', try_outcome: 'right_other_route', measured_at: '2026-12-11T00:00:00Z' },
+    { key: 'c', model_version: 'm2', try_outcome: 'right', measured_at: '2026-12-11T02:00:00Z' },
+    { key: 'd', model_version: 'm1', try_outcome: '', measured_at: '2026-12-11T03:00:00Z' }]
+  const s = seriesOf(rows, rows[0])
+  // Only the tries on this answer's model version, oldest first; a try with no outcome is not a try.
+  assert.deepEqual(s.tries, [{ key: 'a', words: 'Right, by another route' }, { key: 'b', words: 'Wrong: another population' }])
+  assert.deepEqual([s.reading, s.words, s.failure], ['some_tries', FW.series.some_tries, true])
+  assert.equal(seriesTriesLine(s), 'Tried twice on this model version: right, by another route; wrong: another population.')
+  const other = seriesOf(rows, rows[2])
+  assert.deepEqual([other.reading, other.failure], ['steady_right', false])
+  assert.equal(seriesTriesLine(other), 'Tried once on this model version: right.')
+  assert.equal(seriesOf(rows, { model_version: '' }), null)
+  assert.equal(seriesOf(rows, { model_version: 'm9' }), null)
+})
+
+test('what the right answer rests on: each term with where its definition comes from, and the routes by source', async () => {
+  const { restsOn, routesBySource, readsLine, queryRunLine } = await import('./words.js')
+  const golden = { definitions: [{ term: 'summer', source: 'attested', convention: 'summer' }, { term: 'sales', source: 'model', field: 'measure:order_items:total_sales' }, { term: 'best', source: 'nobody' }] }
+  const routes = [{ seq: 0, query: null, missing_json: JSON.stringify([{ term: 'summer', why: 'the model has no season field' }, { term: 'margin', why: 'no cost column' }]) }]
+  const conventions = [{ id: 'summer', means: 'Summer is 25 May to 15 September.', source: { document: 'questions.md', when: '2026-09-21' } }]
+  const rows = restsOn(golden, routes, conventions)
+  assert.deepEqual(rows.map((r) => r.term), ['summer', 'sales', 'best', 'margin'])
+  assert.equal(rows[0].text, `${FW.rests_on.attested}. ${FW.rests_on.missing}. Summer is 25 May to 15 September. From questions.md, 2026-09-21. The model has no season field.`)
+  assert.equal(rows[1].text, `${FW.rests_on.model} (order_items.total_sales).`)
+  assert.equal(rows[2].text, `${FW.rests_on.nobody}.`)
+  assert.equal(rows[3].text, `${FW.rests_on.missing}. No cost column.`)
+  // The labels are the spec's: nothing typed here.
+  assert.equal(FW.rests_on.attested, 'Definition from the question list')
+  assert.equal(FW.rests_on.missing, 'The model does not define this term')
+  assert.deepEqual(restsOn(null, []), [])
+  assert.deepEqual(restsOn({ definitions: 'x' }, [{ missing_json: 'not json' }]), [])
+  const ways = routesBySource([
+    { seq: 1, query: 'run: order_items -> a', route_source: 'order_items', route_view: null, joins: null, fields_json: '["category","total_sales"]', state: 'reproduces', why_state: null },
+    { seq: 2, query: 'run: customers -> b', route_source: 'customers', route_view: 'by_c', joins: 'orders,items', fields_json: '["customer_count"]', state: 'differs', why_state: 'it gives 1,000' },
+    { seq: 3, query: 'run: order_items -> c', route_source: 'order_items', joins: '', fields_json: '[]', state: 'fails' },
+    { seq: 0, query: null, route_source: null }])
+  assert.deepEqual(ways.map((w) => [w.source, w.routes.length]), [['order_items', 2], ['customers', 1]])
+  assert.equal(ways[0].routes[0].stateWords, null)
+  assert.equal(ways[1].routes[0].stateWords, FW.route_states.differs)
+  assert.equal(ways[0].routes[1].stateWords, FW.route_states.fails)
+  assert.equal(readsLine(ways[0].routes[0]), 'category and total_sales')
+  assert.equal(readsLine(ways[1].routes[0]), 'customer_count, through orders and items, in the view by_c')
+  assert.equal(readsLine(ways[0].routes[1]), 'no field of the model')
+  assert.deepEqual(routesBySource([]), [])
+  assert.equal(queryRunLine({ seq: 1, failed: true, error: 'no such field' }), 'Query 1 failed: no such field.')
+  assert.equal(queryRunLine({ seq: 2, failed: false, known: true, final: true, query_source: 'customers', joins: 'orders', fields_json: '["customer_count"]' }),
+    'Query 2, its final query, started from customers and read customer_count, through orders.')
+  assert.equal(queryRunLine({ seq: 3, failed: false, known: false }), 'Query 3 ran. What it read is not known: the server could not say.')
+})
+
+test('a question set aside for sign-off says so in the stored words; any other set-aside says its question or right answer changed', async () => {
+  const { setAsideWords } = await import('./words.js')
+  const why = `${FW.awaiting_signoff} (1ede18a6 then, 0f094cbc now)`
+  assert.equal(setAsideWords(why), `Set aside, ${why}`)
+  assert.equal(setAsideWords('its golden changed (1ede18a6 -> 0f094cbc)'), 'Set aside: its question or right answer changed')
+  assert.equal(setAsideWords(null), 'Set aside: its question or right answer changed')
+})
+
+test('the app types no near match: the outcome is gone, and a close answer is wrong with a tag', () => {
+  for (const f of ['words.js', 'app.js', 'guide.js']) assert.doesNotMatch(readFileSync(new URL(`./${f}`, import.meta.url), 'utf8'), /near[ _]match/i, f)
+  assert.ok(!('near' in FW.try_outcomes) && !Object.values(FW.try_outcomes).some((w) => /near/i.test(w)))
 })

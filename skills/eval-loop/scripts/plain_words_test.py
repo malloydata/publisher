@@ -40,8 +40,41 @@ INTERNAL_WORDS = {
     "baseline": (re.compile(r"\bbaselines?\b", re.I), "Baseline"),
     "holdout": (re.compile(r"\bholdout\b|\bheld-out\b", re.I), "Holdout"),
     "flip": (re.compile(r"\bflip(s|ped)?\b", re.I), "Flip"),
-    "near match": (re.compile(r"\bnear match(es)?\b", re.I), "Near match"),
+    # Gone as an outcome: a close answer is wrong, with a tag for how.
+    "near match": (re.compile(r"\bnear match(es)?\b", re.I), None),
+    # The framework's words a reader meets on an answer's page.
+    "route": (re.compile(r"\broutes?\b", re.I), "Route"),
+    "sign-off": (re.compile(r"\bsign-off\b", re.I), "Awaiting sign-off"),
 }
+# The word lists the answer page's labels come from (AP2), as rules.json carries them: each key of
+# `framework`, and its home. The app reads them and types none of them.
+LABEL_LISTS = {
+    "try_outcomes": lambda: {o["name"]: o["words"] for o in _rules("score_rules").TRY_OUTCOMES.values()},
+    "wrong_tags": lambda: dict(_rules("score_rules").WRONG_TAGS),
+    "route_checks": lambda: dict(_rules("score_rules").ROUTE_CHECKS),
+    "answer_search": lambda: {k: dict(v) for k, v in _rules("score_rules").ANSWER_SEARCH_WORDS.items()},
+    "rests_on": lambda: dict(_rules("score_rules").RESTS_ON_WORDS),
+    "series": lambda: {k: v["words"] for k, v in _rules("compare_rules").SERIES_READINGS.items()},
+    "overfit": lambda: dict(_rules("compare_rules").OVERFIT_WORDS),
+    "awaiting_signoff": lambda: _rules("compare_rules").AWAITING_SIGNOFF,
+    "authorities": lambda: {a["name"]: a["words"] for a in _rules("golden_rules").AUTHORITIES.values()},
+    "route_states": lambda: dict(_rules("golden_rules").ROUTE_STATES),
+    "kinds_of_edit": lambda: {k["name"]: k["words"] for k in _rules("propose_rules").KINDS_OF_EDIT.values()},
+}
+
+
+def _rules(name: str):
+    import importlib
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    return importlib.import_module(f"boxes.{name}")
+
+
+def label_words(x) -> list[str]:
+    """Every string of a label list (a string, or a dict of strings and of dicts of strings)."""
+    if isinstance(x, str):
+        return [x]
+    return [w for v in x.values() for w in label_words(v)]
 
 _REGEX_AFTER = set("(,=:[!&|?{};+-*%<>~^")
 _KEYWORDS = {"return", "typeof", "case", "in", "of", "new", "delete", "void", "throw", "else", "do", "yield", "await"}
@@ -202,6 +235,29 @@ class PlainWords(unittest.TestCase):
                 continue
             found += [f"{where}: {word!r} in {s[:100]!r}" for where, s in shown() if pattern.search(s)]
         self.assertEqual(found, [], "reword it, or explain it in the glossary (words.js GLOSSARY)")
+
+    def test_the_answer_pages_labels_come_from_the_word_lists(self):
+        """AP2: rules.json carries each label list as its home states it, and the app types none of the
+        labels: a label of three words or more appears in no string of words.js, app.js or guide.js."""
+        framework = json.loads((PUBLIC / "rules.json").read_text())["framework"]
+        typed = [(f"{name}:{line}", s) for name in SOURCES for line, s in js_strings((PUBLIC / name).read_text())]
+        found = []
+        for key, home in LABEL_LISTS.items():
+            self.assertEqual(framework[key], home(), f"rules.json framework.{key} is not its home's list")
+            for label in label_words(home()):
+                # A label of one or two words ("Right", "The data", "not checked") is ordinary speech, typed
+                # in many sentences for other things: only a longer one is told apart.
+                if len(label.split()) < 3:
+                    continue
+                found += [f"{where} types the label {label!r}" for where, s in typed if label.lower() in s.lower()]
+        self.assertEqual(found, [], "read the label from rules.json (words.js `framework()`), never type it")
+
+    def test_the_app_reads_every_label_list_it_shows(self):
+        """Each list the answer page shows is read from rules.json by name in words.js."""
+        text = (PUBLIC / "words.js").read_text()
+        for key in ("try_outcomes", "wrong_tags", "route_checks", "answer_search", "rests_on", "series",
+                    "series_of", "series_failures", "awaiting_signoff", "authorities", "route_states"):
+            self.assertRegex(text, rf"\b{key}\b", f"words.js never reads rules.json framework.{key}")
 
 
 if __name__ == "__main__":

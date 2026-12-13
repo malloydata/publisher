@@ -575,7 +575,96 @@ def two_simulations(d: pathlib.Path) -> None:
                               "event": "kept"}])
 
 
-FIXTURES = {"decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
+# The answer page's fixture: each question's routes on the model version, and two tries of five questions.
+PAGE_ROUTES = {
+    "q1": {"state": "reproduces", "missing": [], "routes": [
+        {"query": "run: order_items -> { group_by: category; aggregate: total_sales }", "reading": 0,
+         "source": "order_items", "view": "", "joins": [], "fields": ["category", "total_sales"],
+         "needs": ["dimension:order_items:category", "measure:order_items:total_sales"], "state": "reproduces",
+         "note": ""}]},
+    "q2": {"state": "reproduces", "missing": [], "routes": [
+        {"query": "run: order_items -> { aggregate: customer_count }", "reading": 0, "source": "order_items",
+         "view": "", "joins": [], "fields": ["customer_count"], "needs": ["measure:order_items:customer_count"],
+         "state": "reproduces", "note": ""},
+        {"query": "run: customers -> { aggregate: customer_count }", "reading": 0, "source": "customers",
+         "view": "", "joins": ["orders"], "fields": ["customer_count"], "needs": ["measure:customers:customer_count"],
+         "state": "differs", "note": "it gives 1,000, not 974"}]},
+    "q3": {"state": "nothing_to_find", "routes": [],
+           "missing": [{"term": "summer", "why": "the model has no season field"}]},
+    "q4": {"state": "reproduces", "missing": [], "routes": [
+        {"query": "run: order_items -> { aggregate: order_count }", "reading": 0, "source": "order_items",
+         "view": "", "joins": [], "fields": ["order_count"], "needs": ["measure:order_items:order_count"],
+         "state": "reproduces", "note": ""}]},
+}
+# qid -> (try outcome, wrong tag, route check, retrieval, stale routes, the final query's source and fields) per try.
+PAGE_TRIES = {
+    "q1": [("right", None, "expected", "complete", False, "order_items", ["category", "total_sales"])] * 2,
+    "q2": [("right_other_route", None, "other", "short", False, "customers", ["customer_count"]),
+           ("right", None, "expected", "complete", False, "order_items", ["customer_count"])],
+    "q3": [("wrong", "another_definition", "unchecked", "nothing_to_find", False, "order_items", ["total_sales"])] * 2,
+    "q4": [("right", None, "other", "complete", True, "orders", ["order_count"]),
+           ("wrong", "outside_tolerance", "expected", "complete", False, "order_items", ["order_count"])],
+    "q5": [("followed_policy", None, "unchecked", "not_checkable", False, None, [])] * 2,
+}
+
+
+def answer_page(d: pathlib.Path) -> None:
+    """Two tries of five questions on one model version, as the boxes store them: the golden's routes, each
+    query the answers ran, and each try's outcome, route check and search status. A person overrode q3's
+    second try to right by another route."""
+    from boxes import fixtures, values
+    from boxes.store import Store
+    st, s, at = Store(d, "t"), fixtures.SUBJECT, "2026-12-11T00:00:00+00:00"
+    w = values.Workload(set_name="q", version="v1", items=[{"qid": q, "question": f"question {q}"} for q in PAGE_TRIES])
+    routes = values.Routes(workload_id=w.id, subject_id=s.id, content_hash=s.content_hash,
+                           items=[{"qid": q, "golden_sha": "g", **x} for q, x in PAGE_ROUTES.items()])
+    st.write_workload(w)
+    st.write_subject(s)
+    st.write_routes(routes)
+    for n, side in enumerate("ab"):
+        items, verdicts = [], []
+        for q, tries in PAGE_TRIES.items():
+            out, tag, check, got, stale, src, fields = tries[n]
+            recs = ([{"seq": 1, "query": "run: order_items -> { select: * }", "source": "order_items", "view": "",
+                      "joins": [], "fields": [], "failed": True, "error": "no such field", "final": False, "known": True},
+                     {"seq": 2, "query": f"run: {src} -> final", "source": src, "view": "by_x" if q == "q1" else "",
+                      "joins": ["orders"] if src == "customers" else [], "fields": fields, "failed": False,
+                      "error": None, "final": True, "known": True}] if src else [])
+            items.append({"qid": q, "request": {"question": f"question {q}", "settings": {}}, "latency_s": 1.0,
+                          "error": None, "event": {"qid": q, "answer_text": "an answer", "final_query": "run: x",
+                                                   "query_records": recs}})
+            right = out != "wrong"
+            verdicts.append({"qid": q, "status": "pass" if right else "fail", "score": 1.0 if right else 0.0,
+                             "verdict": "match" if right else "no_match", "outcome": "pass" if right else "fail",
+                             "counts": True, "split": "dev", "judge_doubt": None, "doubted": False,
+                             "try_outcome": out, "wrong_tag": tag, "route": {"check": check},
+                             "search": {"retrieval": got, "stale_routes": stale}})
+        m = values.Measurement(instrument="answer", workload_id=w.id, subject_id=s.id, search_mode=s.search_mode,
+                               started_at=f"2026-12-11T0{n}:00:00+00:00", ended_at=at, finished=True, items=items)
+        sc = values.Scorecard(instrument="answer", measurement_id=m.id, golden_id="ky-1", workload_id=w.id,
+                              workload_version=w.version, subject_id=s.id, search_mode=s.search_mode,
+                              statuses=["pass", "unsure", "fail"], totals={"items": len(items)}, at=at,
+                              items=verdicts, routes_id=routes.id)
+        st.write_measurement(m, s, w, run_id=f"r_{side}", bookkeeping={
+            "workflow_run_id": "w1", "check_n": 1, "side": side, "role": "", "base_version": "0.1.0"})
+        st.write_scorecard(sc)
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.write(d, "answer_override", "ov", [{
+            "target": "t", "workflow_run_id": "w1", "run_id": "r_b", "qid": "q3", "attempt": 0, "at": at,
+            "outcome": "pass", "reviewer": "a person", "reason": "right, by another route",
+            "try_outcome": "right_other_route", "wrong_tag": ""}])
+        record.write(d, "set_meta", "sm", [{"target": "t", "revision": 1, "workflow_run_id": "w1", "at": at, "set_json": json.dumps(
+            {"conventions": [{"id": "summer", "term": "summer", "means": "Summer is 25 May to 15 September.",
+                              "source": {"document": "questions.md", "when": "2026-09-21"}}]})}])
+        record.write(d, "golden", "g", [
+            {"target": "t", "qid": "q3", "revision": r, "workflow_run_id": "w1", "at": f"2026-12-1{r}T00:00:00+00:00",
+             "kind": "value", "status": "verified", "authority": a, "golden_json": json.dumps({"definitions": [
+                 {"term": "summer", "source": "attested", "convention": "summer"},
+                 {"term": "sales", "source": "model", "field": "measure:order_items:total_sales"}]})}
+            for r, a in ((1, "data"), (2, "business_definition"))])
+
+
+FIXTURES = {"answer_page": (answer_page,), "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
             "split": (record_test.retrieval_split,), "latency": (latency_run,), "latency_band": (latency_band,),
             "latency_kept3": (latency_kept_unreplayed,), "latency_last": (latency_rejected_last,),
@@ -748,9 +837,9 @@ class AnswerFamily(Served):
         # q4's unsure answer has a verdict, so search counts it (missed, neither), and it is not "not scored" (q6 and
         # q10 have no verdict).
         self.assertEqual([p[k] for k in ("found_right", "found_wrong", "found_neither", "missed_right", "missed_wrong",
-                                         "missed_neither", "not_checkable", "near", "unsure", "not_scored", "checked",
+                                         "missed_neither", "not_checkable", "unsure", "not_scored", "checked",
                                          "found", "scored", "passed")],
-                         [2, 1, 0, 1, 1, 1, 2, 0, 1, 2, 6, 3, 7, 5])
+                         [2, 1, 0, 1, 1, 1, 2, 1, 2, 6, 3, 7, 5])
         self.assertAlmostEqual(p["mean_recall"], 4 / 6)
         self.assertAlmostEqual(p["found_share"], 0.5)
         # A candidate's draft is never the model in use, nor a run that did not complete; the newest that is, is latest.
@@ -792,6 +881,70 @@ class AnswerFamily(Served):
                          (f"It is 7 for {qid}.", 3, "match", "right"))
         needs = self.run_view("done", "retrieval_needs", "of_answer", f"answer_key = '{rows[0]['key']}'")
         self.assertTrue(needs and all(n["need"] and n["miss_reason"] for n in needs if not n["found"]))
+
+
+class AnswerPage(Served):
+    """One answer's page (AP1): the try's outcome, the golden's routes on its model version, what search did,
+    and what its queries used."""
+
+    def test_each_try_carries_its_outcome_its_tag_its_route_check_and_its_search_status(self):
+        got = {r["qid"]: (r["try_outcome"], r["wrong_tag"], r["route_check"], r["retrieval_state"], r["stale_routes"])
+               for q in PAGE_TRIES for r in self.run_view("answer_page", "answers", "one", f"`key` = 'r_a|{q}|0'", "t")}
+        self.assertEqual(got, {
+            "q1": ("right", "", "expected", "complete", False),
+            "q2": ("right_other_route", "", "other", "short", False),
+            # The model does not define the term: nothing to find, never a miss.
+            "q3": ("wrong", "another_definition", "unchecked", "nothing_to_find", False),
+            # Right, and search returned what its query read, while the routes said it missed: stale routes.
+            "q4": ("right", "", "other", "complete", True),
+            "q5": ("followed_policy", "", "unchecked", "not_checkable", False)})
+
+    def test_a_question_s_tries_on_one_model_version_come_with_their_outcomes_in_order(self):
+        rows = sorted(self.run_view("answer_page", "answers", "by_run", "qid = 'q4'", "t"), key=lambda r: r["measured_at"])
+        self.assertEqual([(r["run_id"], r["try_outcome"], r["wrong_tag"], r["model_version"]) for r in rows],
+                         [("r_a", "right", "", "c0ffee"), ("r_b", "wrong", "outside_tolerance", "c0ffee")])
+        # The measurement's list of answers says each try's outcome too.
+        listed = {r["qid"]: r["try_outcome"] for r in self.run_view("answer_page", "answers", "by_question", "run_id = 'r_a'", "t")}
+        self.assertEqual(listed["q2"], "right_other_route")
+
+    def test_a_person_s_override_states_the_try_s_outcome_over_the_judge_s(self):
+        (a,) = self.run_view("answer_page", "answers", "one", "`key` = 'r_b|q3|0'", "t")
+        self.assertEqual((a["outcome"], a["passed"], a["scorer"], a["try_outcome"], a["wrong_tag"]),
+                         ("right", True, "person", "right_other_route", ""))
+        (b,) = self.run_view("answer_page", "answers", "one", "`key` = 'r_a|q3|0'", "t")
+        self.assertEqual((b["outcome"], b["try_outcome"], b["wrong_tag"]), ("wrong", "wrong", "another_definition"))
+
+    def test_the_golden_s_routes_on_the_answer_s_model_version_by_source(self):
+        rows = self.run_view("answer_page", "answer_routes", "of_answer", "answer_key = 'r_a|q2|0'", "t")
+        self.assertEqual([(r["seq"], r["route_source"], r["joins"] or "", json.loads(r["fields_json"]), r["state"],
+                           r["why_state"] or "") for r in rows],
+                         [(1, "order_items", "", ["customer_count"], "reproduces", ""),
+                          (2, "customers", "orders", ["customer_count"], "differs", "it gives 1,000, not 974")])
+        # A question that rests on a term the model lacks has one row, with no query and the term.
+        (none,) = self.run_view("answer_page", "answer_routes", "of_answer", "answer_key = 'r_a|q3|0'", "t")
+        self.assertEqual((none["question_state"], none["query"], json.loads(none["missing_json"])),
+                         ("nothing_to_find", None, [{"term": "summer", "why": "the model has no season field"}]))
+        # A question with no routes on this model version has no row.
+        self.assertEqual(self.run_view("answer_page", "answer_routes", "of_answer", "answer_key = 'r_a|q5|0'", "t"), [])
+
+    def test_each_query_the_answer_ran_with_what_it_read(self):
+        rows = self.run_view("answer_page", "answer_queries", "of_answer", "answer_key = 'r_a|q2|0'", "t")
+        self.assertEqual([(r["seq"], r["query_source"], r["joins"] or "", json.loads(r["fields_json"]), r["failed"],
+                           r["error"] or "", r["final"], r["known"]) for r in rows],
+                         [(1, "order_items", "", [], True, "no such field", False, True),
+                          (2, "customers", "orders", ["customer_count"], False, "", True, True)])
+        (q1,) = [r for r in self.run_view("answer_page", "answer_queries", "of_answer", "answer_key = 'r_a|q1|0'", "t")
+                 if r["final"]]
+        self.assertEqual(q1["query_view"], "by_x")
+        self.assertEqual(self.run_view("answer_page", "answer_queries", "of_answer", "answer_key = 'r_a|q5|0'", "t"), [])
+
+    def test_who_settles_each_revision_of_the_golden_and_the_set_s_own_definitions(self):
+        got = self.run_view("answer_page", "golden_authority", "of_question", "qid = 'q3'", "t")
+        self.assertEqual([(r["revision"], r["authority"]) for r in got], [(2, "business_definition"), (1, "data")])
+        # The set's definitions, as the page asks for them (app.js Q.setMeta).
+        (meta,) = SERVER.rows("answer_page", "run: set_meta -> { select: set_json, revision; order_by: revision desc; "
+                                             "limit: 1 } + { where: target = 't' }")
+        self.assertEqual(json.loads(meta["set_json"])["conventions"][0]["id"], "summer")
 
 
 class StabilityFamily(Served):
@@ -1014,7 +1167,7 @@ class BeforeAndAfter(Served):
 
     def test_quality_first_and_latest_average_the_tries_and_add_up(self):
         got = SERVER.rows("rerun", "run: quality_history -> { where: target = 't'; select: check_n, in_use, is_first, "
-                                   "is_latest, right_avg, right_tries, total is near_avg + wrong_avg + right_avg, "
+                                   "is_latest, right_avg, right_tries, total is wrong_avg + right_avg, "
                                    "working_right_avg, holdout_right_avg, state_label, open_run_id; order_by: check_n }")
         self.assertEqual([tuple(r.values()) for r in got], [
             (1, True, True, False, 1.5, "2, 1", 4.0, 1.5, 0.0, "Before any change", f"q-{LWF}-1a"),
@@ -1022,7 +1175,7 @@ class BeforeAndAfter(Served):
             (3, False, False, False, 1.0, "1, 1", 4.0, 1.0, 0.0, "Not kept: Quality change 2", f"q-{LWF}-3a")])
         # Each try adds up to its answers.
         tries = self.run_view("rerun", "quality_tries", "outcomes", "", "t")
-        self.assertTrue(all(r["right_answers"] + r["near_answers"] + r["unsure_answers"] + r["wrong_answers"]
+        self.assertTrue(all(r["right_answers"] + r["unsure_answers"] + r["wrong_answers"]
                             + r["no_verdict_answers"] == r["answers"] for r in tries))
         self.assertNotIn("rerun", {r["run_id"] for r in tries})
 
@@ -1030,9 +1183,9 @@ class BeforeAndAfter(Served):
         """The app's score line names unsure answers apart (score_rules.score_line), and its rate is right
         over decided. The fixture's old near match is wrong now (convert_record.py): no near match is counted."""
         got = SERVER.rows("unsure", "run: quality_history -> { where: target = 't'; select: check_n, right_avg, "
-                                    "near_avg, unsure_avg, wrong_avg, decided_avg, tries, near_total, unsure_total; "
+                                    "unsure_avg, wrong_avg, decided_avg, tries, unsure_total; "
                                     "order_by: check_n }")
-        self.assertEqual(tuple(got[0].values()), (1, 1.5, 0, 0.5, 2, 3.5, 2, 0, 1))
+        self.assertEqual(tuple(got[0].values()), (1, 1.5, 0.5, 2, 3.5, 2, 1))
 
     def test_a_check_with_a_voided_try_is_no_quality_measurement(self):
         """Try b of the kept change's check voided: try a alone, with the check's VALID verdict, became the
@@ -1142,7 +1295,7 @@ class Compiles(unittest.TestCase):
 def load_tests(loader, tests, pattern):
     """Only this module's own tests: not the record_test methods _Loop inherits."""
     suite = unittest.TestSuite()
-    for case in (SearchFamily, CheckFamily, AnswerFamily, StabilityFamily, ChangeFamily, LatencyFamily, BeforeAndAfter,
+    for case in (SearchFamily, CheckFamily, AnswerFamily, AnswerPage, StabilityFamily, ChangeFamily, LatencyFamily, BeforeAndAfter,
                  StoredRecord, Compiles):
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite
