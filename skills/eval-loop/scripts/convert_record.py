@@ -376,6 +376,10 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
         for side in ("base", "candidate"):
             if r.get(f"{side}_fails") in (None, "") and r.get(f"{side}_tries") not in (None, ""):
                 r[f"{side}_fails"] = str(int(r[f"{side}_tries"]) - int(r.get(f"{side}_passes") or 0))
+        # A query the comparison left out of its time comparison has no move
+        # (decide_rules.has_move); an older confirm stored one.
+        if r.get("move") and not decide_rules.has_move(r.get("candidate_status")):
+            r["move"] = ""
     elif table == "measurement":
         # The old reader read a measurement with no status as complete.
         r["status"] = r.get("status") or "complete"

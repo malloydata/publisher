@@ -87,3 +87,21 @@ class Moves(unittest.TestCase):
         c = decide.with_moves(compare.compare(base, cand), base, cand, 0.2, 10)
         self.assertEqual({i["qid"]: i.get("move") for i in c.items},
                          {"a": "slower", "b": "within", "c": "faster", "d": None, "e": "within"})
+
+    def test_a_query_left_out_of_the_time_comparison_gets_no_move(self):
+        # FeederWatch latency run 3: heavy-state-profile's rows differ from call to call, so the confirm left it
+        # out of its comparison, and its item still read "within".
+        def card(rows, mid):
+            sc = scorecard([(q, s, None) for q, s, _ in rows], measurement_id=mid, instrument="replay",
+                           statuses=["same", "unstable", "data_moved", "unverifiable", "changed", "failed",
+                                     "missing", "undecided"])
+            ms = {q: m for q, _, m in rows}
+            return dataclasses.replace(sc, items=[{**i, "median_ms": ms[i["qid"]]} for i in sc.items])
+        base = card([("same", "same", 100), ("unstable", "same", 100), ("moved", "same", 100),
+                     ("unchecked", "same", 100), ("changed", "same", 100)], "ms-1")
+        cand = card([("same", "same", 101), ("unstable", "unstable", 101), ("moved", "data_moved", 101),
+                     ("unchecked", "unverifiable", 101), ("changed", "changed", 300)], "ms-2")
+        c = decide.with_moves(compare.compare(base, cand), base, cand, 0.2, 10)
+        self.assertEqual({i["qid"]: (i["candidate_status"], i.get("move")) for i in c.items},
+                         {"same": ("same", "within"), "unstable": ("unstable", None), "moved": ("data_moved", None),
+                          "unchecked": ("unverifiable", None), "changed": ("changed", "slower")})

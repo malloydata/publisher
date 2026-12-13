@@ -470,6 +470,21 @@ def pairs_failed(d: pathlib.Path) -> None:
     history_model_test.write_confirms(d)
 
 
+
+def pairs_unstable(d: pathlib.Path) -> None:
+    """A confirm beside its base: q1's rows differ from call to call with the change, so the confirm left it out
+    of its comparison; q2 held its rows and its time."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.write(d, "candidate_run", "c1", [
+            {"target": "t", "workflow_run_id": "w1", "candidate_id": "c1", "run_id": "l-1-2", "role": "confirm"},
+            {"target": "t", "workflow_run_id": "w1", "candidate_id": "c1", "run_id": "l-1-2b",
+             "role": "beside_confirm", "paired_with": "l-1-2"}])
+    history_model_test.write_timings(d, "timing", [_timed("l-1-2b", "q1", 1000, sha="a"),
+                                                   _timed("l-1-2b", "q2", 100, sha="b")])
+    history_model_test.write_timings(d, "timing", [_timed("l-1-2", "q1", 500, sha="a2", stable=False),
+                                                   _timed("l-1-2", "q2", 101, sha="b")])
+    history_model_test.write_confirms(d)
+
 def _noise_rows(d: pathlib.Path) -> None:
     with contextlib.redirect_stdout(io.StringIO()):
         record.write(d, "candidate_run", "c1", [
@@ -570,7 +585,7 @@ FIXTURES = {"decisions": (decisions,), "edits": (edits,), "later_runs": (later_r
             "split": (record_test.retrieval_split,), "latency": (latency_run,), "latency_band": (latency_band,),
             "latency_kept3": (latency_kept_unreplayed,), "latency_last": (latency_rejected_last,),
             "rerun": (quality_rerun,), "unsure": (quality_unsure,), "hashes": (model_hashes,), "full": (full_or_not,),
-            "option_two": (two_on_one_option,), "pairs_failed": (pairs_failed,), "pairs_noise": (pairs_noise,),
+            "option_two": (two_on_one_option,), "pairs_failed": (pairs_failed,), "pairs_unstable": (pairs_unstable,), "pairs_noise": (pairs_noise,),
             "pairs_band": (pairs_noise_band,), "beside": (confirms_beside,), "bytes": (replay_bytes,),
             "two_targets": (record_test.two_target_rows,), "noise_first": (latency_noise_first,),
             "two_sims": (two_simulations,)}
@@ -964,6 +979,12 @@ class LatencyFamily(Served):
         self.assertEqual(got, {"sim-old"})
         self.assertEqual({r["simulation_id"] for r in self.run_view("two_sims", "domain_results", "by_domain", "", "t")},
                          {"sim-old"})
+
+    def test_a_query_left_out_of_the_comparison_has_no_move(self):
+        """latency run 3: heavy-state-profile was left out as not deterministic, and its pair read "within"."""
+        got = sorted((r["query_id"], r["candidate_status"], r["move"], r["compared"])
+                     for r in self.run_view("pairs_unstable", "query_pairs", "by_query", "", "t"))
+        self.assertEqual(got, [("q1", "unstable", None, True), ("q2", "same", "within", True)])
 
     def test_a_query_pair_says_each_sides_status(self):
         rows = self.run_view("pairs_failed", "query_pairs", "by_query", "", "t")

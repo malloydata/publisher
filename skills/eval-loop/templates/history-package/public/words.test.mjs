@@ -1844,4 +1844,9 @@ test('a query a confirm left out of the comparison is listed with why, from its 
     { qid: 'heavy-state-profile', why: 'its rows differ from call to call: the query is not deterministic' },
     { qid: 'b', why: "its source's data moved between the replays" }])
   assert.deepEqual(leftOutLines([]), [])
+  // Its pair has no move, and says it was left out rather than faster or slower.
+  assert.equal(pairWords({ base_ms: 1200, candidate_ms: 800, saved_ms: 400, move: null, candidate_status: 'unstable' }),
+    'Left out of the comparison: 1.20 s → 800 ms')
+  assert.equal(pairWords({ base_ms: 1200, candidate_ms: 800, saved_ms: 400, move: 'faster', candidate_status: 'same' }),
+    'Faster, outside the noise: 1.20 s → 800 ms')
 })

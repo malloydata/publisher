@@ -228,12 +228,14 @@ export const sameShown = (beforeMs, afterMs) => { const t = timesShown(beforeMs,
 export const secsChange = (beforeMs, afterMs) => { const t = timesShown(beforeMs, afterMs); return t && `${t[0]} → ${t[1]}` }
 /**
  * One query, before and with a candidate (history.malloy's query_pairs): "Slower, outside the noise: 0.68 s → 2.41 s".
- * Within the noise when the keep rule's band and floor say so (query_pairs' `move`, which the confirm stored). Null when
- * either side has no time.
+ * Within the noise when the keep rule's band and floor say so (query_pairs' `move`, which the confirm stored). A query
+ * the confirm left out of its comparison (rules.json left_out, by its stored `candidate_status`) has no move, and says
+ * so. Null when either side has no time.
  */
 export function pairWords(p) {
   const change = secsChange(p.base_ms, p.candidate_ms)
   if (change === null) return null
+  if (RULES?.left_out?.[p.candidate_status]) return `Left out of the comparison: ${change}`
   if (p.move === 'within') return `Within the noise: ${change}`
   if (sameShown(p.base_ms, p.candidate_ms)) return `The same: ${change}`
   return `${Number(p.saved_ms) > 0 ? 'Faster' : Number(p.saved_ms) < 0 ? 'Slower' : 'The same'}, outside the noise: ${change}`

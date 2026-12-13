@@ -68,7 +68,7 @@ HOMES = {
                      "KEPT_WORDS", "decide_quality", "CONFIRM_DROPS", "confirm_quality", "latency_keep", "app_rules", "band_of",
                      "min_delta_of", "query_noise", "noise_allowance", "LATENCY_RULE_VERSION", "untouched",
                      "untouched_queries", "control_words", "LEFT_OUT_WORDS", "LEFT_OUT_LISTS", "left_out",
-                     "left_out_words"],
+                     "left_out_words", "has_move"],
     "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
                    "open_owned", "search_gain_reached", "PHASES", "PHASE_WORDS",
                    "search_phase", "all_right"],

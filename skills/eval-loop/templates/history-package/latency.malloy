@@ -171,7 +171,7 @@ source: measurements is measurement_totals extend {
   }
 }
 
-#(doc) A latency candidate's effect per query: each confirm replay against the base it was compared with, as the confirm stored its Comparison (record.py confirm_comparison; `base_kind`: beside, same_run or baseline). One row per query either side ran. `saved_ms` is the base's typical time less the candidate's (negative: slower). `move`: faster, slower or within, by the keep rule's band and floor, as the confirm stored it. `*_min_ms` and `*_max_ms` are the range of a side's timed runs: shown, and decide nothing. `compared`: both sides timed the query; a query that failed on either side is not compared, and every total reads compared pairs only. `same_rows`: both sides returned the same rows; null when not compared.
+#(doc) A latency candidate's effect per query: each confirm replay against the base it was compared with, as the confirm stored its Comparison (record.py confirm_comparison; `base_kind`: beside, same_run or baseline). One row per query either side ran. `saved_ms` is the base's typical time less the candidate's (negative: slower). `move`: faster, slower or within, by the keep rule's band and floor, as the confirm stored it; none for a query the confirm left out of its comparison (decide_rules.has_move; `candidate_status` says why, rules.json left_out). `*_min_ms` and `*_max_ms` are the range of a side's timed runs: shown, and decide nothing. `compared`: both sides timed the query; a query that failed on either side is not compared, and every total reads compared pairs only. `same_rows`: both sides returned the same rows; null when not compared.
 source: confirm_items is comparison_item extend {
   join_one: c is comparison on c.comparison_id = comparison_id
 } -> {

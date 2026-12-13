@@ -356,20 +356,24 @@ def with_moves(c: values.Comparison, base: values.Scorecard, cand: values.Scorec
     the noise is in the base totals, compare.with_noise, so attach it first)
     over the typical time each side's verdict holds. A query the change
     cannot have touched (decide_rules.untouched) is `within`: it is noise.
-    An item either side did not time has no move. It is the word
-    replay_lists gives every query whose answer held; a query whose answer
-    did not hold is worded too, so the app can show how its time moved."""
+    An item either side did not time has no move, and neither has one the
+    comparison left out of its time comparison (decide_rules.has_move: not
+    deterministic, data moved, answer unchecked or not compared). It is the
+    word replay_lists gives every query whose answer held; a changed or
+    failed answer is worded too, so the app can show how its time moved."""
     ms = [{v["qid"]: v.get("median_ms") for v in sc.items} for sc in (base, cand)]
     noise, answered = noise_of(c), cand.totals.get("answered") or {}
     control = set(decide_rules.untouched_queries(cand.totals))
 
-    def move(q: str) -> dict[str, str]:
+    def move(i: dict[str, Any]) -> dict[str, str]:
+        q = i["qid"]
         a, b = ms[0].get(q), ms[1].get(q)
-        if a is not None and b is not None and q in control:
+        if a is None or b is None or not decide_rules.has_move(i.get("candidate_status")):
+            return {}
+        if q in control:
             return {"move": "within"}
-        return {} if a is None or b is None else {"move": speed(
-            a, b, band, min_delta_ms, decide_rules.noise_allowance(noise.get(q), answered.get(q)))}
-    return dataclasses.replace(c, items=[{**i, **move(i["qid"])} for i in c.items])
+        return {"move": speed(a, b, band, min_delta_ms, decide_rules.noise_allowance(noise.get(q), answered.get(q)))}
+    return dataclasses.replace(c, items=[{**i, **move(i)} for i in c.items])
 
 
 def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tuple[bool | None, str]:

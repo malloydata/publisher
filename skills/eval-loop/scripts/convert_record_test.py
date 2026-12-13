@@ -281,6 +281,14 @@ class ConvertConfirm(unittest.TestCase):
                          ("replay", "kept", c["comparison_id"], "2026-12-10T11:05:00+00:00"))
 
 
+    def test_an_older_confirms_left_out_query_loses_its_move(self):
+        """FeederWatch latency run 3: heavy-state-profile was left out of the comparison as not deterministic,
+        and its stored item still read "within"."""
+        got = {q: convert_record.convert_row("comparison_item", {"qid": q, "candidate_status": s, "move": "within"},
+                                             {})["move"]
+               for q, s in (("left", "unstable"), ("moved", "data_moved"), ("kept", "same"))}
+        self.assertEqual(got, {"left": "", "moved": "", "kept": "within"})
+
 class ConvertReplies(unittest.TestCase):
     def test_an_answer_verdict_gets_the_judges_replies_from_its_run_folder_or_none(self):
         from boxes import answer_fixtures as F, chain, store

@@ -223,6 +223,15 @@ def left_out_words(by: dict[str, str]) -> str | None:
             + "; ".join(f"{', '.join(qs)} ({LEFT_OUT_WORDS[k]})" for k, qs in
                         sorted(groups.items(), key=lambda g: list(LEFT_OUT_WORDS).index(g[0]))))
 
+def has_move(status: str | None) -> bool:
+    """Whether a replay Comparison item gets a move (faster, slower or
+    within). A query the comparison left out of its time comparison
+    (LEFT_OUT_WORDS: its rows differ from call to call, its source's data
+    moved, its answer could not be checked or was not compared) gets none:
+    its time was not compared, so no word may say how it moved."""
+    return status not in LEFT_OUT_WORDS
+
+
 # ------------------------------------------------------------------ words
 # Why a candidate ended as it did: one code per reason, its words, and which
 # of the three results it is. The record stores the code (candidate_event

@@ -136,7 +136,6 @@ const Q = {
   hostBuildUnits: (id) => one('host_build_units', 'by_build', 'run_id', id),
   queryPairs: (id) => one('query_pairs', 'by_query', 'query_id', id),
   // Each query of a confirm replay's Comparison with the status it stored: which it left out of the time comparison.
-  comparedItems: (runId) => `run: comparison_items extend { join_one: cmp is comparisons on comparison_id = cmp.comparison_id } -> { where: target = ${S.lit(TARGET)}, cmp.instrument = 'replay', cmp.candidate_run_id = ${S.lit(runId)}; select: qid, candidate_status; order_by: qid; limit: 10000 }`,
   candidatePairs: (id) => one('query_pairs', 'by_query', 'candidate_id', id),
   allPairs: all('query_pairs', 'by_query'),
   forecastMeasured: (id) => one('forecast_measured', 'by_query', 'candidate_id', id),
@@ -1068,11 +1067,11 @@ const resultParts = (r, { openLive = false, first = 10 } = {}) => [
   r.lost.length ? part(`Answered live, from a stored table before (${plural(r.lost.length, 'query', 'queries')})`, pairBars(r.lost, r.max, lostWords, { first: Infinity })) : null,
   r.live.length ? h('details', { class: 'more', open: openLive }, h('summary', { text: `Still answered live (${plural(r.live.length, 'query', 'queries')}): unchanged` }), pairBars(r.live, r.max, unchangedWords, { first: Infinity })) : null]
 /** The queries a confirm left out of its time comparison, and why (words.js leftOutLines): neither faster, slower
- * nor within, so the bars above do not count them. */
+ * nor within, so the bars above do not count them. Read from the confirm's pairs (query_pairs' `candidate_status`). */
 function leftOutPart(c, into) {
   if (!c.confirm_run_id) return null
-  return kitQuery(Q.comparedItems(c.confirm_run_id)).then((rows) => {
-    const left = leftOutLines(rows)
+  return kitQuery(Q.candidatePairs(c.candidate_id)).then((rows) => {
+    const left = leftOutLines(arr(rows).filter((p) => p.candidate_run_id === c.confirm_run_id).map((p) => ({ qid: p.query_id, candidate_status: p.candidate_status })).sort((x, y) => (x.qid < y.qid ? -1 : x.qid > y.qid ? 1 : 0)))
     if (left.length) put(into, part(`Left out of the comparison (${plural(left.length, 'query', 'queries')})`, h('ul', { class: 'story' }, left.map((x) => h('li', {}, link('query', x.qid, x.qid), `: ${x.why}.`)))))
   }, () => {})
 }
