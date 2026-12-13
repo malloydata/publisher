@@ -1613,6 +1613,46 @@ class SearchFirstTest(Base):
         self.assertIn("already confirmed again", self.refused("candidate", "--reopen", f"{wf}_c2", "--why",
                                                                "one more time, for the record of it"))
 
+    def test_resume_rebuilds_an_edit_a_confirm_check_dropped_and_one_reopened_to_be_confirmed_again(self):
+        # A second a call, as a run's steps are apart: resume orders a reopen and what came after it by time.
+        t0, ticks = record.utcnow(), itertools.count()
+        record.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("measure", "--search")
+        for title, targets, served in (("good", "q0,q1,q2", "good"), ("city", "q3", "best")):
+            self.R("candidate", "--targets", targets, "--title", title)
+            self.served = served
+            self.R("measure", "--search")
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": ["q3"], "net": 1}
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+
+        def resumed() -> record.State:
+            (self.out / "state.json").unlink()
+            self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+            return record.State.load(self.out)
+        # Dropped with another edit at the confirm check: resumed, it is still reopened to be confirmed again.
+        check = record.State.load(self.out)["confirm"]["check"]
+        st = resumed()
+        self.assertEqual(st.cands()["1"]["confirm_dropped"], {"check": check, "with": [f"{wf}_c2"], "lost": []})
+        self.served = "good"
+        self.R("candidate", "--reopen", f"{wf}_c1", "--why", "confirm the region edit without the city edit")
+        self.assertIn("kept at search, not confirmed", self.err)
+        # Reopened: kept at search and waiting for its own confirm check, not open.
+        st = resumed()
+        c1 = st.cands()["1"]
+        self.assertEqual((c1["last"], c1.get("reconfirm"), record.confirm_due(st), record.answer_checks(st)),
+                         ("kept", True, [f"{wf}_c1"], 1))
+        self.assertEqual(self.phase()["phase"], "confirm")
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": [], "net": 2}
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        again = record.State.load(self.out)["confirm"]["check"]
+        # Confirmed: that confirm check is counted, and nothing waits for another.
+        st = resumed()
+        self.assertEqual((st.cands()["1"]["last"], st.get("reconfirms"), record.answer_checks(st),
+                          record.confirm_due(st)), ("kept", [again], 1, []))
+
     def test_a_confirm_check_that_loses_a_question_drops_every_search_edit_and_the_app_says_so(self):
         self.baseline()
         wf = self.state()["workflow"]

@@ -2479,8 +2479,10 @@ def resume(a) -> int:
         targets = [t["qid"] for t in R["candidate_target"] if t.get("candidate_id") == r["candidate_id"]]
         st.cands()[str(n)] = {"id": r["candidate_id"], "last": "open", "kind": r.get("kind") or "",
                               **({"targets": sorted(targets)} if targets else {})}
+    events: dict[str, dict[str, dict]] = {}  # candidate id -> event -> its newest row
     for r in sorted(R["candidate_event"], key=lambda r: r.get("at") or ""):
         n = cand_n(r["candidate_id"])
+        events.setdefault(r["candidate_id"], {})[r["event"]] = r
         c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})
         if r["event"] == "reopened":
             c["last"] = "open"
@@ -2558,6 +2560,12 @@ def resume(a) -> int:
             c["check"] = int(n)
             c["selection"] = "focus" if ck.get("mark") == "focus" else "all"
             st["focus_used"] = st.get("focus_used") or c["selection"] == "focus"
+    confirms = {
+        int(n): (params_of(next(iter(ck["a"] + ck["b"]), "")).get("confirm") or [],
+                 min((t for t in (parse_at(meas.get(x, {}).get("started_at")) for x in ck["a"] + ck["b"]) if t),
+                     default=None))
+        for n, ck in st["checks"].items() if ck.get("mark") == "confirm" and ck["verdict"] == "VALID"}
+    confirm_decided, reopened_since = rebuild_confirm_drops(st, events, confirms)
     # The newest kept candidate is the base of the next one.
     kept = [(int(k), c) for k, c in st.cands().items() if c.get("check")
             and c.get("last") in KEPT_STATES]
@@ -2569,9 +2577,12 @@ def resume(a) -> int:
     last_cand = max((int(c.get("check") or 0) for c in st.cands().values()), default=0)
     for n, ck in st["checks"].items():
         if ck.get("mark") == "confirm" and int(n) > last_cand:
-            ids = [c["id"] for _, c in kept_quality(st)]
-            st["confirm"] = {"check": int(n), "verdict": ck["verdict"], "cids": ids, "a": ck["a"], "b": ck["b"],
-                             "decided": None if ids or ck["verdict"] != "VALID" else "dropped"}
+            decided = confirm_decided.get(int(n))
+            # A decided check names the edits it measured; an edit reopened since it dropped them clears it.
+            ids = confirms[int(n)][0] if decided else [c["id"] for _, c in kept_quality(st)]
+            st["confirm"] = None if int(n) in reopened_since else {
+                "check": int(n), "verdict": ck["verdict"], "cids": ids, "a": ck["a"], "b": ck["b"],
+                "decided": decided or (None if ids or ck["verdict"] != "VALID" else "dropped")}
     # What this run repaired (a hold or a retirement is not a repair) and
     # what it holds for a person: each question's newest key row of the run.
     newest: dict[str, dict] = {}
@@ -2632,6 +2643,71 @@ def resume(a) -> int:
           file=sys.stderr)
     issue_mark(st)
     return 0
+
+
+def rebuild_confirm_drops(st: State, events: dict[str, dict[str, dict]],
+                          confirms: dict[int, tuple[list[str], datetime.datetime | None]]
+                          ) -> tuple[dict[int, str], set[int]]:
+    """Rebuild, on resume, what the confirm checks decided about the edits
+    they measured (decide_confirm, reopen_to_confirm), from the record: each
+    valid confirm check's runs name the edits it measured and when it started
+    (`confirms`: check -> (ids, start)), and each candidate's newest events
+    say what was decided since. An edit a confirm check dropped holds
+    c["confirm_dropped"] (the question it lost is not stored, so `lost` is
+    empty); an edit reopened after that drop is kept and waits for its own
+    confirm check (`reconfirm`), or holds what that one decided. Returns each
+    confirm check's result where the events tell it (kept or dropped) and the
+    checks whose drop an edit was reopened from since, and sets
+    st["confirmed"] and st["reconfirms"] from them."""
+    def after(r: dict | None, t: datetime.datetime | None) -> bool:
+        at = parse_at((r or {}).get("at"))
+        return bool(r) and (t is None or (at is not None and at >= t))
+    def dropped_by(cid: str, n: int) -> bool:
+        dp = events.get(cid, {}).get("dropped")
+        return after(dp, confirms[n][1]) and (dp or {}).get("reason") in decide_rules.CONFIRM_DROPS
+    reconfirms: list[int] = []
+    reopened_since: set[int] = set()
+    for c in st.cands().values():
+        cid, ev = c["id"], events.get(c["id"], {})
+        mine = sorted(n for n, (ids, _) in confirms.items() if cid in ids)
+        if not mine:
+            continue
+        ro = parse_at((ev.get("reopened") or {}).get("at"))
+        first = mine[0]
+        if ro is not None and (confirms[first][1] is None or confirms[first][1] <= ro):
+            # Reopened after its confirm check dropped it with others: confirmed again on its own.
+            c.update(reconfirm=True, last="kept")
+            reopened_since.add(first)
+            c["confirm_dropped"] = {"check": first, "with": [x for x in confirms[first][0] if x != cid], "lost": []}
+            if len(mine) > 1:
+                # Its own confirm check: what it decided is written after the reopen.
+                again = mine[1]
+                since = [e for e in ("dropped", "kept") if (parse_at((ev.get(e) or {}).get("at")) or ro) > ro]
+                if "dropped" in since and dropped_by(cid, again):
+                    c["last"] = "dropped"
+                    c["confirm_dropped"] = {"check": again, "with": [x for x in confirms[again][0] if x != cid],
+                                            "lost": []}
+                if since:
+                    reconfirms.append(again)
+        elif dropped_by(cid, mine[-1]):
+            # Nothing keeps an edit after a confirm check dropped it but a confirm check of it again.
+            c["last"] = "dropped"
+            c["confirm_dropped"] = {"check": mine[-1], "with": [x for x in confirms[mine[-1]][0] if x != cid],
+                                    "lost": []}
+    decided: dict[int, str] = {}
+    for n, (ids, t) in confirms.items():
+        cs = [c for c in st.cands().values() if c["id"] in ids]
+        if cs and all((c.get("confirm_dropped") or {}).get("check") == n for c in cs):
+            decided[n] = "dropped"
+        elif cs and all(c.get("last") == "kept" and after(events.get(c["id"], {}).get("kept"), t)
+                        and (not c.get("reconfirm") or n in reconfirms) for c in cs):
+            decided[n] = "kept"
+    if reconfirms:
+        st["reconfirms"] = sorted(set(reconfirms))
+    confirmed = sorted({cid for n, r in decided.items() if r == "kept" for cid in confirms[n][0]})
+    if confirmed:
+        st["confirmed"] = confirmed
+    return decided, reopened_since
 
 
 def rebuild_selection(a, st: State, p: dict, rows: pathlib.Path | None) -> None:

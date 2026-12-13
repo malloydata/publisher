@@ -244,6 +244,10 @@ def decide_quality(r: dict[str, Any], *, checks: Iterable[tuple[str, str | None]
 DEFAULT_DETAIL = {"dropped": "a rule failed", "undecided": "more runs needed"}
 
 
+# The reasons confirm_quality drops the edits a confirm check measured.
+CONFIRM_DROPS = ("holdout_held", "lost_at_confirm", "score_rises")
+
+
 def confirm_quality(rules: dict[str, dict[str, Any]], score: dict[str, Any], *,
                     search_kept: bool) -> dict[str, Any]:
     """The confirm check of the kept edits, decided, attended or not.
