@@ -1,0 +1,129 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it } from "bun:test";
+import { redactSecrets } from "./redaction";
+
+/**
+ * The URL parser reads the authority of a special scheme (http, https, ws, wss,
+ * ftp, file) after `<scheme>:` and any run of `/` and `\`, an empty run
+ * included, so those forms carry a password the free-text pass must hide. Any
+ * other scheme needs `//`. `new URL` is the oracle.
+ */
+
+const AUDIENCES = ["caller", "operator", "digest"] as const;
+
+describe("the userinfo pass hides a password after any run of slashes", () => {
+   it.each([
+      ["https:u:pw@h.test/x", "https:u:***@h.test/x"],
+      ["https:/u:pw@h.test/x", "https:/u:***@h.test/x"],
+      ["https:///u:pw@h.test/x", "https:///u:***@h.test/x"],
+      ["https:\\\\u:pw@h.test/x", "https:\\\\u:***@h.test/x"],
+      ["https:/\\/u:pw@h.test/x", "https:/\\/u:***@h.test/x"],
+      ["HTTPS:///u:pw@h.test", "HTTPS:///u:***@h.test"],
+      ["ftp:u:pw@h.test/f", "ftp:u:***@h.test/f"],
+      ["wss:\\u:pw@h.test", "wss:\\u:***@h.test"],
+      ["postgres://u:pw@h.test/d", "postgres://u:***@h.test/d"],
+      ["redis://u:pw@h.test/k", "redis://u:***@h.test/k"],
+      ["https://u:pw@h.test/x", "https://u:***@h.test/x"],
+   ])("%j -> %j", (input, redacted) => {
+      for (const audience of AUDIENCES) {
+         expect(redactSecrets(input, audience)).toBe(redacted);
+      }
+   });
+
+   it("leaves a non-special scheme without `//` alone, and a port is not a password", () => {
+      for (const input of [
+         "redis:u:pw@h.test/k",
+         "postgres:u:pw@h.test/d",
+         "https://h.test:443/x",
+         "https:h.test:443/x",
+         "file:///C:/x/y",
+      ]) {
+         expect(redactSecrets(input, "caller")).toBe(input);
+      }
+   });
+});
+
+/** A small deterministic generator, so a failure replays. */
+function generator(seed: number) {
+   let state = seed >>> 0;
+   return (n: number) => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) % n;
+   };
+}
+
+describe("the userinfo pass against the URL parser, over generated URLs", () => {
+   const SCHEMES = [
+      "https",
+      "HTTPS",
+      "http",
+      "ftp",
+      "ws",
+      "wss",
+      "FtP",
+      "postgres",
+      "redis",
+      "x-y.z",
+   ];
+   const SEPARATORS = [
+      "//",
+      "///",
+      "////",
+      "/\\",
+      "\\\\",
+      "\\/",
+      "/\\/",
+      "/",
+      "\\",
+      "",
+   ];
+   const USERINFO = [
+      "USRTOK:PWDTOK@",
+      "USRTOK:PWD%40TOK@",
+      "USRTOK:PWDTOK@@",
+      "USRTOK:PWD-1@",
+      ":PWDTOK@",
+      "USRTOK@",
+   ];
+   const HOSTS = ["h.test", "h.test:8443", "[::1]", "1.2.3.4"];
+   const PATHS = ["", "/", "/a/b.csv", "/p?QRY=1"];
+   const AROUND: [string, string][] = [
+      ["", ""],
+      ["request to ", " failed after 3 tries"],
+      ["error: ", "\nnext line"],
+      ["(", ")"],
+      ['"', '" and "other"'],
+   ];
+
+   it("never shows a password the parser reads, alone or in log text", () => {
+      const rand = generator(7_340_117);
+      let withPassword = 0;
+      for (let i = 0; i < 20_000; i++) {
+         const pick = <T>(list: readonly T[]) => list[rand(list.length)];
+         const url = `${pick(SCHEMES)}:${pick(SEPARATORS)}${pick(USERINFO)}${pick(HOSTS)}${pick(PATHS)}`;
+         let parsed: URL;
+         try {
+            parsed = new URL(url);
+         } catch {
+            continue;
+         }
+         if (parsed.password === "") continue;
+         withPassword++;
+         const [before, after] = pick(AROUND);
+         for (const audience of AUDIENCES) {
+            const redacted = redactSecrets(`${before}${url}${after}`, audience);
+            expect(
+               redacted.includes(parsed.password),
+               `${JSON.stringify(url)} in ${JSON.stringify(before + after)} shows its password: ${JSON.stringify(redacted)}`,
+            ).toBe(false);
+            expect(redacted.includes("PWDTOK")).toBe(false);
+         }
+      }
+      expect(withPassword).toBeGreaterThan(3_000);
+   });
+});

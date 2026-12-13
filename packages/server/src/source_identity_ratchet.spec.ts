@@ -37,7 +37,6 @@ const OWNER = "service/source_identity.ts";
  * measure key and a field-path key.
  */
 const ALLOWED: Record<string, number> = {
-   "redaction.ts": 1,
    "retrieval/search/engine.ts": 1,
    "service/connection.ts": 1,
    "service/environment.ts": 9,

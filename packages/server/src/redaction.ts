@@ -69,14 +69,19 @@ function redactPgSecrets(s: string): string {
 
 // One URI-userinfo pass: which schemes it accepts and where the password ends.
 interface UserinfoPass {
+   // Whether this pass accepts a special scheme (`https:`, `ftp:`, ...), whose
+   // authority the URL parser reads after any run of `/` and `\`, none included.
+   special: boolean;
    // Whether a scheme this pass accepts ends at `sep` (the index of its `://`)
    // and starts at or after `floor`, the end of the previous match.
    hasScheme(s: string, sep: number, floor: number): boolean;
    // Sticky; reads the run of characters a password may contain.
    passwordRun: RegExp;
    // The index of the `@` that ends a password starting at `from` whose run
-   // ends at `stop`, or -1 when the userinfo carries no password.
-   passwordEnd(s: string, from: number, stop: number): number;
+   // ends at `stop`, or -1 when the userinfo carries no password. `lastAt` is
+   // the last `@` in the run at or after `from`, or -1: read once per run, so
+   // an unbounded run (`https:u:p` repeated, no `/`) is not sliced per match.
+   passwordEnd(s: string, from: number, stop: number, lastAt: number): number;
 }
 
 // This and each pass's `passwordRun` are sticky, so a read starts exactly at
@@ -93,6 +98,7 @@ const PG_SCHEMES = ["postgres", "postgresql"];
 // first such letter is where the regex's leftmost match began. The password
 // runs to the LAST `@` before a `/`, and holds at least one character.
 const ANY_SCHEME_LAST_AT: UserinfoPass = {
+   special: true,
    hasScheme(s, sep, floor) {
       for (let i = sep - 1; i >= floor && SCHEME_CHAR.test(s[i]); i--) {
          if (SCHEME_LETTER.test(s[i])) return true;
@@ -100,9 +106,8 @@ const ANY_SCHEME_LAST_AT: UserinfoPass = {
       return false;
    },
    passwordRun: /[^/\s]*/y,
-   passwordEnd(s, from, stop) {
-      const at = s.slice(from, stop).lastIndexOf("@");
-      return at > 0 ? from + at : -1;
+   passwordEnd(_s, from, _stop, lastAt) {
+      return lastAt > from ? lastAt : -1;
    },
 };
 
@@ -112,6 +117,7 @@ const ANY_SCHEME_LAST_AT: UserinfoPass = {
 // words: the only non-ASCII characters that lowercase to ASCII letters become
 // `i` or `k`, which neither contains.
 const PG_SCHEME_FIRST_AT: UserinfoPass = {
+   special: false,
    hasScheme(s, sep, floor) {
       return PG_SCHEMES.some(
          (scheme) =>
@@ -125,14 +131,20 @@ const PG_SCHEME_FIRST_AT: UserinfoPass = {
    },
 };
 
+// Where a URL's authority can start: after a special scheme and any run of `/`
+// and `\` (the parser skips them, so `https:u:pw@h` and `https:///u:pw@h` carry
+// userinfo), or after the `://` of any other scheme. Each match is consumed
+// once and the next search starts at its end, so no text is read twice.
+const URL_OPENER = /(?:https?|wss?|ftp|file):[/\\]*|:\/\//gi;
+
 function runEnd(run: RegExp, s: string, from: number): number {
    run.lastIndex = from;
    run.exec(s); // A run may be empty, so this always matches.
    return run.lastIndex;
 }
 
-// Replace each `scheme://user:password@` password with `***`, leaving the
-// scheme and username as they were.
+// Replace each `scheme://user:password@` password (or `https:user:password@`,
+// for a special scheme) with `***`, leaving the scheme and username as they were.
 function redactUserinfoPasswords(s: string, pass: UserinfoPass): string {
    let out = "";
    // Everything before `copied` is already in `out`; no match starts before it.
@@ -143,22 +155,30 @@ function redactUserinfoPasswords(s: string, pass: UserinfoPass): string {
    // keeps pass 2 linear: its run crosses `/`, so many `postgres://`
    // occurrences can share one run.
    let stop = -1;
-   let sep = s.indexOf("://");
-   while (sep !== -1) {
-      const userEnd = runEnd(USERNAME_RUN, s, sep + 3);
-      let at = -1;
-      if (s[userEnd] === ":" && pass.hasScheme(s, sep, copied)) {
-         const from = userEnd + 1;
-         if (stop < from) stop = runEnd(pass.passwordRun, s, from);
-         at = pass.passwordEnd(s, from, stop);
-      }
-      if (at === -1) {
-         sep = s.indexOf("://", sep + 1);
+   let lastAt = -1;
+   URL_OPENER.lastIndex = 0;
+   let opener: RegExpExecArray | null;
+   while ((opener = URL_OPENER.exec(s)) !== null) {
+      const special = opener[0][0] !== ":";
+      if (special ? !pass.special : !pass.hasScheme(s, opener.index, copied)) {
          continue;
       }
+      const userEnd = runEnd(USERNAME_RUN, s, opener.index + opener[0].length);
+      let at = -1;
+      if (s[userEnd] === ":") {
+         const from = userEnd + 1;
+         if (stop < from) {
+            stop = runEnd(pass.passwordRun, s, from);
+            lastAt = stop - 1;
+            while (lastAt >= from && s[lastAt] !== "@") lastAt--;
+            if (lastAt < from) lastAt = -1;
+         }
+         at = pass.passwordEnd(s, from, stop, lastAt);
+      }
+      if (at === -1) continue;
       out += s.slice(copied, userEnd + 1) + "***@";
       copied = at + 1;
-      sep = s.indexOf("://", copied);
+      URL_OPENER.lastIndex = copied;
    }
    return out + s.slice(copied);
 }
