@@ -23,6 +23,7 @@ import {
    postgresSessionDriver,
    sendCancel,
    setsCustomSetting,
+   mayLeaveCustomSetting,
    statementTextOf,
    type PgSession,
 } from "./postgres_sessions";
@@ -260,6 +261,17 @@ describe("the SQL a query argument carries", () => {
       expect(statementTextOf(new Query(sql))).toBe(sql);
       expect(statementTextOf(new QueryStream(sql))).toBe(sql);
       expect(statementTextOf(undefined)).toBeUndefined();
+   });
+
+   it("counts an object whose SQL cannot be read as leaving a setting", () => {
+      expect(mayLeaveCustomSetting({ submit: () => undefined })).toBe(true);
+      expect(mayLeaveCustomSetting("SELECT 1")).toBe(false);
+      expect(mayLeaveCustomSetting(new QueryStream("SELECT 1"))).toBe(false);
+      expect(
+         mayLeaveCustomSetting(
+            new QueryStream("SELECT set_config('a.b', 'x', false)"),
+         ),
+      ).toBe(true);
    });
 });
 

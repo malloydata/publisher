@@ -972,13 +972,26 @@ export class Environment {
          },
       );
 
-      const environment = new Environment(
-         environmentName,
-         environmentPath,
-         malloyConfig,
-         malloyConfig.apiConnections,
-         storageDestinations,
-      );
+      let environment: Environment;
+      try {
+         environment = new Environment(
+            environmentName,
+            environmentPath,
+            malloyConfig,
+            malloyConfig.apiConnections,
+            storageDestinations,
+         );
+      } catch (error) {
+         // Nobody else holds the config: its connections' broker members
+         // would otherwise keep their databases' caps lowered.
+         await malloyConfig.releaseConnections().catch((releaseError) => {
+            logger.warn("Releasing a failed environment's connections failed", {
+               environmentName,
+               errorCode: errorCodeOf(releaseError),
+            });
+         });
+         throw error;
+      }
 
       // Best-effort cleanup of orphans from a crashed install or delete. Takes
       // the validated argument, not `this`, which CodeQL treats as tainted.

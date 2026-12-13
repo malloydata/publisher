@@ -76,7 +76,10 @@ export function laneLimits(cap: number): LaneLimits {
  * more than one. `attached` of `inUse.query` are long-lived attaches: they
  * take only the slots above the query floor, so without a build the whole
  * floor stays held for direct queries. `asAttach` asks for a long-lived
- * attach's session: it leaves that floor free too.
+ * attach's session: it leaves that floor free too. `granted` of
+ * `inUse.build` are builds' own statements under their reservations: they
+ * count against the cap and the floors, but not the build lane's ceiling,
+ * which bounds how many builds hold an attach at once.
  */
 export function laneAdmits(
    lane: Lane,
@@ -85,9 +88,11 @@ export function laneAdmits(
    inUse: PerLane,
    attached = 0,
    asAttach = false,
+   granted = 0,
 ): boolean {
    const { floor, ceiling } = laneLimits(cap);
-   if (inUse[lane] + k > ceiling[lane]) return false;
+   const counted = lane === "build" ? inUse.build - granted : inUse[lane];
+   if (counted + k > ceiling[lane]) return false;
    const held: PerLane = { ...floor };
    // Where the floors and the long-lived attaches leave the build lane
    // nothing (a cap of 3; a cap of 4 or 5 beside an attach), a build's
@@ -153,9 +158,10 @@ export function buildAttachAdmits(
    cap: number,
    inUse: PerLane,
    attached = 0,
+   granted = 0,
 ): boolean {
    return (
-      laneAdmits("build", k, cap, inUse, attached) &&
+      laneAdmits("build", k, cap, inUse, attached, false, granted) &&
       grantAdmits(1, cap, { ...inUse, build: inUse.build + k }, attached)
    );
 }

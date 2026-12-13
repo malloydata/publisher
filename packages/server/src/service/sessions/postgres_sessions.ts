@@ -484,6 +484,17 @@ export function statementTextOf(first: unknown): string | undefined {
    }
    return undefined;
 }
+
+/**
+ * Whether a `client.query` argument may leave a custom setting behind. An
+ * object whose SQL cannot be read counts as one, so its session is closed
+ * rather than lent again with a setting nobody saw.
+ */
+export function mayLeaveCustomSetting(first: unknown): boolean {
+   const sql = statementTextOf(first);
+   if (sql !== undefined) return setsCustomSetting(sql);
+   return typeof first === "object" && first !== null;
+}
 /**
  * A `pg.Pool` as Malloy's `PooledPostgresConnection` uses one (`query`,
  * `connect` and a client's `release`, `end`), over a broker member: every
@@ -513,8 +524,7 @@ export class BrokeredPgPool {
       const lease = await this.member.acquire(lane, path);
       let destroy = false;
       const client = lease.session.client;
-      const sql = statementTextOf(text);
-      if (sql !== undefined && setsCustomSetting(sql)) {
+      if (mayLeaveCustomSetting(text)) {
          lease.session.customSet = true;
       }
       try {
@@ -576,8 +586,7 @@ export class BrokeredPgPool {
                );
             };
             const query = (...args: unknown[]) => {
-               const sql = statementTextOf(args[0]);
-               if (sql !== undefined && setsCustomSetting(sql)) {
+               if (mayLeaveCustomSetting(args[0])) {
                   lease.session.customSet = true;
                }
                return (client.query as (...a: unknown[]) => unknown).apply(
