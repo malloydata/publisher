@@ -29,7 +29,11 @@ import {
    rawTypeRefusal,
    schemaRefusal,
 } from "./schema_shape";
-import type { InputKind, InputRead } from "../governance/ir/column_reads";
+import {
+   readKey,
+   type InputKind,
+   type InputRead,
+} from "../governance/ir/column_reads";
 import type { InputVerdict } from "./verdict";
 
 /** The machine form's format; a stored contract in another is not read. */
@@ -478,6 +482,9 @@ export function decodeContract(raw: unknown): VersionContract {
    }
    if (typeof r.capturedAt !== "string") fail("capturedAt is not a string");
    if (!Array.isArray(r.inputs)) fail("inputs is not an array");
+   // One entry per input: the check, the inputs answer and the contract's
+   // schema answers must agree on its baseline.
+   const seen = new Set<string>();
    for (const [i, input] of (r.inputs as unknown[]).entries()) {
       if (!isRecord(input)) fail(`inputs[${i}] is not an object`);
       const x = input as Record<string, unknown>;
@@ -523,6 +530,17 @@ export function decodeContract(raw: unknown): VersionContract {
          fail(`inputs[${i}].schema is not a schema with named fields`);
       }
       const handle = x.handle as string;
+      const identity = readKey(
+         x.connectionName as string,
+         x.kind as InputKind,
+         handle,
+      );
+      if (seen.has(identity)) {
+         fail(
+            `inputs[${i}] names input ${handle} on ${String(x.connectionName)} twice`,
+         );
+      }
+      seen.add(identity);
       // A handle is one line of text; a table's is its path.
       if (
          handle.length === 0 ||

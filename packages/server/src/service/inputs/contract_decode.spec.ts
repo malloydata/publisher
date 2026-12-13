@@ -8,6 +8,22 @@
 import { describe, expect, it } from "bun:test";
 import { ContractUnreadableError, decodeContract } from "./contract";
 
+const table = (handle: string, origin = "inferred") => ({
+   connectionName: "lake",
+   handle,
+   kind: "table",
+   origin,
+   columns: [{ name: "id", type: "number" }],
+   schema: {
+      type: "table",
+      name: handle,
+      dialect: "duckdb",
+      connection: "lake",
+      tablePath: handle,
+      fields: [{ name: "id", type: "number" }],
+   },
+});
+
 const virtual = (fields: unknown[], origin = "declared") => ({
    connectionName: "lake",
    handle: "v",
@@ -41,5 +57,16 @@ describe("a declared input's columns", () => {
       expect(() =>
          decodeContract(contract(virtual([{ name: "p", type: "json" }]))),
       ).toThrow(ContractUnreadableError);
+   });
+});
+
+describe("a contract's inputs", () => {
+   it("name each input once", () => {
+      expect(() =>
+         decodeContract(contract(table("a"), table("b"))),
+      ).not.toThrow();
+      expect(() => decodeContract(contract(table("a"), table("a")))).toThrow(
+         /names input a on lake twice/,
+      );
    });
 });
