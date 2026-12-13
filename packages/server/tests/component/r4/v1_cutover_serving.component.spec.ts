@@ -17,7 +17,6 @@ import {
    loadFixture,
    type Outcome,
    withSwitch,
-   type Switch,
 } from "../../../src/test_helpers/conformance/package_runner";
 import {
    rowDifference,
@@ -212,7 +211,6 @@ describe("database parity", () => {
    };
 
    async function probe(
-      sw: Switch,
       files: Record<string, string>,
       qs: Q[],
    ): Promise<{ live: Map<string, Outcome>; served: Map<string, Outcome> }> {
@@ -388,7 +386,7 @@ source: facts is orders_raw -> {
       describe(`[${sw}] database gates, givens and hidden columns`, () => {
          let r: Awaited<ReturnType<typeof probe>>;
          it("loads", async () => {
-            r = await probe(sw, { "g.malloy": GOVERNED }, GOVERNED_QS);
+            r = await probe({ "g.malloy": GOVERNED }, GOVERNED_QS);
          }, 300_000);
          for (const q of GOVERNED_QS) {
             it(q.name, () => check(r, q));
@@ -431,7 +429,7 @@ source: wide_tz is wide_raw -> { select: id, tz }
       describe(`[${sw}] database wide types`, () => {
          let r: Awaited<ReturnType<typeof probe>>;
          it("loads", async () => {
-            r = await probe(sw, { "w.malloy": WIDE }, WIDE_QS);
+            r = await probe({ "w.malloy": WIDE }, WIDE_QS);
          }, 300_000);
          for (const q of WIDE_QS) {
             it(q.name, () => check(r, q));
