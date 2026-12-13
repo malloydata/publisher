@@ -109,13 +109,20 @@ today's paths, plus the filed manifest for structs the map cannot key.
 
 What the translator cannot express on today's paths:
 
-- **`refused`.** The manifest has no refused entry. Refusal stays enforced by admission, through
-  `Snapshot.refusing`, as today.
-- **Same-BuildID sources that resolve differently.** The manifest files one table per Malloy key:
-  `filings` (`domain/binding.ts` l.414–433) gives a shared key to the first address in plan order.
-  When two sources share a BuildID and the map resolves them differently, the translator needs a
-  rule: refuse the query, or answer it live (**decision pending**). Today's first-in-plan-order
-  filing is not kept for this case.
+- **`refused`.** The manifest has no refused entry. A stored refusal stays enforced by admission
+  through `Snapshot.refusing`; an extract's `refused` is delivered through
+  `ExtractBoundConnection`, as today.
+- **Same-BuildID sources in conflict.** The manifest files one table per Malloy key. `filings`
+  (`domain/binding.ts` l.414–433) gives a shared key to the first address in plan order that has a
+  manifest entry, unless the key is an entry's own address or one the caller claimed (`claimed`).
+  The routed leg's own table claims its key through `manifestUnderCompilerKey`
+  (`model_serving.ts` l.2445).
+  - **Not a conflict:** one same-SQL source bound and another live. Today's filing stays, since a
+    stored table equals live (R4).
+  - **A conflict:** two same-SQL sources bound to different tables, or one bound and one
+    `refused`. Here the translator needs a rule: refuse the query, or answer it live
+    (**decision pending**, for the conflict case only). A "refuse" rule would change behaviour
+    for queries that work today.
 
 When M0 lands, or under the pinned-patch fallback, P1 and P2 replace the translator's
 map-to-manifest and map-to-connection legs with Malloy's proposed `relationBindings`; the manifest
@@ -300,7 +307,7 @@ parse-tree span finding in `extracts/extract_scan.ts`. The later M-4 step delete
 
 | Risk | Guard |
 | --- | --- |
-| Before M0, two sources share a BuildID and the map resolves them differently, so the filed manifest would serve one source's table for the other. | The translator applies the pending rule (refuse or live) and never files the shared key by plan order; a spec covers two same-SQL sources bound apart. |
+| Before M0, two sources share a BuildID and the map resolves them in conflict (different tables, or one refused), so the filed manifest would serve one source's table for the other. | The translator never files a shared key across a conflict (different tables, or one refused); a spec covers two same-SQL sources bound to different tables, and one bound with one refused. |
 | The map leaks into an address, a BuildID or a compile key, so tables rebuild or compiles miss. | A spec beside `inputs/check_moves_no_address.spec.ts` for every built kind. |
 | P2's span move changes what readers compile. | A spec that every `ExtractDeclaration.reroot` edit, and the `rerootedFiles` output built from it, is byte-identical across the goldens before and after. |
 | A leg treats "bound" as "may answer", bypassing admission. | `admitRead` call sites stay; a spec asserts every leg answer passes admission. |
