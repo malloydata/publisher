@@ -320,6 +320,37 @@ interface CompiledVariant {
 }
 
 /** One model's rollup variants. */
+
+/**
+ * A decline for what the query's source does that no rollup reproduces,
+ * from the query alone: its own time zone, or raw SQL.
+ */
+function sourceShapeDecline(query: RollupQuery): LegDecline | undefined {
+   // A source with its own `timezone:` truncated and compared its times in
+   // that zone when the rollup was built; the variant redeclares it over
+   // the rollup without one, so a time grain dimension would be read, and
+   // a grafted gate or a caller's filter on it compared, in another zone:
+   // live's answer would differ, and a truncation gate would admit groups
+   // live refuses.
+   if (query.timeZoned) {
+      return new LegDecline(
+         "rollup_time_zone",
+         "the query's source sets its own time zone, which the rollup's stored times are not read in",
+         { shapeCheck: true },
+      );
+   }
+   // A view's `where: sql_boolean("${TABLE}.region = …")` reads a column
+   // no field reference names, so no grain check sees it.
+   if (query.rawSql) {
+      return new LegDecline(
+         "rollup_missing_field",
+         "the query reads raw SQL (`sql_*`), whose columns the rollup may not keep",
+         { shapeCheck: true },
+      );
+   }
+   return undefined;
+}
+
 export class RollupVariantServe {
    private packagePath?: string;
    private packageConfig?: ModelConnectionInput;
@@ -1148,28 +1179,8 @@ export class RollupVariantServe {
       if (query.gates && !this.host.rollupGateEnforcedAtRead(plan)) {
          throw contractSkip();
       }
-      // A source with its own `timezone:` truncated and compared its times in
-      // that zone when the rollup was built; the variant redeclares it over
-      // the rollup without one, so a time grain dimension would be read, and
-      // a grafted gate or a caller's filter on it compared, in another zone:
-      // live's answer would differ, and a truncation gate would admit groups
-      // live refuses.
-      if (query.timeZoned) {
-         throw new LegDecline(
-            "rollup_time_zone",
-            "the query's source sets its own time zone, which the rollup's stored times are not read in",
-            { shapeCheck: true },
-         );
-      }
-      // A view's `where: sql_boolean("${TABLE}.region = …")` reads a column
-      // no field reference names, so no grain check sees it.
-      if (query.rawSql) {
-         throw new LegDecline(
-            "rollup_missing_field",
-            "the query reads raw SQL (`sql_*`), whose columns the rollup may not keep",
-            { shapeCheck: true },
-         );
-      }
+      const shape = sourceShapeDecline(query);
+      if (shape) throw shape;
       const measures = new Set(plan.rollupMeasures.map((m) => m.name));
       // An extension's dimensions over the grain alone are re-declared on the
       // variant, and read as grain dimensions here.

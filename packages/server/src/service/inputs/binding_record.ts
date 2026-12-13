@@ -105,7 +105,7 @@ export function parseBindingRecord(
    );
    if (unknownKeys.length > 0) {
       refuse(
-         `takes only \`generation\` and \`handles\`; it names ${unknownKeys.map((k) => `\`${k}\``).join(", ")}.`,
+         `takes only \`generation\` and \`handles\`; it names ${unknownKeys.map((k) => JSON.stringify(k)).join(", ")}.`,
       );
    }
    const generation = body.generation;
