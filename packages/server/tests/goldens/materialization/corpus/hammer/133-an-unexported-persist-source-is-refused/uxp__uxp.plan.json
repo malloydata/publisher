@@ -2,6 +2,20 @@
   "internal": {
     "annotationFindings": [
       {
+        "code": "materialize-not-built",
+        "message": "#(materialize) on source \"q\" is not built, so the source is served live: its file's `export { … }` list leaves it out, so its build cannot import it: a stored source must be exported by its file; add 'q' to the list.",
+        "model": "uxp.malloy",
+        "outcome": "unservable",
+        "refused": {
+          "name": "q",
+          "reason": "generated_build_failed",
+          "sourceID": "q@<hammer>/uxp/uxp.malloy",
+          "tier": "database"
+        },
+        "route": "materialize",
+        "subject": "q"
+      },
+      {
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"q\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
@@ -26,43 +40,17 @@
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "q@<hammer>/uxp/uxp.malloy": [],
           "r@<hammer>/uxp/uxp.malloy": []
         },
         "order": [
-          "q@<hammer>/uxp/uxp.malloy",
           "r@<hammer>/uxp/uxp.malloy"
         ]
       }
     ],
     "kinds": {
-      "q@<hammer>/uxp/uxp.malloy": "materialize",
       "r@<hammer>/uxp/uxp.malloy": "materialize"
     },
     "materializePlans": {
-      "q@<hammer>/uxp/uxp.malloy": {
-        "buildSourceName": "q__mat",
-        "columns": [
-          {
-            "column": "region",
-            "computed": false,
-            "dimension": "region"
-          }
-        ],
-        "persist": {
-          "name": "uxp_q"
-        },
-        "persistSynonym": true,
-        "sourceID": "q@<hammer>/uxp/uxp.malloy",
-        "sourceName": "q",
-        "storedColumns": [
-          {
-            "name": "region",
-            "type": "VARCHAR"
-          }
-        ],
-        "zoneFreeRows": true
-      },
       "r@<hammer>/uxp/uxp.malloy": {
         "buildSourceName": "r__mat",
         "columns": [
@@ -89,17 +77,12 @@
     },
     "rollupPlans": {},
     "sourceGateOutcomes": {
-      "q@<hammer>/uxp/uxp.malloy": {
-        "attributed": true,
-        "classification": "row_level"
-      },
       "r@<hammer>/uxp/uxp.malloy": {
         "attributed": true,
         "classification": "row_level"
       }
     },
     "sourceModelPaths": {
-      "q@<hammer>/uxp/uxp.malloy": "uxp.malloy",
       "r@<hammer>/uxp/uxp.malloy": "uxp.malloy"
     }
   },
@@ -112,10 +95,6 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "q@<hammer>/uxp/uxp.malloy"
-            },
-            {
-              "dependsOn": [],
               "sourceID": "r@<hammer>/uxp/uxp.malloy"
             }
           ]
@@ -124,37 +103,18 @@
     ],
     "omittedFiles": [],
     "omittedSources": [],
-    "refusedSources": {},
-    "sources": {
+    "refusedSources": {
       "q@<hammer>/uxp/uxp.malloy": {
-        "annotationFields": {
-          "name": "uxp_q"
-        },
-        "columns": [
-          {
-            "name": "region",
-            "type": "string"
-          }
-        ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
+        "message": "#(materialize) on source \"q\" is not built, so the source is served live: its file's `export { … }` list leaves it out, so its build cannot import it: a stored source must be exported by its file; add 'q' to the list.",
         "modelPath": "uxp.malloy",
         "name": "q",
         "origin": "materialize",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "reads": [
-          {
-            "connectionName": "orders_pg",
-            "table": "public.uxp_orders"
-          }
-        ],
-        "refresh": null,
-        "sourceEntityId": "b15e6875eea713c93b2eb1f6b69195a23fd62c6eed9033ab465e3a2c48b01fa4",
+        "reason": "generated_build_failed",
         "sourceID": "q@<hammer>/uxp/uxp.malloy",
-        "sql": "sha256:69cfd89fadef853f"
-      },
+        "tier": "database"
+      }
+    },
+    "sources": {
       "r@<hammer>/uxp/uxp.malloy": {
         "annotationFields": {
           "name": "uxp_r"

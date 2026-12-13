@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { EventEmitter } from "node:events";
 import net from "node:net";
 import tls from "node:tls";
-import { Client } from "pg";
+import { Client, Query } from "pg";
+import QueryStream from "pg-query-stream";
 import {
    BrokeredPgPool,
    postgresDatabaseKey,
@@ -22,6 +23,8 @@ import {
    postgresSessionDriver,
    sendCancel,
    setsCustomSetting,
+   mayLeaveCustomSetting,
+   statementTextOf,
    type PgSession,
 } from "./postgres_sessions";
 import { withSessionScope } from "./scope";
@@ -247,6 +250,28 @@ describe("a statement that sets a custom setting", () => {
       ["SELECT a.b FROM t AS a", false],
    ])("%s: %p", (sql, sets) => {
       expect(setsCustomSetting(sql)).toBe(sets);
+   });
+});
+
+describe("the SQL a query argument carries", () => {
+   it("reads a string, a config, a Query and a row stream's cursor", () => {
+      const sql = "SELECT 1";
+      expect(statementTextOf(sql)).toBe(sql);
+      expect(statementTextOf({ text: sql })).toBe(sql);
+      expect(statementTextOf(new Query(sql))).toBe(sql);
+      expect(statementTextOf(new QueryStream(sql))).toBe(sql);
+      expect(statementTextOf(undefined)).toBeUndefined();
+   });
+
+   it("counts an object whose SQL cannot be read as leaving a setting", () => {
+      expect(mayLeaveCustomSetting({ submit: () => undefined })).toBe(true);
+      expect(mayLeaveCustomSetting("SELECT 1")).toBe(false);
+      expect(mayLeaveCustomSetting(new QueryStream("SELECT 1"))).toBe(false);
+      expect(
+         mayLeaveCustomSetting(
+            new QueryStream("SELECT set_config('a.b', 'x', false)"),
+         ),
+      ).toBe(true);
    });
 });
 
@@ -538,6 +563,57 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          const next = (await pool.query(
             "SELECT current_setting('left.behind', true) AS custom",
          )) as { rows: { custom: string | null }[] };
+         expect(next.rows[0].custom).toBeNull();
+      } finally {
+         await pool.end();
+      }
+   });
+
+   it("closes a session whose row stream set a custom setting", async () => {
+      const broker = new SessionBroker(() => ({
+         perDatabase: 1,
+         total: 64,
+         waitMs: 5_000,
+         queueMax: 10,
+         idleMs: 10_000,
+         maxLifetimeMs: 0,
+         loginsPerSecond: 100,
+         loginBurst: 100,
+         statementsPerDatabase: undefined,
+         breaker: true,
+      }));
+      const pool = new BrokeredPgPool(
+         broker.register<PgSession>({
+            databaseKey: "custom-setting-stream-spec",
+            groupKey: "g",
+            connectionName: "pg",
+            reuse: true,
+            driver: postgresSessionDriver({
+               clientConfig: { connectionString: url },
+               setup: async () => undefined,
+            }),
+         }),
+      );
+      try {
+         const client = await pool.connect();
+         let streamedPid: number | undefined;
+         try {
+            // The raw-SQL route streams rows this way.
+            const stream = client.query(
+               new QueryStream(
+                  "SELECT set_config('left.behind', 'yes', false), pg_backend_pid() AS pid",
+               ),
+            ) as unknown as AsyncIterable<{ pid: number }>;
+            for await (const row of stream) streamedPid = row.pid;
+         } finally {
+            client.release();
+         }
+         await new Promise((r) => setTimeout(r, 100));
+         const next = (await pool.query(
+            "SELECT current_setting('left.behind', true) AS custom, pg_backend_pid() AS pid",
+         )) as { rows: { custom: string | null; pid: number }[] };
+         expect(streamedPid).toBeDefined();
+         expect(next.rows[0].pid).not.toBe(streamedPid);
          expect(next.rows[0].custom).toBeNull();
       } finally {
          await pool.end();

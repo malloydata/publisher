@@ -27,6 +27,7 @@ database is put back, those sources serve again, with no republish and no reload
 | A column a model reads is dropped | every file that reads it fails to compile, and the version stops serving or keeps an old model | only the sources on that table, and what depends on them, answer `409 SOURCE_REFUSED` |
 | A column changes type | adopted silently | detected by the next check and refused; a widening warns (`load-type-field-widened`), as does a declared `number` over a bigint (`load-type-field-precision`) |
 | A column nothing in the version depends on changes | unaffected, until an ad-hoc query names it | not drift: nothing happens |
+| A column is added to a table or query the version reads | picked up by the next compile, if a source exposes it | outside the version's contract; reported as `load-input-columns-added` (info), naming the column: publish a new version to serve it. While the check observes, a load still compiles live, so a source that exposes every column may already answer for it |
 | The column comes back | a republish | the source serves again on the next passing check |
 | An author's model | untouched | untouched: the contract is inferred and stored by Publisher, unless the author declares one |
 
@@ -42,7 +43,7 @@ version reads is its **inputs**, and the read that lists them is `…/inputs` ([
 | **Input, output and column contract** | an **input contract** is this page's contract: what a source requires of a table it reads; unqualified, "contract" here means one. An **output contract** is what a build promises of the table it writes. A **column contract** ([materialization](materialization.md#the-column-contract-and-what-a-bind-checks)) is the columns a build recorded for a stored table, which a bind checks: an output contract. A **runtime contract** ([materialization architecture](materialization-architecture.md)) is an API shape, such as a plan entry or a manifest, not a table's contract |
 | **Interface** | a declared contract written as a Malloy `type:`: fields and their Malloy types. A field may carry `#(column) compare=`. It never names a producer, a connection, a table or a refresh policy |
 | **Injection point** | a source that names a handle and its contract: `source: orders is lake.virtual('shop.orders')::OrdersT`. Every `conn.table('t')` is one too, with handle `t` |
-| **Provider** | what supplies a relation for a handle: a test fixture, the package's own `#(ingest)`, `#(dbt)` or `#(extract) into=`, an environment binding, the runtime default, or the refusal provider ([§3](#3-resolution-and-binding)) |
+| **Provider** | what supplies a relation for a handle: a test fixture, the package's own `#(pipeline)` (`dlt=` or `dbt=`) or `#(extract) into=`, an environment binding, the runtime default, or the refusal provider ([§3](#3-resolution-and-binding)) |
 | **Binding record** | one row per `{version, handle}`: provider, target, reason and time |
 | **Refusal provider** | a provider that is not a table. A handle bound to it answers "refused, with this finding", and no statement reaches the warehouse |
 | **Drift** | a bound table that no longer satisfies its binding contract |
@@ -53,12 +54,17 @@ version reads is its **inputs**, and the read that lists them is `…/inputs` ([
 | **Pin-time flag** | a per-handle "refused" mark a query reads when it is pinned to a version, changed without a recompile |
 
 **Interfaces carry no producer.** Two dlt syncs, a dbt model and a fixture can each implement one
-`ChargesT`, so the type names none of them. Shared types live in a contracts file in the package,
-which providers and readers both import. A contracts package shared across packages would be a
-cross-package reference, which is on ice ([§9](#9-decided-and-open), item 3).
+`ChargesT`, so the type names none of them. Shared types live in the package's authored contracts
+files, one per connection, `contracts/<connection>.malloy`: types only, each named `<Relation>T`,
+with no connection and no table, which providers and readers both import (the layout
+[semantic-interop](semantic-interop.md#3-every-import-emits-contracts) decides for every importer
+and for hand-written models). These authored files are not the version's stored `contracts.malloy`,
+the contract Publisher captures or infers at publish and keeps with the version, outside the
+package ([§2](#2-contracts)). A contracts package shared across packages would be a cross-package
+reference, which is on ice ([§9](#9-decided-and-open), item 3).
 
 ```malloy
-// contracts/orders.malloy
+// contracts/shop.malloy: every type the package reads on connection `shop`
 ##! experimental.virtual_source
 type: OrdersT is {
   order_id :: string,
@@ -72,14 +78,20 @@ type: OrdersT is {
 ```malloy
 // orders.malloy
 ##! experimental.virtual_source
-import "contracts/orders.malloy"
+import "contracts/shop.malloy"
 
-#(dbt) unique_id="model.jaffle_shop.orders"
-source: orders is shop.virtual('model.jaffle_shop.orders')::OrdersT extend {
+#(pipeline) dbt="model.jaffle_shop.orders"
+source: orders is shop.table('main.orders')::OrdersT extend {
   primary_key: order_id
   measure: revenue is order_total.sum()
 }
 ```
+
+The injection point reads through the type with `conn.table('…')::T`. For a dbt node, the literal
+virtual form, `shop.virtual('model.jaffle_shop.orders')::OrdersT`, replaces it once the literal
+virtual form's prerequisites hold (the dbt roadmap's
+[`virtual_source` assumption](dbt-roadmap.md#the-virtual_source-assumption)); a plain table read keeps `conn.table('…')::T`
+([§2](#2-contracts)).
 
 One handle's life, in time order:
 
@@ -122,14 +134,17 @@ fetches live schemas), then reads which columns it depends on:
 The contract holds those columns, in the names and case the connection reports, each with its
 Malloy type (number kind included: integer, float or bigint) and its **native type**
 (`DECIMAL(18,2)`, `BIGINT`), since Malloy has no decimal kind and no raw type on an ordinary column.
-A column outside the contract can be added, dropped or retyped without effect.
+A column outside the contract can be added, dropped or retyped without effect on what is served;
+an added one is reported, as `load-input-columns-added` ([§6](#6-drift-and-recovery)).
 
 **Two cases are opaque.** A `.sql()` source gets a whole-output input contract: its SQL's output columns
 as of publish. A table read through raw SQL expressions or a `%{}` embed widens to all of its
 columns.
 
 **One capture, stored twice.** The version stores the contract as a generated Malloy file,
-`contracts.malloy`, with one `type:` per handle. Authors see it in the dry run and on the version,
+`contracts.malloy`, with one `type:` per handle. It is the version's stored contract, kept with
+the version outside the package, and is distinct from the authored `contracts/<connection>.malloy`
+files in the package ([§1](#1-the-rule-and-its-terms)). Authors see it in the dry run and on the version,
 and can copy it into their model to declare it. Where the type text loses information, a comment
 says so (`id :: number  // bigint`, `amount :: number  // DECIMAL(18,2)`). Beside it, the version
 stores the machine form, Malloy's serialized table schema with number kinds and native types, which
@@ -182,8 +197,8 @@ sits on the query that produces it.
 | Provider | Declared | Handle | Scope | Who may set it |
 | --- | --- | --- | --- | --- |
 | **Test fixture** | a file, `tests/fixtures/<set>/<connection>.<handle>.<ext>` | the handle it is named for | one test run | the package author. Never on a request against a production environment |
-| **Package provider: ingest** | `#(ingest)` on the injection point | `<sync>.<stream>`, which is also the physical table in the sync's load schema | the package; the table is shared ([ownership](#ownership)) | whoever publishes the package |
-| **Package provider: dbt** | `#(dbt) unique_id="…"` on the injection point | by [§2](#2-contracts)'s one rule: in the `conn.table()` form, the table path; only in the literal `conn.virtual()` form, the dbt `unique_id` (`model.jaffle_shop.orders`), which is unique across the project, so those handles cannot collide | the package | whoever publishes the package |
+| **Package provider: ingest** | `#(pipeline) dlt=` on the injection point | `<sync>.<stream>`, which is also the physical table in the sync's load schema | the package; the table is shared ([ownership](#ownership)) | whoever publishes the package |
+| **Package provider: dbt** | `#(pipeline) dbt="…"` on the injection point | by [§2](#2-contracts)'s one rule: in the `conn.table()` form, the table path; only in the literal `conn.virtual()` form, the dbt `unique_id` (`model.jaffle_shop.orders`), which is unique across the project, so those handles cannot collide. A dbt model's relation is an input with a contract, whether dbt ran in Publisher's [dbt child](dbt.md) or elsewhere. Under the dbt child, the provider resolves the handle to the relation the run actually wrote (`results[].relation_name` in `run_results.json`), in place and in generations mode alike; in generations mode that is the relation in the bound generation (a snapshot's handle excepted: a snapshot is never part of a generation, so its handle binds to the relation in its own stable schema, [dbt §6](dbt.md#6-snapshots)), and a node carried forward by `dbt clone`, which has no build result, takes its relation from the run's own parse under the generated target ([dbt §4](dbt.md#4-plan-run-and-manifest)) | the package; a relation shared by packages has one owner ([ownership](#ownership)) | whoever publishes the package |
 | **Package provider: extract** | `#(extract) into="<connection>.<target>"` on a query-shaped target | `<target>` on `<connection>` | the package. An extract's address includes its environment and package, so two packages may each own a target `orders` | whoever publishes the package |
 | **Environment binding** | the host's environment configuration: `{connection, handle} → table path` | any handle no package provides | the environment | environment admins, as an admin-only write. Never on a query, compile, load or MCP request; a host's placement, bind and reload relay the configured targets (I16), which creates none |
 | **Runtime default** | nothing | the handle, read as a table path (identity) | any handle no earlier step resolves | nobody: the runtime applies it, and records it with reason `runtime-default` |
@@ -206,7 +221,7 @@ For each `{connection, handle}` a version reads, the first match wins:
    cross-connection join error ([§9](#9-decided-and-open), item 22). Rebinding to a fixture of
    another dialect (Snowflake to DuckDB, say) is unprobed (I15), and a source whose model uses
    dialect-specific SQL cannot run against a fixture of another dialect.
-2. **The package's own provider** of that handle: its `#(ingest)`, `#(dbt)` or `#(extract)`.
+2. **The package's own provider** of that handle: its `#(pipeline)` (`dlt=` or `dbt=`) or `#(extract)`.
 3. **An environment binding.**
 4. **The runtime default**: the handle read as a table path. This is the runtime's explicit choice,
    written to the binding record like any other, so no handle is ever left unbound.
@@ -233,14 +248,20 @@ today. Until it can, a package reads its own extracts as it does now, through th
 
 ### Ownership
 
-Each provider keeps its own ownership rule. This page adds none.
+Each provider keeps its own ownership rule, defined on its own page; this page summarizes them.
 
 - **Ingest:** one package per sync, decided by the ownership marks on its tables. A second
   package's ingest of the same sync is refused alone at load.
 - **Extract:** none across packages, because the address is per package. Within a package, one
   declaration per target.
-- **dbt:** none: the handle is the table path, or in the literal `virtual()` form the `unique_id`,
-  and either names one relation.
+- **dbt:** a relation shared by several packages has one owning package, the one whose
+  [dbt child](dbt.md) runs the project that writes it, decided per environment and kept across
+  restarts. When two packages' children would write overlapping relations, the package published
+  first owns them; the second loads and serves, but its dbt runs do not start, with a warning naming
+  the owner ([dbt §10](dbt.md#10-ownership), decided). This is not yet a single-writer guarantee:
+  until the owner has run once, its names come from its committed manifest, so a later package can
+  run first and write a relation the owner will write too, a window dbt §10 states. The handle is the table
+  path, or in the literal `virtual()` form the `unique_id`, and either names one relation.
 - **Environment binding:** stored by the host with the environment's configuration, not on a
   table.
 
@@ -326,7 +347,18 @@ live schema once, then:
   columns, which it leaves out today. One compile reports every problem at its `chk_<n>`, which
   maps back to the handles and sources behind it.
 
-Only contract columns are compared. The check reads the catalog, not the data. Its cost is one
+Only contract columns are compared. One thing more is reported, for an inferred contract only: the
+columns the live table or `.sql()` query has that its schema did not have when the contract was
+captured, `load-input-columns-added` (info), with the columns in `detail.columnsAdded`. It is
+compared with the whole captured schema, not the contract's columns, so a column the table always
+had and the version never read is not one. A declared contract (`virtual('h')::T`, or
+`table('t')::T`) names its columns on purpose, so a column outside `T` is never reported: a source
+that reads a table through `::T` is not told, though another source reading the same table plainly
+is. A source that marks one of the table's own columns `internal:` (the experimental
+`access_modifiers` flag) reads as `::T` too, so it is not told either: the advisory errs toward
+saying less. In the observe-mode release a load still
+compiles live, so a source that exposes every column may already answer for an added one; publishing
+a new version is what takes it into the contract. The check reads the catalog, not the data. Its cost is one
 schema fetch per distinct bound path, batched per connection (what a `table()` compile costs today,
 and the compile itself now fetches nothing), plus one small compile per load with declared
 contracts. On Snowflake each check is a `DESCRIBE` of the bound path, plus a sampling query where
@@ -438,6 +470,24 @@ carries `cause: connection`. For a contract finding the subject is the source an
 data against the type and fail that build with their own code, so a mismatch never lands in a table
 readers can see.
 
+**dbt checks before it binds, not before it commits.** When Publisher runs dbt in its
+[dbt child](dbt.md), each node the run built is checked against its contract as it finishes.
+When serving versions' contracts differ, the running version's contract decides the node's
+outcome, and every other version refuses its own handle by drift if the relation fails its
+contract ([dbt §4](dbt.md#4-plan-run-and-manifest)). In
+generations mode that is before the generation binds, so a node that fails its contract never
+reaches a reader, except a planned snapshot: it writes outside the generation, before the build,
+so its live readers can see a changed relation until its check refuses the handle, as in place. In place, the default, dbt has already written the relation: live readers see a
+changed shape until the check refuses the handle, as any drift does ([§6](#6-drift-and-recovery)),
+and only the stored tables over it are protected, since they are not rebuilt over it. dbt's own
+enforced model contracts, checked before dbt writes, close that window only while the dbt
+contract also preserves the contract every serving version holds: a new project can change a
+model and its dbt contract together, and an older version still serving its previous contract
+then sees the changed relation before Publisher refuses it ([dbt §3](dbt.md#3-where-the-data-lands)).
+A node that dbt reports as succeeded but that fails this check is a failed node: it moves to the
+run's `failed[]`, its manifest entry is a failure, no stored table over it is rebuilt, and in
+generations mode the generation does not bind ([dbt §4](dbt.md#4-plan-run-and-manifest)).
+
 **A build checks its origin first.** Before a build starts, it checks its origin against the
 source's input contract. A mismatch fails the build, never the table that is serving.
 
@@ -537,7 +587,8 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 | A table or view is dropped | `load-table-missing`: the same, for every source on it |
 | A contract column changes Malloy type | `load-type-field-mismatch`, for declared and inferred contracts alike |
 | A column widens under an inferred contract (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | the warning `load-type-field-widened`; the input is accepted. A narrowing change, or a change of kind, is a mismatch |
-| A column outside the contract changes, or a column is added | nothing |
+| A column outside the contract changes | nothing |
+| A column is added to a table or query an inferred contract reads | the information finding `load-input-columns-added`, naming each column in `detail.columnsAdded`. Nothing is refused: the version's contract, fixed at publish, does not hold the column. Publish a new version to serve it. Never for a declared contract (`virtual('h')::T` or `table('t')::T`), whose type names its columns on purpose |
 | A field is added inside a record the contract covers | refused, until Malloy compares records by subset |
 | A column a gate compares loses its deterministic collation | `load-gate-collation-unsafe`, at once; collation is read per column where the warehouse exposes it (Postgres, Snowflake) and from the dataset's catalog on BigQuery, and an unreadable catalog is `load-table-unreadable` |
 | A grant is revoked, or a table is no longer visible to the connection | the handles read through it are refused, with `cause: connection`; if that is every part, the version is degraded, serving nothing |
@@ -554,7 +605,47 @@ binding. A transient outage is retried, never refused, so one replica's refusal 
 real check failure.
 
 **New data arrived.** An input changes when an environment rebinds a handle, an ingest commits, an
-extract's generation moves, or a dbt run finishes. Each producer emits one event, **new data
+extract's generation moves, or a dbt run finishes. The producer can be Publisher's own run, an
+ingest or a run of its [dbt child](dbt.md#4-plan-run-and-manifest), or a run elsewhere that calls
+the route. Only the relations in `changed[]` rebuild what reads them; a relation in `failed[]` is
+re-checked, and the stored tables over it keep serving. A failed input wins over a changed one: a
+stored table that reads any relation in `failed[]` keeps serving its last good table, even when
+another of its inputs is in `changed[]`, so a partial write never reaches a rebuild. On the external path that
+holds only from the batch on: Publisher does not know an external run has started, so a partial
+write it makes can reach a rebuild that another input's event starts before its batch arrives,
+until S7's run-started call ([S7](dbt-roadmap.md#the-open-source-primitives), open for external
+runs) closes that window. Three
+refinements, relayed, to confirm with Kyle:
+
+- **The hold outlasts the batch.** A relation that failed only because its generation did not
+  bind was never seen by readers, so its hold lifts as soon as a later generation binds with it,
+  rebuilt or cloned. For a relation dbt wrote in place, the hold stays on until it is shown complete: a
+  later run that reprocesses what failed, not merely one that succeeds. A schema re-check does not
+  lift it, and neither does an ordinary incremental run, which can succeed while earlier failed
+  microbatch batches older than its `lookback` stay unwritten. dbt's own means are `dbt retry` for
+  the failed batches, or a backfill of their time range with `--event-time-start` and
+  `--event-time-end`; who runs that recovery is open ([dbt §11](dbt.md#11-open-decisions),
+  Decision 6).
+- **Views over selected relations count as selected.** A dbt view the run did not select but
+  that reads a selected relation (found from the committed manifest's dependencies) changes when
+  that relation does, so the holds below cover it, and the batch names it in `changed[]` or
+  `failed[]` with the relation it reads. A view that reads any relation in `failed[]` is named
+  only in `failed[]`, with the failed relation, even when another relation it reads succeeded.
+- **A dbt child run holds what reads its relations.** Before the child writes, Publisher waits
+  for every stored-table build already in progress that reads a relation the run selected to
+  finish, so no build reads a relation while dbt writes it. While the run is in progress, a build
+  of such a stored table that starts any other way (on demand through `…/materializations`, on a
+  schedule, or in another package that reads the relation as a plain table) waits too, until the
+  run's batch arrives with the relation outside `failed[]`, or its hold clears; in-place writes are claimed for the environment, not
+  only for the writing package. While the run is in progress, such a
+  stored table is not rebuilt by any event, another producer's included, until that run's batch
+  arrives ([S7](dbt-roadmap.md#the-open-source-primitives)). An event held this way is kept, and
+  replayed when the hold clears, so a change to another input is not lost when the dbt relation
+  turns out unchanged (`no-op`).
+
+In the dbt child's generations mode the batch follows the binding: a run whose generation does not bind names everything it selected in
+`failed[]`, except a planned snapshot, which writes outside the generation and stays in
+`changed[]` when its own outcome passed ([dbt §4](dbt.md#4-plan-run-and-manifest)). Each producer emits one event, **new data
 arrived**, once per run, as a batch: `{changed[], failed[], asOf}`, each item shaped like a
 `TableRead` plus its handle. A run that lands `orders` and then `customers` therefore never rebuilds
 a reader that joins them in between. The dbt roadmap's
@@ -751,7 +842,8 @@ Decided:
     answers live under `live` with a healthy upstream, and an extract or ingest source is refused:
     [§5](#5-serving-and-refusal).
 14. **Codes:** [Appendix A](#appendix-a-codes-and-warnings).
-15. **The contract is stored twice:** a generated `contracts.malloy` (one `type:` per handle, with
+15. **The contract is stored twice:** a generated `contracts.malloy`, stored with the version and
+    distinct from the package's authored `contracts/<connection>.malloy` files (one `type:` per handle, with
     comments where type text loses a native type) that authors can read and copy, and the machine
     form Publisher compiles against. The machine form goes when #3216 and #3330 land.
 16. **A declared contract that omits a column the model reads rejects the publish.** A version
@@ -813,6 +905,7 @@ code upper-cased.
 | `load-import-refused`, `load-curation-refused` | error | an imported file, or `index.malloy`, is refused; a file is refused only for a compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)), never for drift | the importer (`MODEL_REFUSED`); the whole version for curation |
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
+| `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`
 and `409 EXTRACT_REFUSED`, and a gate's own 403. An extract or ingest source past its

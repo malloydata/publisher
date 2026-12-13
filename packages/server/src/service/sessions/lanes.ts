@@ -76,7 +76,10 @@ export function laneLimits(cap: number): LaneLimits {
  * more than one. `attached` of `inUse.query` are long-lived attaches: they
  * take only the slots above the query floor, so without a build the whole
  * floor stays held for direct queries. `asAttach` asks for a long-lived
- * attach's session: it leaves that floor free too.
+ * attach's session: it leaves that floor free too. `granted` of
+ * `inUse.build` are builds' own statements under their reservations: they
+ * count against the cap and the floors, but not the build lane's ceiling,
+ * which bounds how many builds hold an attach at once.
  */
 export function laneAdmits(
    lane: Lane,
@@ -85,9 +88,11 @@ export function laneAdmits(
    inUse: PerLane,
    attached = 0,
    asAttach = false,
+   granted = 0,
 ): boolean {
    const { floor, ceiling } = laneLimits(cap);
-   if (inUse[lane] + k > ceiling[lane]) return false;
+   const counted = lane === "build" ? inUse.build - granted : inUse[lane];
+   if (counted + k > ceiling[lane]) return false;
    const held: PerLane = { ...floor };
    // Where the floors and the long-lived attaches leave the build lane
    // nothing (a cap of 3; a cap of 4 or 5 beside an attach), a build's
@@ -153,9 +158,10 @@ export function buildAttachAdmits(
    cap: number,
    inUse: PerLane,
    attached = 0,
+   granted = 0,
 ): boolean {
    return (
-      laneAdmits("build", k, cap, inUse, attached) &&
+      laneAdmits("build", k, cap, inUse, attached, false, granted) &&
       grantAdmits(1, cap, { ...inUse, build: inUse.build + k }, attached)
    );
 }
@@ -177,9 +183,11 @@ export function attachReservation(kind: "long-lived" | "build"): {
 /**
  * The long-lived DuckDB attaches a database's cap has room for: only the
  * `query` sessions above `query`'s floor, so direct queries keep their
- * floor. At 3 or more that is the query ceiling less its floor (1 at a cap
- * of 4 or 5, 2 at 6); at 1 or 2, where there are no floors, the cap less
- * one, so a query always has a session.
+ * floor, and leaving room for one federated build. None at caps 3 and 4,
+ * then floor(cap/2) − 1 from 5 (1 at 5, 2 at 6 or 7, 3 at 8), so n need a
+ * cap of max(5, 2n + 2) ({@link capForLongLivedAttaches}); at 1 or 2,
+ * where there are no floors and no federated build runs, the cap less one,
+ * so a query always has a session.
  */
 export function longLivedAttachesAllowed(cap: number): number {
    if (cap < 3) return Math.max(0, cap - 1);

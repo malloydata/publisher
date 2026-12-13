@@ -81,6 +81,7 @@ import {
    PayloadTooLargeError,
    PublisherConfigError,
    QueryCompileError,
+   QueryCancelledError,
    QueryTimeoutError,
    PackageLoadTimeoutError,
    RenderTagRefusedError,
@@ -891,6 +892,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ResponseUnserializableError("result cannot be serialized"),
    ],
    ["QueryTimeoutError", () => new QueryTimeoutError("query timed out")],
+   [
+      "QueryCancelledError",
+      () => new QueryCancelledError("Query cancelled: client disconnected"),
+   ],
    [
       "PackageLoadTimeoutError at the load's deadline",
       () =>

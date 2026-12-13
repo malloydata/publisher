@@ -104,6 +104,7 @@ describe("a query request's own timeoutMs", () => {
          async () => currentSessionScope()?.statementTimeoutMs,
          1_200_000,
          undefined,
+         undefined,
          1_170_000,
       );
       expect(seen).toBe(1_170_000);
@@ -142,5 +143,21 @@ describe("a query the database cancelled for its statement timeout", () => {
          throw cancelled;
       }, 60_000).catch((e) => e);
       expect(err).toBe(cancelled);
+   });
+
+   it("leaves an error that only quotes the phrase as it was", async () => {
+      const quoted = Object.assign(
+         new Error(
+            'column "canceling statement due to statement timeout" does not exist',
+         ),
+         { code: "42703" },
+      );
+      const err = await runWithQueryTimeout(async () => {
+         throw new Error(
+            "canceling statement due to statement timeout, quoted",
+            { cause: quoted },
+         );
+      }, 60_000).catch((e) => e);
+      expect(err).not.toBeInstanceOf(QueryTimeoutError);
    });
 });

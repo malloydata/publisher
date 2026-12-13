@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { installSettings } from "../../test_helpers/settings_env";
 import { attachDatabaseKeys, reservePostgresAttach } from "./duckdb_attach";
+import { postgresDatabaseKey } from "./postgres_sessions";
 import { sessionBroker } from "./instance";
 
 describe("an attach whose connection lists several hosts", () => {
@@ -66,6 +67,58 @@ describe("an attach whose connection lists several hosts", () => {
             connectionString: "postgresql://u@[::1]:5432,h2/db",
          }),
       ).toEqual(["postgres:::1:5432/db", "postgres:h2:5432/db"]);
+   });
+
+   it("applies a URI's query parameters, as libpq does, before reserving", () => {
+      expect(
+         attachDatabaseKeys({
+            connectionString: "postgres://u@a,b/db?port=6543",
+         }),
+      ).toEqual([
+         postgresDatabaseKey({ host: "a", port: 6543, database: "db" }),
+         postgresDatabaseKey({ host: "b", port: 6543, database: "db" }),
+      ]);
+      expect(
+         attachDatabaseKeys({
+            connectionString: "postgres://u@a,b/db?host=c,d&dbname=other",
+         }),
+      ).toEqual([
+         postgresDatabaseKey({ host: "c", port: 5432, database: "other" }),
+         postgresDatabaseKey({ host: "d", port: 5432, database: "other" }),
+      ]);
+      expect(
+         attachDatabaseKeys({
+            connectionString: "postgres://u@a/db?dbname=other",
+         }),
+      ).toEqual([
+         postgresDatabaseKey({ host: "a", port: 5432, database: "other" }),
+      ]);
+   });
+
+   it("keeps an empty host entry's position in a URI's host list", () => {
+      expect(
+         attachDatabaseKeys({
+            connectionString: "postgres://u@a:5432,:6543/db",
+         }),
+      ).toEqual([
+         postgresDatabaseKey({ host: "a", port: 5432, database: "db" }),
+         postgresDatabaseKey({ host: "localhost", port: 6543, database: "db" }),
+      ]);
+   });
+
+   it("keeps the client's resolved database over the user name", () => {
+      const before = process.env.PGDATABASE;
+      process.env.PGDATABASE = "sales";
+      try {
+         expect(
+            attachDatabaseKeys({ connectionString: "host=h user=u" }),
+         ).toEqual([
+            postgresDatabaseKey({ host: "h", port: 5432, database: "sales" }),
+         ]);
+      } finally {
+         if (before === undefined) delete process.env.PGDATABASE;
+         else process.env.PGDATABASE = before;
+      }
    });
 
    it("reserves a slot on every listed host while it lasts, so no host's cap is exceeded", async () => {

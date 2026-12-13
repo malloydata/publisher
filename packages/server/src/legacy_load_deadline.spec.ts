@@ -51,6 +51,7 @@ describe("the legacy /projects package routes", () => {
             middleware: (_req: unknown, _res: unknown, next: () => void) =>
                next(),
             tryAcquire: () => () => undefined,
+            guard: <T>(handler: T) => handler,
          },
       } as unknown as Parameters<typeof registerLegacyRoutes>[1]);
       return app;
@@ -88,6 +89,7 @@ describe("the legacy /projects package routes", () => {
             middleware: (_req: unknown, _res: unknown, next: () => void) =>
                next(),
             tryAcquire: () => () => undefined,
+            guard: <T>(handler: T) => handler,
          },
       } as unknown as Parameters<typeof registerLegacyRoutes>[1]);
       const res = await request(app)

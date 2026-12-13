@@ -33,7 +33,7 @@ const CALLERS: Record<string, number> = {
    "service/environment.ts:reloadAllModelsForPackage": 2,
    "service/environment.ts:loadRunManifest": 1,
    "service/environment.ts:rebindPackageFromStore": 1,
-   "service/environment.ts:bindManifest": 1,
+   "service/environment.ts:bindManifestUncounted": 1,
 };
 
 function sources(dir: string): string[] {

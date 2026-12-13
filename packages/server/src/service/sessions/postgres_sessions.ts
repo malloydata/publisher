@@ -469,6 +469,33 @@ export function errorBreaksSession(error: unknown): boolean {
 }
 
 /**
+ * The SQL a `client.query` argument carries, in each shape pg accepts: a
+ * string, a config or `Query` (`text`), a `pg-cursor` (`text`), or a
+ * `pg-query-stream` row stream, which keeps its text on its cursor.
+ */
+export function statementTextOf(first: unknown): string | undefined {
+   if (typeof first === "string") return first;
+   if (typeof first !== "object" || first === null) return undefined;
+   const { text, cursor } = first as { text?: unknown; cursor?: unknown };
+   if (typeof text === "string") return text;
+   if (typeof cursor === "object" && cursor !== null) {
+      const inner = (cursor as { text?: unknown }).text;
+      if (typeof inner === "string") return inner;
+   }
+   return undefined;
+}
+
+/**
+ * Whether a `client.query` argument may leave a custom setting behind. An
+ * object whose SQL cannot be read counts as one, so its session is closed
+ * rather than lent again with a setting nobody saw.
+ */
+export function mayLeaveCustomSetting(first: unknown): boolean {
+   const sql = statementTextOf(first);
+   if (sql !== undefined) return setsCustomSetting(sql);
+   return typeof first === "object" && first !== null;
+}
+/**
  * A `pg.Pool` as Malloy's `PooledPostgresConnection` uses one (`query`,
  * `connect` and a client's `release`, `end`), over a broker member: every
  * statement takes a lease from the broker in its scope's lane.
@@ -497,7 +524,7 @@ export class BrokeredPgPool {
       const lease = await this.member.acquire(lane, path);
       let destroy = false;
       const client = lease.session.client;
-      if (typeof text === "string" && setsCustomSetting(text)) {
+      if (mayLeaveCustomSetting(text)) {
          lease.session.customSet = true;
       }
       try {
@@ -559,14 +586,7 @@ export class BrokeredPgPool {
                );
             };
             const query = (...args: unknown[]) => {
-               const first = args[0] as { text?: unknown } | string | undefined;
-               const sql =
-                  typeof first === "string"
-                     ? first
-                     : typeof first?.text === "string"
-                       ? first.text
-                       : undefined;
-               if (sql !== undefined && setsCustomSetting(sql)) {
+               if (mayLeaveCustomSetting(args[0])) {
                   lease.session.customSet = true;
                }
                return (client.query as (...a: unknown[]) => unknown).apply(

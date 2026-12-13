@@ -59,7 +59,9 @@ export async function reservePostgresAttach(args: {
    /** The environment the attaching connection belongs to, for /status. */
    environment?: string;
 }): Promise<AttachReservation> {
-   const keys = attachDatabaseKeys(args.target);
+   // Taken in one order, so two connections that list the same hosts in a
+   // different order cannot each hold one and wait on the other.
+   const keys = [...attachDatabaseKeys(args.target)].sort();
    const { lane, k } = attachReservation(args.kind);
    const reservations =
       args.kind === "build" ? currentSessionScope()?.reservations : undefined;
@@ -139,9 +141,26 @@ export function attachDatabaseKeys(target: {
    userName?: string;
    connectionString?: string;
 }): string[] {
-   const uri = target.connectionString
-      ? multiHostUri(target.connectionString)
+   // The client's own resolution, its defaults included; it cannot read a
+   // URI with a host list, so only asked for when the string has none.
+   const resolved = () =>
+      postgresTarget({
+         host: target.host,
+         port: target.port,
+         database: target.databaseName,
+         user: target.userName,
+         connectionString: target.connectionString,
+      });
+   // The string as libpq reads it, a URI's host list and its query
+   // parameters included (the last of a keyword wins): the attach dials
+   // what libpq does.
+   const params = target.connectionString
+      ? pgConninfoParams(target.connectionString)
       : undefined;
+   const uri =
+      target.connectionString && !params
+         ? multiHostUri(target.connectionString)
+         : undefined;
    let hosts: string[];
    let ports: string[];
    let database: string;
@@ -149,27 +168,35 @@ export function attachDatabaseKeys(target: {
       ({ hosts, ports } = uri);
       database = uri.database ?? uri.user ?? target.userName ?? "";
    } else {
-      const resolved = postgresTarget({
-         host: target.host,
-         port: target.port,
-         database: target.databaseName,
-         user: target.userName,
-         connectionString: target.connectionString,
-      });
-      const params = target.connectionString
-         ? pgConninfoParams(target.connectionString)
-         : undefined;
       hosts = (
          params?.get("hostaddr") ??
          params?.get("host") ??
          target.host ??
          ""
       ).split(",");
-      if (hosts.filter((h) => h.trim() !== "").length <= 1) {
-         return [postgresDatabaseKey(resolved)];
-      }
       ports = (params?.get("port") ?? String(target.port ?? "")).split(",");
-      database = resolved.database;
+      // libpq pairs hosts and ports by position, an empty entry (the
+      // default host) included: only a true single entry is one host.
+      if (hosts.length <= 1) {
+         // One host: the client's resolution, which applies the
+         // environment's defaults, with what libpq reads from the string
+         // over it.
+         const one = resolved();
+         return [
+            postgresDatabaseKey({
+               host: hosts[0]?.trim() || one.host,
+               port: Number(params?.get("port")) || one.port,
+               database: params?.get("dbname") ?? one.database,
+            }),
+         ];
+      }
+      database =
+         params?.get("dbname") ??
+         resolvedDatabase(resolved) ??
+         params?.get("user") ??
+         target.databaseName ??
+         target.userName ??
+         "";
    }
    // Positions kept, as libpq pairs them: the i-th host with the i-th port,
    // or the one port given; an empty entry means the default.
@@ -183,6 +210,17 @@ export function attachDatabaseKeys(target: {
    );
    // One reservation per database, however often a host is listed.
    return [...new Set(keys)];
+}
+
+/** The client's resolved database, or undefined where it cannot read the string. */
+function resolvedDatabase(
+   resolve: () => { database: string },
+): string | undefined {
+   try {
+      return resolve().database;
+   } catch {
+      return undefined;
+   }
 }
 
 /**
@@ -257,6 +295,21 @@ export function holdAttachReservation(
    }
    byName.get(name)?.release();
    byName.set(name, reservation);
+}
+
+/**
+ * Take every reservation `owner` holds off it, returning what gives them
+ * back: for a closed connection whose native calls are still running, whose
+ * attaches keep their sessions until those calls settle. The function does
+ * not reference `owner`.
+ */
+export function takeAttachReservations(owner: object): () => void {
+   const byName = held.get(owner);
+   held.delete(owner);
+   const reservations = byName ? [...byName.values()] : [];
+   return () => {
+      for (const reservation of reservations) reservation.release();
+   };
 }
 
 /** Give back `owner`'s attach `name`'s reservation, or every one it holds. */
