@@ -3124,7 +3124,7 @@ class LatencyTest(Base):
         self.R("measure", "--confirm", f"{wf}_c1")
         return wf, [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-1]
 
-    def test_a_live_query_within_its_measured_noise_does_not_drop_a_real_speedup(self):
+    def test_a_live_query_within_its_measured_noise_does_not_drop_a_faster_change(self):
         table = {"served_by": {"kind": "materialized"}, "served_from": ["storage"], "median_ms": 4.0}
         live = {"served_by": {"kind": "live"}}
         wf, _ = self.noisy_confirm({0: table, 1: {**live, "median_ms": 260.0}, 2: live})

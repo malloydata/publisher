@@ -379,7 +379,7 @@ class LatencyBase(unittest.TestCase):
                                       "event": "kept"}])
         out = run_sql(d, "candidate_status", "select candidate_id, status, status_label from {x} order by 1")
         self.assertEqual(out.splitlines(), [
-            f'{wf}_c1,dropped,"tried, not kept: a call was slower with its tables by more than the band"',
+            f'{wf}_c1,dropped,"tried, not kept: a call was slower with its tables by more than the band and the floor and its own measured noise"',
             f'{wf}_c2,kept,"kept, built and checked"', f"{wf}_c3,kept,kept"])
 
 
