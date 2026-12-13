@@ -9215,9 +9215,10 @@ components:
       properties:
         neverLive:
           type: boolean
-          description: True when the refused declaration is an extract (`#(extract) into=`), whose readers fail closed rather
-            than answering live while it is refused. Absent means false. Not emitted by any release yet, which sets it only once it builds extracts and
-            every serving surface fails an extract's readers closed.
+          description: True when the refused source's resolved `freshness.fallback` refuses a live answer, derived from that
+            policy and never from its kind - a source declared `refuse` (or the retired `stale_ok`), and an extract (`#(extract)
+            into=`), which resolves to `refuse`. Its readers fail closed rather than answering live while it is refused.
+            Absent means false.
           readOnly: true
         extractFinding:
           $ref: "#/components/schemas/ExtractFinding"

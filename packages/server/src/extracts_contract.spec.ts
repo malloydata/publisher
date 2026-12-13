@@ -808,9 +808,9 @@ describe("the extracts contract", () => {
       );
    });
 
-   it("docs/extracts.md: neverLive is set on every extract's entry", () => {
+   it("docs/extracts.md: neverLive is set on every extract's entry, derived from its refuse fallback", () => {
       expect(flat(docs)).toContain(
-         "It is set on every extract's entry, planned or refused, and on no entry that caches a live source",
+         "It is derived from the entry's resolved `freshness.fallback`, never from its kind: every extract's entry carries it, since an extract resolves to `refuse`",
       );
       expect(flat(docs)).not.toContain("`neverLive` is first emitted once");
    });

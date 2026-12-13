@@ -108,11 +108,12 @@ open finding: to be removed, or kept with a stated reason. Paths are under
    `materialization/plan/build_plan.ts`; an extract's entries are joined onto that plan when it is
    served (`materialization/plan_lifecycle.ts:303-304`, `materialization/plan/extract_plan.ts:33`),
    and `build_plan.ts:2600-2601` says extracts are "bound at load, not yet planned".
-2. **Plan: `neverLive` is set only on extracts** (`materialization/plan/extract_plan.ts:66,90`;
-   false at `materialization/plan/build_plan.ts:2602` and
-   `materialization/plan/eligibility_collect.ts:675`). It follows from an extract never being live;
-   the open question is whether it should be a property of the freshness rule instead of the kind
-   ([freshness](freshness.md), Decision 6).
+2. **Removed (0.25.0): `neverLive` was set only on extracts.** It is now derived from the
+   entry's resolved `freshness.fallback`, never its kind, by one call where the plan attaches
+   freshness (`materialization/domain/never_live.ts` `neverLiveOf`, from
+   `materialization/plan/build_plan.ts` `markNeverLive` and `materialization/plan/extract_plan.ts`):
+   every planned entry or refused source declared `refuse` carries it, and an extract resolves to
+   `refuse`, fixed ([freshness](freshness.md), Decision 6).
 3. **Instruction: only an extract carries a generation, a fixed table name, or a destination.**
    An extract's instruction requires `extract.generation` and the name `<address>__g<n>`; other
    kinds take the table name the host chooses

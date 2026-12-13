@@ -52,7 +52,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { readsTable } from "../domain/table_name";
-import { neverLiveField } from "../domain/never_live";
+import { neverLiveOf } from "../domain/never_live";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
@@ -257,7 +257,6 @@ import {
    freshnessWindowSeconds,
    narrowestFreshness,
    RETIRED_STALE_OK,
-   refusesPastBound,
    type DeclaredFreshness,
 } from "../domain/freshness";
 import {
@@ -2062,19 +2061,21 @@ function foldSharedAddressFreshness(
 }
 
 /**
- * `neverLive` on every planned entry whose table is the only answer its
- * readers get: one whose `freshness.fallback` (folded across its table's
- * sources) refuses live, `refuse` or the retired `stale_ok`. Derived from
- * the fallback, not the kind; an extract's entry carries it too
- * (extract_plan.ts), since an extract has no live answer.
+ * `neverLive` on every planned entry and refused source, derived from its
+ * resolved (folded) `freshness.fallback`, never its kind
+ * ({@link neverLiveOf}): the one place the plan attaches it.
  */
 function markNeverLive(
    wireSources: Record<string, WirePersistSourcePlan>,
+   refusedSources: Record<string, WireRefusedSource>,
 ): void {
    for (const [id, source] of Object.entries(wireSources)) {
-      if (refusesPastBound(source.freshness?.fallback)) {
-         wireSources[id] = { ...source, ...neverLiveField(true) };
-      }
+      const { neverLive: _was, ...rest } = source;
+      wireSources[id] = { ...rest, ...neverLiveOf(source.freshness) };
+   }
+   for (const [id, source] of Object.entries(refusedSources)) {
+      const { neverLive: _was, ...rest } = source;
+      refusedSources[id] = { ...rest, ...neverLiveOf(source.freshness) };
    }
 }
 
@@ -2644,7 +2645,7 @@ export function deriveBuildPlan(
       refusedSources,
    );
    foldSharedAddressFreshness(wireSources);
-   markNeverLive(wireSources);
+   markNeverLive(wireSources, refusedSources);
 
    return {
       graphs: wireGraphs,
@@ -2707,8 +2708,6 @@ function wireSourceOf(
       ...planDynamicFields(source),
       annotationFields,
       modelPath,
-      // Marked once its fallback is folded (markNeverLive).
-      ...neverLiveField(false),
    };
 }
 

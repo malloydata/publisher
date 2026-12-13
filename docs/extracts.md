@@ -1031,15 +1031,17 @@ loosen it. Absent, the bound is twice the extract's window; with no window eithe
 table serves while refreshes fail. Stored tables declare their own `freshness.max` the same way
 ([materialization](materialization.md#freshness-a-window-and-a-fallback)).
 
-An extract never answers live, so it has no fallback. A `freshness.fallback=` written on
-`#(extract)` is refused (`extract-unknown-key`, which fails the load); one inherited from the model
-file or the package is ignored.
+An extract never answers live, so its fallback resolves to `refuse`, fixed: its plan entry, planned
+or refused, reads `freshness.fallback: "refuse"`. A `freshness.fallback=` written on `#(extract)` is
+refused (`extract-unknown-key`, which fails the load); one inherited from the model file or the
+package is ignored.
 
 `neverLive` (an optional boolean on the plan entry and on each `refusedSources[]` entry, v0
 and v1, absent meaning false) says a plan entry's table is the only answer its readers get, so a
-host never plans or serves it with a live fallback. It is set on every extract's entry, planned or
-refused, and on no entry that caches a live source; a control plane's fleet gate keys on the
-release that brings extracts, the first to emit it.
+host never plans or serves it with a live fallback. It is derived from the entry's resolved
+`freshness.fallback`, never from its kind: every extract's entry carries it, since an extract
+resolves to `refuse`, and so does every stored entry, planned or refused, whose declaration says
+`freshness.fallback="refuse"` (since 0.25.0). No entry that falls back live carries it.
 
 ### Building a generation
 
