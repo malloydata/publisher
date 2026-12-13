@@ -105,6 +105,9 @@ export function trinoSessionOf(config: ApiConnection): TrinoSession {
    if (!base.port && typeof entry.port === "number") {
       base.port = String(entry.port);
    }
+   // A path (a gateway routing to the coordinator by prefix) is kept, as the
+   // driver keeps it: `v1/statement` resolves beneath it, never beside it.
+   if (!base.pathname.endsWith("/")) base.pathname = `${base.pathname}/`;
    const user = str("user");
    const headers: Record<string, string> = {
       "X-Trino-Source": "malloy-publisher-extract",
@@ -192,6 +195,16 @@ export function exactJson(text: string): unknown {
  */
 const UNREACHABLE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 
+/**
+ * Trino's own errors that say the coordinator cannot take a statement now,
+ * not that the statement is wrong.
+ */
+const UNAVAILABLE_ERRORS: ReadonlySet<string> = new Set([
+   "SERVER_STARTING_UP",
+   "SERVER_SHUTTING_DOWN",
+   "NO_NODES_AVAILABLE",
+]);
+
 /** Bun's fetch failure codes, as the socket codes Node's would carry. */
 const SOCKET_CODES: Readonly<Record<string, string>> = {
    ConnectionRefused: "ECONNREFUSED",
@@ -223,13 +236,11 @@ export class TrinoUnreachableError extends Error {
          (e as { code?: unknown } | null)?.code ?? undefined;
       const raw =
          codeOf(error) ?? codeOf((error as { cause?: unknown })?.cause);
-      // A Node socket code is kept; any other failure to get an answer
-      // reads as a lost connection.
+      // Bun's socket codes read as Node's; any other code (a certificate
+      // the session refused, a name that does not resolve) is kept as the
+      // failure it is, and a failure with no code reads as a lost connection.
       const code =
-         typeof raw !== "string"
-            ? "ECONNRESET"
-            : (SOCKET_CODES[raw] ??
-              (/^E[A-Z_]+$/.test(raw) ? raw : "ECONNRESET"));
+         typeof raw !== "string" ? "ECONNRESET" : (SOCKET_CODES[raw] ?? raw);
       const message = error instanceof Error ? error.message : String(error);
       return new TrinoUnreachableError(
          `Trino could not be reached: ${message}`,
@@ -297,9 +308,12 @@ export async function* trinoPages(
             response.headers.get("x-trino-added-prepare") ?? undefined;
          const body = exactJson(await response.text()) as StatementResponse;
          if (body.error) {
-            throw new Error(
-               body.error.message ?? body.error.errorName ?? "Trino failed",
-            );
+            const message =
+               body.error.message ?? body.error.errorName ?? "Trino failed";
+            if (UNAVAILABLE_ERRORS.has(body.error.errorName ?? "")) {
+               throw new TrinoUnreachableError(message, "ECONNRESET");
+            }
+            throw new Error(message);
          }
          next = body.nextUri;
          yield {

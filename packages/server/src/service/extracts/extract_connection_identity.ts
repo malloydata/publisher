@@ -287,16 +287,18 @@ export function snowflakeAccountName(
 
 /**
  * A Trino coordinator as the cluster it names: the server URL's host,
- * lower-cased, and the port it is reached on (the URL's, else the `port`
- * setting, else the scheme's default, as the driver merges them). Its
- * userinfo, scheme, path and query are dropped, so `http://Trino:8080` and
- * `https://user:pass@trino:8080/` name one cluster. A server that is not a
- * URL is kept as written, lower-cased.
+ * lower-cased, the port it is reached on (the URL's, else the `port`
+ * setting, else the scheme's default, as the driver merges them), and its
+ * path, when it has one (a gateway that routes to clusters by prefix), its
+ * trailing slash dropped. Its userinfo, scheme and query are dropped, so
+ * `http://Trino:8080` and `https://user:pass@trino:8080/` name one cluster
+ * and `https://gw/a` and `https://gw/b` two. A server that is not a URL is
+ * kept as written, lower-cased.
  */
 export function trinoCoordinator(
    server: string | null | undefined,
    port: number | null | undefined,
-): { server?: string; port?: string } {
+): { server?: string; port?: string; path?: string } {
    const trimmed = server?.trim();
    if (!trimmed) return {};
    let url: URL;
@@ -311,7 +313,12 @@ export function trinoCoordinator(
    const effective =
       url.port ||
       (port ? String(port) : url.protocol === "https:" ? "443" : "80");
-   return { server: url.hostname.toLowerCase(), port: effective };
+   const path = url.pathname.replace(/\/+$/, "");
+   return {
+      server: url.hostname.toLowerCase(),
+      port: effective,
+      ...(path !== "" ? { path } : {}),
+   };
 }
 
 /** The types already warned about, so an unknown one logs once. */

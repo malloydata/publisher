@@ -557,6 +557,13 @@ describe("an extract's connection identity", () => {
       expect(
          trino({ server: "http://trino-a.internal:8080", catalog: "iceberg" }),
       ).not.toBe(base);
+      // A gateway routing to clusters by path prefix: one cluster per path.
+      const gatewayA = trino({ server: "https://gw.internal/clusterA" });
+      expect(gatewayA).not.toBe(
+         trino({ server: "https://gw.internal/clusterB" }),
+      );
+      expect(gatewayA).not.toBe(trino({ server: "https://gw.internal" }));
+      expect(trino({ server: "https://gw.internal/clusterA/" })).toBe(gatewayA);
       // One cluster, however its URL is spelled.
       expect(trino({ server: "http://trino-a.internal", port: 8080 })).toBe(
          base,

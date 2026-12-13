@@ -173,6 +173,26 @@ describe("trinoPages", () => {
       });
    });
 
+   it("posts beneath a server URL's path, as the driver does", async () => {
+      const urls: string[] = [];
+      const fetchImpl = (async (url: string) => {
+         urls.push(url);
+         return new Response("{}");
+      }) as unknown as typeof fetch;
+      for (const server of [
+         "https://gw.internal/clusterA",
+         "https://gw.internal/clusterA/",
+      ]) {
+         await trinoQuery(trinoSessionOf(trino({ server })), "SELECT 1", {
+            fetchImpl,
+         });
+      }
+      expect(urls).toEqual([
+         "https://gw.internal/clusterA/v1/statement",
+         "https://gw.internal/clusterA/v1/statement",
+      ]);
+   });
+
    it("never follows a redirect", async () => {
       let redirect: RequestRedirect | undefined;
       const fetchImpl = (async (_url: string, init: RequestInit) => {
@@ -226,6 +246,34 @@ describe("trinoPages", () => {
             isTransientDatabaseError(await failingWith(answering(status))),
          ).toBe(true);
       }
+      // A coordinator still starting answers for itself, and is not reached.
+      expect(
+         isTransientDatabaseError(
+            await failingWith(
+               answering(
+                  200,
+                  JSON.stringify({
+                     error: {
+                        message: "Trino server is still initializing",
+                        errorName: "SERVER_STARTING_UP",
+                     },
+                  }),
+               ),
+            ),
+         ),
+      ).toBe(true);
+      // A certificate the session refused is a misconfiguration, kept as such.
+      const cert = await failingWith(
+         rejecting(
+            Object.assign(new TypeError("self signed certificate"), {
+               code: "DEPTH_ZERO_SELF_SIGNED_CERT",
+            }),
+         ),
+      );
+      expect((cert as { code?: string }).code).toBe(
+         "DEPTH_ZERO_SELF_SIGNED_CERT",
+      );
+      expect(isTransientDatabaseError(cert)).toBe(false);
       // The coordinator's own answers: the query, never the reach.
       expect(isTransientDatabaseError(await failingWith(answering(401)))).toBe(
          false,
