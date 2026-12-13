@@ -170,13 +170,13 @@ csv.field_size_limit(sys.maxsize)
 
 # The keep rule's order (reference/keep-rule.md): the first failed rule is the reason.
 RULE_ORDER = ("twice", "one_change", "both_splits", "rows_held", "targets_tried", "regressions",
-              "score_rises", "holdout_held", "no_regression", "targets_fixed")
+              "score_rises", "no_held_out_question_broke", "no_regression", "targets_fixed")
 DECISION_RESULT = {"rejected": "dropped", "inconclusive": "undecided", "more_runs": "undecided"}
 EVENT = {"confirmed": ("kept", None), "slower": ("dropped", "slower"),
          "answers_changed": ("dropped", "rows_changed"), "key_read": ("undecided", "golden_read")}
 # Reason codes, gates and step reasons that named the golden a golden.
 OLD_REASONS = {"key_read": "golden_read", "doubted_key": "doubted_golden", "key_audit_skipped": "golden_audit_skipped",
-               "key_audit_failed": "golden_audit_failed"}
+               "key_audit_failed": "golden_audit_failed", "holdout_held": "no_held_out_question_broke"}
 OLD_GATES = {"leaked_key": "leaked_golden"}
 OLD_VERDICTS = {"wrong": "no_match", "refused_wrongly": "no_match"}
 OLD_CODES = {"COVERAGE": "MISSING", "NO-DISAMBIG": "AMBIGUOUS", "CONVENTION": "RULE_UNWRITTEN",
@@ -288,6 +288,8 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
             r[new] = r.pop(old)
     if table in ("decision", "candidate_event", "step") and r.get("reason") in OLD_REASONS:
         r["reason"] = OLD_REASONS[r["reason"]]
+    if table == "decision" and r.get("failed_rules"):
+        r["failed_rules"] = ",".join(OLD_REASONS.get(c, c) for c in str(r["failed_rules"]).split(","))
     if table == "candidate" and r.get("gates"):
         r["gates"] = ",".join(OLD_GATES.get(g, g) for g in r["gates"].split(","))
     if table == "decision":
@@ -311,7 +313,8 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
             r["event"], why = EVENT[ev]
             r["reason"] = why or ""
         elif ev == "rejected":
-            r["event"], r["reason"] = "dropped", first_rule(r.get("reason")) or "other"
+            r["event"], r["reason"] = "dropped", first_rule(",".join(
+                OLD_REASONS.get(c, c) for c in str(r.get("reason") or "").split(","))) or "other"
         elif ev == "inconclusive":
             r["event"] = "undecided"
             r["reason"] = OLD_REASONS.get(r.get("reason") or "", r.get("reason") or "")

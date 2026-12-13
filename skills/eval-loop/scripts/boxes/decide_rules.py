@@ -120,7 +120,7 @@ def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
 REASONS: dict[str, tuple[str, str]] = {
     # quality, dropped: accept.py's rules
     "score_rises": ("dropped", "the working questions did not pass more often with it: net was 0 or less"),
-    "holdout_held": ("dropped", "a holdout question that passed every try before failed with it"),
+    "no_held_out_question_broke": ("dropped", "a held-out question that passed every try before failed with it"),
     "twice": ("dropped", "fewer than two runs of the candidate"),
     "both_splits": ("dropped", "the runs did not answer both working and holdout questions"),
     "one_change": ("dropped", "something besides the model changed between the runs"),
@@ -244,7 +244,7 @@ DEFAULT_DETAIL = {"dropped": "a rule failed", "undecided": "more runs needed"}
 
 
 # The reasons confirm_quality drops the edits a confirm check measured.
-CONFIRM_DROPS = ("holdout_held", "lost_at_confirm", "score_rises")
+CONFIRM_DROPS = ("no_held_out_question_broke", "lost_at_confirm", "score_rises")
 
 
 def confirm_quality(rules: dict[str, dict[str, Any]], score: dict[str, Any], *,
@@ -257,13 +257,14 @@ def confirm_quality(rules: dict[str, dict[str, Any]], score: dict[str, Any], *,
 
     An edit kept at search already showed its gain there: search found more
     and lost nothing. Its answer check shows no harm, so it is kept when no
-    question was lost (score lost) and the holdout held. Every other edit
-    shows its gain here: the score rises (net above 0) and the holdout held.
+    question was lost (score lost) and no held-out question broke. Every
+    other edit shows its gain here: the score rises (net above 0) and no
+    held-out question broke.
     Returns {"result", "reason", "detail"}; the result is kept or dropped."""
     lost = list(score.get("lost") or [])
-    if (rules.get("holdout held") or {}).get("ok") is False:
-        return {"result": "dropped", "reason": "holdout_held",
-                "detail": f"holdout held: {rules['holdout held'].get('detail', '')}"}
+    held_out = rules.get("no held-out question broke") or {}
+    if held_out.get("ok") is False:
+        return {"result": "dropped", "reason": "no_held_out_question_broke", "detail": held_out.get("detail", "")}
     if search_kept:
         if lost:
             return {"result": "dropped", "reason": "lost_at_confirm", "detail": f"lost {', '.join(lost)}"}
@@ -271,12 +272,13 @@ def confirm_quality(rules: dict[str, dict[str, Any]], score: dict[str, Any], *,
     if (rules.get("score rises") or {}).get("ok") is False:
         return {"result": "dropped", "reason": "score_rises",
                 "detail": f"score rises: {rules['score rises'].get('detail', '')}"}
-    return {"result": "kept", "reason": None, "detail": "the score rises and the holdout held"}
+    return {"result": "kept", "reason": None, "detail": "the score rises and no held-out question broke"}
 
 
 def rule_code(name: str) -> str:
-    """accept.py's rule name as a reason code: "score rises" -> score_rises."""
-    return "_".join(name.lower().split())
+    """accept.py's rule name as a reason code: "score rises" -> score_rises,
+    "no held-out question broke" -> no_held_out_question_broke."""
+    return "_".join(name.lower().replace("-", " ").split())
 
 
 # ------------------------------------------------------------------ latency

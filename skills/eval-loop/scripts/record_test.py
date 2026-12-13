@@ -294,7 +294,7 @@ class FakeEval:
 def fake_result(rc: int, rules: dict) -> dict:
     """accept.py's result and reason for an exit code, as keep_answer.keep says them."""
     first = [k for k, v in (rules or {}).items() if v.get("ok") is (False if rc == 1 else None)]
-    code = "_".join(first[0].split()) if first else None
+    code = record.decide_rules.rule_code(first[0]) if first else None
     return {0: {"result": "kept", "reason": None}, 1: {"result": "dropped", "reason": code or "other"},
             4: {"result": "undecided", "reason": "more_runs"},
             5: {"result": "undecided", "reason": code or "targets_tried"}}.get(rc, {})
@@ -510,14 +510,14 @@ class ImproveQualityTest(Base):
         self.R("check")
         self.fake.accept_rc = 1
         self.fake.accept_rules = {"twice": {"ok": True, "detail": "2 runs"},
-                                  "holdout held": {"ok": False, "detail": "q3 in x"},
+                                  "no held-out question broke": {"ok": False, "detail": "q3 in x"},
                                   "made up": {"ok": False, "detail": "a rule R does not know"}}
         self.R("decide")
         # The event carries the first rule that failed; the decision row lists every one.
         (ev,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "dropped"]
-        self.assertEqual(ev["reason"], "holdout_held")
+        self.assertEqual(ev["reason"], "no_held_out_question_broke")
         (d,) = self.rows("opt_decision__")
-        self.assertEqual((d["result"], d["reason"], d["failed_rules"]), ("dropped", "holdout_held", "holdout_held,made_up"))
+        self.assertEqual((d["result"], d["reason"], d["failed_rules"]), ("dropped", "no_held_out_question_broke", "no_held_out_question_broke,made_up"))
         self.assertIn("pr", self.refused("pr", "--url", "u"))
 
     def test_accept_could_not_check_records_nothing(self):
@@ -1576,7 +1576,7 @@ class SearchFirstTest(Base):
         # The answer check: the confirm check of the kept edits, on every question. Search found more,
         # and the answers were right before too: net 0, nothing lost. Edits kept at search are kept
         # when their answer check loses no question; the score need not rise.
-        self.fake.accept_rules = {"score rises": {"ok": False, "detail": "net +0"}, "holdout held": {"ok": True}}
+        self.fake.accept_rules = {"score rises": {"ok": False, "detail": "net +0"}, "no held-out question broke": {"ok": True}}
         self.fake.accept_score = {"rise": 0, "gained": [], "lost": [], "net": 0}
         for side in "ab":
             self.fake.run_meta[f"q-{wf}-2{side}-k"] = {"modelSha": "hash-best"}
@@ -1607,7 +1607,7 @@ class SearchFirstTest(Base):
             self.R("candidate", "--targets", targets, "--title", title)
             self.served = served
             self.R("measure", "--search")
-        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
         self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": ["q3"], "net": 1}
         self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
         # c1 alone: back to kept at search, not confirmed, and its own confirm check is the next answer check.
@@ -1646,7 +1646,7 @@ class SearchFirstTest(Base):
             self.R("candidate", "--targets", targets, "--title", title)
             self.served = served
             self.R("measure", "--search")
-        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
         self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": ["q3"], "net": 1}
         self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
 
@@ -1683,7 +1683,7 @@ class SearchFirstTest(Base):
             self.R("candidate", "--targets", targets, "--title", title)
             self.served = served
             self.R("measure", "--search")
-        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
         self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": ["q3"], "net": 1}
         self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
         st = self.state()
@@ -1698,7 +1698,7 @@ class SearchFirstTest(Base):
         # The paid run's c7: an answer-phase edit kept on a check of every question is its own confirm
         # check, so nothing waits for another check of the same model.
         self.R("candidate", "--targets", "q3", "--title", "a definition")
-        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "holdout held": {"ok": True}}
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "no held-out question broke": {"ok": True}}
         self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
         self.assertEqual(self.state()["candidates"]["3"]["last"], "kept")
         self.assertEqual(record.confirm_due(record.State.load(self.out)), [])
@@ -2028,7 +2028,7 @@ class SelectionTest(SelectionBase):
         ck = {r["check_n"]: r for r in self.rows("opt_check__")}
         self.assertEqual((ck["3"]["cases"], ck["3"]["role"]), ("40", "candidate"))
         self.assertEqual(self.state()["candidates"]["1"]["check"], 2)  # its own check stays the focus one
-        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
         self.R("decide")
         accept = [c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]][-1]
         names = lambda flag: [pathlib.Path(accept[i + 1]).name for i, w in enumerate(accept) if w == flag]  # noqa: E731
@@ -2045,7 +2045,7 @@ class SelectionTest(SelectionBase):
         wf = self.kept_on_focus()
         self.R("measure"), self.R("measure"), self.R("check")
         self.assertIn("the confirm check 3", self.refused("void", "--run", f"q-{wf}-3a-k", "--why", "x"))
-        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
         self.R("decide")
         self.assertEqual(self.R("void", "--run", f"q-{wf}-3a-k", "--why", "x")[0], 0)
 
@@ -2071,10 +2071,10 @@ class SelectionTest(SelectionBase):
         self.R("measure"), self.R("measure"), self.R("check")
         self.fake.accept_rc = 1
         self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"},
-                                  "holdout held": {"ok": False, "detail": "holdout regressed: s07 (2 of 2 ...)"}}
+                                  "no held-out question broke": {"ok": False, "detail": "holdout regressed: s07 (2 of 2 ...)"}}
         self.R("decide")
         events = {(r["candidate_id"], r["event"]): r for r in self.rows("opt_candidate_event__")}
-        self.assertEqual(events[(f"{wf}_c1", "dropped")]["reason"], "holdout_held")
+        self.assertEqual(events[(f"{wf}_c1", "dropped")]["reason"], "no_held_out_question_broke")
         self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
         self.assertIn("no candidate is kept", self.refused("pr", "--url", "https://x/pull/9"))
 

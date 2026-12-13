@@ -52,7 +52,7 @@ first row that applies decides. A candidate ends **kept**, **dropped** or
 | 2 | The base's check or the candidate's check is not valid (`measurement.md`, "The check does this part") | undecided (`check_invalid`) |
 | 3 | Fewer than 2 candidate runs | dropped (`twice`) |
 | 4 | The score: the pooled pass rate over the scored working questions does not rise, or net is 0 or less. Also when it has already lost: even if every pending try went the edit's way, it would not rise. There is no override | dropped (`score_rises`) |
-| 5 | A holdout stable pass regressed | dropped (`holdout_held`) |
+| 5 | No held-out question broke: a holdout stable pass failed 2 or more tries with the candidate. This rule alone reports it, and the decision names the question by its id, never its golden | dropped (`no_held_out_question_broke`) |
 | 6 | The set has a holdout and the runs did not answer both groups | dropped (`both_splits`) |
 | 7 | Something besides the model changed: judge, judge prompt, answerer, turn cap, effort | dropped (`one_change`) |
 | 8 | With `--replay`: the replay changed rows | dropped (`rows_held`) |

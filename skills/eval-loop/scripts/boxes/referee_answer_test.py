@@ -70,7 +70,7 @@ class Referee(unittest.TestCase):
         d = decide.decide(c, decide.answer_rule(final=final, explanation=explanation), [], "cd-1")
         r = decide_rules.decide_quality(old, explanation=explanation or None)
         self.assertEqual((d.result, decision_reason(d) or None), (r["result"], r["reason"]))
-        self.assertEqual(d.lost, old["score"]["lost"])
+        self.assertEqual(d.lost, old["score"]["lost"] + old["heldOutBroke"])
         return old, c, d
 
     def same_reasons(self, old, d):
@@ -94,14 +94,14 @@ class Referee(unittest.TestCase):
     def test_dropped_on_a_held_out_regression(self):
         old, c, d = self.both("holdout")
         self.assertEqual((old["result"], d.result), ("dropped", "dropped"))
-        self.assertEqual([k for k, r in old["rules"].items() if r["ok"] is False], ["holdout held"])
-        self.assertEqual([x["name"] for x in d.conditions if x["held"] is False], ["holdout_held"])
-        self.assertIn("holdout regressed: held (5 of 5 candidate attempts failed)", d.reason)
-        self.assertEqual(decision_reason(d), "holdout_held")
+        self.assertEqual([k for k, r in old["rules"].items() if r["ok"] is False], ["no held-out question broke"])
+        self.assertEqual([x["name"] for x in d.conditions if x["held"] is False], ["no_held_out_question_broke"])
+        self.assertIn("a held-out question broke: held (5 of 5 candidate attempts failed)", d.reason)
+        self.assertEqual(decision_reason(d), "no_held_out_question_broke")
         self.same_reasons(old, d)
-        # The held-out question is the holdout rule's regression, not a loss
-        # the score counts: lost is the working questions' (as accept's).
-        self.assertEqual((d.lost, [i["moved"] for i in c.items if i["qid"] == "held"]), ([], ["lost"]))
+        # The owner's ruling Q3: the decision names the held-out question it
+        # lost by its id. The score's own lost list stays the working questions'.
+        self.assertEqual((d.lost, old["score"]["lost"]), (["held"], []))
 
     def test_dropped_with_one_candidate_run(self):
         old, c, d = self.both("kept", n_cand=1)

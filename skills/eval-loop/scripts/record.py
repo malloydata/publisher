@@ -7140,7 +7140,7 @@ def decide_confirm(a, st: State, cf: dict) -> int:
     rc, _ = call(words, a.env_file, capture=True)
     got = read_result(result)
     rules_ = got.get("rules") or {}
-    if rc not in (0, 1, 5) or not all("ok" in (rules_.get(k) or {}) for k in ("score rises", "holdout held")):
+    if rc not in (0, 1, 5) or not all("ok" in (rules_.get(k) or {}) for k in ("score rises", "no held-out question broke")):
         raise Refused(f"eval.py accept could not check the confirm check (exit {rc}); nothing recorded.",
                       "read its message above; usually a run to measure again")
     sc = got.get("score") or {}

@@ -218,9 +218,14 @@ class Rules(unittest.TestCase):
         self.assertTrue(r["rules"]["regressions"]["ok"], r["rules"])
         self.assertEqual(r["unstableOnBoth"], ["keep (passed 2 of 3 before, 1 of 3 with it)"])
 
-    def test_a_holdout_case_regresses_too(self):
+    def test_a_held_out_loss_is_reported_once_by_its_own_rule(self):
+        # The owner's ruling Q3: one rule, "no held-out question broke", reports
+        # it, naming the question by its id; the regressions rule does not.
         r = self.check(*self.cands(2, held="no_match"), bases=self.more_bases())
-        self.assertIn("held (2 of 2", r["rules"]["regressions"]["detail"])
+        self.assertEqual(r["rules"]["no held-out question broke"],
+                         {"ok": False, "detail": "a held-out question broke: held (2 of 2 candidate attempts failed)"})
+        self.assertNotIn("held", r["rules"]["regressions"]["detail"])
+        self.assertEqual((r["result"], r["reason"]), ("dropped", "no_held_out_question_broke"))
 
     def test_a_holdout_target_is_not_counted(self):
         r = self.check(*self.cands(5), bases=self.more_bases(4), targets=["fix", "held"])
@@ -236,7 +241,7 @@ class Rules(unittest.TestCase):
             {"qid": "fix", "split": "dev"}, {"qid": "keep", "split": "dev"}, {"qid": "held", "split": "dev"})))
         r = self.check(*self.cands(5), bases=self.more_bases(4))
         skipped = "No holdout: this set has one group, so this check is skipped"
-        self.assertEqual(r["rules"]["holdout held"], {"ok": True, "detail": skipped})
+        self.assertEqual(r["rules"]["no held-out question broke"], {"ok": True, "detail": skipped})
         self.assertEqual(r["rules"]["both splits"], {"ok": True, "detail": skipped})
         self.assertEqual(r["result"], "kept")
 
@@ -315,8 +320,8 @@ class Rules(unittest.TestCase):
         rest = {"fix": "match", "keep": "match"}
         r = self.check(run(self.runs / "a", hedged, doubtedGoldens=[{"qid": "held"}]),
                        *[run(self.runs / n, rest) for n in "bcde"], bases=self.more_bases(4), final=True)
-        self.assertEqual([k for k, x in r["rules"].items() if not x["ok"]], ["holdout held"])
-        self.assertIsNone(r["rules"]["holdout held"]["ok"])
+        self.assertEqual([k for k, x in r["rules"].items() if not x["ok"]], ["no held-out question broke"])
+        self.assertIsNone(r["rules"]["no held-out question broke"]["ok"])
         self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"], r["heldForRepair"]), (["held"], {}, []))
         self.assertEqual(r["haltWhy"], "the holdout drops only on the doubted question(s)")
         # Undecided, not dropped: a person repairs the golden first.
@@ -809,8 +814,8 @@ class Score(unittest.TestCase):
     def test_a_holdout_drop_is_rejected_however_large_the_net(self):
         r = self.score(gained=40, holdout_lost=1)
         self.assertEqual((r["result"], r["rules"]["score rises"]["ok"]), ("dropped", True))
-        self.assertFalse(r["rules"]["holdout held"]["ok"])
-        self.assertIn("h0 (5 of 5", r["rules"]["holdout held"]["detail"])
+        self.assertFalse(r["rules"]["no held-out question broke"]["ok"])
+        self.assertIn("h0 (5 of 5", r["rules"]["no held-out question broke"]["detail"])
 
 
 if __name__ == "__main__":

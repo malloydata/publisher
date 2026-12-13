@@ -133,10 +133,6 @@
    "result": "undecided",
    "words": "not measured: an agent of the run read a held-out golden"
   },
-  "holdout_held": {
-   "result": "dropped",
-   "words": "a holdout question that passed every try before failed with it"
-  },
   "lost_at_confirm": {
    "result": "dropped",
    "words": "kept at search but its answer check lost a question that passed before"
@@ -152,6 +148,10 @@
   "no_found_item_lost": {
    "result": "dropped",
    "words": "a question search found before was missed with it"
+  },
+  "no_held_out_question_broke": {
+   "result": "dropped",
+   "words": "a held-out question that passed every try before failed with it"
   },
   "no_table_serves": {
    "result": "dropped",

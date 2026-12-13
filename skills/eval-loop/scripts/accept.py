@@ -219,7 +219,7 @@ def unstable(cards: list[Any]) -> list[str]:
 
 # The order of check()'s result, as it was before the rules moved.
 RESULT_KEYS = ("baseline", "baselines", "candidates", "aa", "unstable", "openTargets", "namedTargets",
-               "noise", "regressions", "unstableOnBoth", "unstableAtBase", "targetsFixed", "testCasesLeftOut", "replay",
+               "noise", "regressions", "heldOutBroke", "unstableOnBoth", "unstableAtBase", "targetsFixed", "testCasesLeftOut", "replay",
                "targets", "notDevTargets", "setAside", "setAsideTargets", "doubtedGoldens", "haltWhy",
                "doubtedWithEdit", "heldForRepair", "heldWhy", "heldTargets", "doubtedButMatched",
                "evidence", "rerun", "rerunTries", "score", "explain", "rules", "result", "reason", "questions",

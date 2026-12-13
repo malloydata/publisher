@@ -40,6 +40,10 @@ NO_HOLDOUT = "No holdout: this set has one group, so this check is skipped"
 
 Tally = cr.Tally
 
+# The rule that a held-out question that passed every try before did not
+# fail with the edit, by the name a person reads.
+HOLDOUT_RULE = "no held-out question broke"
+
 
 def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, Tally],
          answered: list[str], targets: list[str] | None, *, candidates: int,
@@ -224,7 +228,9 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
         if not final:
             rerun_cand += [q for q in unmeasured if q not in rerun_cand]
     else:
-        rules["regressions"] = {"ok": True, "detail": (", ".join(regressions) or "none") + (
+        # A held-out question that broke is reported once, by its own rule below.
+        dev_regressions = [r for r in regressions if r not in holdout_regressions]
+        rules["regressions"] = {"ok": True, "detail": (", ".join(dev_regressions) or "none") + (
             f" (failed once, noise: {', '.join(noise)})" if noise else "") + (
             f" (unstable on both, not a regression: {', '.join(unstable_both)})" if unstable_both else "")}
 
@@ -293,13 +299,14 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
                                     f"edit's way, net would be {best['net']:+d}; " + score_words}
     else:
         rules["score rises"] = {"ok": sc["ok"], "detail": score_words}
-    # The holdout must not drop: no holdout stable pass regresses. Kept as it
-    # was, per question, not as a pooled rate: one noisy failure among
-    # stable holdout passes would drop a pooled rate and reject a good edit.
+    # No held-out question broke: no holdout stable pass regresses. Read per
+    # question, not as a pooled rate: one noisy failure among stable holdout
+    # passes would drop a pooled rate and reject a good edit. The decision
+    # names each that broke by its id, never its golden.
     one_group = "holdout" not in split.values()
-    rules["holdout held"] = {"ok": False if holdout_regressions else None if short_holdout else True,
+    rules[HOLDOUT_RULE] = {"ok": False if holdout_regressions else None if short_holdout else True,
                              "detail": (NO_HOLDOUT if one_group else
-                                        "holdout regressed: " + ", ".join(holdout_regressions)
+                                        "a held-out question broke: " + ", ".join(holdout_regressions)
                                         if holdout_regressions else
                                         "undecided: too few base tries to call these stable passes, and "
                                         "they failed with it: " + ", ".join(short_holdout)
@@ -340,7 +347,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     doubted_holdout = [r for r in holdout_regressions if r.split(" (")[0] in doubted_]
     if doubted_holdout and len(doubted_holdout) == len(holdout_regressions):
         halt_why.append("the holdout drops only on the doubted question(s)")
-        rules["holdout held"] = {"ok": None, "detail": "hinges on a doubted golden: " + ", ".join(doubted_holdout)}
+        rules[HOLDOUT_RULE] = {"ok": None, "detail": "hinges on a doubted golden: " + ", ".join(doubted_holdout)}
     halted = doubted_ if halt_why else []
     doubted_with_edit = [q for q in doubted_ if q not in halted]
     held_why = {**{q: "doubted before this edit too" for q in held},
@@ -371,6 +378,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     snc = sum(tally(cand, q)[2] for q in scored)
     return {"openTargets": [q.split(" (")[0] for q in still_open], "namedTargets": named,
             "noise": noise, "regressions": regressions, "unstableOnBoth": unstable_both,
+            "heldOutBroke": [x.split(" (")[0] for x in holdout_regressions],
             "unstableAtBase": unstable_words,
             "targetsFixed": solved, "testCasesLeftOut": len(held_out), "targets": targets,
             "notDevTargets": not_dev,
@@ -450,7 +458,7 @@ def result_of(rules: dict[str, dict[str, Any]], halted: bool, final: bool) -> tu
 # need a written reason (accept's `explain`, which R decide enforces).
 RULE_NAMES = (("two_candidate_runs", "twice"), ("targets_tried", "targets tried"),
               ("regressions_checked", "regressions"), ("score_rises", "score rises"),
-              ("holdout_held", "holdout held"), ("both_splits", "both splits"),
+              (dr.rule_code(HOLDOUT_RULE), HOLDOUT_RULE), ("both_splits", "both splits"),
               ("one_change", "one change"), ("doubt_does_not_decide", "doubt"),
               ("reason_written", "explain"))
 
@@ -526,9 +534,11 @@ def reason_code(conditions: list[dict[str, Any]], final: bool) -> str | None:
 
 
 def lost(c: Any, aims: list[str], params: dict[str, Any]) -> list[str]:
-    """The questions the answer rule counts as lost (keep's score,
-    compare_rules.counted), not every item Compare saw move."""
-    return from_comparison(c, aims, final=bool(params.get("final")), numbers=params.get("numbers"))["score"]["lost"]
+    """The questions the answer rule counts as lost, not every item Compare
+    saw move: the working questions its score lost (compare_rules.counted),
+    then each held-out question that broke, by its id."""
+    r = from_comparison(c, aims, final=bool(params.get("final")), numbers=params.get("numbers"))
+    return r["score"]["lost"] + r["heldOutBroke"]
 
 
 def condition(cond: dict[str, Any], c: Any, aims: list[str]) -> tuple[bool | None, str]:
