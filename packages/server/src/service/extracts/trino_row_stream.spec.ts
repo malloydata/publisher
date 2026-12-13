@@ -47,7 +47,7 @@ describe("the Trino row stream's statement", () => {
             headers: init.headers as Record<string, string>,
          });
          return new Response(
-            '{"columns":[{"name":"id","type":"bigint","typeSignature":{"rawType":"bigint","arguments":[]}}],"data":[[9223372036854775807]]}',
+            '{"columns":[{"name":"id","type":"bigint","typeSignature":{"rawType":"bigint","arguments":[]}}],"data":[[9223372036854775807]],"stats":{"state":"FINISHED"}}',
          );
       }) as unknown as typeof fetch;
       const rows: Record<string, unknown>[] = [];

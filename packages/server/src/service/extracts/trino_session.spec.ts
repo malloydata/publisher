@@ -82,6 +82,9 @@ describe("exactJson", () => {
 });
 
 /** A coordinator answering `pages` in turn, recording each request. */
+/** A last page whose statement finished, with no rows. */
+const FINISHED = JSON.stringify({ stats: { state: "FINISHED" } });
+
 function coordinator(
    pages: (object | string)[],
    headers: Record<string, string> = {},
@@ -122,7 +125,7 @@ describe("trinoPages", () => {
          [
             { nextUri: "http://coord:8080/v1/statement/q/1" },
             '{"columns":[{"name":"a","type":"bigint"}],"data":[[9007199254740993]],"nextUri":"http://coord:8080/v1/statement/q/2"}',
-            { data: [[2]] },
+            { data: [[2]], stats: { state: "FINISHED" } },
          ],
          { "X-Trino-Added-Prepare": "p=SELECT+1" },
       );
@@ -177,7 +180,7 @@ describe("trinoPages", () => {
       const urls: string[] = [];
       const fetchImpl = (async (url: string) => {
          urls.push(url);
-         return new Response("{}");
+         return new Response(FINISHED);
       }) as unknown as typeof fetch;
       for (const server of [
          "https://gw.internal/clusterA",
@@ -254,13 +257,23 @@ describe("trinoPages", () => {
       await expect(
          trinoQuery(session, "SELECT 1", { fetchImpl }),
       ).rejects.toThrow("Trino ended the statement CANCELED, not FINISHED");
+      // A last page that says nothing of its state is not taken as whole.
+      for (const page of ["{}", '{"stats":{}}', '{"data":[[1]]}']) {
+         const silent = (async () =>
+            new Response(page)) as unknown as typeof fetch;
+         await expect(
+            trinoQuery(session, "SELECT 1", { fetchImpl: silent }),
+         ).rejects.toThrow(
+            "Trino ended the statement with no state, not FINISHED",
+         );
+      }
    });
 
    it("never follows a redirect", async () => {
       let redirect: RequestRedirect | undefined;
       const fetchImpl = (async (_url: string, init: RequestInit) => {
          redirect = init.redirect;
-         return new Response("{}");
+         return new Response(FINISHED);
       }) as unknown as typeof fetch;
       await trinoQuery(session, "SELECT 1", { fetchImpl });
       expect(redirect).toBe("error");

@@ -389,9 +389,9 @@ export async function* trinoPages(
             // finished: a read that ends any other way fails, never as
             // whole (staged_origin_read.ts counts no Trino read).
             const state = body.stats?.state;
-            if (state !== undefined && state !== "FINISHED") {
+            if (state !== "FINISHED") {
                throw new Error(
-                  `Trino ended the statement ${state}, not FINISHED`,
+                  `Trino ended the statement ${state ?? "with no state"}, not FINISHED`,
                );
             }
             break;
