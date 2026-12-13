@@ -33,7 +33,9 @@ import type { BoundTables, OriginDescribe } from "./materialization";
 import {
    ExtractBinder,
    extractBinderOf,
+   plannedExtractGenerationBound,
    type ExtractEnvironment,
+   type ExtractManifestEntry,
 } from "./extracts/extract_binding";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
@@ -367,6 +369,10 @@ import {
    type LoadGatedPackage,
 } from "./package_load_gates";
 import { plansProxiesAsHost } from "./simulation";
+import {
+   inheritSessionCapConnections,
+   sessionCapFindingsOf,
+} from "./sessions/cap_findings";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -760,6 +766,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       connection: (name) => this.getMalloyConnection(name),
       buildPlanPackage: this,
       publishedSurface: () => this.publishedSurface(),
+      extractGenerationBound: (entries, planned) =>
+         plannedExtractGenerationBound(
+            entries as readonly ExtractManifestEntry[],
+            planned,
+         ),
    });
    /**
     * The package's materialization: its plan, bindings, verdicts and
@@ -2236,12 +2247,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             detectedAt,
          ),
       );
-      if (pkg.inputFindings.length > 0) {
+      // An `info` finding (a column the table gained) is no mismatch.
+      const mismatches = pkg.inputFindings.filter((f) => f.severity !== "info");
+      if (mismatches.length > 0) {
          logger.warn("A published version's inputs do not match its contract", {
             packageName,
             versionId,
             mode: inputCheckMode(),
-            codes: [...new Set(pkg.inputFindings.map((f) => f.code))],
+            codes: [...new Set(mismatches.map((f) => f.code))],
          });
       }
       if (outcome.inputs?.captureError !== undefined) {
@@ -3185,6 +3198,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             ) ?? []),
          ...(this.workflows.skillsDirNotRead ? [SKILLS_DIR_NOT_READ] : []),
          ...this.workflows.warnings,
+         // A long-lived DuckDB attach on a database too small for one.
+         ...sessionCapFindingsOf(this.malloyConfig).map(
+            (f): ApiPackageWarning => ({
+               code: f.code,
+               subject: f.connection,
+               message: f.message,
+               severity: "warn",
+            }),
+         ),
          ...this.mz.warnings(this.annotationNearMissWarnings()),
          ...this.definitionReplanWarnings(),
          // Not in exploresWarnings: an import-only file must not block publish.
@@ -6388,6 +6410,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
       // Its environment's connections: those that may share a digest.
       inheritDigestConnections(malloyConfig, getEnvironmentMalloyConfig);
+      // And the environment's session-cap findings (sessions-cap-too-small).
+      inheritSessionCapConnections(malloyConfig, getEnvironmentMalloyConfig);
       malloyConfig.wrapConnections(() => {
          unbound = async (name?: string): Promise<Connection> => {
             if (!name || name === "duckdb") {

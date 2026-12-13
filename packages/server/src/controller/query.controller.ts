@@ -38,6 +38,8 @@ export interface QueryRequest {
    includeHiddenFilesAndSources?: boolean;
    /** Aborted when the HTTP client disconnects: cancels the query with it. */
    clientSignal?: AbortSignal;
+   /** The request's own timeout, checked against query.maxTimeoutMs. */
+   timeoutMs?: number;
    /** The caller from the deployment's header and the trace id, for the access record. */
    identity: AccessIdentity;
 }
@@ -70,7 +72,10 @@ export class QueryController {
     */
    public async getQuery(
       request: QueryRequest,
-      { querySlotLabel }: { querySlotLabel?: string } = {},
+      {
+         querySlotLabel,
+         surface,
+      }: { querySlotLabel?: string; surface?: "model" | "mcp" } = {},
    ): Promise<ApiQuery> {
       const { environmentName, packageName, modelPath } = request;
       return this.queryUseCase.run(
@@ -78,6 +83,7 @@ export class QueryController {
          {
             ...REST_QUERY_OPTIONS,
             ...(querySlotLabel !== undefined ? { querySlotLabel } : {}),
+            ...(surface !== undefined ? { surface } : {}),
             // Serialize and byte-cap exactly the shape this request receives.
             shape: request.compactJson === true ? "compact" : "full",
          },
