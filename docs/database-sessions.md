@@ -197,8 +197,10 @@ busy, at its next return, so a failover or a credential rotation is picked up.
   read takes a `metadata` lease of its own);
 - connection tests and connection edits (an edited connection's pool takes over the old one's
   budget; it does not add to it);
-- every `TYPE postgres` attach DuckDB makes: a connection's attached database, a build's federated
-  source and the admin API's `admin_pg`. Right after the `ATTACH`, its catalog's pool is capped at
+- every `TYPE postgres` attach DuckDB makes for a connection's attached database or a build's
+  federated source. (The admin API's `admin_pg` attach is not counted: `withCatalogDatabase` caps
+  its DuckDB pool at 1 but reserves nothing in the broker, so each admin catalog read running at
+  once adds one session beyond the cap; §9 counts them in sizing.) Right after the `ATTACH`, its catalog's pool is capped at
   what it reserves with `postgres_configure_pool(catalog_name, max_connections = k,
   acquire_mode = 'wait')`, so a scan that wants more waits instead of opening one. Measured on
   DuckDB 1.5.5 against Postgres: eight threads and parallel scans stay within the cap, and joins at
@@ -207,7 +209,10 @@ busy, at its next return, so a failover or a credential rotation is picked up.
   - **A long-lived attach** (a connection's attached database, which serves federated queries)
     reserves 1 session from the `query` lane, for as long as it is attached. It may take only the
     `query` sessions above the `query` floor, and leaves room for one federated build, so direct
-    queries keep their floor and builds never starve (§5).
+    queries keep their floor (§5). Builds have no floor: a build that waits for its attach under a
+    steady query load at the `query` ceiling fails `connection_pool_exhausted` after
+    `sessions.waitMs` (retryable); only a running build borrows the top of the `query` floor (§5,
+    open item 2).
   - **A build or extract attach** reserves 1 session from the `build` lane, and its DuckDB pool is
     capped at 1. The build's own Postgres statements on that database run under the reservation, so
     a build never waits behind its own attach. As many builds run at once on one database as the
@@ -436,7 +441,9 @@ field, is capped at Postgres's limit, 2147483647 ms.
 test's, is lent none of the settings above. Its catalog reads run in a read-only transaction of
 their own (`BEGIN READ ONLY`), with the `metadata` lane's statement and lock timeouts set by
 `SET LOCAL`, which a pooler keeps on one backend for the length of the transaction; the caller
-rolls it back. A pooler's sessions run none of the connection's own setup either (§9); a connection
+rolls it back. The statement timeout set there is the lower of the `metadata` lane's and the
+connection's own `statementTimeoutMilliseconds`, so a connection's lower timeout still bounds its
+catalog reads, behind a pooler too. A pooler's sessions run none of the connection's own setup either (§9); a connection
 test's does.
 
 **Real cancel.** When a deadline fires or the caller aborts (a query's timeout, a client
@@ -468,7 +475,10 @@ cutting the connection. One host runs:
 | The host's router | 320 s |
 | The ingress | 340 s |
 
-Long data-management queries pass a request `timeoutMs`, up to `query.maxTimeoutMs`, 1200 s there.
+Long data-management queries pass a request `timeoutMs`, up to `query.maxTimeoutMs`, 1200 s there,
+on a route whose router and ingress deadlines the host sets above that request's timeout (a
+1200 s request's statement timeout is 1170 s); on the 320 s/340 s route above, a request longer
+than about 300 s loses its connection first. Which route carries them is the host's to set.
 Builds run under the 60 min `sessions.buildStatementTimeoutMs`, inside a 2 h deadline the host puts
 on a whole build run.
 
@@ -482,8 +492,11 @@ The cheapest session is the one never opened. Three changes cut statements:
   compiles a published version against its stored contracts, with no live schema fetch per load.
   It is the biggest structural reduction: a cold load of a version reads the catalog once, to
   check its contracts, not once per file.
-- **A shared catalog cache.** A short-lived cache of catalog and capability reads, keyed by
-  database, shared across environments, so two environments over one database read it once.
+- **A shared catalog cache.** A short-lived cache of catalog and capability reads, shared across
+  environments, so two environments over one database read it once. Its design must name the
+  cached reads and state the key: the database alone is not enough, since what a catalog read
+  returns depends on the role. The key includes the session group of §3 (role, credentials and
+  setup-SQL digest), unless the design shows a read is independent of the role.
 
 ## 8. Retries that do not amplify
 
@@ -515,18 +528,23 @@ sessions, `SET` in setup that must outlive a statement, and session advisory loc
 connection runs none of its per-session setup, its `setupSQL` and its `statementTimeoutMilliseconds`
 included: a session setting would land on whichever backend the pooler hands the statement, then on
 no one. The log warns once for the connection. Its catalog reads run read-only, with `SET LOCAL`
-timeouts (§6). Such a
+timeouts (§6), and there the connection's `statementTimeoutMilliseconds` still applies when it is
+lower than the `metadata` lane's. Such a
 connection skips the login token bucket (§4). **Decided, not built:** a DuckLake catalog behind a
 transaction-mode pooler is refused with a clear error, since its lock cannot hold.
 
 **Sizing.** Sizing is the host's job; Publisher takes no replica count and makes no
 `max_connections` check. For one database, every serving replica's cap, every build runner's cap,
-and headroom for other clients must stay under the database's `max_connections` (and under the
-role's `CONNECTION LIMIT`):
+the Publisher sessions the broker does not count, and headroom for other clients must stay under
+the database's `max_connections` (and under the role's `CONNECTION LIMIT`):
 
 ```
-serving cap x replicas + runner cap x concurrent runners + headroom <= max_connections
+(serving cap + uncounted) x replicas + runner cap x concurrent runners + headroom <= max_connections
 ```
+
+`uncounted` is per replica: up to 2 for each DuckLake catalog kept in this database (DuckDB's own
+pool when that cap cannot be set, which the log names), 1 for each admin DuckLake table lock held
+and 1 for each admin catalog read running at once (§3).
 
 During a rollout old and new pods run together, so "replicas" is the peak, not the steady state.
 The host sizes each pod's cap for that peak. The host also budgets `runner cap x concurrent runners`
@@ -643,8 +661,11 @@ Server connection gets the brokered connection too.
 ## 12. The package-load deadline
 
 **In review (#2473).** The broker bounds each statement; `packageLoad.timeoutMs` bounds a whole
-package load, until the package is committed. It defaults to twice `packageLoad.jobTimeoutMs`, so
-an upgrade changes no bound. A request load (a publish, a dry run, a reload, an MCP reload) counts
+package load, until the package is committed. It defaults to twice `packageLoad.jobTimeoutMs`.
+That is not the old bound moved: the old kill timer started when a worker took the job, while a
+request load's deadline counts its fetch and its waits too, so a request that waited 239 s for a
+worker and then compiled for 2 s used to load and now answers 504; #2473's upgrade notes say so. A
+request load (a publish, a dry run, a reload, an MCP reload) counts
 from the request's arrival, so its fetch, lock wait and queue wait count. A load nobody waits on (a
 boot load, a watch recompile, a background retry) counts from when a worker takes its job, so a
 deep boot queue behind one worker still loads every package.
