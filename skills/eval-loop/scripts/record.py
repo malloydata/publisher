@@ -5432,7 +5432,8 @@ def cmd_candidate(a) -> int:
         # A search candidate may aim at a question of an open search finding (propose_rules.check_candidate).
         found = [] if skip or ph["phase"] != "search" else [
             {"cause": f.cause, "qids": [i["qid"] for i in f.items]} for f in ph["open"]]
-        targets, checked = candidate_checks(a, st, targets, st.get("base_labels") or ck0["a"] + ck0["b"], found)
+        targets, checked = candidate_checks(a, st, targets, st.get("base_labels") or ck0["a"] + ck0["b"], found,
+                                            searching=not skip and ph["phase"] == "search")
         gates += checked
     if kind == "quality" and (st.get("confirm") or (st.get("pending") or {}).get("confirm")):
         cf = st.get("confirm") or st.get("pending") or {}
@@ -5767,7 +5768,7 @@ def option_checks(a, st: State, option: str, base: str | None, finished: bool) -
 
 
 def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
-                     search_findings: list[dict] = ()) -> tuple[list[str], list[str]]:
+                     search_findings: list[dict] = (), searching: bool = False) -> tuple[list[str], list[str]]:
     """Propose's checks on a quality candidate (propose_rules.check_candidate),
     whichever path made it: (the targets kept, the gates gone past). A target
     in no open finding owned by the model or a package skill (nor, for a
@@ -5778,11 +5779,12 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
     passed. The edit is the diff of the model's files from the base as it
     stands: under `eval.py optimize` the edit is made before this runs; in
     an agent session the procedure opens the candidate first, so this sees
-    the edit made so far."""
+    the edit made so far. A search candidate (`searching`) needs only the
+    search check's free findings, so an undiagnosed base is not said."""
     findings = base_findings(a, base_runs)
-    if findings is None:
+    if findings is None and not searching:
         print("# the base's runs were never diagnosed, so whether the model or a package skill owns what "
-              "the targets need is not checked. Diagnose them first (improve-quality.md, step 1).",
+              "the targets need is not checked. Diagnose them first (improve-quality.md, step 2.1).",
               file=sys.stderr)
     repo = model_repo(a)
     diff = None

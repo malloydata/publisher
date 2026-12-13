@@ -1436,8 +1436,10 @@ class SearchFirstTest(Base):
         self.assertIn("phase: search. Next: 2 search finding(s) search can test are open", self.err)
         self.assertIn("the base's search check is measured", self.refused("measure", "--search"))
 
-        # An edit that loses what search found: dropped for free, no answer run.
+        # An edit that loses what search found: dropped for free, no answer run. The search phase needs
+        # only the search check's free findings, so no paid diagnose is asked for first.
         self.R("candidate", "--targets", "q3", "--title", "bad")
+        self.assertNotIn("never diagnosed", self.err)
         self.served = "bad"
         self.assertIn("has had no search check", self.refused("measure"))
         paid = len(self.answer_runs())
