@@ -174,6 +174,22 @@ describe("parseTrinoType", () => {
       });
    });
 
+   it("reads a row field named like a word that continues a type's name", () => {
+      expect(
+         parseTrinoType(
+            "row(t time(3), x time, zone varchar, ts timestamp(6) with time zone)",
+         ),
+      ).toMatchObject({
+         kind: "row",
+         fields: [
+            { name: "t", type: { name: "time", args: [3] } },
+            { name: "x", type: { name: "time", args: [] } },
+            { name: "zone", type: { name: "varchar" } },
+            { name: "ts", type: { name: "timestamp with time zone" } },
+         ],
+      });
+   });
+
    it("throws on text that is not a type", () => {
       for (const bad of [
          "",
