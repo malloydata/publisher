@@ -105,7 +105,6 @@ import {
    type Answer,
    canDegradeToLive,
    isDestinationCatalogUnavailableError,
-   isStoredSchemaError,
    isStoredDecimalArithmeticError,
    liveFallbackAnswer,
    LIVE_ANSWER,
@@ -1740,7 +1739,7 @@ export class ModelServing {
          // A stored table that no longer holds what the query reads: fail it
          // closed, and have its package read and bind its tables again
          // (the drift handler's failed-read trigger).
-         if (answer.leg !== "live" && isStoredSchemaError(error)) {
+         if (answer.leg !== "live" && isMissingRelation(error)) {
             this.host.reportIncompatible([
                ...(answer.answer.tablesRead ?? []).map((b) => b.virtualHandle),
                ...answer.databaseRead,
@@ -1956,7 +1955,7 @@ export class ModelServing {
       // check its inputs again, so the source is refused rather than
       // failing query by query (docs/inputs.md, §4, "At query time"). Read
       // from the driver's own error, before it is mapped to a 400.
-      if (!isPublisherError(err) && isMissingRelationError(err)) {
+      if (!isPublisherError(err) && isMissingRelation(err)) {
          this.host.onWarehouseRejection?.();
       }
       const errorEndTime = performance.now();
@@ -2605,15 +2604,6 @@ async function roundStoredAnswerAsLive(
       return;
    }
    roundFloat4AsLive(result as unknown as Float4ResultRows, shape);
-}
-
-/**
- * Whether `error` is the warehouse saying something a query read does not
- * exist (a dropped column or table). Read only to start a re-check, never
- * to refuse: the check decides.
- */
-export function isMissingRelationError(error: unknown): boolean {
-   return isMissingRelation(error);
 }
 
 /**
