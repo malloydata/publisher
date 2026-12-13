@@ -98,7 +98,8 @@ export function watchedPackageOf(
  * Whether the watcher skips a path: anything at the environment root whose
  * name starts with `.`, so nothing under the server's own folders is watched
  * (see watchedPackageOf), and any file that is neither a model, an asset nor
- * one `servesFile` says a skill set serves.
+ * one `servesFile` says the package reads (a skill set's file, or a data
+ * file an extract's address hashes).
  */
 export function ignoredByWatch(
    watchPath: string,
@@ -117,6 +118,24 @@ export function ignoredByWatch(
    return !MODEL_EXTS.has(ext) && !ASSET_EXTS.has(ext) && !servesFile(filePath);
 }
 
+/** One announced change: the absolute path, the kind, and the path inside its package. */
+export interface WatchedChange {
+   path: string;
+   kind: "add" | "change" | "unlink";
+   /** Relative to the package root, `/`-separated: `public/app.js`, `sales.malloy`. */
+   packagePath: string;
+}
+
+/**
+ * The data of the live-reload `changed` event for one announced change:
+ * `{"paths":["public/app.js"]}`. The data-app runtime reloads a page only
+ * when a path is the model's or a file the page loaded; a runtime that
+ * predates the data reloads on any `changed`, as it always did.
+ */
+export function liveReloadEventData(change: WatchedChange): string {
+   return JSON.stringify({ paths: [change.packagePath] });
+}
+
 export class WatchModeController {
    watchingPath: string | null;
    watchingEnvironmentName: string | null;
@@ -126,9 +145,11 @@ export class WatchModeController {
    private setupChain: Promise<void> | null = null;
    /**
     * Per-package change bus, event name `<environmentName>/<packageName>`,
-    * feeding the SSE live-reload endpoint. Emits `{ path, kind }`.
+    * feeding the SSE live-reload endpoint. Emits a {@link WatchedChange}.
     */
    public events = new EventEmitter();
+   /** How many changes {@link events} has sent per package, by the same key. */
+   private changeCounts = new Map<string, number>();
 
    constructor(
       private environmentStore: PackageLookup & {
@@ -219,6 +240,27 @@ export class WatchModeController {
                  relative: within.join("/"),
               };
       };
+      // An extract's address hashes the data files it reads inside the
+      // package, read once per load, so a save of one (an edit, or a file
+      // added under a pattern it reads) is a reload: the build plan and
+      // serving then move to its new address together.
+      const extractHashes = (filePath: string): boolean => {
+         const [pkgName, ...within] = path
+            .relative(watchPath, filePath)
+            .split(path.sep);
+         if (!pkgName || within.length === 0) return false;
+         return (
+            environment
+               .getLoadedPackages()
+               .find((p) => p.getPackageName() === pkgName)
+               ?.extractReadsFile(within.join("/")) === true
+         );
+      };
+      const extractHashedOf = (pkgName: string): readonly string[] =>
+         environment
+            .getLoadedPackages()
+            .find((p) => p.getPackageName() === pkgName)
+            ?.extractHashedFiles() ?? [];
       const servesWorkflowFile = (filePath: string): boolean => {
          const at = workflowFileAt(filePath);
          return (
@@ -260,7 +302,12 @@ export class WatchModeController {
       };
       this.watcher = chokidar.watch(this.watchingPath, {
          ignored: (filePath, stats) =>
-            ignoredByWatch(watchPath, filePath, stats, servesWorkflowFile),
+            ignoredByWatch(
+               watchPath,
+               filePath,
+               stats,
+               (f) => servesWorkflowFile(f) || extractHashes(f),
+            ),
          ignoreInitial: true,
       });
       // Recompile just the changed file's package. An env-level reload would
@@ -274,18 +321,30 @@ export class WatchModeController {
                false,
             );
             const declaredBefore = new Set(workflowPathsOf(pkgName));
+            const hashedBefore = new Set(extractHashedOf(pkgName));
             await environment.getPackage(parsePackageName(pkgName), true);
             watchDeclared(
                pkgName,
                workflowPathsOf(pkgName).filter((p) => !declaredBefore.has(p)),
             );
+            // A data file an extract newly reads was filtered out of the walk.
+            const hashedNow = extractHashedOf(pkgName).filter(
+               (p) => !hashedBefore.has(p),
+            );
+            if (hashedNow.length > 0) {
+               this.watcher?.add(
+                  hashedNow.map((rel) =>
+                     path.join(watchPath, pkgName, ...rel.split("/")),
+                  ),
+               );
+            }
             recordPackageReload("watch", "success");
             logger.info(
                `Watch: recompiled package "${pkgName}" in environment "${watchName}"`,
             );
             return true;
          } catch (error) {
-            recordPackageReload("watch", "failure");
+            recordPackageReload("watch", "failed");
             logger.error(
                `Watch: failed to recompile package "${pkgName}" in environment "${watchName}"`,
                { error },
@@ -307,6 +366,7 @@ export class WatchModeController {
             const ext = path.extname(filePath).toLowerCase();
             const recompile =
                MODEL_EXTS.has(ext) ||
+               extractHashes(filePath) ||
                (await servesWorkflowFileExactly(filePath));
             // The per-file filter does not read `.skillignore`, so a file it rules out can get here.
             if (!recompile && !ASSET_EXTS.has(ext)) return;
@@ -314,14 +374,30 @@ export class WatchModeController {
                const recompiled = await reloadPackage(pkgName);
                if (!recompiled) return;
             }
-            this.events.emit(`${watchName}/${pkgName}`, {
+            const change: WatchedChange = {
                path: filePath,
                kind,
-            });
+               packagePath: path
+                  .relative(path.join(watchPath, pkgName), filePath)
+                  .split(path.sep)
+                  .join("/"),
+            };
+            const key = `${watchName}/${pkgName}`;
+            this.changeCounts.set(key, this.changeCount(key) + 1);
+            this.events.emit(key, change);
          };
       this.watcher.on("add", onEvent("add"));
       this.watcher.on("change", onEvent("change"));
       this.watcher.on("unlink", onEvent("unlink"));
+   }
+
+   /**
+    * How many changes the package `<environmentName>/<packageName>` has sent
+    * since this process started. The live-reload stream sends it on `hello`,
+    * so a page that reconnects can tell a change happened while it was away.
+    */
+   public changeCount(key: string): number {
+      return this.changeCounts.get(key) ?? 0;
    }
 
    /** What is being watched: the admin API's `watch-mode` resource. */

@@ -160,6 +160,19 @@ describe("a #(materialize) chain across files", () => {
       }
    }
 
+   /** Strips `name`'s `dataAsOf` from a committed run, as an earlier release left it. */
+   async function withoutAnchor(m: Materialization, name: string) {
+      const manifest = structuredClone(m.manifest) as {
+         entries: Record<string, Entry & { dataAsOf?: string }>;
+      };
+      for (const e of Object.values(manifest.entries)) {
+         if (e.sourceName === name) delete e.dataAsOf;
+      }
+      await repo.updateMaterialization(m.id, {
+         manifest: manifest as never,
+      });
+   }
+
    const entryOf = (m: Materialization, name: string) => {
       const hit = Object.values(
          (m.manifest as { entries: Record<string, Entry> }).entries,
@@ -531,8 +544,9 @@ source: mid is parent extend {
          "MANIFEST_FILE_READY",
          null,
       ]);
-      // The parent declares no window, so its carried table has no anchor.
-      expect(entryOf(first, "parent").dataAsOf).toBeUndefined();
+      // An entry an earlier release committed carries no anchor.
+      expect(entryOf(first, "parent").dataAsOf).toBeDefined();
+      await withoutAnchor(first, "parent");
       // Only the child changes.
       fs.writeFileSync(
          path.join(envPath, PKG, "b.malloy"),

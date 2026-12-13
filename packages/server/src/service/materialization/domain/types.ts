@@ -24,6 +24,8 @@ export type BuildPlan = components["schemas"]["BuildPlan"];
 export type BuildManifestResult = components["schemas"]["BuildManifest"];
 export type ManifestEntry = components["schemas"]["ManifestEntry"];
 
+export { entryDestination } from "./physical_table";
+
 /**
  * What an incremental refresh's late-row check found below one delta's lower
  * bound (run/incremental_apply.ts, `countLateRows`): rows the source holds,
@@ -70,6 +72,25 @@ export type IncrementalStrategy = "merge" | "range_replace";
  * a downstream build -- do so without a per-entry check.
  */
 export type SourceFailure = components["schemas"]["SourceFailure"];
+
+/**
+ * Every `SourceFailure.code` a run sets, snake_case (docs/materialization.md,
+ * "Build failure codes"). An extract's failure is `extract_finding`, the
+ * finding's own code in `extractFinding`.
+ */
+export const SOURCE_FAILURE_CODES = [
+   "contract_capture_failed",
+   "schema_incompatible",
+   "definition_changed",
+   "instruction_unresolved",
+   "upstream_connection_unproven",
+   "table_owned_elsewhere",
+   "table_ownership_unverified",
+   "incremental_merge_key_null",
+   "extract_finding",
+] as const;
+
+export type SourceFailureCode = (typeof SOURCE_FAILURE_CODES)[number];
 
 /**
  * One persist source a run did not attempt because the eligibility gate refused
@@ -137,7 +158,7 @@ export interface FreshnessAwareManifestEntry {
     * since its build: the columns it holds now, on its connection, but those
     * the bind left out. Its leg reads it through a typed `virtual()` source
     * over them, each moved column read by the one stored-column read plan (a
-    * faithful cast, or left out), as a `storage=` table is read; Malloy's
+    * faithful cast, or left out); Malloy's
     * substitution, which no cast reaches, is never used for it. Internal,
     * never on the wire.
     */
@@ -166,7 +187,7 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok" | "fail";
+   freshnessFallback?: "live" | "stale_ok";
    /**
     * The database table's columns as its build captured them (the wire
     * entry's `schema`), in DuckDB's spelling; absent for a table whose
@@ -300,15 +321,24 @@ export type ObservedColumns =
         transient?: true;
      };
 
-/** Why the bind could not read a database table's columns. */
-export type UnreadReason =
-   | "connection_failed"
-   | "timed_out"
-   | "catalog_query_failed"
-   | "not_found"
-   | "ambiguous"
-   | "unparseable"
-   | "not_read";
+/**
+ * Why a table's columns could not be read, at plan time (an upstream table's
+ * reading) or at bind (a bound table): `components["schemas"]["UnreadReason"]`.
+ */
+export type UnreadReason = components["schemas"]["UnreadReason"];
+
+/**
+ * Whether `reason` is a failure to read the catalog, which a later read may
+ * not repeat, rather than what the catalog holds (`not_found`, `ambiguous`,
+ * `unparseable`), which is stable.
+ */
+export function isFailedRead(reason: UnreadReason): boolean {
+   return (
+      reason !== "not_found" &&
+      reason !== "ambiguous" &&
+      reason !== "unparseable"
+   );
+}
 
 /** Full (unfiltered) manifest map keyed by sourceEntityId. */
 export type FreshnessManifest = Record<string, FreshnessAwareManifestEntry>;
@@ -334,8 +364,8 @@ export type KeptTableReason =
  * reused: one at an author's exact `name=` (`author_name`), which Publisher
  * never drops; one in a storage destination that is no longer configured
  * (`destination_missing`), which it cannot reach; or one at the name the
- * source is served under now, left in its old place by a `storage=` or tier
- * move (`may_be_served`), which may be the very table served.
+ * source is served under now, left in its old place by a move
+ * (`may_be_served`), which may be the very table served.
  */
 export interface KeptTable extends TableRecord {
    sourceEntityId: string;
@@ -346,13 +376,42 @@ export interface KeptTable extends TableRecord {
 }
 
 /** A run that can write nothing more. */
-const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
+export const TERMINAL_RUN_STATUSES = [
    "MANIFEST_FILE_READY",
    "FAILED",
    "CANCELLED",
-]);
+] as const satisfies readonly MaterializationStatus[];
+
+/** The statuses a run holds its slot in: every status but the terminal ones. */
+export const ACTIVE_RUN_STATUSES = [
+   "PENDING",
+   "MANIFEST_ROWS_READY",
+] as const satisfies readonly MaterializationStatus[];
+
+const TERMINAL: ReadonlySet<string> = new Set(TERMINAL_RUN_STATUSES);
 
 /** Whether a run with `status` has not settled: it may still write. */
 export function isActiveRun(status: string): boolean {
-   return !TERMINAL_RUN_STATUSES.has(status);
+   return !TERMINAL.has(status);
+}
+
+/**
+ * A build-plan source's `annotationFields`: each top-level key of its `#@`
+ * route, a string, or a list of strings for a list-valued key
+ * (`merge_key=["a","b"]`). The keys the control plane reads (`name`,
+ * `refresh`) are always strings: a list written there is left out.
+ */
+export type AnnotationFields = Record<string, string | string[]> & {
+   name?: string;
+   refresh?: string;
+};
+
+/** The columns an {@link AnnotationFields} `merge_key` names, a string standing for one; undefined when it names none. */
+export function mergeKeyColumns(
+   value: string | string[] | undefined,
+): string[] | undefined {
+   const names = (typeof value === "string" ? [value] : (value ?? []))
+      .map((n) => n.trim())
+      .filter((n) => n.length > 0);
+   return names.length > 0 ? names : undefined;
 }

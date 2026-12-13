@@ -1,0 +1,40 @@
+source: base is duckdb.sql("SELECT 1 AS a, 2 AS b") extend {
+  #(index) -bogus
+  dimension: a1 is a
+  #(index) -refresh
+  dimension: b1 is b
+  #(rollup) grain=["a"] storage="lake"
+  #(rollup) -storage
+  measure: n is count()
+}
+
+#(materialize) name="t"
+#(materialize) -storage
+source: deleted is base -> { group_by: a }
+
+#(materialize) name="t"
+#(materialize) -name
+#(materialize) name="u"
+source: reset is base -> { group_by: a }
+
+#(materialize) -sharing
+source: retired is base -> { group_by: a }
+
+#(materialize) -bogus
+source: unknown is base -> { group_by: a }
+
+#@ persist
+#@ -name
+source: persisted is base -> { group_by: a }
+
+#(materialize) freshness.window="1h"
+#(materialize) -freshness
+#(materialize) freshness.window:="2h"
+source: regrouped is base -> { group_by: a }
+
+source: charts is base extend {
+  # bar_chart
+  # -bar_chart -viz line_chart
+  # bar_chart
+  view: by_a is { group_by: a1; aggregate: c is count() }
+}

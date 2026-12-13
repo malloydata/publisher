@@ -73,33 +73,16 @@ export function pairRerootJoins(plan: MaterializePlan): string[] {
  * Undefined when the plan stores no pair, or a level's key is not a stored
  * column.
  */
-export function pairRerootBase(
-   plan: MaterializePlan,
-   options: {
-      /**
-       * The table's source expression, in place of the build source by
-       * name: a chained `storage=` build reads the table as a virtual source
-       * in its destination.
-       */
-      from?: string;
-      /**
-       * The source's own stored columns the table can be read for (a column
-       * the reader cannot declare is left out); absent, every one.
-       */
-      columns?: ReadonlySet<string>;
-   } = {},
-): string | undefined {
+export function pairRerootBase(plan: MaterializePlan): string | undefined {
    const pairs = pairsOf(plan);
    if (pairs.length === 0) return undefined;
-   const mat = options.from ?? identifier(plan.buildSourceName);
+   const mat = identifier(plan.buildSourceName);
    const firstJoins = new Set(pairs.map((p) => p.join));
    const lane = plan.pairBlocks?.laneColumn;
    const laneTerm = (k: number) =>
       lane === undefined ? [] : [`${identifier(lane)} = ${k}`];
    const own = plan.columns.filter(
-      (c) =>
-         (c.join === undefined || !firstJoins.has(c.join)) &&
-         (options.columns === undefined || options.columns.has(c.column)),
+      (c) => c.join === undefined || !firstJoins.has(c.join),
    );
    if (own.length === 0) return undefined;
    const parentKey = pairs[0].parentKey;

@@ -1,0 +1,47 @@
+{
+ "qid": "feederwatch-seasons-by-birds",
+ "truthQuery": "run: t_observations -> { group_by: name is concat(substr(cast(cast(substr(PROJ_PERIOD_ID, 5, 4) as number) - 1 as string), 1, 4), '-', substr(PROJ_PERIOD_ID, 7, 2)); aggregate: value is HOW_MANY.sum(); order_by: value desc }",
+ "verifyQuery": "run: t_observations -> { group_by: p is PROJ_PERIOD_ID, SUB_ID; aggregate: n is HOW_MANY.sum() } -> { group_by: p; aggregate: value is n.sum(); order_by: value desc }",
+ "truthRows": [
+  {
+   "name": "2020-21",
+   "value": 10804099
+  },
+  {
+   "name": "2022-23",
+   "value": 9974339
+  },
+  {
+   "name": "2021-22",
+   "value": 9802457
+  },
+  {
+   "name": "2023-24",
+   "value": 8739298
+  }
+ ],
+ "verifyRows": [
+  {
+   "p": "PFW_2021",
+   "value": 10804099
+  },
+  {
+   "p": "PFW_2023",
+   "value": 9974339
+  },
+  {
+   "p": "PFW_2022",
+   "value": 9802457
+  },
+  {
+   "p": "PFW_2024",
+   "value": 8739298
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

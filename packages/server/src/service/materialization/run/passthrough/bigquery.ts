@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `storage=` build's BigQuery source, read through DuckDB's `bigquery`
+ * An extract build's BigQuery source, read through DuckDB's `bigquery`
  * extension: each read marked with a comment naming the build session, so a
  * cancelled build can find its jobs and cancel them in BigQuery (DuckDB's
  * interrupt stops only its own wait, and BigQuery runs and bills the job to
@@ -47,6 +47,7 @@ import {
    type BuildReadCost,
 } from "../build_read_cost";
 import { BIGQUERY_COST_COLUMNS } from "../warehouse_sql";
+import { runSQLBounded } from "../../../bounded_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -223,7 +224,7 @@ export class BigQueryBuildJobs {
       } catch (error) {
          failed = true;
          logger.warn(
-            "Could not cancel a cancelled storage= build's BigQuery jobs",
+            "Could not cancel a cancelled extract build's BigQuery jobs",
             { code: errorCodeOf(error) },
          );
       } finally {
@@ -231,11 +232,11 @@ export class BigQueryBuildJobs {
       }
       if (timedOut) {
          logger.warn(
-            "Gave up cancelling a cancelled storage= build's BigQuery jobs",
+            "Gave up cancelling a cancelled extract build's BigQuery jobs",
             { timeoutMs, cancelled: [...cancelled] },
          );
       } else if (!failed) {
-         logger.info("Cancelled a cancelled storage= build's BigQuery jobs", {
+         logger.info("Cancelled a cancelled extract build's BigQuery jobs", {
             jobs: [...cancelled],
             durationMs: Date.now() - started,
          });
@@ -505,7 +506,8 @@ export async function splitBigQueryRead(
    // BigQuery creates a parent job for the script and one child per statement;
    // the child that ran the SELECT carries both the label and the cost.
    const script = `SET @@query_label = "${label}";\n${buildSQL};`;
-   const executed = await session.runSQL(
+   const executed = await runSQLBounded(
+      session,
       `SELECT * FROM bigquery_execute('${escapeSQL(handle)}', '${escapeSQL(script)}')`,
    );
    const parentJobId = firstColumn(executed, "job_id");
@@ -521,7 +523,9 @@ export async function splitBigQueryRead(
    // the script's last statement; `SET @@query_label` is not observed to produce
    // a child with a destination table, but that is not guaranteed.
    const located = await withBigQueryLookupRetry(async () => {
-      const child = await session.runSQL(`
+      const child = await runSQLBounded(
+         session,
+         `
       SELECT job_id,
              json_extract_string(configuration, '$.query.destinationTable.projectId') AS project,
              json_extract_string(configuration, '$.query.destinationTable.datasetId') AS dataset,
@@ -530,7 +534,8 @@ export async function splitBigQueryRead(
       FROM (SELECT * FROM bigquery_jobs('${escapeSQL(handle)}',
                                         parentJobId := '${escapeSQL(parentJobId)}')
             WHERE job_type = 'QUERY')
-      ORDER BY creation_time DESC`);
+      ORDER BY creation_time DESC`,
+      );
       const row = resultRows(child).find((r) => str(r.dataset) && str(r.table));
       if (row === undefined) {
          // Retried: a listing can answer 200 before it enumerates the child.

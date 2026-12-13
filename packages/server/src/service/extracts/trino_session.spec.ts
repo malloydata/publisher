@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import type { components } from "../../api";
+import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
    exactJson,
    trinoPages,
@@ -180,5 +181,75 @@ describe("trinoPages", () => {
       }) as unknown as typeof fetch;
       await trinoQuery(session, "SELECT 1", { fetchImpl });
       expect(redirect).toBe("error");
+   });
+
+   it("reads a coordinator it could not reach as unreachable, and Trino's own answer as not", async () => {
+      const failingWith = async (
+         fetchImpl: typeof fetch,
+         signal?: AbortSignal,
+      ): Promise<unknown> =>
+         trinoQuery(session, "SELECT 1", {
+            fetchImpl,
+            ...(signal ? { signal } : {}),
+         }).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      const rejecting = (error: unknown) =>
+         (async () => {
+            throw error;
+         }) as unknown as typeof fetch;
+      const answering = (status: number, body = "{}") =>
+         (async () =>
+            new Response(body, { status })) as unknown as typeof fetch;
+
+      // Bun's refused connect, and Node's (its socket code on the cause).
+      const bun = Object.assign(new TypeError("Unable to connect"), {
+         code: "ConnectionRefused",
+      });
+      const node = new TypeError("fetch failed", {
+         cause: Object.assign(new Error("connect ECONNREFUSED 10.0.0.1:8080"), {
+            code: "ECONNREFUSED",
+         }),
+      });
+      for (const error of [bun, node, new TypeError("network down")]) {
+         const thrown = await failingWith(rejecting(error));
+         expect(thrown).toBeInstanceOf(Error);
+         expect((thrown as Error).message).toStartWith(
+            "Trino could not be reached: ",
+         );
+         expect(isTransientDatabaseError(thrown)).toBe(true);
+      }
+      // A gateway with no answer from the coordinator, or one starting up.
+      for (const status of [502, 503, 504]) {
+         expect(
+            isTransientDatabaseError(await failingWith(answering(status))),
+         ).toBe(true);
+      }
+      // The coordinator's own answers: the query, never the reach.
+      expect(isTransientDatabaseError(await failingWith(answering(401)))).toBe(
+         false,
+      );
+      expect(
+         isTransientDatabaseError(
+            await failingWith(
+               answering(
+                  200,
+                  JSON.stringify({
+                     error: { message: "Table 'hive.s.t' does not exist" },
+                  }),
+               ),
+            ),
+         ),
+      ).toBe(false);
+      // A read its caller cancelled fails as the cancel, never as unreachable.
+      const cancel = new AbortController();
+      cancel.abort();
+      const aborted = await failingWith(
+         rejecting(new DOMException("aborted", "AbortError")),
+         cancel.signal,
+      );
+      expect(isTransientDatabaseError(aborted)).toBe(false);
+      expect((aborted as Error).message).not.toContain("could not be reached");
    });
 });

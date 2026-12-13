@@ -76,7 +76,7 @@ describe("#@ persist on a named query", () => {
 
    it("plans one generated build source per query, named <query>__query, in the companion", async () => {
       const c = await compiled(
-         `${BASE}#@ persist name="nq_tbl"\nquery: q is base -> { group_by: carrier; aggregate: n; order_by: n desc; limit: 1 }\n`,
+         `${BASE}#(materialize) name="nq_tbl"\nquery: q is base -> { group_by: carrier; aggregate: n; order_by: n desc; limit: 1 }\n`,
       );
       const sources = Object.entries(sourcesIn(c));
       expect(sources.map(([, s]) => s.name)).toEqual(["q__query"]);
@@ -252,21 +252,28 @@ describe("#@ persist on a named query", () => {
       ],
       [
          "an incremental key",
-         "#@ persist watermark=id",
+         "#(materialize) watermark=id",
          "incremental key",
-         "persist-query-invalid",
+         "materialize-query-invalid",
       ],
       [
          'a lone refresh="incremental"',
-         '#@ persist refresh="incremental"',
+         '#(materialize) refresh="incremental"',
          "incremental key",
-         "persist-query-invalid",
+         "materialize-query-invalid",
+      ],
+      [
+         // Retired on a named query, named or empty: never rewritten.
+         "a storage=",
+         "#@ persist storage=lake",
+         "`storage=` is not read on `#@ persist` on a named query",
+         "persist-retired-key",
       ],
       [
          "an empty storage=",
          '#@ persist storage=""',
-         "names no destination",
-         "persist-query-invalid",
+         "`storage=` is not read on `#@ persist` on a named query",
+         "persist-retired-key",
       ],
       [
          "a line that does not parse",
@@ -284,12 +291,30 @@ describe("#@ persist on a named query", () => {
          expect(built(c)).not.toContain("q__query");
          expect(notBuilt(c)).toEqual([]);
          const invalid = (c.annotationFindings ?? []).filter(
-            (f) => f.tier === "malformed",
+            (f) => f.outcome === "malformed",
          );
          expect(invalid.map((f) => f.code)).toEqual([code]);
          expect(invalid[0].message).toContain(reason);
       },
    );
+
+   it("reports every key problem beside storage=, on a view as on a named query", async () => {
+      enable();
+      const line = '#@ persist storage=lake nmae="t"';
+      const codes = async (model: string) =>
+         ((await compiled(`${BASE}${model}`)).annotationFindings ?? [])
+            .filter((f) => f.outcome === "malformed")
+            .map((f) => f.code)
+            .sort();
+      const query = await codes(
+         `${line}\nquery: q is base -> { group_by: carrier }\n`,
+      );
+      const view = await codes(
+         `source: s is base extend {\n  ${line}\n  view: v is { group_by: carrier }\n}\n`,
+      );
+      expect(query).toEqual(["persist-retired-key", "persist-unknown-key"]);
+      expect(view).toEqual(query);
+   });
 
    it("builds a query over an ungated source declared in another file", async () => {
       const c = await compiledFiles({

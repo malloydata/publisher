@@ -7,7 +7,7 @@
  * Operators need to answer "are builds completing, how long do they take, and
  * where are they failing?" without grepping logs. The run counter and the
  * run-duration histogram both carry `mode` (`auto`|`orchestrated`) and
- * `outcome` (`success`|`partial`|`failed`|`cancelled`), so a dashboard can
+ * `outcome` (`success`|`partial`|`failed`|`cancelled`|`swept`), so a dashboard can
  * render auto-run vs orchestrated latency side by side, and a failed run's
  * time apart from a successful one's.
  *
@@ -74,7 +74,6 @@ export const ANNOTATION_FINDING_CODES = [
    "persist-unparseable",
    "persist-unknown-key",
    "persist-retired-key",
-   "persist-not-materializable",
    "persist-view-invalid",
    "persist-view-unparseable",
    "persist-query-invalid",
@@ -83,37 +82,80 @@ export const ANNOTATION_FINDING_CODES = [
    "materialize-unparseable",
    "materialize-unknown-key",
    "materialize-retired-key",
+   "materialize-view-invalid",
+   "materialize-view-unparseable",
+   "materialize-query-invalid",
+   "materialize-query-unparseable",
    "rollup-invalid",
    "rollup-unparseable",
    "rollup-unknown-key",
    "rollup-unknown-grain",
    "rollup-not-mergeable",
    "rollup-not-a-measure",
+   "rollup-retired-key",
+   "preaggregate-retired",
    "materialization-near-miss",
+   // A note on an owned route where it does not attach, written before a
+   // field statement, or that does not parse (annotation_placement.ts).
+   "access-filter-invalid",
+   "authorize-invalid",
+   "carries-invalid",
+   "classification-invalid",
+   "dbmeta-invalid",
+   "dbmeta-unparseable",
+   "dbmeta-unknown-key",
+   "doc-invalid",
+   "extract-invalid",
+   "index-invalid",
+   "index-values-retired",
+   "index-unparseable",
+   "index-unknown-key",
+   "index-retired-key",
+   "markdown-invalid",
+   "secure-invalid",
+   "annotation-walk-incomplete",
+   "column-unparseable",
+   "column-unknown-key",
+   "column-invalid",
+   "agent-hidden-invalid",
+   "filters-invalid",
+   "filter-invalid",
+   "filter-unparseable",
+   "filter-unknown-key",
+   "text-retired",
+   "given-control-unknown-key",
+   "dashboard-unknown-key",
+   "drill-unknown-key",
    // A valid annotation not built here.
    "persist-not-built",
    "persist-view-not-built",
    "persist-query-not-built",
    "materialize-not-built",
+   "materialize-view-not-built",
+   "materialize-query-not-built",
    "rollup-not-built",
    "materialization-table-collision",
-   // A stored source over an extract's reader, refused alone.
-   "extract-reader-stored",
    // Advisories, which build.
+   "deprecated-persist-keys",
    "materialize-pair-full-refresh",
    "materialize-inline-column-live",
    "materialize-extension-full-refresh",
    "materialize-extension-keeps-moved-rows",
-   "persist-incremental-no-merge-key",
-   "deprecated-preaggregate-annotation",
-   "deprecated-rollup-namespace",
+   "incremental-no-merge-key",
+   "deprecated-agent-hidden",
+   "deprecated-filters",
+   "deprecated-filter",
    "annotation-near-miss",
    "annotation-malformed-route",
    "annotation-gate-near-miss",
+   "annotation-old-key-form",
+   "annotation-deleted-key-reset",
+   // A query_metadata property that is not a plain name with a string value.
+   "query-metadata-invalid",
 ] as const;
 
 /**
- * `publisher_storage_column_type_mismatch_total{declared}`: the Malloy types a
+ * `publisher_extract_column_type_mismatch_total{declared}`: the Malloy types a
  * stored column is checked against, and `cast_failed` (a build's cast of a
  * column to its declared type failed); any other counted `other`.
  */
@@ -130,8 +172,9 @@ export type MaterializationMode = (typeof MATERIALIZATION_MODES)[number];
 
 /**
  * What a build makes: `materialize` a `#(materialize)` table, `persist` a
- * `#@ persist` table, `rollup` a `#(rollup)` or `#@ preaggregate`
- * rollup, `view` a persisted view, `pair` a pair table (an inlined join_many).
+ * `#@ persist` table, `rollup` a `#(rollup)` rollup, `view` a persisted view, `pair` a pair table (an inlined join_many),
+ * `extract` an extract's generation (tier `extract`), which is no stored
+ * table's kind.
  */
 export const BUILD_KINDS = [
    "materialize",
@@ -140,10 +183,11 @@ export const BUILD_KINDS = [
    "view",
    "query",
    "pair",
-] as const satisfies readonly TableKind[];
+   "extract",
+] as const satisfies readonly (TableKind | "extract")[];
 export type BuildKind = (typeof BUILD_KINDS)[number];
 
-/** Where a table is built: the source's own warehouse, or a `storage=` destination. */
+/** Where a table is built: the source's own warehouse, or an extract's catalog. */
 export const BUILD_TIERS = TIERS;
 export type BuildTier = (typeof BUILD_TIERS)[number];
 
@@ -169,7 +213,7 @@ type BuildOutcome = (typeof BUILD_OUTCOMES)[number];
 /**
  * Why a build failed, for whoever decides on a retry: `deterministic`,
  * `transient` and `unclassified` are `BuildRetryable` false, true and
- * undefined (build_failure_class.ts); `billed_read_lost` is a `storage=` build
+ * undefined (build_failure_class.ts); `billed_read_lost` is an extract build
  * whose warehouse read ran and was charged and whose rows were not captured,
  * so a retry pays for it again. `none` is every outcome but `failed`.
  */
@@ -199,8 +243,6 @@ export const INCREMENTAL_STEP_REASONS = [
    // its contract (a seed whose run never committed, a destination left).
    "ledger_unheld",
    "plan_error",
-   "chained_storage",
-   "pair_parent_row",
    "merge_key_not_unique",
    // An incremental extension that could not prove it last read its
    // incremental parent's immediately prior table, so it rebuilds.
@@ -230,6 +272,7 @@ export const MATERIALIZATION_OUTCOMES = [
    "partial",
    "failed",
    "cancelled",
+   "swept",
 ] as const;
 export type MaterializationOutcome = (typeof MATERIALIZATION_OUTCOMES)[number];
 /**
@@ -237,11 +280,12 @@ export type MaterializationOutcome = (typeof MATERIALIZATION_OUTCOMES)[number];
  * purpose, and `unchanged` is a rebind of the manifest already bound that
  * read and committed nothing.
  */
-type ManifestBindOutcome = "success" | "failure" | "timeout" | "unchanged";
+type ManifestBindOutcome = "bound" | "failed" | "timeout" | "unchanged";
 
 /**
  * `publisher_query_route_total{leg}`: the router's legs, named as the router
- * names them (`served` is the served copy), and `live`.
+ * names them (`served` is the served copy), `live`, and `extract`, a query
+ * whose run read an extract's generation (never live).
  */
 export const ROUTE_LEGS = [
    "view",
@@ -249,6 +293,7 @@ export const ROUTE_LEGS = [
    "rollup",
    "served",
    "live",
+   "extract",
 ] as const;
 type RouteLeg = (typeof ROUTE_LEGS)[number];
 /**
@@ -277,7 +322,6 @@ export const ROUTE_REASONS = [
    "ROW_LEVEL_GATE",
    "GRAIN_TOO_COARSE",
    "TIME_ZONE",
-   "CROSS_CONNECTION",
    "COUNT_SEMANTICS",
    "COMPARISON_SEMANTICS",
    "STALE",
@@ -294,12 +338,11 @@ void ROUTE_REASONS_COVER_SKIP_REASONS;
 export const BIND_SCOPES = ["manifest", "source"] as const;
 /** `publisher_served_copy_bind_total{outcome}`, by scope. */
 export const BIND_OUTCOMES = [
-   "success",
-   "failure",
-   "timeout",
-   "unchanged",
    "bound",
    "declined",
+   "failed",
+   "timeout",
+   "unchanged",
 ] as const;
 /**
  * `publisher_served_copy_outcome_total{outcome}`: a source the served copy
@@ -309,13 +352,13 @@ export const BIND_OUTCOMES = [
 export const SERVED_COPY_OUTCOMES = ["partial", "declined"] as const;
 /**
  * Why a table was dropped (`publisher_materialization_drop_tables_total`):
- * `delete`, a caller deleted a storage destination's table; `reclaim`,
- * Publisher dropped a table on its own (a failed run's tables, a table a
- * readable name replaced, an archived or deleted version's tables);
- * `caller`, a caller dropped a package's materialized database table
- * (`drop-materialized-table`), after Publisher's checks passed.
+ * `reclaim`, Publisher dropped a table on its own (a failed run's tables, a
+ * table a readable name replaced, an archived or deleted version's tables);
+ * `caller`, a caller dropped a package's materialized table
+ * (`drop-materialized-table`, or `drop-storage-materialized-table` for an
+ * extract's generation), after Publisher's checks passed.
  */
-export const DROP_OCCASIONS = ["delete", "reclaim", "caller"] as const;
+export const DROP_OCCASIONS = ["reclaim", "caller"] as const;
 export type DropOccasion = (typeof DROP_OCCASIONS)[number];
 
 /**
@@ -324,8 +367,7 @@ export type DropOccasion = (typeof DROP_OCCASIONS)[number];
  * repeats; `rollup`, a rollup's join_one key over its base's rows; `parent`, a
  * query source's primary key beside a rollup; `grain_join`, the key of a
  * join_one a rollup's grain reads, over the joined source's rows;
- * `pair_leaf`, a pair table's leaf key; `stored`, a stored table's primary
- * key in its destination.
+ * `pair_leaf`, a pair table's leaf key.
  */
 export const KEY_CHECK_KINDS = [
    "inline_join",
@@ -333,7 +375,6 @@ export const KEY_CHECK_KINDS = [
    "parent",
    "grain_join",
    "pair_leaf",
-   "stored",
 ] as const;
 export type KeyCheckKind = (typeof KEY_CHECK_KINDS)[number];
 
@@ -352,48 +393,24 @@ export const KEY_CHECK_OUTCOMES = [
 type KeyCheckOutcome = (typeof KEY_CHECK_OUTCOMES)[number];
 
 /**
- * Which tier a table drop ran against (`publisher_materialization_drop_tables_total{tier}`):
- * the source's own database (`database`) or a DuckDB/DuckLake `storage=`
- * destination (`storage`), as {@link BuildTier} names a build's.
- */
-type DropTier = BuildTier;
-/**
  * Why a valid declaration is not built: its build plan refusal's reason
  * (`RefusedSource.reason`).
  */
 export type EligibilityRefusalReason =
    components["schemas"]["RefusedSource"]["reason"];
-/**
- * How a chained `storage=` source (one that reads a storage-materialized
- * upstream) was built: `parent_reuse` = built by reading the upstream's stored
- * lake table ("stack on the parent" — reuses the parent's work and is
- * consistent-by-construction); `strict_refused` = no build over its stored
- * upstreams exists (an upstream neither built in the run nor referenced, a
- * path to the warehouse, a shape the build could not carry, a string the
- * destination compares otherwise), so the build failed rather than
- * recomputing its upstreams from raw.
- */
-type ChainedStorageBuildOutcome =
-   | "parent_reuse"
-   | "strict_refused"
-   // The parent-reuse attempt failed on infrastructure (attach, CTAS, the
-   // destination being unreachable) rather than on shape: an outage, not a
-   // modelling limit, and the build fails.
-   | "infra_failure";
-
 const runCounter = lazyCounter(
    "publisher_materialization_runs_total",
-   "Materialization runs finished. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled').",
+   "Materialization runs finished. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled'|'swept': settled FAILED by the lease or restart sweep).",
 );
 const runDuration = lazyHistogram(
    "publisher_materialization_run_duration_ms",
-   "Wall-clock duration of a materialization run. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled').",
+   "Wall-clock duration of a materialization run. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled'|'swept': settled FAILED by the lease or restart sweep).",
 );
 const buildCounter = lazyCounter(
    "publisher_materialization_build_total",
    "Source builds, one per source per run at its finish or failure. Labels: " +
-      "kind ('materialize'|'persist'|'rollup'|'view'|'query'|'pair'), tier " +
-      "('database'|'storage'), outcome ('built'|'reused'|'refused'|'failed'|" +
+      "kind ('materialize'|'persist'|'rollup'|'view'|'query'|'pair'|'extract'), " +
+      "tier ('database'; 'extract' for an extract's generation), outcome ('built'|'reused'|'refused'|'failed'|" +
       "'cancelled'), failure_class ('none' unless outcome is 'failed'; then " +
       "'deterministic'|'transient'|'unclassified'|'billed_read_lost'). " +
       "'billed_read_lost' is the expensive one: the warehouse read ran and was " +
@@ -414,7 +431,7 @@ const buildReadBytes = lazyHistogram(
 );
 const annotationFindingsCounter = lazyCounter(
    "publisher_annotation_findings_total",
-   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), outcome ('invalid' for an error-severity finding, which fails the load, 'not_built' for a warning: a valid annotation not built here, and also the warn-level 'annotation-near-miss' and 'persist-incremental-no-merge-key' advisories, which build).",
+   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), severity ('error', which fails the load, or 'warn').",
 );
 const incrementalStepCounter = lazyCounter(
    "publisher_materialization_incremental_step_total",
@@ -441,7 +458,7 @@ const buildPlanComputeFailedCounter = lazyCounter(
 );
 const autoLoadCounter = lazyCounter(
    "publisher_materialization_auto_load_total",
-   "Auto-run manifest auto-load attempts. Label: outcome ('success'|'failure').",
+   "Auto-run manifest auto-load attempts. Label: outcome ('success'|'failed').",
 );
 const connectionDigestSkipCounter = lazyCounter(
    "publisher_materialization_connection_digest_skipped_total",
@@ -452,7 +469,7 @@ const servedCopyBindCounter = lazyCounter(
    "Serving's binds, once per stored table per bind. Labels: scope " +
       "('manifest': one manifest bind, from REST, auto-load or a rebind; " +
       "'source': one stored table deciding whether it serves), outcome " +
-      "('success'|'failure'|'timeout' for a manifest; 'bound'|'declined' " +
+      "('bound'|'failed'|'timeout'|'unchanged' for a manifest; 'bound'|'declined' " +
       "for a source), reason ('none' when bound, else why: " +
       "'build_plan_unavailable' when the package's build plan failed to " +
       "compute, so every database source reverts to live; 'refused'; " +
@@ -465,11 +482,10 @@ const servedCopyOutcomeCounter = lazyCounter(
    "publisher_served_copy_outcome_total",
    "Sources a model's served copy does not serve whole, once per source per " +
       "model per snapshot it compiles, so a source two models read is " +
-      "counted by each. Labels: outcome ('partial': it serves with a join " +
-      "read as written or left out; 'declined': it does not serve, which " +
+      "counted by each. Labels: outcome ('partial': it serves with an " +
+      "inlined join read as written; 'declined': it does not serve, which " +
       "beats 'partial'), reason (the served copy's reason, as its package " +
-      "warning, 'inline_join_kept' and 'cross_connection_join' being the " +
-      "partial ones). An extension table that falls back to its own blocks " +
+      "warning, 'inline_join_kept' being the partial one). An extension table that falls back to its own blocks " +
       "('compile_failed', 'reroot_not_compiled') may still serve, and is " +
       "counted 'declined'.",
 );
@@ -504,17 +520,17 @@ const notRerootedCounter = lazyCounter(
       "why (serve verdict reason `not_rerooted`). A Publisher defect, not an " +
       "author mistake: queries on the source are answered live. Once per " +
       "source per compile of a served copy that leaves it. Label: tier " +
-      "('database'|'storage').",
+      "('database').",
 );
 const dropTablesCounter = lazyCounter(
    "publisher_materialization_drop_tables_total",
-   "Physical tables dropped. Labels: outcome ('success'|'failure'), tier " +
-      "('database'|'storage'), occasion ('delete' when a caller deleted a " +
-      "storage destination's table, since a run's delete is record-only; " +
-      "'reclaim' when Publisher dropped it on its own: " +
-      "a failed run's tables, a table a readable name replaced, an archived " +
+   "Physical tables dropped. Labels: outcome ('success'|'failed'), tier " +
+      "('database'; 'extract' for a table in a storage destination: an " +
+      "extract's generation, or a table an older release recorded there), " +
+      "occasion ('reclaim' when Publisher dropped it on its own: " +
+      "a table a readable name replaced, an archived " +
       "or deleted version's tables; 'caller' when a caller dropped a " +
-      "package's materialized database table through " +
+      "package's materialized table through " +
       "DELETE .../materializedTables/{tableName}).",
 );
 const scheduledFireCounter = lazyCounter(
@@ -531,8 +547,9 @@ const schedulerFireSkippedCounter = lazyCounter(
 const queryRouteCounter = lazyCounter(
    "publisher_query_route_total",
    "The router's decision on each leg it considered for a query, counted once " +
-      "the query is answered. Labels: leg ('view'|'query'|'rollup'|'served'|'live'; " +
-      "'query' is a persisted named query), " +
+      "the query is answered. Labels: leg ('view'|'query'|'rollup'|'served'|'live'|'extract'; " +
+      "'query' is a persisted named query, 'extract' a query whose run read " +
+      "an extract, counted 'used' in place of 'live'), " +
       "outcome ('used'|'skipped'|'fallback': a chosen leg whose run failed and " +
       "was answered live|'denied': a chosen leg whose answer governance " +
       "refused, so the query was refused), reason ('NONE' when used or " +
@@ -552,7 +569,7 @@ const queryRouteDuration = lazyHistogram(
 const keyCheckCounter = lazyCounter(
    "publisher_materialization_key_check_total",
    "Key checks a run made over the rows it read or wrote. Labels: kind " +
-      "('inline_join'|'rollup'|'parent'|'grain_join'|'pair_leaf'|'stored'), outcome " +
+      "('inline_join'|'rollup'|'parent'|'grain_join'|'pair_leaf'), outcome " +
       "('unique'|'not_unique'|'not_run'|'reused'). An inline_join that is " +
       "not_unique fails its build; every other not_unique or not_run leaves " +
       "the key unknown or repeated, so queries that need it unique are " +
@@ -561,7 +578,7 @@ const keyCheckCounter = lazyCounter(
 const contractCaptureCounter = lazyCounter(
    "publisher_materialization_contract_capture_total",
    "Column contracts a build captured over the table it wrote. Labels: tier " +
-      "('database'|'storage'), outcome ('captured'|'unread'). An unread " +
+      "('database'), outcome ('captured'|'unread'). An unread " +
       "capture records no contract: the table is not served from until it " +
       "is rebuilt (serve verdict reason contract_missing).",
 );
@@ -594,22 +611,9 @@ const queryWalkCounter = lazyCounter(
       "Temporary: once a site stays at zero across a deployment, its walk " +
       "is deleted, and this counter with the last of them.",
 );
-const storageTableRetainedCounter = lazyCounter(
-   "publisher_storage_tables_retained_total",
-   "Tables a FAILED run left in a storage= destination and deliberately did not " +
-      "reclaim, because the source is refreshed incrementally and the name may be " +
-      "the one it serves from. Not all of these are orphans — " +
-      "a rebuild at a fresh generational name is, a seed on the live serving name " +
-      "is not, and the manifest entry cannot separate them — so read this as an " +
-      "upper bound on what is accumulating rather than a leak count. It is the " +
-      "only accounting there is until reclaiming a destination exists, which is " +
-      "why it is a counter and not just a log line: the question is a rate, not " +
-      "whether it ever happened. Unlabelled: the destination is on the warn " +
-      "log that accompanies each count.",
-);
 const attributionSkippedCounter = lazyCounter(
-   "publisher_storage_build_attribution_skipped_total",
-   "storage= builds whose warehouse read went out UNATTRIBUTED while tagging was " +
+   "publisher_extract_build_attribution_skipped_total",
+   "Extract builds whose warehouse read went out UNATTRIBUTED while tagging was " +
       "on. Label: reason ('job_listing_unavailable'|'tag_failed'|" +
       "'read_row_not_found'|'read_row_ambiguous'|'cost_query_failed'). " +
       "The read still ran and the " +
@@ -626,35 +630,21 @@ const eligibilityRefusedCounter = lazyCounter(
       "(api-doc.yaml lists the values and which are retained and no " +
       "longer produced).",
 );
-const buildColumnsLeftOutCounter = lazyCounter(
-   "publisher_storage_build_columns_left_out_total",
-   "Columns a storage= build stored that no Malloy type declares faithfully, " +
-      "so they are left out of the stored source's declaration and a query " +
-      "reading one answers live. Counted once per column per build, when the " +
-      "build lands its table or builds over a parent's. " +
-      "Label: kind ('array'|'unrecognized').",
-);
 const storedColumnTypeMismatchCounter = lazyCounter(
-   "publisher_storage_column_type_mismatch_total",
+   "publisher_extract_column_type_mismatch_total",
    "Stored columns whose DuckDB type does not serve as the type Malloy " +
       "declares for them. Labels: stage ('build' = " +
-      "found after a storage build; 'serve' = found when a model's bindings " +
+      "found after an extract build; 'serve' = found when a model's bindings " +
       "are set, then cast on read or left out of the served copy so queries " +
       "reading it are answered live), declared (the Malloy type: 'string'|" +
       "'number'|'boolean'|'date'|'timestamp'|'timestamptz', 'cast_failed' " +
       "when a build's cast failed, else 'other').",
 );
-const chainedStorageBuildCounter = lazyCounter(
-   "publisher_storage_chained_build_total",
-   "Chained storage= source builds (a source reading a storage-materialized " +
-      "upstream). Label: outcome ('parent_reuse'|'strict_refused'|" +
-      "'infra_failure').",
-);
 const uncheckedUpstreamReadCounter = lazyCounter(
    "publisher_materialization_upstream_read_unchecked_total",
    "Stored upstream tables a build read unchecked, one per upstream per " +
       "build: a host's " +
-      "reference carried no nativeSchema (a storage= one, no contract), so the " +
+      "reference carried no nativeSchema, so the " +
       "table's columns could not be checked against its build. Label: build " +
       "('chained' for a build over the upstream, 'rollup' for a database " +
       "rollup over its stored base).",
@@ -669,6 +659,36 @@ export function recordScheduledFire(
    outcome: "fired" | "conflict" | "error",
 ): void {
    scheduledFireCounter().add(1, { outcome });
+}
+
+/**
+ * Why a query an extract would answer was refused at serve time: its
+ * extract's state (`awaiting_build`, `expired`, `refused`, the 409s), what
+ * the query asked of the copy (`refinement`, `timezone`, the 400s), or a
+ * destination catalog that could not be read (`catalog_unreadable`, a 503).
+ */
+export const EXTRACT_REFUSAL_REASONS = [
+   "awaiting_build",
+   "expired",
+   "refused",
+   "refinement",
+   "timezone",
+   "catalog_unreadable",
+] as const;
+export type ExtractRefusalReason = (typeof EXTRACT_REFUSAL_REASONS)[number];
+
+const extractRefusalsCounter = lazyCounter(
+   "publisher_extract_refusals_total",
+   "Queries an extract would answer, refused at serve time. Label: reason " +
+      "('awaiting_build'|'expired'|'refused': the extract's state, a 409; " +
+      "'refinement'|'timezone': what the query asked of the copy, " +
+      "a 400; 'catalog_unreadable': the destination's catalog could not " +
+      "be read, a 503).",
+);
+
+/** Record a query an extract would answer, refused at serve time. */
+export function recordExtractRefusal(reason: ExtractRefusalReason): void {
+   extractRefusalsCounter().add(1, { reason });
 }
 
 /** Record a due standalone-scheduler fire skipped while its previous fire ran. */
@@ -755,11 +775,10 @@ export function recordBuildReadBytes(
 
 /**
  * Count the coded annotation findings of one package accepted for serving,
- * one increment per finding: `code` is the warning's code, `outcome` its
- * severity in the warning suffixes' words (`error` is `invalid`, `warn`
- * `not_built`). An `invalid` count can only come from a package published
- * before its refusal existed, since publish refuses an invalid finding before
- * the package is served.
+ * one increment per finding: `code` is the warning's code, `severity` its
+ * severity (`error` or `warn`). An `error` count can only come from a package
+ * published before its refusal existed, since publish refuses an invalid
+ * finding before the package is served.
  */
 export function recordAnnotationFindings(
    warnings: ReadonlyArray<{ code?: string; severity?: string }>,
@@ -768,7 +787,7 @@ export function recordAnnotationFindings(
       if (!code) continue;
       annotationFindingsCounter().add(1, {
          code: closedLabel(ANNOTATION_FINDING_CODES, code),
-         outcome: severity === "error" ? "invalid" : "not_built",
+         severity: severity === "error" ? "error" : "warn",
       });
    }
 }
@@ -820,7 +839,7 @@ export function recordBuildPlanComputeFailed(): void {
  * `autoLoad: "failed"` on its metadata and its `error` set, and queries are
  * not answered from the new tables until the package's next reload or restart.
  */
-export function recordAutoLoadOutcome(outcome: "success" | "failure"): void {
+export function recordAutoLoadOutcome(outcome: "success" | "failed"): void {
    autoLoadCounter().add(1, { outcome });
 }
 
@@ -912,8 +931,8 @@ export function recordManifestBindDegraded(): void {
 
 /** Record a best-effort physical-table drop, and why it was dropped. */
 export function recordDropTables(
-   outcome: "success" | "failure",
-   tier: DropTier,
+   outcome: "success" | "failed",
+   tier: BuildTier,
    occasion: DropOccasion,
 ): void {
    dropTablesCounter().add(1, { outcome, tier, occasion });
@@ -964,15 +983,6 @@ export function recordQueryRouteDuration(
 }
 
 /**
- * Record a stored table a failed run left behind without reclaiming. The
- * destination, which names a tenant's store, is on the accompanying log, not
- * a label.
- */
-export function recordStorageTableRetained(): void {
-   storageTableRetainedCounter().add(1);
-}
-
-/**
  * Record a build that ran its warehouse read WITHOUT attribution, despite tagging
  * being on. Not a failure — the build succeeded and the rows are correct — which
  * is exactly why it needs a counter: nothing else about the run looks wrong.
@@ -1004,18 +1014,6 @@ export function recordEligibilityRefused(
 }
 
 /**
- * Record a column a `storage=` build stored that no Malloy type declares
- * faithfully, left out of its source's declaration (a type-fidelity loss
- * specific to the storage tier). `array` = a collection/array type;
- * `unrecognized` = an unknown/nested/struct/enum/blob type.
- */
-export function recordBuildColumnsLeftOut(
-   kind: "array" | "unrecognized",
-): void {
-   buildColumnsLeftOutCounter().add(1, { kind });
-}
-
-/**
  * Record a stored column whose type does not serve as its declared Malloy type:
  * at `build`, found in the landed table's schema; at `serve`, found when a
  * model's bindings are set (the served copy casts it on read, or leaves it
@@ -1041,19 +1039,6 @@ export function recordQueryRoute(
    reason: RouteReason,
 ): void {
    queryRouteCounter().add(1, { leg, outcome, reason });
-}
-
-/**
- * Record how a chained `storage=` source was built (see
- * {@link ChainedStorageBuildOutcome}). Only fired for a source that actually
- * reads a storage-materialized upstream — a single-source build emits nothing
- * here. The parent_reuse : strict_refused ratio shows how often stacking on
- * the parent works.
- */
-export function recordChainedStorageBuild(
-   outcome: ChainedStorageBuildOutcome,
-): void {
-   chainedStorageBuildCounter().add(1, { outcome });
 }
 
 /**
@@ -1142,7 +1127,7 @@ const rebindCounter = lazyCounter(
    "publisher_materialization_rebind_total",
    "Refreshes of a package's serve bindings outside a load. Labels: trigger " +
       "('store'|'lapse'|'capability'|'catalog'|'retry'), outcome " +
-      "('success'|'failure'). A failure leaves the bindings as they were: " +
+      "('success'|'failed'). A failure leaves the bindings as they were: " +
       "the stored tables a refresh would have served answer live, or stale " +
       "ones keep serving, until the next bind.",
 );
@@ -1150,14 +1135,14 @@ const tableReadCounter = lazyCounter(
    "publisher_materialization_table_read_total",
    "Bound tables whose columns a bind, a standalone run or a retry read, " +
       "one per table per read. Labels: trigger ('bind'|'run'|'retry'), tier " +
-      "('database'|'storage'), outcome ('read'|'unread'|'timed_out'). An " +
+      "('database'), outcome ('read'|'unread'|'timed_out'). An " +
       "unread table answers live until a read of it succeeds; " +
       "incompatible_detected_total counts the tables that read and moved.",
 );
 const readRetryCounter = lazyCounter(
    "publisher_materialization_read_retry_total",
    "Retries of the bound tables a bind left unread, with backoff, up to ten " +
-      "tries. Labels: tier ('database'|'storage'), outcome ('scheduled'|" +
+      "tries. Labels: tier ('database'), outcome ('scheduled'|" +
       "'recovered'|'exhausted'). 'exhausted' means the tables still unread " +
       "answer live until the next bind; a WARN log names the package.",
 );
@@ -1169,7 +1154,7 @@ const planOmittedCounter = lazyCounter(
       "'unkeyable'|'eligibility_check_failed'|'projection_failed'|" +
       "'rollup_companion_failed'|'rollup_companion_blanking_failed'|" +
       "'materialize_companion_failed'|'persisted_view_companion_failed'|" +
-      "'persist_companion_failed'|'address_shared_across_connections'|" +
+      "'address_shared_across_connections'|" +
       "'upstream_address_shared_across_connections', else 'other').",
 );
 const planFindingsCounter = lazyCounter(
@@ -1212,7 +1197,7 @@ const simulationReadsCounter = lazyCounter(
 /** Record one refresh of a package's serve bindings outside a load. */
 export function recordRebind(
    trigger: RebindTrigger,
-   outcome: "success" | "failure",
+   outcome: "success" | "failed",
 ): void {
    rebindCounter().add(1, { trigger, outcome });
 }

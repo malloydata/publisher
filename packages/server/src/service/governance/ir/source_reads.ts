@@ -23,15 +23,26 @@
  * for a shape this walk does not recognise or a join path it cannot resolve.
  * The caller omits the field then, never reports a partial list: a host reads a
  * missing `reads` as "may read any table" and an empty one as "reads none".
+ *
+ * A `virtual()` relation is a handle, not a table: it reads the table its
+ * binding names (docs/inputs.md, "handle"). With `handles` (the run's
+ * `virtualMap`, connection -> handle -> table path), a bound handle is a read
+ * of that table, keyed by its handle; an unbound one is unknown, as above,
+ * since no table can be named for it.
  */
 
 import { sourceDefOf } from "./compiled_model";
 
 /** One warehouse table a build reads. */
-interface TableRead {
+export interface TableRead {
    connectionName: string;
    table: string;
+   /** For a `virtual()` read, the handle the table was bound under. */
+   handle?: string;
 }
+
+/** A `virtualMap`: connection name -> handle -> table path. */
+export type HandleBindings = ReadonlyMap<string, ReadonlyMap<string, string>>;
 
 type Obj = Record<string, unknown>;
 
@@ -49,7 +60,7 @@ function isObj(value: unknown): value is Obj {
  * overload's per-dialect template as one, which is the compiler's SQL, so a
  * call's `overload` is skipped and its arguments walked.
  */
-function holdsRawSqlExpression(def: unknown): boolean {
+export function holdsRawSqlExpression(def: unknown): boolean {
    const seen = new Set<object>();
    const walk = (node: unknown, depth: number): boolean => {
       if (depth > MAX_DEPTH) return true;
@@ -101,7 +112,12 @@ function resolveJoinPath(roots: unknown[][], path: string[]): Obj {
 }
 
 /** The tables a relation's own build reads (its rows, not its joins). */
-function relationReads(def: unknown, out: TableRead[], depth: number): void {
+function relationReads(
+   def: unknown,
+   out: TableRead[],
+   depth: number,
+   handles: HandleBindings | undefined,
+): void {
    if (depth > MAX_DEPTH || !isObj(def)) throw new Unknown("unreadable");
    switch (def.type) {
       case "table":
@@ -113,30 +129,49 @@ function relationReads(def: unknown, out: TableRead[], depth: number): void {
          }
          out.push({ connectionName: def.connection, table: def.tablePath });
          return;
+      case "virtual": {
+         // A handle: the table its binding names, or unknown when unbound.
+         if (
+            typeof def.connection !== "string" ||
+            typeof def.name !== "string"
+         ) {
+            throw new Unknown("handle without a name");
+         }
+         const table = handles?.get(def.connection)?.get(def.name);
+         if (table === undefined)
+            throw new Unknown(`unbound handle ${def.name}`);
+         out.push({ connectionName: def.connection, table, handle: def.name });
+         return;
+      }
       case "query_source":
-         queryReads(def.query, out, depth + 1);
+         queryReads(def.query, out, depth + 1, handles);
          return;
       case "composite":
          // The build reads the member a query resolves to; a composite seen
          // here unresolved may read any of them.
          if (!Array.isArray(def.sources)) throw new Unknown("composite");
          for (const member of def.sources) {
-            relationReads(member, out, depth + 1);
+            relationReads(member, out, depth + 1, handles);
          }
          return;
       default:
-         // `sql_select` (author SQL), `virtual`, or a shape not known here.
+         // `sql_select` (author SQL), or a shape not known here.
          throw new Unknown(`relation type ${String(def.type)}`);
    }
 }
 
 /** The tables a query reads: its input's rows and the joins each stage uses. */
-function queryReads(query: unknown, out: TableRead[], depth: number): void {
+function queryReads(
+   query: unknown,
+   out: TableRead[],
+   depth: number,
+   handles: HandleBindings | undefined,
+): void {
    if (!isObj(query)) throw new Unknown("query");
    const input = query.compositeResolvedSourceDef ?? query.structRef;
    // A string structRef names a model source this definition does not hold.
    if (!isObj(input)) throw new Unknown("unresolved structRef");
-   relationReads(input, out, depth + 1);
+   relationReads(input, out, depth + 1, handles);
    const pipeline = Array.isArray(query.pipeline) ? query.pipeline : [];
    pipeline.forEach((segment, index) => {
       if (!isObj(segment)) throw new Unknown("segment");
@@ -154,24 +189,31 @@ function queryReads(query: unknown, out: TableRead[], depth: number): void {
            })
          : // No usage recorded: every join the stage could reach.
            roots.flatMap(allJoins);
-      for (const join of joins) relationReads(join, out, depth + 1);
+      for (const join of joins) relationReads(join, out, depth + 1, handles);
    });
 }
 
 /**
  * The warehouse tables the build of persist source `source` reads, sorted and
  * distinct; undefined when that cannot be known (see the module comment).
+ * `handles` binds the `virtual()` handles it reads.
  */
-export function sourceReads(source: {
-   _sourceDef: unknown;
-}): TableRead[] | undefined {
+export function sourceReads(
+   source: {
+      _sourceDef: unknown;
+   },
+   handles?: HandleBindings,
+): TableRead[] | undefined {
    try {
       const def: unknown = sourceDefOf(source);
       if (holdsRawSqlExpression(def)) return undefined;
       const out: TableRead[] = [];
-      relationReads(def, out, 0);
+      relationReads(def, out, 0, handles);
       const distinct = new Map(
-         out.map((r) => [JSON.stringify([r.connectionName, r.table]), r]),
+         out.map((r) => [
+            JSON.stringify([r.connectionName, r.table, r.handle ?? null]),
+            r,
+         ]),
       );
       return [...distinct.entries()]
          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -190,11 +232,15 @@ export function sourceReads(source: {
 export function queryTableReads(
    entry: unknown,
    pipeline: unknown,
+   handles?: HandleBindings,
 ): TableRead[] | undefined {
-   return sourceReads({
-      _sourceDef: {
-         type: "query_source",
-         query: { structRef: entry, pipeline },
+   return sourceReads(
+      {
+         _sourceDef: {
+            type: "query_source",
+            query: { structRef: entry, pipeline },
+         },
       },
-   });
+      handles,
+   );
 }

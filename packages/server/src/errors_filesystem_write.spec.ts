@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { internalErrorToHttpError, PackageNotFoundError } from "./errors";
+import {
+   internalErrorToHttpError,
+   PackageNotFoundError,
+   WriteRollbackFailedError,
+} from "./errors";
 import { deserializeError, serializeError } from "./package_load/error_wire";
 
 // The image runs as uid 1000 (#1273), so a mount the server cannot write is a
@@ -136,5 +140,57 @@ describe("internalErrorToHttpError: a filesystem write the server cannot make", 
       expect(internalErrorToHttpError(driverError).json.message).toBe(
          GENERIC_INTERNAL_MESSAGE,
       );
+   });
+});
+
+// Behaviour matrix row op-disk-full (#2275): a full disk under the server
+// root, or a quota, answers a publish or an environment create naming ENOSPC
+// or EDQUOT and the path, as a refused write is answered, not with the
+// generic 500 body. Measured on a real server over a filled disk image: the
+// server keeps serving and recovers once space returns.
+
+describe("internalErrorToHttpError: a write that runs out of space", () => {
+   function outOfSpace(code: "ENOSPC" | "EDQUOT"): NodeJS.ErrnoException {
+      const description =
+         code === "ENOSPC" ? "no space left on device" : "disk quota exceeded";
+      const error = new Error(
+         `${code}: ${description}, write '/publisher/publisher_data/local/.staging/tiny/model.malloy'`,
+      ) as NodeJS.ErrnoException;
+      error.code = code;
+      error.syscall = "write";
+      error.path = "/publisher/publisher_data/local/.staging/tiny/model.malloy";
+      error.errno = code === "ENOSPC" ? -28 : -69;
+      return error;
+   }
+
+   for (const code of ["ENOSPC", "EDQUOT"] as const) {
+      it(`${code} is answered naming it and the path, not with the generic body`, () => {
+         const { status, json } = internalErrorToHttpError(outOfSpace(code));
+         expect(status).toBe(500);
+         expect(json.message).not.toBe(GENERIC_INTERNAL_MESSAGE);
+         expect(json.message).toContain(code);
+         expect(json.message).toContain(
+            "/publisher/publisher_data/local/.staging/tiny/model.malloy",
+         );
+         // Space, not a permission: the advice is to free it.
+         expect(json.message).toContain("Free space");
+         expect(json.message).not.toContain("Give the user");
+      });
+   }
+
+   it("keeps a failed rollback's instructions when the restore ran out of space, since freeing space does not undo the write", () => {
+      const rollback = new WriteRollbackFailedError(
+         "The package did not reload with the new `orders.malloy`, and putting the previous text back failed too, so the package may be serving the new text or none. Reload the package, and check `orders.malloy`.",
+         { cause: outOfSpace("ENOSPC") },
+      );
+      const { status, json } = internalErrorToHttpError(rollback);
+      expect(status).toBe(500);
+      expect(json.message).toContain("may be serving the new text or none");
+      expect(json.message).toContain("Reload the package");
+      expect(json.message).toContain("ENOSPC");
+      expect(json.message).toContain(
+         "/publisher/publisher_data/local/.staging/tiny/model.malloy",
+      );
+      expect(json.message).toContain("Free space");
    });
 });

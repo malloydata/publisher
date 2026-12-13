@@ -40,6 +40,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    port: "PUBLISHER_PORT",
    host: "PUBLISHER_HOST",
    rateLimit: "PUBLISHER_RATE_LIMIT",
+   contractLargeColumns: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
+   contractLocationRoots: "PUBLISHER_CONTRACT_LOCATION_ROOTS",
    frameAncestors: "PUBLISHER_FRAME_ANCESTORS",
    // Not in the design's tables: a setting added since takes its derived name
    // from the start, as the design asks of a new setting.
@@ -54,6 +56,10 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    watchEnvironments: "PUBLISHER_WATCH_ENVIRONMENTS",
    check: "PUBLISHER_CHECK",
    checkFailOnWarnings: "PUBLISHER_CHECK_FAIL_ON_WARNINGS",
+   "logs.enabled": "PUBLISHER_LOGS_ENABLED",
+   "logs.package.enabled": "PUBLISHER_LOGS_PACKAGE_ENABLED",
+   "logs.retentionDays": "PUBLISHER_LOGS_RETENTION_DAYS",
+   "logs.toolArguments.enabled": "PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED",
    "mcp.port": "PUBLISHER_MCP_PORT",
    "mcp.host": "PUBLISHER_MCP_HOST",
    "mcp.corsOrigins": "PUBLISHER_MCP_CORS_ORIGINS",
@@ -64,7 +70,9 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "mcp.trace": "PUBLISHER_MCP_TRACE",
    "admin.port": "PUBLISHER_ADMIN_PORT",
    "admin.host": "PUBLISHER_ADMIN_HOST",
+   "admin.allowedHosts": "PUBLISHER_ADMIN_ALLOWED_HOSTS",
    "admin.requestTimeoutMs": "PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS",
+   "admin.loadSlots": "PUBLISHER_ADMIN_LOAD_SLOTS",
    "admin.memoryLimit": "PUBLISHER_ADMIN_MEMORY_LIMIT",
    "admin.maxTempDirectorySize": "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE",
    "admin.catalogDatabase": "PUBLISHER_ADMIN_CATALOG_DATABASE",
@@ -86,18 +94,27 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "memory.lowWaterFraction": "PUBLISHER_MEMORY_LOW_WATER_FRACTION",
    "memory.checkIntervalMs": "PUBLISHER_MEMORY_CHECK_INTERVAL_MS",
    "memory.backpressureEnabled": "PUBLISHER_MEMORY_BACKPRESSURE_ENABLED",
+   "memory.stuckReadinessAfterMs": "PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS",
+   "memory.stuckExitAfterMs": "PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS",
    "packageLoad.workers": "PUBLISHER_PACKAGE_LOAD_WORKERS",
    "packageLoad.jobTimeoutMs": "PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS",
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
    "duckdb.extensionFetchPolicy": "PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY",
    "duckdb.memoryLimit": "PUBLISHER_DUCKDB_MEMORY_LIMIT",
    "duckdb.sessionsPerDestination": "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION",
+   "duckdb.destinationMemoryLimit": "PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT",
+   "duckdb.destinationThreads": "PUBLISHER_DUCKDB_DESTINATION_THREADS",
+   "duckdb.destinationCacheValidation":
+      "PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION",
+   "duckdb.bulkDeallocationFlushThreshold":
+      "PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD",
    "duckdb.threads": "PUBLISHER_DUCKDB_THREADS",
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
+   "store.onUnusable": "PUBLISHER_STORE_ON_UNUSABLE",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
-   "persist.addressIncludesDestination":
-      "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION",
+   "duckdb.storageReadStats": "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
+   "duckdb.streamStallTimeoutMs": "PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS",
    "materialize.simulate": "PUBLISHER_MATERIALIZE_SIMULATE",
    "materialization.schedulerEnabled":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
@@ -144,6 +161,9 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_RETRIEVAL_EMBEDDING_QUERY_PREFIX",
    "retrieval.embedding.documentPrefix":
       "PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX",
+   "retrieval.embedding.credentialFile":
+      "PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE",
+   "retrieval.llm.credentialFile": "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE",
    "retrieval.dimensionValues.enabled":
       "PUBLISHER_RETRIEVAL_DIMENSION_VALUES_ENABLED",
 };
@@ -162,6 +182,7 @@ const DESIGN_FLAGS: Partial<Record<SettingKey, string>> = {
    "mcp.configFileEnabled": "--mcp-config-file-enabled",
    "mcp.includeHiddenFilesAndSources": "--mcp-include-hidden-files-and-sources",
    "admin.port": "--admin-port",
+   "admin.allowedHosts": "--admin-allowed-hosts",
    "admin.requestTimeoutMs": "--admin-request-timeout-ms",
    "admin.storage.keyId": "--admin-storage-key-id",
    "query.maxRows": "--query-max-rows",
@@ -437,7 +458,7 @@ describe("flags", () => {
       }
    });
 
-   it("warns about each setting retired with storage serving, collision enforcement and gated sources", () => {
+   it("warns about each setting retired with storage serving, storage addresses, collision enforcement and gated sources", () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
       try {
          fs.writeFileSync(
@@ -454,14 +475,16 @@ describe("flags", () => {
             env: Object.fromEntries([
                ["PERSIST_STORAGE_MODE", "on"],
                ["PERSIST_COLLISION_ENFORCE", "false"],
+               ["PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION", "true"],
             ]),
             cwd: dir,
          }).warnings.map((warning) => warning.message);
          expect(warnings).toEqual([
-            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= source is always built into its destination and served from it (see the release notes).",
-            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= source is always built into its destination and served from it (see the release notes).",
+            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
+            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
             "PERSIST_COLLISION_ENFORCE is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).",
             `"persist.collisionEnforcementEnabled" in ${path.join(dir, "publisher.config.json")} is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).`,
+            "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION is ignored: persist.addressIncludesDestination was removed, and no table is built in a storage destination but an extract, whose address is its own (see the release notes).",
             "--materialize-gated-sources is ignored: materialize.gatedSources was removed, and it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate (see the release notes).",
          ]);
       } finally {
@@ -611,7 +634,7 @@ describe("flags", () => {
             cwd: dir,
          });
          const why = (key: string) =>
-            `is ignored: ${key} was removed, and Publisher keeps no local copy of the access records; they go to the log only (see the release notes).`;
+            `is ignored: ${key} was removed, and the access records are kept in the logs store, set by PUBLISHER_LOGS_ENABLED and PUBLISHER_LOGS_RETENTION_DAYS (see the release notes).`;
          expect(loaded.warnings.map((warning) => warning.message)).toEqual([
             `PUBLISHER_WORKLOAD_LOG_STORE ${why("workloadLog.store")}`,
             `"workloadLog.retentionDays" in ${file} ${why("workloadLog.retentionDays")}`,
@@ -921,7 +944,16 @@ describe("every setting, under each of its names", () => {
          const v = type.values[type.values.length - 1];
          return { good: v, value: v, bad: "no-such-value" };
       }
-      if (type instanceof ListType) return { good: "a,b", value: ["a", "b"] };
+      if (type instanceof ListType) {
+         // A list whose items take a pattern (`contractLocationRoots`) takes
+         // items it allows.
+         const items = type.allows(["a", "b"]) ? ["a", "b"] : ["/a", "/b"];
+         return {
+            good: items.join(","),
+            value: items,
+            ...(type.item ? { bad: "a" } : {}),
+         };
+      }
       // Any text is a string, so a string with no pattern has no sad case as
       // a variable; one with a pattern takes a value the pattern allows, and
       // refuses one it does not.
@@ -1030,8 +1062,10 @@ describe("step 2: the derived names", () => {
          const v = type.values[type.values.length - 1];
          return { raw: v, json: v, value: v };
       }
-      if (type instanceof ListType)
-         return { raw: "a,b", json: ["a", "b"], value: ["a", "b"] };
+      if (type instanceof ListType) {
+         const items = type.allows(["a", "b"]) ? ["a", "b"] : ["/a", "/b"];
+         return { raw: items.join(","), json: items, value: items };
+      }
       const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
       return { raw: text, json: text, value: text };
    }
@@ -1082,7 +1116,7 @@ describe("step 2: the derived names", () => {
       // No secrets, but the design gives them no flag: the flag their key
       // would derive is unknown, and the setting keeps its default.
       const noFlag: Array<[SettingKey, string, string, string]> = [
-         ["packageInlineFields", "--package-inline-fields", "off", "on"],
+         ["packageInlineFields", "--package-inline-fields", "on", "off"],
          ["modelPage", "--model-page", "viewer", "explorer"],
       ];
       for (const [key, flag, given, unchanged] of noFlag) {

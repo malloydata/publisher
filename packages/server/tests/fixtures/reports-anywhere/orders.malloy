@@ -14,15 +14,15 @@ source: orders is duckdb.sql("""
 
    // A bare name exactly one report has, not at the root: a bare name is a
    // root file, so this resolves to nothing.
-   # drill { to=story }
+   # drill { to="story" }
    dimension: region_name is region
 
    // A bare name two reports have, neither at the root: resolves to nothing.
-   # drill { to=summary }
+   # drill { to="summary" }
    dimension: brand_upper is upper(brand)
 
    // A bare name that IS a path at the root: resolves, with nothing said.
-   # drill { to=overview }
+   # drill { to="overview" }
    dimension: region_upper is upper(region)
 
    // From any report to a linear one, by path.

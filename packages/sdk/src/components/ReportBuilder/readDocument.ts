@@ -43,6 +43,7 @@ import {
    tagAnnotation,
    tileSteps,
 } from "../../utils/malloyText";
+import { routeGroup, routeOfNote } from "../../utils/annotationRoute";
 
 /**
  * Read a report file (either layout, anywhere in the package) into a {@link DashboardDocument}.
@@ -146,8 +147,14 @@ export function blockAbove(
    return { start, tags, prose };
 }
 
-/** Just the text of a block's tags, which is what `parseAnnotation` takes. */
-const tagText = (tags: Array<{ text: string }>) => tags.map((t) => t.text);
+/**
+ * The text of a block's MOTLY tags (`# drill { … }`, `# label="…"`), which is
+ * what `parseAnnotation` takes. A note on any other route (`#(doc) Click to
+ * drill into region`, `#"`, `#(index)`) is not a tag: `parseAnnotation` reads
+ * a line whatever its prefix, so it would set `drill` or `label` from prose.
+ */
+const tagText = (tags: Array<{ text: string }>) =>
+   tags.map((t) => t.text).filter((text) => routeOfNote(text) === "");
 
 /** The tile's `chart` property, absent when its wrapper carries no chart line; a custom one also carries the lines. */
 function chartField(tags: Array<{ text: string }>): {
@@ -257,7 +264,7 @@ export function localGivens(
 /** The control contract off a given's tags; see {@link LocalGiven}. */
 function readControlTags(tag: TagLike | null | undefined): Partial<LocalGiven> {
    if (!tag) return {};
-   const suggest = tag.tag("suggest");
+   const suggest = routeGroup(tag, "suggest");
    const dimension = suggest?.text("dimension");
    const rangeMin = tag.numeric("range_min");
    const rangeMax = tag.numeric("range_max");
@@ -496,7 +503,7 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
    const { tag, errors: tagErrors } = parseTagLines(parseAnnotation, [
       tagAnnotation(artifactAt.text),
    ]);
-   const artifactTag = tag?.tag("artifact");
+   const artifactTag = routeGroup(tag, "artifact");
    const list = readTileList(artifactAt.text);
    if (list === undefined) {
       if (tagErrors.length > 0)
@@ -538,9 +545,12 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
       // A `# drill` is a tag on a dimension's declaration, so the dimensions
       // this file declares are exactly where one can be authored.
       for (const dimension of source.dimensions) {
-         const drillTag = parseAnnotation(
-            tagText(blockAbove(parsed, lines, dimension.line).tags),
-         ).tag?.tag("drill");
+         const drillTag = routeGroup(
+            parseAnnotation(
+               tagText(blockAbove(parsed, lines, dimension.line).tags),
+            ).tag,
+            "drill",
+         );
          if (!drillTag) continue;
          const to = drillTag.textArray("to") ?? [drillTag.text("to") ?? ""];
          drills.push({
@@ -579,9 +589,19 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
    };
    for (const { text: entryText } of list.entries) {
       const quoted = QUOTED_ENTRY.exec(entryText);
-      const textName = quoted ? undefined : TEXT_ENTRY.exec(entryText)?.[1];
+      // A quoted entry's braces, read as a tag: `"intro" { kind="text" }` is a text tile.
+      const quotedTag = quoted?.[2]
+         ? parseAnnotation([`# tile ${quoted[2]}`]).tag?.tag("tile")
+         : undefined;
+      const textName = quoted
+         ? quotedTag?.text("kind") === "text"
+            ? quoted[1]
+            : undefined
+         : TEXT_ENTRY.exec(entryText)?.[1];
       if (textName !== undefined) {
-         const textTag = parseAnnotation([`# ${entryText}`]).tag?.tag(textName);
+         const textTag = quoted
+            ? quotedTag
+            : parseAnnotation([`# ${entryText}`]).tag?.tag(textName);
          // A bare named query with its layout on it, `by_carrier { row=1 col=1 }`.
          const entryKind = textTag?.text("kind");
          if (entryKind === undefined || entryKind === "query") {
@@ -593,7 +613,7 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
                ok: false,
                reason:
                   `The tile \`${entryText}\` is neither a quoted \`source -> view\` ` +
-                  `expression nor a \`${textName} { kind=text }\` entry, which are ` +
+                  `expression nor a \`"${textName}" { kind="text" }\` entry, which are ` +
                   `the only forms the builder can lay out.`,
             };
          }
@@ -715,7 +735,7 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
    const givens = localGivens(parsed, lines, parseAnnotation as ParseTags);
 
    const startingGivens: Record<string, string> = {};
-   const givensTag = artifactTag?.tag("givens");
+   const givensTag = routeGroup(artifactTag, "givens");
    for (const key of Object.keys(givensTag?.dict ?? {})) {
       const value = givensTag?.text(key);
       if (value !== undefined) startingGivens[key] = value;
@@ -723,8 +743,8 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
 
    // The server's rule: a `dashboard { columns }` that is not a width leaves
    // the default width.
-   const columnsTag = tag?.tag("dashboard")?.has("columns")
-      ? gridWidth(tag.tag("dashboard"), "columns")
+   const columnsTag = routeGroup(tag, "dashboard")?.has("columns")
+      ? gridWidth(routeGroup(tag, "dashboard"), "columns")
       : undefined;
 
    return {
@@ -734,8 +754,10 @@ async function readDocumentText(sourceText: string): Promise<ReadResult> {
          title: artifactTag?.text("title") ?? "",
          ...(description ? { description } : {}),
          ...(columnsTag === undefined ? {} : { columns: columnsTag }),
+         // Read as the server reads it: only a value meaning false (`@false`)
+         // batches, so a bare `autorun` is on.
          ...(artifactTag?.has("autorun")
-            ? { autorun: artifactTag.isTrue("autorun") }
+            ? { autorun: artifactTag.text("autorun") !== "false" }
             : {}),
          imports,
          sources,

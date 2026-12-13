@@ -23,7 +23,7 @@ export function markStoreUnrecoverable(): void {
    logger.error(
       "Publisher's own database cannot be recovered; liveness now fails",
       {
-         code: "duckdb_instance_unrecoverable",
+         code: "store_unrecoverable",
          source: "store",
          scope: "process",
       },

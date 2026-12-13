@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Notebooks written as a tile layout (`## artifact { layout=linear tiles=[…] }`)
+ * Notebooks written as a tile layout (`## artifact { layout="linear" tiles=[…] }`)
  * and the kind-from-tag rule, driven through `Package.create` on the
  * package-load worker pool, the way a real load runs.
  */
@@ -37,7 +37,7 @@ const SOURCE =
    `}\n`;
 
 const LAYOUT =
-   `## artifact { layout=linear title="Tour" tiles=[intro { kind=text }, "base -> by_label"] }\n` +
+   `## artifact { layout="linear" title="Tour" tiles=["intro" { kind="text" }, "base -> by_label"] }\n` +
    SOURCE +
    `\n##|(markdown) intro\n# Welcome\n\nRead **this** first.\n|##\n`;
 
@@ -119,7 +119,7 @@ describe("notebooks written as tiles (worker path)", () => {
          "notebooks/tour.malloy",
          LAYOUT.replace(
             /^## artifact .*\n/,
-            `##| artifact { layout=linear title="Tour"\n  tiles=[\n    intro { kind=text },\n    "base -> by_label"\n  ]\n}\n|##\n`,
+            `##| artifact { layout="linear" title="Tour"\n  tiles=[\n    "intro" { kind="text" },\n    "base -> by_label"\n  ]\n}\n|##\n`,
          ),
       );
       await withPackage(async (pkg) => {
@@ -177,7 +177,7 @@ describe("notebooks written as tiles (worker path)", () => {
    it("serves no report for a file written as `run:` cells, and says why", async () => {
       write(
          "notebooks/cells.malloy",
-         `## artifact { layout=linear }\n${SOURCE}run: base -> by_label\n`,
+         `## artifact { layout="linear" }\n${SOURCE}run: base -> by_label\n`,
       );
       await withPackage(async (pkg) => {
          expect(pkg.isServedReport("notebooks/cells.malloy")).toBe(false);
@@ -198,7 +198,7 @@ describe("notebooks written as tiles (worker path)", () => {
    it("serves a notebook with no tiles yet as a layout", async () => {
       write(
          "notebooks/empty.malloy",
-         `## artifact { layout=linear tiles=[] }\n${SOURCE}`,
+         `## artifact { layout="linear" tiles=[] }\n${SOURCE}`,
       );
       await withPackage(async (pkg) => {
          expect((await pkg.getReport("notebooks/empty.malloy"))?.tiles).toEqual(
@@ -235,7 +235,7 @@ describe("notebooks written as tiles (worker path)", () => {
       );
       write(
          "notebooks/in_notebooks.malloy",
-         `## artifact { layout=grid tiles=["base -> by_label"] }\n${SOURCE}`,
+         `## artifact { layout="grid" tiles=["base -> by_label"] }\n${SOURCE}`,
       );
       await withPackage(async (pkg) => {
          expect(pkg.getReportLayout("dashboards/in_dashboards.malloy")).toBe(
@@ -261,7 +261,7 @@ describe("notebooks written as tiles (worker path)", () => {
       write("dashboards/same.malloy", dashboard);
       write(
          "notebooks/same.malloy",
-         dashboard.replace("{ tiles", "{ layout=grid tiles"),
+         dashboard.replace("{ tiles", '{ layout="grid" tiles'),
       );
       await withPackage(async (pkg) => {
          expect(pkg.listReports().map((r) => r.path)).toEqual([

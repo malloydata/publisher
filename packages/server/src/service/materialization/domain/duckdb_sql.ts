@@ -7,6 +7,8 @@
  * each quote doubled. Pure.
  */
 
+// MALLOY-GAP(unfiled): Dialect.sqlQuoteIdentifier / Dialect.sqlLiteralString that domain/ can reach without naming a dialect
+
 /** `name` as a DuckDB identifier. */
 export function duckdbIdent(name: string): string {
    return `"${name.replace(/"/g, '""')}"`;
@@ -20,13 +22,17 @@ export function duckdbString(value: string): string {
 /**
  * The statement that sets the commit message of the DuckLake transaction it
  * runs in, on catalog `catalog` (an attach alias): `author`, a free-text
- * `message`, and `extraInfo`, which a reader parses.
+ * `message`, and `extraInfo`, which a reader parses (left NULL when omitted).
  */
 export function commitMessageSql(
    catalog: string,
    author: string,
    message: string,
-   extraInfo: string,
+   extraInfo?: string,
 ): string {
-   return `CALL ${duckdbIdent(catalog)}.set_commit_message(${duckdbString(author)}, ${duckdbString(message)}, extra_info => ${duckdbString(extraInfo)})`;
+   const extra =
+      extraInfo === undefined
+         ? ""
+         : `, extra_info => ${duckdbString(extraInfo)}`;
+   return `CALL ${duckdbIdent(catalog)}.set_commit_message(${duckdbString(author)}, ${duckdbString(message)}${extra})`;
 }

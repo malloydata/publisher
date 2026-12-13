@@ -25,7 +25,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../../test_helpers/metrics_harness";
-import { quoteTablePath } from "../../quoting";
+import { TablePath } from "../../quoting";
 import type { DialectName } from "../domain/dialect";
 import type { ManifestEntry } from "../domain/types";
 import { backupSuffix, stagingSuffix } from "./build_table_names";
@@ -102,6 +102,8 @@ function harness(
       runs?: Materialization[];
       bound?: string[];
       versionBound?: string[];
+      /** The loaded package's host lacks boundTableNames (old types, plain JS). */
+      unboundHost?: boolean;
       /** What the warehouse throws for the table's DROP. */
       dropError?: unknown | ((sql: string) => unknown);
    } = {},
@@ -132,10 +134,12 @@ function harness(
          return { rows: holder };
       },
    } as unknown as MalloyConnection;
-   const loaded = {
-      getPackageName: () => PKG,
-      boundTableNames: () => options.bound ?? [],
-   };
+   const loaded = options.unboundHost
+      ? { getPackageName: () => PKG }
+      : {
+           getPackageName: () => PKG,
+           boundTableNames: () => options.bound ?? [],
+        };
    const version = {
       getPackageName: () => "pv",
       boundTableNames: () => options.versionBound ?? [],
@@ -296,8 +300,25 @@ describe("ownership", () => {
       const id = recorded.sourceEntityId;
       expect(h.statements).toEqual([
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
-         `DROP TABLE IF EXISTS ${quoteTablePath(`${TABLE}${stagingSuffix(id)}`, "postgres")}`,
-         `DROP TABLE IF EXISTS ${quoteTablePath(`${TABLE}${backupSuffix(id)}`, "postgres")}`,
+         `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${stagingSuffix(id)}`, "postgres")}`,
+         `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${backupSuffix(id)}`, "postgres")}`,
+      ]);
+   });
+
+   it("drops a name written as SQL as serve reads it, with its leftovers", async () => {
+      const name = '"Sales"."orders"';
+      const recorded = entry(name);
+      const h = harness(table(null), {
+         runs: [run("r1", "FAILED", [recorded])],
+      });
+      expect(
+         await h.drop({ materializationId: "r1", physicalTableName: name }),
+      ).toBe("dropped");
+      const id = recorded.sourceEntityId;
+      expect(h.statements).toEqual([
+         `DROP TABLE IF EXISTS "Sales"."orders"`,
+         `DROP TABLE IF EXISTS "Sales"."orders${stagingSuffix(id)}"`,
+         `DROP TABLE IF EXISTS "Sales"."orders${backupSuffix(id)}"`,
       ]);
    });
 
@@ -419,7 +440,7 @@ describe("what the warehouse refuses", () => {
       Object.assign(new Error(message), { code });
    const failures = () =>
       metrics.collectCounter("publisher_materialization_drop_tables_total", {
-         outcome: "failure",
+         outcome: "failed",
          tier: "database",
          occasion: "caller",
       });
@@ -439,7 +460,21 @@ describe("what the warehouse refuses", () => {
       const h = harness(table(OWN), {
          dropError: coded("42501", "must be owner of table orders_t"),
       });
-      await expectReason(h.drop(), "TABLE_OWNED_ELSEWHERE", "may not drop it");
+      await expectReason(
+         h.drop(),
+         "TABLE_OWNED_ELSEWHERE",
+         "denied the connection permission",
+      );
+      expect(await failures()).toBe(1);
+   });
+
+   it("a catalog attached read-only (DuckDB, no SQLSTATE): TABLE_OWNED_ELSEWHERE, never a server error", async () => {
+      const h = harness(table(OWN), {
+         dropError: new Error(
+            'Invalid Input Error: Cannot execute statement of type "DROP" on database "lake" which is attached in read-only mode!',
+         ),
+      });
+      await expectReason(h.drop(), "TABLE_OWNED_ELSEWHERE", "read-only");
       expect(await failures()).toBe(1);
    });
 
@@ -478,7 +513,7 @@ describe("what the warehouse refuses", () => {
       // The table, then the backup copy; the staging copy's drop failed.
       expect(h.statements).toEqual([
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
-         `DROP TABLE IF EXISTS ${quoteTablePath(`${TABLE}${backupSuffix(recorded.sourceEntityId)}`, "postgres")}`,
+         `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${backupSuffix(recorded.sourceEntityId)}`, "postgres")}`,
       ]);
       expect(h.locks).toContain("forget");
       expect(await failures()).toBe(1);
@@ -546,6 +581,16 @@ describe("in use", () => {
    it("refuses a table a loaded package is bound to, quoted or not", async () => {
       const h = harness(table(OWN), { bound: ['"analytics"."orders_t"'] });
       await expectReason(h.drop(), "TABLE_IN_USE", `package '${PKG}'`);
+      expect(h.statements).toEqual([]);
+   });
+
+   it("refuses any table while a loaded package's host cannot say which tables it is bound to", async () => {
+      const h = harness(table(OWN), { unboundHost: true });
+      await expectReason(
+         h.drop(),
+         "TABLE_IN_USE",
+         `package '${PKG}' cannot say which tables it is bound to (its host does not implement boundTableNames)`,
+      );
       expect(h.statements).toEqual([]);
    });
 
@@ -621,14 +666,16 @@ describe("quoting, per registered dialect", () => {
             }),
          ).toBe("dropped");
          expect(h.statements[0]).toBe(
-            `DROP TABLE IF EXISTS ${quoteTablePath(name, dialect)}`,
+            `DROP TABLE IF EXISTS ${TablePath.renderManifest(name, dialect)}`,
          );
       });
    }
 
    it("the quoting is the dialect's own", () => {
-      expect(quoteTablePath("a.b", "standardsql")).toBe("`a`.`b`");
-      expect(quoteTablePath("a.b", "mysql")).toBe("`a`.`b`");
-      expect(quoteTablePath('a.b"c', "postgres")).toBe('"a"."b""c"');
+      expect(TablePath.renderManifest("a.b", "standardsql")).toBe("`a`.`b`");
+      expect(TablePath.renderManifest("a.b", "mysql")).toBe("`a`.`b`");
+      expect(TablePath.renderManifest('"Sales"."orders"', "postgres")).toBe(
+         '"Sales"."orders"',
+      );
    });
 });

@@ -4,7 +4,7 @@
     "built": [
       {
         "name": "orders_wide",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "orders_wide_local",
@@ -94,20 +94,21 @@
           "sourceName": "orders_wide"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1",
-          "tableSql": "sha256:b1bac24db3f19b03",
-          "tier": "storage",
+          "tableSql": "sha256:8829cf9e8e803581",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
-      "query": "a joined dimension, storage=",
+      "query": "a joined dimension",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -180,20 +181,21 @@
           "sourceName": "orders_wide"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1",
-          "tableSql": "sha256:ffd296ba0246232e",
-          "tier": "storage",
+          "tableSql": "sha256:8a6543c3a42b5abc",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a dimension reading the join",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -272,20 +274,21 @@
           "sourceName": "orders_wide"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1",
-          "tableSql": "sha256:b1bac24db3f19b03",
-          "tier": "storage",
+          "tableSql": "sha256:8829cf9e8e803581",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a declared view",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -438,6 +441,7 @@
           "sourceName": "orders_wide_local"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
@@ -449,7 +453,7 @@
         },
         "warnings": []
       },
-      "query": "a joined dimension, database",
+      "query": "a joined dimension, name=",
       "servedBy": "materialized",
       "servedFrom": "database",
       "switch": "on"

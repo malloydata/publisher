@@ -23,15 +23,15 @@ import {
 } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import { errMessage } from "../../utils";
-import type { BuildPlanPackage } from "./plan/build_plan";
+import type { BuildPlanPackage } from "./domain/plan_input";
 import type {
    AsOfBuildSource,
    DatabaseSourceEligibility,
    PackagePlan,
+   PersistedQueryName,
    PersistedViewName,
    RefusalNotices,
    RefusedRollup,
-   SourceEligibility,
 } from "./domain/package_plan";
 import { computeLoadPlan } from "./plan/build_plan_compile";
 import { withheldKeysOf } from "./plan/addressing";
@@ -53,6 +53,10 @@ import type { IncrementalDeclaration } from "./domain/incremental";
 import type { BuildPlan } from "./domain/types";
 import type { TargetContainer } from "./domain/target_containers";
 import type { UpstreamSchemaReadings } from "./domain/upstream_schemas";
+import type { PlannedExtract } from "./domain/extract_generation";
+import { ExtractPlanState } from "./extract_plan_state";
+import { withExtractPlan } from "./plan/extract_plan";
+import { withStoredUpstreams } from "../extracts/extract_stored_upstreams";
 
 // A worker load that failed or timed out never returns its plan; the
 // findings it sent as it collected them are logged here, as a returned
@@ -92,13 +96,15 @@ interface PlanRecord {
    refusalNotices: RefusalNotices;
    compilerKeys: Record<string, string>;
    annotationFindings: PackageAnnotationFinding[];
-   /** Undefined: NOT KNOWN, refused like "nothing is eligible". */
-   sourceEligibility: SourceEligibility | undefined;
-   /** The database analogue, keyed by sourceEntityId. Same rule. */
+   /**
+    * Keyed by sourceEntityId. Undefined: NOT KNOWN, refused like "nothing is
+    * eligible".
+    */
    databaseSourceEligibility: DatabaseSourceEligibility | undefined;
    incrementalPolicySources: IncrementalPolicySource[];
    incrementalDeclarations: Record<string, IncrementalDeclaration>;
    persistedViews: Record<string, PersistedViewName>;
+   persistedQueries: Record<string, PersistedQueryName>;
    /**
     * Every connection a persist source builds on, the skipped and refused
     * sources' included.
@@ -116,8 +122,6 @@ interface PlanRecord {
     * withdraw).
     */
    withdrawnUnread: ReadonlySet<string>;
-   /** See PackagePlan.stringCapabilityReads. */
-   stringCapabilityReads: Readonly<Record<string, string>>;
    /** See PackagePlan.missingContainers. */
    missingContainers: Readonly<Record<string, TargetContainer>>;
    /** See PackagePlan.connectionDigests: the connections the plan resolved. */
@@ -134,7 +138,7 @@ interface PlanRecord {
    withheldKeys: ReadonlySet<string>;
 }
 
-/** A record holding nothing: no plan, both eligibilities unknown. */
+/** A record holding nothing: no plan, eligibility unknown. */
 const EMPTY_RECORD: PlanRecord = {
    plan: null,
    materializePlans: {},
@@ -143,17 +147,16 @@ const EMPTY_RECORD: PlanRecord = {
    refusalNotices: {},
    compilerKeys: {},
    annotationFindings: [],
-   sourceEligibility: undefined,
    databaseSourceEligibility: undefined,
    incrementalPolicySources: [],
    incrementalDeclarations: {},
    persistedViews: {},
+   persistedQueries: {},
    buildConnectionNames: new Set(),
    asOfBuild: {},
    upstreamSchemas: {},
    withdrawn: new Set(),
    withdrawnUnread: new Set(),
-   stringCapabilityReads: {},
    missingContainers: {},
    connectionDigests: {},
    rollupBases: {},
@@ -164,7 +167,7 @@ const EMPTY_RECORD: PlanRecord = {
  * The lifecycle's plan, replaced as one value on every transition.
  *
  * The rule for what a failure keeps:
- *  - A failed load keeps nothing: no plan, both eligibilities unknown, which
+ *  - A failed load keeps nothing: no plan, its eligibility unknown, which
  *    refuses every stored read until a plan is derived.
  *  - A failed re-derivation keeps the last good record, whole, as `serving`,
  *    its database eligibility less every address a source on an edited
@@ -204,6 +207,8 @@ export class PlanLifecycle {
     * or crash), which a retry can clear, rather than in the plan compute.
     */
    private refreshFailedTransiently = false;
+   /** Why the last derivation failed; undefined after one that succeeded. */
+   private lastFailure: string | undefined;
    /** Addresses every derived record starts withdrawn (see {@link holdWithdrawn}). */
    private heldWithdrawn: ReadonlySet<string> = new Set();
    /** The held addresses withdrawn as unread (see {@link holdWithdrawn}). */
@@ -217,12 +222,106 @@ export class PlanLifecycle {
    private staleSeq = 0;
    /** The re-derivation in flight, so refreshes run one at a time. */
    private refreshChain: Promise<boolean> = Promise.resolve(true);
+   /**
+    * The package's extracts, as their binding plans them after each load:
+    * the other half of the one plan, which {@link servedBuildPlan} joins to
+    * the persist plan. Kept apart from the derived record, since a
+    * re-derivation of the persist plan does not plan them again.
+    */
+   private readonly extracts: ExtractPlanState;
 
    constructor(
       private readonly owner: PlanLifecycleOwner,
       /** Called after every refresh, derived or not: the plan decides what serves. */
       private readonly onRefreshed: () => void,
-   ) {}
+   ) {
+      this.extracts = new ExtractPlanState(
+         () => owner.packageName(),
+         (error) =>
+            logger.warn("Could not plan the package's extracts", {
+               packageName: owner.packageName(),
+               code: errorCodeOf(error),
+            }),
+      );
+   }
+
+   /**
+    * The extracts the package declares (`PlannedExtract`), as its load
+    * planned them, each joined to its stored upstreams from the build plan
+    * in force: an extract waits for them, and is refused when the plan
+    * refused one (extract_stored_upstreams.ts). While that planning outlasts
+    * its bound, a BuildPlanRefreshingError (extract_plan_state.ts).
+    */
+   get extractPlan(): readonly PlannedExtract[] {
+      const planned = this.extracts.current();
+      const buildPlan = this.buildPlan;
+      // The author names of the plan's records, by sourceID: an upstream is
+      // found by its record, never by parsing a name.
+      const persistedViews = this.persistedViews;
+      const refusedRollups = this.refusedRollups;
+      const memo = this.storedUpstreamsMemo;
+      if (
+         memo?.planned === planned &&
+         memo.buildPlan === buildPlan &&
+         memo.persistedViews === persistedViews &&
+         memo.refusedRollups === refusedRollups
+      ) {
+         return memo.joined;
+      }
+      const joined = withStoredUpstreams(planned, buildPlan, {
+         persistedViews,
+         refusedRollups,
+      });
+      this.storedUpstreamsMemo = {
+         planned,
+         buildPlan,
+         persistedViews,
+         refusedRollups,
+         joined,
+      };
+      return joined;
+   }
+
+   private storedUpstreamsMemo:
+      | {
+           planned: readonly PlannedExtract[];
+           buildPlan: BuildPlan | null;
+           persistedViews: Record<string, PersistedViewName>;
+           refusedRollups: Record<string, RefusedRollup>;
+           joined: readonly PlannedExtract[];
+        }
+      | undefined;
+
+   /** Plan the package's extracts again with `plan` (extract_plan_state.ts). */
+   refreshExtractPlan(
+      plan: () => Promise<readonly PlannedExtract[]>,
+   ): Promise<void> {
+      return this.extracts.refresh(plan);
+   }
+
+   /**
+    * `persist`, the persist plan as served, with the package's extracts
+    * joined: the same object while neither changes, so what is rendered
+    * against it is kept with it.
+    */
+   servedBuildPlan(persist: BuildPlan): BuildPlan {
+      const extracts = this.extractPlan;
+      const memo = this.servedMemo;
+      if (memo?.persist === persist && memo.extracts === extracts) {
+         return memo.served;
+      }
+      const served = withExtractPlan(persist, extracts);
+      this.servedMemo = { persist, extracts, served };
+      return served;
+   }
+
+   private servedMemo:
+      | {
+           persist: BuildPlan;
+           extracts: readonly PlannedExtract[];
+           served: BuildPlan;
+        }
+      | undefined;
 
    /**
     * The persist build plan, computed once at load from the unbound models, so
@@ -274,15 +373,11 @@ export class PlanLifecycle {
       return this.serving().annotationFindings;
    }
    /**
-    * Which sources may be served from a materialized table, decided at compile
-    * where the compiled sources exist. `undefined` means NOT KNOWN (the plan
-    * compute failed) and is refused like "nothing is eligible": an unknown
-    * answer must not read as consent.
+    * Which sources may be served from a database table, decided at compile
+    * where the compiled sources exist, keyed by sourceEntityId. `undefined`
+    * means NOT KNOWN (the plan compute failed) and is refused like "nothing
+    * is eligible": an unknown answer must not read as consent.
     */
-   get sourceEligibility(): SourceEligibility | undefined {
-      return this.serving().sourceEligibility;
-   }
-   /** The database analogue, keyed by sourceEntityId. Same "undefined refuses" rule. */
    get databaseSourceEligibility(): DatabaseSourceEligibility | undefined {
       return this.serving().databaseSourceEligibility;
    }
@@ -300,6 +395,9 @@ export class PlanLifecycle {
    get persistedViews(): Record<string, PersistedViewName> {
       return this.serving().persistedViews;
    }
+   get persistedQueries(): Record<string, PersistedQueryName> {
+      return this.serving().persistedQueries;
+   }
    /**
     * The readings of the tables the plan's sources read, as its load read
     * them (PackagePlan.upstreamSchemas): a run reuses them, so it addresses
@@ -307,14 +405,6 @@ export class PlanLifecycle {
     */
    get upstreamSchemas(): UpstreamSchemaReadings {
       return this.serving().upstreamSchemas;
-   }
-   /**
-    * What the plan in force judged each unbound upstream's compared strings
-    * by (PackagePlan.stringCapabilityReads), the same object until the plan
-    * is derived again.
-    */
-   get stringCapabilityReads(): Readonly<Record<string, string>> {
-      return this.serving().stringCapabilityReads;
    }
    /**
     * The containers the plan in force refused sources for, by sourceID
@@ -344,9 +434,6 @@ export class PlanLifecycle {
    }
    set annotationFindings(annotationFindings: PackageAnnotationFinding[]) {
       this.patch({ annotationFindings });
-   }
-   set sourceEligibility(sourceEligibility: SourceEligibility | undefined) {
-      this.patch({ sourceEligibility });
    }
    set databaseSourceEligibility(
       databaseSourceEligibility: DatabaseSourceEligibility | undefined,
@@ -455,8 +542,8 @@ export class PlanLifecycle {
     * reflects the canonical build. The worker normally supplies it; deriving
     * it here recompiles every model on this thread, so that happens only when
     * the worker left it at its soft deadline. Best-effort: a failure is logged
-    * and the package serves without a plan, both eligibilities unknown, which
-    * refuses every storage AND database serve binding until a load succeeds.
+    * and the package serves without a plan, its eligibility unknown, which
+    * refuses every serve binding until a load succeeds.
     *
     * Returns how long it took, or undefined when it failed.
     */
@@ -497,16 +584,11 @@ export class PlanLifecycle {
                     found,
                  )),
               };
-         recordEligibilityRefusals(
-            derived.ok
-               ? derived.packagePlan.eligibilityRefused
-               : derived.eligibilityRefused,
-         );
          reported = true;
-         reportPlanDiagnostics(derived.diagnostics, this.owner.packageName());
+         reportDerivedPlan(derived, this.owner.packageName());
          if (!derived.ok) throw new Error(derived.error);
-         recordOmissions(derived.packagePlan.plan);
          const record = this.recordOf(derived.packagePlan);
+         this.lastFailure = undefined;
          recordBuildPlanComputeDuration(
             workerPlan ? workerPlan.durationMs : performance.now() - start,
             workerPlan ? "worker" : "main_thread",
@@ -516,6 +598,7 @@ export class PlanLifecycle {
          if (!reported) {
             reportPlanDiagnostics(found, this.owner.packageName());
          }
+         this.lastFailure = errMessage(err);
          recordBuildPlanComputeFailed();
          logger.warn("Failed to compute build plan", {
             packageName: this.owner.packageName(),
@@ -537,7 +620,6 @@ export class PlanLifecycle {
          refusalNotices: outcome.refusalNotices,
          compilerKeys: outcome.compilerKeys,
          annotationFindings: outcome.annotationFindings,
-         sourceEligibility: outcome.sourceEligibility,
          databaseSourceEligibility: outcome.databaseSourceEligibility,
          // A persisted view's plan entry is its generated build source; its
          // findings name the author's view and the source it is declared on.
@@ -549,12 +631,12 @@ export class PlanLifecycle {
          ),
          incrementalDeclarations: outcome.incrementalDeclarations,
          persistedViews: outcome.persistedViews,
+         persistedQueries: outcome.persistedQueries ?? {},
          buildConnectionNames: new Set(outcome.buildConnectionNames),
          asOfBuild: outcome.asOfBuild ?? {},
          upstreamSchemas: outcome.upstreamSchemas ?? {},
          withdrawn: new Set(this.heldWithdrawn),
          withdrawnUnread: new Set(this.heldWithdrawnUnread),
-         stringCapabilityReads: outcome.stringCapabilityReads ?? {},
          missingContainers: outcome.missingContainers ?? {},
          connectionDigests: outcome.connectionDigests,
          rollupBases: rollupBasesOf(outcome.tables),
@@ -599,6 +681,14 @@ export class PlanLifecycle {
          const promise = new Promise<void>((r) => (resolve = r));
          this.stale = { promise, resolve };
       }
+   }
+
+   /**
+    * Why the last derivation failed, as its error said it (unredacted);
+    * undefined when it succeeded.
+    */
+   lastDerivationError(): string | undefined {
+      return this.lastFailure;
    }
 
    lastRefreshFailedTransiently(): boolean {
@@ -746,15 +836,23 @@ export class PlanLifecycle {
 
    /**
     * Whether the plan in force was derived and holds no stored source of
-    * any kind (`planStoresNothing`), so no index can reach a table.
+    * any kind, extracts included (`planStoresNothing`), so no index can
+    * reach a table. An extract plan still being made may hold one.
     */
    storesNothing(): boolean {
       const current = this.state.current;
+      let holdsExtract: boolean;
+      try {
+         holdsExtract = this.extractPlan.length > 0;
+      } catch {
+         holdsExtract = true;
+      }
       return planStoresNothing(
          current !== null && !this.state.failed,
          current?.plan ?? null,
          current?.buildConnectionNames ?? [],
          current?.rollupBases ?? {},
+         holdsExtract,
       );
    }
 
@@ -839,4 +937,42 @@ function withoutChangedConnections(
       ),
       refused,
    };
+}
+
+/**
+ * Report what a derivation found: its eligibility refusals and diagnostics,
+ * and a derived plan's omissions. Once per derivation, whichever thread
+ * derived it, and whether a load adopts it or refuses the package.
+ */
+function reportDerivedPlan(
+   derived:
+      | {
+           ok: true;
+           packagePlan: PackagePlan<PackageAnnotationFinding>;
+           diagnostics: PlanDiagnostic[];
+        }
+      | Extract<NonNullable<LoadPackageOutcome["buildPlan"]>, { ok: false }>,
+   packageName: string,
+): void {
+   recordEligibilityRefusals(
+      derived.ok
+         ? derived.packagePlan.eligibilityRefused
+         : derived.eligibilityRefused,
+   );
+   reportPlanDiagnostics(derived.diagnostics, packageName);
+   if (derived.ok) recordOmissions(derived.packagePlan.plan);
+}
+
+/**
+ * Report a plan the load worker derived for a load it refused
+ * (`LoadPackageOutcome.refused`), as {@link PlanLifecycle.load} reports one a
+ * load adopts.
+ */
+export function reportRefusedLoadPlan(
+   workerPlan: LoadPackageOutcome["buildPlan"],
+   packageName: string,
+): void {
+   if (!workerPlan?.ok) return;
+   reportDerivedPlan(workerPlan, packageName);
+   recordBuildPlanComputeDuration(workerPlan.durationMs, "worker");
 }

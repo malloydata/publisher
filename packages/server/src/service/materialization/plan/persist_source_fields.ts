@@ -14,11 +14,11 @@ import { exploreOf } from "../../governance/ir/compiled_model";
 import { errorCodeOf } from "../../../error_code";
 import type { AtomicField, PersistSource } from "@malloydata/malloy";
 import {
-   destinationOf,
    persistAnnotationFields,
    placementOf,
    readRouteIfAny,
 } from "./declaration";
+import type { AnnotationFields } from "../domain/types";
 import { components } from "../../../api";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
 
@@ -49,32 +49,21 @@ export function deriveColumns(persistSource: PersistSource): WireColumn[] {
 
 /**
  * All scalar key=value fields of a source's `#@ persist` annotation, with
- * `storage=` and `name=` read by the placement rule; {} if absent or
+ * `name=` read by the placement rule; {} if absent or
  * unparseable. The control plane uses `name` as the table name (it may carry
  * a container path like `dataset.table`). The full set is returned so new
  * directives flow through without a publisher change.
  */
 export function deriveAnnotationFields(
    persistSource: PersistSource,
-): Record<string, string> {
+): AnnotationFields {
    return persistAnnotationFields(persistSource.annotations);
-}
-
-/**
- * The `storage=` destination a persist source declares, trimmed; undefined
- * for none, and for one that names nothing (refused at eligibility).
- */
-export function declaredStorage(
-   persistSource: PersistSource,
-): string | undefined {
-   const tag = readRouteIfAny(persistSource.annotations, "@");
-   return tag ? destinationOf(tag, "persist") : undefined;
 }
 
 /** Whether a persist source's `storage=` names nothing, which refuses it. */
 export function declaresEmptyStorage(persistSource: PersistSource): boolean {
    const tag = readRouteIfAny(persistSource.annotations, "@");
-   return tag !== undefined && "refused" in placementOf(tag, "persist");
+   return tag !== undefined && "refused" in placementOf(tag);
 }
 
 /**

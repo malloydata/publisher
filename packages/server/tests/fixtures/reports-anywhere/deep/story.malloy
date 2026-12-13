@@ -1,6 +1,6 @@
-##| artifact { layout=linear title="Story"
+##| artifact { layout="linear" title="Story"
   tiles=[
-    question { kind=text },
+    "question" { kind="text" },
     "story_tiles -> brands"
   ]
 }

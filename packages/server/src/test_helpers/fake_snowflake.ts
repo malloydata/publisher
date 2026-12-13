@@ -92,3 +92,51 @@ export function fakeSnowflake(
    };
    return connection;
 }
+
+const sdkErrors = sdkRequire("./lib/errors") as {
+   createOperationFailedError: (
+      code: string,
+      data: Record<string, unknown>,
+      message: string,
+      sqlState: string,
+   ) => Error;
+};
+
+/**
+ * The error snowflake-sdk raises when Snowflake's server rejects a statement,
+ * built by the SDK's own constructor from what the server sent: its `code`
+ * (a string, such as "002003"), SQLSTATE and message.
+ */
+export function snowflakeServerError(
+   code: string,
+   sqlState: string,
+   message: string,
+): Error {
+   return sdkErrors.createOperationFailedError(
+      code,
+      { sqlState },
+      message,
+      sqlState,
+   );
+}
+
+/**
+ * A Publisher Snowflake connection whose every statement fails with `error`,
+ * the way the real executor does: batch and stream reject, and tryBatch
+ * swallows the error and resolves undefined.
+ */
+export function failingSnowflake(
+   error: () => Error,
+): PublisherSnowflakeConnection {
+   const connection = fakeSnowflake(() => []);
+   const fail = async () => {
+      throw error();
+   };
+   (connection as unknown as { executor: unknown }).executor = {
+      batch: fail,
+      tryBatch: async () => undefined,
+      stream: fail,
+      done: async () => {},
+   };
+   return connection;
+}

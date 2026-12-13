@@ -13,11 +13,13 @@
  * which the serve path does per query.
  */
 
+import { isFreshnessFallback } from "../domain/freshness";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
-import { isUsableTableName as quotingIsUsableTableName } from "../../quoting";
+import { TablePath } from "../../quoting";
 import { GetObjectCommand, S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
 import { createHash } from "crypto";
+import { constants as fsConstants } from "fs";
 import * as fs from "fs/promises";
 import { fileURLToPath } from "url";
 import { components } from "../../../api";
@@ -26,21 +28,26 @@ import {
    FreshnessManifest,
    isLegacyFailedEntry,
    ManifestEntry,
+   entryDestination,
 } from "../domain/types";
 
 type WireBuildManifest = components["schemas"]["BuildManifest"];
 
 /**
- * A fetched build manifest, split by tier. A storage-materialized entry (one
- * carrying `storageDestinationName`) lives on another connection and is served
- * through the virtual-source transform, so it must never enter the
- * same-connection `tableName` substitution.
+ * A fetched build manifest, split by tier. An entry in a storage destination
+ * (an extract's, which names its destination) lives on another connection and
+ * is bound by the extract binder, so it must never enter the same-connection
+ * `tableName` substitution.
  */
 export interface FetchedManifest {
    /** Database entries: same-connection `tableName` substitution. */
    tableNameManifest: FreshnessManifest;
-   /** `storage=` entries by sourceEntityId, kept whole for serve bindings. */
-   storageEntries: Record<string, ManifestEntry>;
+   /**
+    * Entries in a storage destination by sourceEntityId, kept whole for the
+    * extract bindings: an extract's generations are bound, any other is
+    * declined at bind.
+    */
+   extractEntries: Record<string, ManifestEntry>;
    /**
     * The sha256 (hex) of the manifest's bytes as fetched: what tells two
     * builds' manifests at one URI apart (`boundManifestDigest`). Absent for
@@ -118,7 +125,7 @@ function parseBucketUri(
  * `download()` decompresses an object stored with `Content-Encoding: gzip`,
  * so for one the digest covers the decompressed bytes.
  */
-async function readManifestBytes(uri: string): Promise<Uint8Array> {
+export async function readManifestBytes(uri: string): Promise<Uint8Array> {
    if (uri.startsWith("gs://")) {
       const { bucket, key } = parseBucketUri(uri, "gs://");
       gcsClient ??= new Storage();
@@ -143,6 +150,107 @@ async function readManifestBytes(uri: string): Promise<Uint8Array> {
    // physicalTableName strings are extracted from the file, so CodeQL's
    // js/path-injection alert here is a false positive.
    return fs.readFile(uri);
+}
+
+/** Thrown when a bounded read passes its byte cap. */
+export class LocationTooLargeError extends Error {
+   constructor(uri: string, maxBytes: number) {
+      super(`${uri} is over the ${maxBytes}-byte limit`);
+      this.name = "LocationTooLargeError";
+   }
+}
+
+/**
+ * Read `uri` (gs://, s3://, file://, or a local path) as `readManifestBytes`
+ * does, streamed: refused once it passes `maxBytes`, and refused after
+ * `timeoutMs` whatever the read is waiting on, the request aborted and any
+ * stream or file opened then or later closed. A local location must be a
+ * regular file: it is opened without blocking (a FIFO with no writer would
+ * otherwise hold the open) and refused when it is anything else.
+ */
+export async function readLocationBounded(
+   uri: string,
+   bounds: { maxBytes: number; timeoutMs: number },
+): Promise<Uint8Array> {
+   const abort = new AbortController();
+   const timedOut = () =>
+      new Error(`Timed out after ${bounds.timeoutMs}ms reading ${uri}`);
+   let stream:
+      | (NodeJS.ReadableStream & { destroy?: (e?: Error) => void })
+      | undefined;
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+         abort.abort();
+         stream?.destroy?.(timedOut());
+         reject(timedOut());
+      }, bounds.timeoutMs);
+   });
+   const read = async (): Promise<Uint8Array> => {
+      if (uri.startsWith("gs://")) {
+         const { bucket, key } = parseBucketUri(uri, "gs://");
+         gcsClient ??= new Storage();
+         stream = gcsClient.bucket(bucket).file(key).createReadStream();
+      } else if (uri.startsWith("s3://")) {
+         const { bucket, key } = parseBucketUri(uri, "s3://");
+         s3Client ??= new S3({ followRegionRedirects: true });
+         const res = await s3Client.send(
+            new GetObjectCommand({ Bucket: bucket, Key: key }),
+            { abortSignal: abort.signal },
+         );
+         if (!res.Body) throw new Error(`Empty S3 response for ${uri}`);
+         stream = res.Body as NodeJS.ReadableStream;
+      } else {
+         const local = uri.startsWith("file://") ? fileURLToPath(uri) : uri;
+         const handle = await fs.open(
+            local,
+            fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
+         );
+         try {
+            if (!(await handle.stat()).isFile()) {
+               throw new Error(`${uri} is not a regular file`);
+            }
+         } catch (error) {
+            await handle.close();
+            throw error;
+         }
+         // Opened after the deadline: closed here, as nothing else will.
+         if (abort.signal.aborted) {
+            await handle.close();
+            throw timedOut();
+         }
+         stream = handle.createReadStream();
+      }
+      // The deadline passed while the stream was being opened: the timer
+      // had nothing to destroy, so it is destroyed here.
+      if (abort.signal.aborted) {
+         stream.destroy?.();
+         throw timedOut();
+      }
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for await (const chunk of stream as AsyncIterable<Uint8Array | string>) {
+         const bytes =
+            typeof chunk === "string"
+               ? Buffer.from(chunk)
+               : (chunk as Uint8Array);
+         total += bytes.byteLength;
+         if (total > bounds.maxBytes) {
+            stream.destroy?.();
+            throw new LocationTooLargeError(uri, bounds.maxBytes);
+         }
+         chunks.push(bytes);
+      }
+      return Buffer.concat(chunks);
+   };
+   const reading = read();
+   // Once the deadline has answered, the read's own end is not awaited.
+   reading.catch(() => {});
+   try {
+      return await Promise.race([reading, deadline]);
+   } finally {
+      clearTimeout(timer);
+   }
 }
 
 /**
@@ -218,6 +326,40 @@ export async function fetchManifestEntries(
          `The build manifest at ${uri} has an "entries" that is not an object`,
       );
    }
+   // A window that is not a positive whole number of seconds, or a fallback
+   // outside live and stale_ok (the retired `fail` included), is refused,
+   // never dropped or read as another value.
+   for (const [id, entry] of Object.entries(entries ?? {})) {
+      const window = (entry as { freshnessWindowSeconds?: unknown } | null)
+         ?.freshnessWindowSeconds;
+      if (
+         window !== undefined &&
+         window !== null &&
+         !(
+            typeof window === "number" &&
+            Number.isSafeInteger(window) &&
+            window > 0
+         )
+      ) {
+         throw new ManifestUnusableError(
+            "invalid",
+            `The build manifest at ${uri} has an entry (${id}) whose freshnessWindowSeconds is ${JSON.stringify(window)}, which is not a whole number of seconds greater than zero`,
+         );
+      }
+      const fallback = (entry as { freshnessFallback?: unknown } | null)
+         ?.freshnessFallback;
+      if (
+         fallback !== undefined &&
+         fallback !== null &&
+         !isFreshnessFallback(fallback)
+      ) {
+         throw new ManifestUnusableError(
+            "invalid",
+            `The build manifest at ${uri} has an entry (${id}) whose freshnessFallback is ${JSON.stringify(fallback)}, which is not one of "live", "stale_ok"` +
+               (fallback === "fail" ? ' ("fail" is no longer supported)' : ""),
+         );
+      }
+   }
 
    return {
       ...splitManifestEntries(entries ?? {}, uri),
@@ -233,10 +375,10 @@ export async function fetchManifestEntries(
  * other refuses. A quoted name has real writers: an author's own
  * `manifestLocation` manifest, whose entries no `name=` rule checks, and the
  * manifests of Publisher v0.0.229 to v0.2.4. The control plane never sends
- * one. See {@link quotingIsUsableTableName}.
+ * one. See `TablePath.isUsable` (quoting.ts).
  */
 export function isUsableTableName(name: string): boolean {
-   return quotingIsUsableTableName(name);
+   return TablePath.isUsable(name);
 }
 
 /**
@@ -252,7 +394,7 @@ export function splitManifestEntries(
    { quiet = false }: { quiet?: boolean } = {},
 ): FetchedManifest {
    const tableNameManifest: FreshnessManifest = {};
-   const storageEntries: Record<string, ManifestEntry> = {};
+   const extractEntries: Record<string, ManifestEntry> = {};
    for (const [sourceEntityId, entry] of Object.entries(entries)) {
       // An older manifest can record a failed source with the name of a table
       // never created; binding it would serve the prior generation as fresh.
@@ -289,13 +431,13 @@ export function splitManifestEntries(
          }
          continue;
       }
-      if (entry.storageDestinationName) {
+      if (entryDestination(entry)) {
          // A key check is read off the table's contract when it is bound
          // (package_materialization.ts), never off a record an entry carries.
          const { keyUniqueness: _unread, ...plain } = entry as ManifestEntry & {
             keyUniqueness?: unknown;
          };
-         storageEntries[sourceEntityId] = plain;
+         extractEntries[sourceEntityId] = plain;
          continue;
       }
       tableNameManifest[sourceEntityId] = {
@@ -316,5 +458,5 @@ export function splitManifestEntries(
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
       };
    }
-   return { tableNameManifest, storageEntries };
+   return { tableNameManifest, extractEntries };
 }

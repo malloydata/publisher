@@ -3,7 +3,7 @@
 
 import { Box, CircularProgress, Collapse, Tooltip } from "@mui/material";
 import { useContext, useMemo, useState } from "react";
-import { viewDeclaration } from "./codeDisplay";
+import { viewDeclaration, withTagLines } from "./codeDisplay";
 import { tagNames } from "./docAnnotations";
 import { EmptyRow } from "./EmptyRow";
 import { useModelViewerExtensions } from "./extensions";
@@ -14,6 +14,7 @@ import { GivenFacts, GivenPill } from "./GivenFacts";
 import { viewRunQuery } from "./malloyRunText";
 import { RowGlyph } from "./RowGlyph";
 import { RunResult, type ShownRun } from "./RunResult";
+import { runSql } from "./runSql";
 import type { ExplorerField } from "./schemaModel";
 import { StatusPill } from "./StatusPill";
 import { MONO_FONT_FAMILY } from "./theme";
@@ -35,7 +36,8 @@ import { RowLayerSwitch, useRowLayer, type RowLayer } from "./rowLayers";
  * A source's view, or a model's named query, as a row of the page — the same
  * line a measure or dimension has (RowLine), opened and closed the same way. Open,
  * it shows its result card under the line, a notebook cell's shape: the Result |
- * Code switch (and a host's actions) and the result, drawn by RunResult.
+ * Malloy | SQL switch (and a host's actions) and the result, drawn by RunResult.
+ * Its SQL is the one its shown result ran (runSql), so it opens once it has run.
  *
  * <p>It runs when first opened, on its Result, and never on render: browsing a
  * source costs nothing. The card mounts on first open and stays mounted while
@@ -43,7 +45,8 @@ import { RowLayerSwitch, useRowLayer, type RowLayer } from "./rowLayers";
  * viewer's cache entry (runQueryOptions, kept for the page), so a remount
  * (switching source and back) reopens it without a second request.
  *
- * <p>A row with nowhere to run (no `run`) opens on its Code, Result disabled.
+ * <p>A row with nowhere to run (no `run`) opens on its Malloy, Result and SQL
+ * disabled.
  */
 export function ViewRow({
    field,
@@ -107,25 +110,50 @@ export function ViewRow({
                : tags.map((tag) => `# ${tag}`).join("\n"),
       };
    }, [field.tags]);
-   // One card at a time: its result, its Malloy, or the givens it reads. Result
-   // and Code keep their places even where one can't be shown (disabled, with
-   // why), so the switch doesn't change shape between rows.
+   // One card at a time: its result, its Malloy, its SQL, or the givens it
+   // reads. Result, Malloy and SQL keep their places even where one can't be
+   // shown (disabled, with why), so the switch doesn't change shape between rows.
    const available: RowLayer[] = [
       "result",
       "code",
+      "sql",
       ...(givensRead.length > 0 ? (["givens"] as const) : []),
    ];
+   // SQL opens once there is a result on screen; its SQL is read from that
+   // result (below), so it always matches it: its given values, its access
+   // filter, the table that answered.
+   const sqlUnavailable = !run
+      ? `This ${noun} can't be run here, so there is no SQL to show`
+      : shownRun
+        ? undefined
+        : `Its SQL shows once this ${noun} has run`;
    const { layers, layer, setLayer } = useRowLayer(
       available,
       run ? "result" : "code",
    );
    const view = layer ?? "code";
+   // Parsed only while SQL is shown, and once per result: a result can be
+   // large, and a row on its Result or Malloy never needs it (as RunResult
+   // parses its result only where it must).
+   const showingSql = view === "sql";
+   const sql = useMemo(
+      () => (showingSql ? runSql(shownRun?.result) : undefined),
+      [showingSql, shownRun?.result],
+   );
 
-   // Called only while Code or Givens is shown, so a card on its result never
+   // Called only while Malloy, SQL or Givens is shown, so a card on its result never
    // runs the declaration regexes.
    const renderCode = () =>
       view === "givens" ? (
          <GivenFacts givens={givensRead} />
+      ) : view === "sql" ? (
+         sql ? (
+            <QueryCode testId="model-viewer-sql" code={sql} language="sql" />
+         ) : (
+            <EmptyRow
+               message={`${sqlUnavailable ?? `Publisher sent no SQL for this ${noun}`}.`}
+            />
+         )
       ) : fieldCode?.loading ? (
          <CircularProgress size={12} sx={{ color: "text.secondary" }} />
       ) : fieldCode?.code ? (
@@ -134,7 +162,10 @@ export function ViewRow({
             code={
                runQuery
                   ? fieldCode.code
-                  : viewDeclaration(field.name, fieldCode.code)
+                  : viewDeclaration(
+                       field.name,
+                       withTagLines(fieldCode.code, field.tags),
+                    )
             }
          />
       ) : fieldCode?.error ? (
@@ -156,7 +187,7 @@ export function ViewRow({
             open={open}
             expandable
             onToggle={() => setOpen((o) => !o)}
-            // Open, its Result | Code (| Givens) and a host's actions sit on the
+            // Open, its Result | Malloy | SQL (| Givens) and a host's actions sit on the
             // row's own line, right of its name and description, as a notebook
             // cell's sit over its result.
             trailing={
@@ -176,6 +207,7 @@ export function ViewRow({
                            code: showDefinition
                               ? undefined
                               : `No Malloy code to show for this ${noun}`,
+                           sql: sqlUnavailable,
                         }}
                      />
                      {sent &&

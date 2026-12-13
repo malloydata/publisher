@@ -3,8 +3,7 @@
 
 // The path report (materialization v2, D1) over a real compiled package with
 // a real bound database manifest: which table answered, which could not and
-// why, and the nearby tables the query could not use. The `storage=` tier is
-// covered over the R4 harness in r4/path_report.component.spec.ts.
+// why, and the nearby tables the query could not use.
 import {
    recordedNativeSchema,
    withNativeSchema,
@@ -104,7 +103,7 @@ async function buildAndBind(
          await recordedNativeSchema(connection, table),
       );
    }
-   pkg.materialization().bind({ database: bound as never });
+   await pkg.materialization().bindCompiled({ database: bound as never });
 }
 
 async function pathOf(
@@ -174,7 +173,7 @@ describe("the access record's copy of the path report", () => {
       expect(audit.path).toEqual({
          servedBy: {
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             tier: "database",
             tableId: entityIdOf(pkg, "daily"),
             via: "served_copy",
@@ -205,7 +204,7 @@ source: orders is duckdb.sql("SELECT 1 AS id, 'east' AS region") extend {
    });
 });
 
-describe("the path report over database #@ persist", () => {
+describe("the path report over database #@ persist (read as #(materialize))", () => {
    it("reports an unbuilt table as NOT_BUILT and answers live", async () => {
       const pkg = await loadPackage();
       const report = await pathOf(
@@ -217,7 +216,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             outcome: "skipped",
             reason: "NOT_BUILT",
@@ -242,7 +241,7 @@ describe("the path report over database #@ persist", () => {
       );
       expect(report.servedBy).toEqual({
          kind: "materialized",
-         origin: "persist",
+         origin: "materialize",
          tier: "database",
          tableId: entityIdOf(pkg, "daily"),
          dataAsOf: "2026-11-01T00:00:00.000Z",
@@ -255,7 +254,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             outcome: "used",
          },
@@ -271,7 +270,7 @@ describe("the path report over database #@ persist", () => {
       );
       expect(report.servedBy).toMatchObject({
          kind: "materialized",
-         origin: "persist",
+         origin: "materialize",
          tableId: entityIdOf(pkg, "daily"),
       });
       // E1: an extension that only inherits #@ persist has no table of its
@@ -283,7 +282,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             outcome: "used",
          },
@@ -309,7 +308,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             outcome: "skipped",
             reason: "STALE",
@@ -330,7 +329,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "by_region"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "by_region",
             relationship: "below",
             built: true,
@@ -338,7 +337,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             relationship: "below",
             built: false,
@@ -374,7 +373,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             relationship: "sibling",
             built: false,
@@ -387,7 +386,7 @@ const ROLLUP_MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -414,7 +413,7 @@ describe("the path report reading the serve verdicts", () => {
          {
             tableId: entityIdOf(pkg, "by_region"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "by_region",
             outcome: "skipped",
             reason: "NOT_SERVED",
@@ -456,7 +455,7 @@ describe("the path report over a database rollup", () => {
       await connection.runSQL(
          `CREATE OR REPLACE TABLE built_rollup AS ${rollup.sql}`,
       );
-      pkg.materialization().bind({
+      await pkg.materialization().bindCompiled({
          database: {
             [rollupId]: withNativeSchema(
                { tableName: "built_rollup", connectionName: "duckdb" },
@@ -596,7 +595,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
       await pkg.reloadAllModels(entries as never);
    }
 
-   const STALE = (fallback: "live" | "fail") => ({
+   const STALE = (fallback: "live") => ({
       dataAsOf: "2020-01-01T00:00:00.000Z",
       freshnessWindowSeconds: 60,
       freshnessFallback: fallback,
@@ -641,7 +640,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          expect(res.path?.considered).toContainEqual({
             tableId: staleId,
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: expect.any(String),
             outcome: "skipped",
             reason: "STALE",
@@ -650,7 +649,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
    }
 
    for (const mode of ["on"] as const) {
-      for (const fallback of ["live", "fail"] as const) {
+      for (const fallback of ["live"] as const) {
          it(`answers live, not from the table [${mode}, fallback ${fallback}]`, async () => {
             await underMode(mode);
             const pkg = await loadPackage();
@@ -667,8 +666,6 @@ describe("a table past its freshness window, bound by a host's reload", () => {
                   extra: STALE(fallback),
                },
             ]);
-            // `fail` degrades to live today (freshness.ts), with the switch
-            // off as on: the same answer either way.
             await expectAnsweredLive(
                pkg,
                mode,
@@ -703,7 +700,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          ] as never);
          expect(res.path?.servedBy).toMatchObject({
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             tableId: dailyId,
          });
       }, 60_000);
@@ -925,7 +922,7 @@ source: daily is orders -> {
 const STRIP_ROLLUP_MODEL = `##! experimental { persistence composite_sources }
 source: orders is ${ORDERS_SQL} extend {
   primary_key: id
-  #@ preaggregate grain="region"
+  #(rollup) grain=["region"]
   measure: amount_total is amount.sum()
 }
 

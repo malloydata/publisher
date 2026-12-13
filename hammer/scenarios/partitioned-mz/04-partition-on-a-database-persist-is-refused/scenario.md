@@ -12,8 +12,7 @@ SPDX-License-Identifier: MIT
 
 A database `#@ persist` writes into the customer's own warehouse, where the
 publisher never laid a table out. `partition=` is retired everywhere, so here it
-is an invalid annotation (`persist-retired-key`) exactly as on a `storage=`
-source (`partition-on-a-storage-persist-is-refused`), not a gate of its own: the
+is an invalid annotation (`persist-retired-key`), not a gate of its own: the
 publish and the load fail, with a message that says to remove it.
 
 ## Publisher

@@ -28,7 +28,7 @@ describe("PUT …/models/{path} (report write)", () => {
       });
       const res = await request(buildRouteApp({ reportController }))
          .put(`${API_PREFIX}/environments/env/packages/pkg/models/r.malloy`)
-         .send({ source: "## artifact { layout=grid }\n" });
+         .send({ source: '## artifact { layout="grid" }\n' });
       expect(res.status).toBe(403);
       expect(res.body.message).toContain("frozenConfig");
    });
@@ -134,7 +134,7 @@ describe("GET /status", () => {
 
    it("lists loading packages only for includeLoading=true", async () => {
       const calls: unknown[] = [];
-      for (const q of ["", "?includeLoading=true", "?includeLoading=1"]) {
+      for (const q of ["", "?includeLoading=true", "?includeLoading=false"]) {
          await request(app(false, calls)).get(`${API_PREFIX}/status${q}`);
       }
       expect(calls).toEqual([
@@ -142,6 +142,18 @@ describe("GET /status", () => {
          { includeLoading: true },
          { includeLoading: false },
       ]);
+   });
+
+   it("refuses an includeLoading that is not true or false, quoting it", async () => {
+      const calls: unknown[] = [];
+      for (const q of ["1", "TRUE", "yes"]) {
+         const res = await request(app(false, calls)).get(
+            `${API_PREFIX}/status?includeLoading=${q}`,
+         );
+         expect(res.status).toBe(400);
+         expect(res.body.message).toContain(`"${q}"`);
+      }
+      expect(calls).toEqual([]);
    });
 });
 

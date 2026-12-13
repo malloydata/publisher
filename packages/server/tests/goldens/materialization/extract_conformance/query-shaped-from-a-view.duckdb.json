@@ -1,0 +1,84 @@
+{
+  "extracts": [
+    {
+      "target": "credible.from_view",
+      "targetKind": "source",
+      "queryName": "from_view",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        },
+        {
+          "name": "n",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the view's output",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "n2": "16n"
+          },
+          {
+            "status": "returned",
+            "n2": "16n"
+          },
+          {
+            "status": "shipped",
+            "n2": "16n"
+          }
+        ]
+      },
+      {
+        "query": "a query-shaped reader",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "t": 1658.25
+          },
+          {
+            "status": "returned",
+            "t": 1347.5
+          },
+          {
+            "status": "shipped",
+            "t": 1636.75
+          }
+        ]
+      },
+      {
+        "query": "a named query",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "north",
+            "t": 1316
+          },
+          {
+            "region": "south",
+            "t": 1257.5
+          }
+        ]
+      }
+    ]
+  ]
+}

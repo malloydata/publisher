@@ -221,7 +221,7 @@ import { orders_pair__mat__base is orders_pair } from 'm.malloy'
 import { orders_pair__mat__pair_key__source is orders_pair } from 'm.malloy'
 import { orders_pair__mat__pair_leaf_key__lines__source is lines } from 'm.malloy'
 
-#@ persist name="customers_blocks" storage="lake"
+#@ persist name="customers_blocks"
 source: customers_blocks__mat is duckdb.sql("""
 SELECT * FROM (%{ customers_blocks__mat__base -> {
   group_by:
@@ -296,6 +296,16 @@ SELECT * FROM (%{ customers_blocks__mat__base -> {
 } }) AS __pair_lane_1
 """)
 
+query: customers_blocks__mat__key_types is customers_blocks__mat__base -> {
+  select:
+    k0_joined is `orders`.`customer_id`
+    k0_joining is `id`
+    k1_joined is `orders`.`lines`.`order_id`
+    k1_joining is `orders`.`id`
+    k2_joined is `big_orders`.`customer_id`
+    k2_joining is `id`
+}
+
 query: customers_blocks__mat__pair_key is customers_blocks__mat__pair_key__source -> {
   group_by: id
   aggregate: matches is count()
@@ -332,7 +342,7 @@ query: customers_blocks__mat__pair_leaf_key__big_orders is customers_blocks__mat
   limit: 1
 }
 
-#@ persist name="customers_path" storage="lake"
+#@ persist name="customers_path"
 source: customers_path__mat is customers_path__mat__base -> {
   group_by:
     id,
@@ -357,6 +367,14 @@ source: customers_path__mat is customers_path__mat__base -> {
     __parent_row is row_number() { partition_by: id } = 1
     __child_row is row_number() { partition_by: id, orders__id } = 1
   order_by: id
+}
+
+query: customers_path__mat__key_types is customers_path__mat__base -> {
+  select:
+    k0_joined is `orders`.`customer_id`
+    k0_joining is `id`
+    k1_joined is `orders`.`lines`.`order_id`
+    k1_joining is `orders`.`id`
 }
 
 query: customers_path__mat__pair_key is customers_path__mat__pair_key__source -> {
@@ -386,7 +404,7 @@ query: customers_path__mat__pair_leaf_key__orders__lines is customers_path__mat_
   limit: 1
 }
 
-#@ persist name="orders_pair" storage="lake"
+#@ persist name="orders_pair"
 source: orders_pair__mat is orders_pair__mat__base -> {
   group_by:
     id,
@@ -405,6 +423,12 @@ source: orders_pair__mat is orders_pair__mat__base -> {
   calculate:
     __parent_row is row_number() { partition_by: id } = 1
   order_by: id
+}
+
+query: orders_pair__mat__key_types is orders_pair__mat__base -> {
+  select:
+    k0_joined is `lines`.`order_id`
+    k0_joining is `id`
 }
 
 query: orders_pair__mat__pair_key is orders_pair__mat__pair_key__source -> {

@@ -59,7 +59,7 @@ const rowLevelRejectionCounter = lazyCounter(
    "Row-level `#(access_filter)` gates that were refused, warned about, or could not be resolved. Label: cause (" +
       // Derived from the union, not retyped beside it, so the two cannot drift.
       ROW_LEVEL_GATE_REJECTION_CAUSES.map((c) => `'${c}'`).join("|") +
-      "). Only 'legacy_string_gate' fails the whole model load. 'entry_point_unexpressible', 'source_line_gate_no_given_reference' and 'source_line_gate_negated_membership' warn at load and leave the model servable. 'unreachable_given', 'given_usage_unresolvable' and 'unclassifiable_condition' are request-time only — that entry point denies every request. Alert on any nonzero value since the last publish; the request-time causes also make this a rate signal, so see the doc above before writing an alert.",
+      "). Only 'legacy_string_gate' fails the whole model load. 'entry_point_unexpressible', 'source_line_gate_no_given_reference', 'source_line_gate_negated_membership' and 'source_line_gate_unchecked' warn at load and leave the model servable. 'unreachable_given', 'given_usage_unresolvable' and 'unclassifiable_condition' are request-time only — that entry point denies every request. Alert on any nonzero value since the last publish; the request-time causes also make this a rate signal, so see the doc above before writing an alert.",
 );
 const admitAllCounter = lazyCounter(
    "publisher_authorize_admit_all_total",

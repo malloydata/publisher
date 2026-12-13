@@ -26,16 +26,6 @@ describe("F-16 P3-11: Snowflake big integers are read exactly when served", () =
       expect(capabilitiesOf("snowflake").driverKeepsBigIntegers).toBe(false);
    });
 
-   it("reads a storage= column of a Snowflake bigint field through HUGEINT", () => {
-      expect(
-         bigIntegerReadOf(
-            bigintField,
-            { name: "total", type: "DECIMAL(38,0)" },
-            { dialect: "snowflake" },
-         ),
-      ).toEqual({ column: "total", castTo: "HUGEINT" });
-   });
-
    it("reads a database NUMBER(38,0) column through its own type", () => {
       expect(
          bigIntegerReadOf(
@@ -43,7 +33,6 @@ describe("F-16 P3-11: Snowflake big integers are read exactly when served", () =
             { name: "total", type: "DOUBLE" },
             {
                dialect: "snowflake",
-               database: true,
                nativeTypeOf: () => "NUMBER(38,0)",
             },
          ),

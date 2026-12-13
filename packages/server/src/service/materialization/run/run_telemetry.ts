@@ -21,11 +21,11 @@
  * a run records, re-exported: the rest of `run/` imports no metric itself.
  */
 
-import { instructionTier } from "../domain/placement";
 import { AsyncLocalStorage } from "async_hooks";
 import { causeChain } from "../../../driver_errors";
 import { errorCodeOf, runtimeErrorTextOf } from "../../../error_code";
 import { logger } from "../../../logger";
+import type { StoredTableFacts } from "../domain/extract_generation";
 import type { EligibilityRefusals } from "../domain/package_plan";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import {
@@ -40,7 +40,6 @@ import {
    recordBuildReadBytes,
    recordConnectionDigestSkipped,
    recordDropTables as recordDropTablesMetric,
-   recordStorageTableRetained as recordStorageTableRetainedMetric,
    type DropOccasion,
    recordEligibilityRefused,
    recordMaterializationRun,
@@ -48,18 +47,23 @@ import {
    recordPlanOmissions,
 } from "../../../materialization_metrics";
 import type { BuildPlan as WireBuildPlan } from "../domain/types";
+import type { Materialization } from "../../../storage/DatabaseInterface";
 import {
    isPersistedQuerySourceID,
    PERSISTED_VIEW_COMPANION_SUFFIX,
    type TablePlan,
 } from "../domain/table_plans";
 import {
-   type BuildInstruction,
    type BuildPlan,
    isLegacyFailedEntry,
    type ManifestEntry,
    type SourceFailure,
 } from "../domain/types";
+import {
+   emitEvent,
+   type EventAttributes,
+   jsonAttribute,
+} from "../../logs/events";
 import { BilledReadNotCapturedError } from "./billed_read_error";
 
 /**
@@ -77,8 +81,6 @@ type PlannedTables = { tables: Readonly<Record<string, TablePlan>> };
 export {
    recordAttributionSkipped,
    recordAutoLoadOutcome,
-   recordBuildColumnsLeftOut,
-   recordChainedStorageBuild,
    recordContractCapture,
    recordEligibilityRefused,
    recordIncrementalStep,
@@ -154,13 +156,6 @@ export function buildKindsByAddress(
       }
    }
    return kinds;
-}
-
-/** The tier an instruction builds into, decided as the build decides it. */
-export function buildTierOf(
-   instruction: Pick<BuildInstruction, "destination">,
-): BuildTier {
-   return instructionTier(instruction);
 }
 
 /**
@@ -245,6 +240,23 @@ export class RunTelemetry {
          trigger,
          sourceCount,
       });
+      emitEvent("publisher.build_run", {
+         ...this.runEventIdentity(),
+         "publisher.build_run.event": "started",
+         "publisher.build_run.trigger": trigger,
+         "publisher.build_run.source_count": sourceCount,
+      });
+   }
+
+   /** The `publisher.build_run` attributes every run event carries. */
+   private runEventIdentity(): EventAttributes<"publisher.build_run"> {
+      return {
+         "publisher.build_run.run_id": this.runId,
+         "publisher.build_run.environment": this.where.environmentName,
+         "publisher.build_run.package": this.packageName,
+         "publisher.build_run.version": this.where.version ?? undefined,
+         "publisher.build_run.mode": this.mode,
+      };
    }
 
    /**
@@ -281,6 +293,20 @@ export class RunTelemetry {
          // A cancelled run's too: an abort can race a genuine failure.
          ...(err !== undefined ? errorLogFields(err) : {}),
       });
+      emitEvent("publisher.build_run", {
+         ...this.runEventIdentity(),
+         "publisher.build_run.event": "finished",
+         "publisher.build_run.outcome": outcome,
+         "publisher.build_run.duration_ms": durationMs,
+         "publisher.build_run.counts": jsonAttribute({
+            built,
+            reused,
+            refused,
+            failed,
+            cancelled,
+            ...(err !== undefined ? { code: errorCodeOf(err) } : {}),
+         }),
+      });
    }
 }
 
@@ -311,6 +337,34 @@ export function runFailureReported(err: unknown): boolean {
 }
 
 const currentRun = new AsyncLocalStorage<RunTelemetry>();
+
+/** The `publisher.build` attributes every source event carries: its run and its source. */
+function buildEventIdentity(
+   source: {
+      sourceEntityId?: string;
+      sourceName: string;
+      kind: BuildKind;
+      tier: BuildTier;
+      physicalTableName?: string;
+   },
+   run: RunTelemetry | undefined,
+): EventAttributes<"publisher.build"> {
+   return {
+      "publisher.build.run_id": run?.runId,
+      "publisher.build.environment": run?.where.environmentName,
+      "publisher.build.package": run?.packageName,
+      "publisher.build.version": run?.where.version ?? undefined,
+      "publisher.build.run_mode": run?.mode,
+      "publisher.build.source_entity_id": source.sourceEntityId,
+      "publisher.build.source_name": source.sourceName,
+      "publisher.build.kind": source.kind,
+      "publisher.build.tier": source.tier,
+      "publisher.build.physical_table":
+         source.physicalTableName && run?.mode === "auto"
+            ? source.physicalTableName
+            : undefined,
+   };
+}
 
 /** Run `fn` with `run` as the run every source event in it belongs to. */
 export function withRunTelemetry<T>(
@@ -352,12 +406,10 @@ export function reportSourceBuilt(
    source: SourceIdentity,
    entry: Pick<
       ManifestEntry,
-      | "buildDurationMs"
-      | "rowCount"
-      | "queryCostBytes"
-      | "refresh"
-      | "storageDestinationName"
+      "buildDurationMs" | "rowCount" | "queryCostBytes" | "refresh"
    >,
+   /** An extract table's files and bytes after the build. */
+   storedTable?: StoredTableFacts,
 ): void {
    const run = currentRun.getStore();
    if (run) {
@@ -390,10 +442,23 @@ export function reportSourceBuilt(
       ...(typeof entry.queryCostBytes === "number"
          ? { bytesRead: entry.queryCostBytes }
          : {}),
-      ...(entry.storageDestinationName
-         ? { destinationName: entry.storageDestinationName }
-         : {}),
       ...(entry.refresh === "none" ? { refresh: "skipped" } : {}),
+      ...(storedTable ? { storedTable } : {}),
+   });
+   emitEvent("publisher.build", {
+      ...buildEventIdentity(source, run),
+      "publisher.build.method": method,
+      "publisher.build.outcome": "built",
+      "publisher.build.duration_ms": durationMs,
+      "publisher.build.rows":
+         typeof entry.rowCount === "number" ? entry.rowCount : undefined,
+      "publisher.build.bytes_read":
+         typeof entry.queryCostBytes === "number"
+            ? entry.queryCostBytes
+            : undefined,
+      "publisher.build.refresh":
+         entry.refresh === "none" ? "skipped" : undefined,
+      "publisher.build.stored_table": jsonAttribute(storedTable),
    });
 }
 
@@ -409,8 +474,6 @@ export function reportSourceFailed(
       method: BuildMethod;
       /** Absent when the source failed before its build started. */
       durationMs?: number;
-      /** The configured destination name, for a `storage=` build. */
-      destination?: string;
    },
    err: unknown,
    retryable: BuildRetryable,
@@ -458,7 +521,16 @@ export function reportSourceFailed(
       outcome: failureClass === "none" ? "cancelled" : "failed",
       failureClass,
       ...errorLogFields(err),
-      ...(source.destination ? { destinationName: source.destination } : {}),
+   });
+   emitEvent("publisher.build", {
+      ...buildEventIdentity(source, run),
+      "publisher.build.method": source.method,
+      "publisher.build.outcome":
+         failureClass === "none" ? "cancelled" : "failed",
+      "publisher.build.failure_class": failureClass,
+      // The code only: an error's text can quote a statement's literals.
+      "publisher.build.reason": errorCodeOf(err),
+      "publisher.build.duration_ms": source.durationMs,
    });
 }
 
@@ -495,6 +567,11 @@ export function reportSourceRefused(
          ...(reason ? { reason } : {}),
       },
    );
+   emitEvent("publisher.build", {
+      ...buildEventIdentity(source, run),
+      "publisher.build.outcome": "refused",
+      "publisher.build.reason": reason,
+   });
 }
 
 /**
@@ -540,26 +617,25 @@ export function recordOmissions(
 
 /**
  * Which reclaim pass ran (`materialization.reclaim.finished`'s `pass`): a
- * failed run's tables (`failed_run`), a run's retired tables
+ * run's retired tables
  * (`retired_runs`), the tables a readable name replaced (`renamed`), an
  * archived version's (`version_archived`), the reclaim a version owed
- * (`owed`), a deleted version's (`version_deleted`), and the sweep at
- * startup (`startup`).
+ * (`owed`), a deleted version's (`version_deleted`), the sweep at
+ * startup (`startup`), and the tables swept runs wrote (`swept`).
  */
 export type ReclaimPass =
-   | "failed_run"
    | "retired_runs"
    | "renamed"
    | "version_archived"
    | "owed"
    | "version_deleted"
-   | "startup";
+   | "startup"
+   | "swept";
 
 interface ReclaimTally {
    dropped: number;
    failed: number;
    kept: number;
-   retained: number;
 }
 
 const currentReclaim = new AsyncLocalStorage<ReclaimTally>();
@@ -567,7 +643,7 @@ const currentReclaim = new AsyncLocalStorage<ReclaimTally>();
 /**
  * Run one reclaim pass, then log what it did as
  * `materialization.reclaim.finished` (info; warn when a drop failed): the
- * tables it dropped, failed to drop, kept and retained, and how long it
+ * tables it dropped, failed to drop and kept, and how long it
  * took. A pass that touched no table logs nothing. A pass run inside
  * another is counted in the outer one.
  */
@@ -582,13 +658,13 @@ export async function withReclaimReport<T>(
    fn: () => Promise<T>,
 ): Promise<T> {
    if (currentReclaim.getStore()) return fn();
-   const tally: ReclaimTally = { dropped: 0, failed: 0, kept: 0, retained: 0 };
+   const tally: ReclaimTally = { dropped: 0, failed: 0, kept: 0 };
    const startedAt = Date.now();
    try {
       return await currentReclaim.run(tally, fn);
    } finally {
-      const { dropped, failed, kept, retained } = tally;
-      if (dropped + failed + kept + retained > 0) {
+      const { dropped, failed, kept } = tally;
+      if (dropped + failed + kept > 0) {
          logger[failed > 0 ? "warn" : "info"](
             "materialization.reclaim.finished",
             {
@@ -597,7 +673,6 @@ export async function withReclaimReport<T>(
                dropped,
                failed,
                kept,
-               retained,
                durationMs: Date.now() - startedAt,
             },
          );
@@ -607,20 +682,13 @@ export async function withReclaimReport<T>(
 
 /** Record a best-effort table drop, and count it in the reclaim pass it is in. */
 export function recordDropTables(
-   outcome: "success" | "failure",
+   outcome: "success" | "failed",
    tier: BuildTier,
    occasion: DropOccasion,
 ): void {
    const tally = currentReclaim.getStore();
    if (tally) tally[outcome === "success" ? "dropped" : "failed"]++;
    recordDropTablesMetric(outcome, tier, occasion);
-}
-
-/** Record a table a failed run retained, and count it in its reclaim pass. */
-export function recordStorageTableRetained(): void {
-   const tally = currentReclaim.getStore();
-   if (tally) tally.retained++;
-   recordStorageTableRetainedMetric();
 }
 
 /** Count a table a reclaim pass decided to keep. */
@@ -656,4 +724,34 @@ export function tallySources(
       sourcesFailed: Object.keys(failures).length,
       sourcesReused: Object.keys(carried).filter((id) => !failures[id]).length,
    };
+}
+
+/**
+ * Record how each run a store sweep settled ended, as a run's own end is
+ * recorded ({@link RunTelemetry.finished}): counted in
+ * `publisher_materialization_runs_total` and its duration under outcome
+ * `swept` and the mode its record names, and `materialization.run.finished`
+ * at warn. A sweep settles a run no process is running (its lease lapsed,
+ * or a restart interrupted it), so the run never recorded its own end. Its
+ * record is already FAILED with the sweep's error.
+ */
+export function recordSweptRuns(runs: readonly Materialization[]): void {
+   for (const run of runs) {
+      const mode: MaterializationMode =
+         run.metadata?.mode === "orchestrated" ? "orchestrated" : "auto";
+      const durationMs = Math.max(
+         0,
+         (run.completedAt ?? new Date()).getTime() - run.createdAt.getTime(),
+      );
+      recordMaterializationRun(mode, "swept", durationMs);
+      logger.warn("materialization.run.finished", {
+         runId: run.id,
+         packageName: run.packageName,
+         environmentId: run.environmentId,
+         ...(run.version !== null ? { version: run.version } : {}),
+         mode,
+         outcome: "swept",
+         durationMs,
+      });
+   }
 }

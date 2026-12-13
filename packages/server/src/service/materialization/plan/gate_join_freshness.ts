@@ -27,10 +27,11 @@
  * Every database table plan admitted is judged
  * (`databaseSourceEligibility`): plan never builds a table over a gated
  * source that cannot be read past that source's own gate, so an admitted
- * one is read past it. A `storage=` table, a rollup and a persisted view's
- * or query's table are left out: none is read past such a gate today.
+ * one is read past it. A rollup and a persisted view's or query's table are
+ * left out: none is read past such a gate today.
  */
 
+import { parseSourceID } from "../../source_identity";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import type { components } from "../../../api";
 import { collectEntryPointGates } from "../../gate_classification";
@@ -93,8 +94,8 @@ interface AdmittedTable {
 /**
  * The database tables plan admitted: a `#(materialize)` table under the
  * source it materializes, with its `inline=`; a v1 `#@ persist` source as
- * itself, inlining nothing. A rollup, a persisted view's or query's table
- * and a `storage=` table are left out.
+ * itself, inlining nothing. A rollup and a persisted view's or query's table
+ * are left out.
  */
 function admittedDatabaseTables(
    eligibility: DatabaseSourceEligibility | undefined,
@@ -104,7 +105,8 @@ function admittedDatabaseTables(
    const out: AdmittedTable[] = [];
    for (const [id, source] of Object.entries(plan?.sources ?? {})) {
       if (source.preaggregate || isPersistedResultSourceID(id)) continue;
-      if (source.annotationFields?.storage?.trim()) continue;
+      const storage = source.annotationFields?.storage;
+      if (typeof storage === "string" && storage.trim()) continue;
       if (!eligibility?.eligibleEntityIds.has(source.sourceEntityId)) continue;
       const materialized = materializePlans[id];
       out.push({
@@ -229,7 +231,7 @@ export function gateJoinFreshnessWarnings(
       const [modelPath, map] = found;
       const node = map.node(sourceID)!;
       // A window bounds the staleness when a table past it is not read:
-      // any fallback but `stale_ok` (`live`, `fail`, or none) answers live.
+      // any fallback but `stale_ok` (`live`, or none) answers live.
       if (
          freshness?.window !== undefined &&
          freshness.fallback !== "stale_ok"
@@ -238,7 +240,7 @@ export function gateJoinFreshnessWarnings(
       }
       const fields = gateFieldsBakedThroughJoin(map, sourceID, inline);
       if (fields.length === 0) continue;
-      const name = node.name ?? sourceID.split("@")[0];
+      const name = node.name ?? parseSourceID(sourceID)?.name ?? sourceID;
       warnings.push({
          model: modelPath,
          subject: name,

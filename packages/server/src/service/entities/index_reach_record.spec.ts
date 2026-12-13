@@ -29,7 +29,7 @@ import {
 import {
    compilerBuildId,
    plannedSources,
-} from "../materialization/plan/build_plan";
+} from "../materialization/plan/addressing";
 import { persistDigests, recordBuildIds } from "./index_reach_record";
 
 let connections: FixedConnectionMap;

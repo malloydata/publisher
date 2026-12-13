@@ -14,6 +14,7 @@
  * carries no meaning: `dashboards/` and `notebooks/` are ordinary directories.
  */
 
+import { routeGroup } from "./annotation_reader";
 import {
    INDEX_MODEL_NAME,
    MODEL_FILE_SUFFIX,
@@ -139,7 +140,7 @@ export type ReportTag =
  */
 export function readReportTag(modelNotes: readonly string[]): ReportTag {
    const tags = motlyTag(modelNotes);
-   const artifact = tags?.tag("artifact");
+   const artifact = routeGroup(tags, "artifact");
    if (!artifact)
       return modelNotes.some(isArtifactNoteText)
          ? { status: "unparsed" }
@@ -152,7 +153,9 @@ export function readReportTag(modelNotes: readonly string[]): ReportTag {
    const declared = tagText(artifact, "layout");
    const layout =
       parseLayoutValue(declared) ??
-      (hasTiles || tags?.tag("dashboard") !== undefined ? "grid" : "linear");
+      (hasTiles || routeGroup(tags, "dashboard") !== undefined
+         ? "grid"
+         : "linear");
    if (layout === "linear" && !hasTiles)
       return declared !== undefined && parseLayoutValue(declared) === undefined
          ? { status: "cells-removed", unknownLayout: declared }

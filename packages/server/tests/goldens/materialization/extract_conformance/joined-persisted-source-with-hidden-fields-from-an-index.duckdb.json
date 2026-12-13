@@ -1,0 +1,100 @@
+{
+  "extracts": [
+    {
+      "target": "credible.customer_dim",
+      "targetKind": "source",
+      "queryName": "customer_dim",
+      "modelPath": "dims.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "segment",
+          "type": "string"
+        },
+        {
+          "name": "home_region",
+          "type": "string"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.order_facts",
+      "targetKind": "source",
+      "queryName": "order_facts",
+      "modelPath": "facts.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "customer_id",
+          "type": "number"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "a measure over the joined source's internal column, from the index",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "segment": "consumer",
+            "w": 0,
+            "t": 1334.5
+          },
+          {
+            "segment": "enterprise",
+            "w": 1,
+            "t": 1193.5
+          },
+          {
+            "segment": "smb",
+            "w": 1,
+            "t": 1798.75
+          },
+          {
+            "segment": null,
+            "w": 0,
+            "t": 315.75
+          }
+        ]
+      },
+      {
+        "query": "the joined source's measure, in its own file",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "segment": "consumer",
+            "west_n": 0
+          },
+          {
+            "segment": "enterprise",
+            "west_n": 1
+          },
+          {
+            "segment": "smb",
+            "west_n": 1
+          }
+        ]
+      }
+    ]
+  ]
+}

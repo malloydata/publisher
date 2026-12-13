@@ -4,8 +4,9 @@
 // A BigQuery table needs a dataset, which only a dotted `name=` gives a table
 // built in the source's own warehouse. `#@ persist` (on a source, a view or a
 // named query) is refused at plan for one without it, under the same reason
-// `#(materialize)` is (`needs_qualified_name`), and warns `persist-not-built`
-// (`persist-view-not-built`, `persist-query-not-built`) at load rather than
+// `#(materialize)` is (`needs_qualified_name`), and warns at load (on a
+// source `materialize-not-built`, since there it is `#(materialize)`'s
+// synonym; `persist-view-not-built`, `persist-query-not-built`) rather than
 // publishing a source no build can write. BigQuery is the one dialect whose
 // capabilities say so (`needsQualifiedTable`); any other places an unqualified
 // table in its connection's default schema, so DuckDB here is the control.
@@ -68,12 +69,14 @@ async function planOver(connection: DuckDBConnection) {
          getMalloyConnection: async () => connection,
       },
    );
-   const outcome = derivePackagePlan(await compilePackageBuildPlan(pkg), null);
+   const compiled = await compilePackageBuildPlan(pkg);
+   const outcome = derivePackagePlan(compiled, null);
    const warnings = persistRefusalWarnings(
       outcome.plan,
       outcome.refusedRollups,
       outcome.materializePlans,
       outcome.refusalNotices,
+      { persistedViews: compiled.persistedViews ?? {} },
    );
    return { outcome, warnings };
 }
@@ -84,7 +87,7 @@ describe("#@ persist with no dataset-qualified name= on BigQuery", () => {
    });
 
    it(
-      "is refused at plan and warned at load, as #(materialize) is, on a source, a view and a query",
+      "#12: is refused at plan and warned at load, as #(materialize) is, on a source, a view and a query, suggesting #(materialize) name=",
       async () => {
          const { outcome, warnings } = await planOver(
             new BigQueryDialectConnection("bq", ":memory:"),
@@ -110,14 +113,29 @@ describe("#@ persist with no dataset-qualified name= on BigQuery", () => {
                .filter((w) => w.code === code)
                .map((w) => w.subject)
                .sort();
-         expect(coded("persist-not-built")).toEqual(["no_name", "undotted"]);
-         expect(coded("persist-view-not-built")).toEqual([
-            "viewed__by_cat__view",
+         // On a source `#@ persist` is `#(materialize)`'s synonym.
+         expect(coded("materialize-not-built")).toEqual([
+            "no_name",
+            "undotted",
          ]);
-         expect(coded("persist-query-not-built")).toEqual(["totals__query"]);
+         expect(coded("persist-view-not-built")).toEqual(["viewed -> by_cat"]);
+         expect(coded("persist-query-not-built")).toEqual(["totals"]);
+         // wording (refused view or query under two names): each refused
+         // declaration is one record and one warning, under one name, never
+         // also under its generated build source's.
+         expect(refused).toHaveLength(4);
+         const subjects = warnings.map((w) => w.subject);
+         expect(subjects).toHaveLength(refused.length);
+         expect(new Set(subjects).size).toBe(subjects.length);
+         for (const subject of subjects) {
+            expect(subject).not.toMatch(/__(view|query)$/);
+         }
          for (const w of warnings) {
             expect(w.message).toContain("needs a dataset");
-            expect(w.message).toContain("dataset-qualified name=");
+            // The fix it names is the current form, never a retired #@ persist key.
+            expect(w.message).toMatch(
+               /#\(materialize\).*name=.*dataset\.table/,
+            );
          }
       },
       { timeout: 60000 },

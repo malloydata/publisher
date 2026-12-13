@@ -27,7 +27,7 @@ import { contractFor } from "../test_helpers/contract_fixture";
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
@@ -219,7 +219,9 @@ describe("a rebind of the same manifest", () => {
       seen = reloads.mock.calls.length;
       expect(await recompiled(manifest("summary_b"))).toBe(true);
       // A database bind with no reload moves what is bound.
-      pkg.materialization().bind({ database: manifest("summary_a") });
+      await pkg
+         .materialization()
+         .bindCompiled({ database: manifest("summary_a") });
       expect(await recompiled(manifest("summary_b"))).toBe(true);
    });
 

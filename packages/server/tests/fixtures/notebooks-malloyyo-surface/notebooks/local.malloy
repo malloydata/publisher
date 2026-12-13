@@ -1,11 +1,11 @@
 ##! experimental.givens
 ##" Reads the surface, and declares a source over a file the surface hides.
-##| artifact { layout=linear title="Surface probe"
+##| artifact { layout="linear" title="Surface probe"
   tiles=[
-    intro { kind=text },
+    "intro" { kind="text" },
     "orders -> { aggregate: order_count }",
     "on_surface -> { aggregate: n }",
-    hidden_note { kind=text },
+    "hidden_note" { kind="text" },
     "loc -> { aggregate: secret_total }"
   ]
 }

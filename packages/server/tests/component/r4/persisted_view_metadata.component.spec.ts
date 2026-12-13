@@ -8,21 +8,17 @@
  * aside (a stored column's drill code legitimately differs). Measures (a
  * filtered one and boolean ones among them, NULL included), dimensions,
  * timeframes, a calculation, a `having:`, a multi-stage view and a query that
- * goes on past the view are each compared, through the real package path, for
- * a `storage=` table and a database one. Before the view leg regrouped the
- * stored rows, every measure came back a dimension.
+ * goes on past the view are each compared, through the real package path.
+ * Before the view leg regrouped the stored rows, every measure came back a
+ * dimension.
  *
  * A view whose stored rows cannot be regrouped into exactly themselves (no
  * dimension to key them, a nest) is declined by the view leg and answers
  * live; those cases assert the decline, and rows and metadata equal to live.
  *
- * A column's type is compared too: every date and timestamp truncation, for
- * a `storage=` table built as a build casts it (a date truncation stored as a
- * DATE) and one stored uncast, as a build stores it when it declines or fails
- * a cast (a date truncation stored as a TIMESTAMP, which the view leg reads
- * through the served copy's `::"DATE"` cast rather than typing a timestamp).
- * The same truncations through a query-shaped `storage=` source answered by
- * the served copy are compared alongside.
+ * A column's type is compared too: every date and timestamp truncation, and
+ * the same truncations through a query-shaped stored source answered by the
+ * served copy alongside.
  */
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
@@ -52,7 +48,7 @@ source: ov is orders_raw extend {
   measure: total is amount.sum()
   measure: order_count is count()
   // A flag the warehouse returns as an INTEGER, and a number it returns as
-  // text: a build stored uncast keeps both.
+  // text.
   dimension: big_flag is sql_boolean("CASE WHEN \${amount} > 100 THEN 1 ELSE 0 END")
   dimension: amount_text is sql_number("CAST(\${amount} AS VARCHAR)")
   dimension: maybe_date is pick order_date when amount > 50 else null
@@ -296,19 +292,15 @@ const SHAPE: Shape = {
    queries: [],
 };
 
-type Tier = "storage" | "database";
-
 interface Case {
    name: string;
    malloy: string;
-   /** Tiers whose answer is live by design (a nested view is stored on neither). */
-   liveIn?: Tier[];
+   /** Answered live by design (a nested view is never stored). */
+   live?: true;
    /** What answers it when not live (default the view leg). */
    servedBy?: string;
    /** Values a column must hold among the answer's rows, so the case covers each. */
    covers?: { column: string; values: unknown[] };
-   /** Text the view leg's decline detail must carry, by tier. */
-   declinedBecause?: Partial<Record<Tier, string>>;
 }
 
 /** The warning a variant that fails to compile logs; a refusal never does. */
@@ -342,11 +334,6 @@ const CASES: Case[] = [
    {
       name: "a column no faithful cast reads as live's type",
       malloy: "run: ov -> text_amount",
-      liveIn: ["storage"],
-      declinedBecause: {
-         storage:
-            "the stored `amount_text` (VARCHAR) cannot be read as live's number",
-      },
    },
    {
       name: "a date before 1970, a far-future one and a NULL one",
@@ -406,48 +393,48 @@ const CASES: Case[] = [
    {
       name: "measures alone (no dimension to key the stored rows)",
       malloy: "run: ov -> totals",
-      liveIn: ["storage", "database"],
+      live: true,
    },
    {
       name: "a having: that leaves no row, with no dimension",
       malloy: "run: ov -> having_only",
-      liveIn: ["storage", "database"],
+      live: true,
    },
    {
       name: "a select: with a calculate:, whose duplicate rows a regroup would merge",
       malloy: "run: ov -> select_calc",
-      liveIn: ["storage", "database"],
+      live: true,
    },
    {
       name: "a select: nest, whose duplicate rows a regroup would merge",
       malloy: "run: ov -> select_nest",
-      liveIn: ["storage", "database"],
+      live: true,
    },
    {
       name: "a later stage counting a select: nest's rows",
       malloy:
          "run: ov -> select_nest -> { aggregate: g is total.sum(), n is lines.count() }",
-      liveIn: ["storage", "database"],
+      live: true,
    },
    {
       name: "a nest left empty by its where:",
       malloy: "run: ov -> empty_nest",
-      liveIn: ["storage", "database"],
+      live: true,
    },
    {
       name: "a view nested by name and a nest in a nest",
       malloy: "run: ov -> deep",
-      liveIn: ["storage", "database"],
+      live: true,
    },
    {
       name: "a nest with its own where:",
       malloy: "run: ov -> filtered_nest",
-      liveIn: ["storage", "database"],
+      live: true,
    },
    {
       name: "a nest's fields",
       malloy: "run: ov -> nested",
-      liveIn: ["storage", "database"],
+      live: true,
    },
 ];
 
@@ -461,7 +448,7 @@ function metadata(answer: Answer): unknown {
    }));
 }
 
-/** A number's integer/decimal subtype, which a `storage=` read loses (a separate tolerance). */
+/** A number's integer/decimal subtype, which a stored read loses (a separate tolerance). */
 function stripSubtype(t: unknown): unknown {
    if (Array.isArray(t)) return t.map(stripSubtype);
    if (t && typeof t === "object") {
@@ -477,81 +464,64 @@ function stripSubtype(t: unknown): unknown {
 beforeAll(freshLoadPool);
 afterAll(freshLoadPool);
 
-const VARIANTS: { name: string; tier: Tier; storeUncast?: true }[] = [
-   { name: "storage", tier: "storage" },
-   { name: "storage, stored uncast", tier: "storage", storeUncast: true },
-   { name: "database", tier: "database" },
-];
+describe("a persisted view's result metadata", () => {
+   let restore: () => void = () => {};
+   let fixture: LoadedFixture | undefined;
+   const live = new Map<string, Outcome>();
+   const served = new Map<string, Outcome>();
+   /** The warnings logged while each case was served. */
+   const warnings = new Map<string, string[]>();
 
-for (const { name: variantName, tier: variant, storeUncast } of VARIANTS) {
-   describe(`a persisted view's result metadata [${variantName}]`, () => {
-      let restore: () => void = () => {};
-      let fixture: LoadedFixture | undefined;
-      const live = new Map<string, Outcome>();
-      const served = new Map<string, Outcome>();
-      /** The warnings logged while each case was served. */
-      const warnings = new Map<string, string[]>();
-
-      beforeAll(async () => {
-         restore = withSwitch("cutover");
-         await freshLoadPool();
-         const loader = await loadFixture({
-            ...DATA_FILES,
-            ...renderFiles(SHAPE, variant),
-         });
-         for (const c of CASES) {
-            live.set(c.name, await loader.run("m.malloy", c.malloy));
-         }
-         fixture = await loader.bind({
-            includeRollups: true,
-            ...(storeUncast ? { storeUncast } : {}),
-         });
-         for (const c of CASES) {
-            const logged: string[] = [];
-            const warn = spyOn(logger, "warn").mockImplementation(((
-               message: unknown,
-            ) => {
-               logged.push(String(message));
-               return logger;
-            }) as never);
-            try {
-               served.set(c.name, await fixture.run("m.malloy", c.malloy));
-            } finally {
-               warn.mockRestore();
-            }
-            warnings.set(c.name, logged);
-         }
+   beforeAll(async () => {
+      restore = withSwitch("cutover");
+      await freshLoadPool();
+      const loader = await loadFixture({
+         ...DATA_FILES,
+         ...renderFiles(SHAPE, "database"),
       });
-
-      afterAll(async () => {
-         restore();
-         await fixture?.dispose();
-      });
-
       for (const c of CASES) {
-         const want = c.liveIn?.includes(variant)
-            ? "live"
-            : (c.servedBy ?? "view");
-         it(`${c.name}: answered by ${want}, kinds and annotations equal to live`, () => {
-            const l = live.get(c.name)!;
-            const s = served.get(c.name)!;
-            if ("error" in l) throw new Error(`live failed: ${l.error}`);
-            if ("error" in s) throw new Error(`served failed: ${s.error}`);
-            expect(s.answer.servedBy).toBe(want);
-            expect(rowDifference(l.answer.rows, s.answer.rows)).toBeUndefined();
-            expect(metadata(s.answer)).toEqual(metadata(l.answer));
-            // A declined shape is a refusal with its reason, never a
-            // variant that fails to compile.
-            expect(warnings.get(c.name)).not.toContain(DID_NOT_COMPILE);
-            const because = c.declinedBecause?.[variant];
-            if (because) {
-               expect(s.answer.viewSkip?.detail).toContain(because);
-            }
-            if (c.covers) {
-               const held = s.answer.rows.map((r) => r[c.covers!.column]);
-               for (const v of c.covers.values) expect(held).toContain(v);
-            }
-         });
+         live.set(c.name, await loader.run("m.malloy", c.malloy));
+      }
+      fixture = await loader.bind({ includeRollups: true });
+      for (const c of CASES) {
+         const logged: string[] = [];
+         const warn = spyOn(logger, "warn").mockImplementation(((
+            message: unknown,
+         ) => {
+            logged.push(String(message));
+            return logger;
+         }) as never);
+         try {
+            served.set(c.name, await fixture.run("m.malloy", c.malloy));
+         } finally {
+            warn.mockRestore();
+         }
+         warnings.set(c.name, logged);
       }
    });
-}
+
+   afterAll(async () => {
+      restore();
+      await fixture?.dispose();
+   });
+
+   for (const c of CASES) {
+      const want = c.live ? "live" : (c.servedBy ?? "view");
+      it(`${c.name}: answered by ${want}, kinds and annotations equal to live`, () => {
+         const l = live.get(c.name)!;
+         const s = served.get(c.name)!;
+         if ("error" in l) throw new Error(`live failed: ${l.error}`);
+         if ("error" in s) throw new Error(`served failed: ${s.error}`);
+         expect(s.answer.servedBy).toBe(want);
+         expect(rowDifference(l.answer.rows, s.answer.rows)).toBeUndefined();
+         expect(metadata(s.answer)).toEqual(metadata(l.answer));
+         // A declined shape is a refusal with its reason, never a
+         // variant that fails to compile.
+         expect(warnings.get(c.name)).not.toContain(DID_NOT_COMPILE);
+         if (c.covers) {
+            const held = s.answer.rows.map((r) => r[c.covers!.column]);
+            for (const v of c.covers.values) expect(held).toContain(v);
+         }
+      });
+   }
+});

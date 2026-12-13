@@ -73,25 +73,26 @@ source: a is raw -> { select: cat, amt }
 
 const MECHANISMS: Mechanism[] = [
    {
-      label: "#@ persist over #@ persist",
+      // A `#(materialize)` extension builds over its `#@ persist` parent's
+      // table (a query over it would build from the warehouse).
+      label: "#(materialize) extension over #@ persist",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
-#@ persist name="dr_b"
-source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
+#(materialize) name="dr_b"
+source: b is a extend { dimension: big is amt > 5 }
 `,
       },
       upstream: "a",
       downstream: /^b$/,
-      query: `run: b ${AS_TEXT}`,
+      query: `run: b -> { group_by: cat; aggregate: total is amt.sum() } ${AS_TEXT}`,
       servedBy: "materialized",
-      storesTotal: true,
    },
    {
       label: "persisted view",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
 source: s is a extend {
-  #@ persist name="dr_v"
+  #(materialize) name="dr_v"
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 `,
@@ -106,7 +107,7 @@ source: s is a extend {
       label: "persisted query",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
-#@ persist name="dr_q"
+#(materialize) name="dr_q"
 query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
       },
@@ -125,7 +126,7 @@ source: a is raw extend {
 }
 
 source: s is a extend {
-  #@ persist name="dr_v"
+  #(materialize) name="dr_v"
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 `,
@@ -144,7 +145,7 @@ source: a is raw extend {
   dimension: cat2 is cat
 }
 
-#@ persist name="dr_q"
+#(materialize) name="dr_q"
 query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
       },
@@ -165,7 +166,7 @@ source: a is raw extend {
 }
 
 source: s is a extend {
-  #@ persist name="dr_v"
+  #(materialize) name="dr_v"
   view: by_cat is {
     group_by: cat is k.label
     aggregate: total is amt.sum()
@@ -366,7 +367,6 @@ interface Entry {
    sourceName?: string;
    physicalTableName: string;
    upstreamReuse?: string;
-   upstreamRecomputeReason?: string;
    builtAt?: string;
    builtFrom?: {
       sourceEntityId: string;

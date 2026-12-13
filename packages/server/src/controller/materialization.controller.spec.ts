@@ -286,7 +286,7 @@ describe("MaterializationController.createMaterialization validation", () => {
       }
    });
 
-   it("carries a reference's schema, dataAsOf, builtAt and contract, and refuses a malformed schema or instant", async () => {
+   it("carries a reference's dataAsOf, builtAt and contract, drops the retired schema, and refuses a malformed instant", async () => {
       const body = (ref: Record<string, unknown>) => ({
          buildInstructions: {
             sources: [
@@ -322,14 +322,26 @@ describe("MaterializationController.createMaterialization validation", () => {
             sourceEntityId: "b1",
             physicalTableName: "upstream_table",
             storageDestinationName: "lake",
-            schema,
             dataAsOf: "2026-11-20T00:00:00.000Z",
             builtAt: "2026-11-20T00:05:00.000Z",
             contract,
          },
       ]);
+      // `schema` is off the wire type: not read, so never validated.
+      expect(
+         (
+            (await parse(body({ schema: [{ name: "cat" }] }))) as {
+               referenceManifest: unknown[];
+            }
+         ).referenceManifest,
+      ).toEqual([
+         {
+            sourceEntityId: "b1",
+            physicalTableName: "upstream_table",
+            storageDestinationName: "lake",
+         },
+      ]);
       for (const [bad, field] of [
-         [{ schema: [{ name: "cat" }] }, "schema"],
          [{ dataAsOf: "yesterday" }, "dataAsOf"],
          [{ builtAt: 7 }, "builtAt"],
       ] as const) {
@@ -391,10 +403,9 @@ describe("MaterializationController.createMaterialization validation", () => {
       }
    });
 
-   it("preserves the storage `destination` on a build instruction", async () => {
-      // Regression: `destination` is the orchestrated `storage=` axis. Dropping it
-      // here silently downgrades an orchestrated build to a database
-      // build, so it never materializes into the storage destination.
+   it("preserves an extract's `destination` on a build instruction", async () => {
+      // Dropping it here would leave an extract's instruction with no
+      // destination, and hide a stored table's from the create's refusal.
       const parsed = await parse({
          buildInstructions: {
             sources: [
@@ -418,6 +429,33 @@ describe("MaterializationController.createMaterialization validation", () => {
             destination: "lake",
          },
       ]);
+   });
+
+   it("refuses an empty or non-string `destination` on a build instruction, never dropping it", async () => {
+      for (const bad of ["", 7, null, { name: "lake" }]) {
+         const { controller } = build();
+         let err: unknown;
+         try {
+            await controller.createMaterialization("env", "pkg", {
+               buildInstructions: {
+                  sources: [
+                     {
+                        sourceEntityId: "b2",
+                        materializedTableId: "mt-2",
+                        physicalTableName: "downstream_v1",
+                        destination: bad,
+                     },
+                  ],
+               },
+            });
+         } catch (e) {
+            err = e;
+         }
+         expect(err).toBeInstanceOf(BadRequestError);
+         expect(String((err as Error).message)).toContain(
+            "Build instruction 'destination' must be a non-empty string when present",
+         );
+      }
    });
 
    it("preserves `reseed` on a build instruction, per source", async () => {

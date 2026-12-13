@@ -35,7 +35,7 @@ const callsCounter = lazyCounter(
    "publisher_llm_calls_total",
    "Calls to a model vendor, counted once per logical call (retries are not " +
       "separate calls). Labels: provider, operation ('chat'|'embedding'), " +
-      "outcome ('success'|'failure').",
+      "outcome ('success'|'failed').",
 );
 const failuresCounter = lazyCounter(
    "publisher_llm_failures_total",
@@ -68,7 +68,7 @@ export function recordLlmCall(
    callsCounter().add(1, {
       provider,
       operation,
-      outcome: failure ? "failure" : "success",
+      outcome: failure ? "failed" : "success",
    });
    latencyHistogram().record(durationMs, { provider, operation });
    if (failure) {

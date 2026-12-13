@@ -16,13 +16,34 @@
  * Pure: reads only what it is handed.
  */
 
-import type { PersistSource } from "@malloydata/malloy";
-
 /** The `ModelDef` a compiled `Model` (or anything carrying one) holds. */
 export function modelDefOf<T extends { _modelDef: unknown }>(
    model: T,
 ): T["_modelDef"] {
    return model._modelDef;
+}
+
+/** How many query-shaped sources up {@link upstreamQueryStages} reads. */
+const MAX_UPSTREAM_QUERIES = 50;
+
+/**
+ * The stages of each query-shaped source a compiled query-shaped source's
+ * query reads, nearest first, at any depth: the query of the source its
+ * `->` starts from, that source's own, and so on. A `#(materialize)` build
+ * is a select over the author's source, whose own query is the first of
+ * these. Empty for a source that is not query-shaped.
+ */
+export function upstreamQueryStages(def: unknown): unknown[] {
+   const stages: unknown[] = [];
+   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+   let upstream: any = (def as any)?.query?.structRef;
+   for (let depth = 0; depth < MAX_UPSTREAM_QUERIES; depth++) {
+      const query = upstream?.query;
+      if (query === null || typeof query !== "object") break;
+      stages.push(...(Array.isArray(query.pipeline) ? query.pipeline : []));
+      upstream = query.structRef;
+   }
+   return stages;
 }
 
 /** {@link modelDefOf}, or undefined for no model, or one that holds none. */
@@ -39,29 +60,14 @@ export function sourceDefOf<T extends { _sourceDef: unknown }>(
    return source._sourceDef;
 }
 
-/**
- * The compiled model's `PersistSource` view of the query-shaped source
- * `sourceID` declares, read in that model's compile (its notes, positions
- * and node intact); undefined when the model cannot resolve it or it is not
- * query-shaped.
- */
-export function persistSourceOf(
-   model: unknown,
-   sourceID: string,
-): PersistSource | undefined {
-   try {
-      return (
-         model as { _persistSourceFor?: (id: string) => PersistSource }
-      )._persistSourceFor?.(sourceID);
-   } catch {
-      return undefined;
-   }
-}
-
 /** A persist source's compiled explore (its fields as Malloy presents them). */
 export function exploreOf<T extends { _explore: unknown }>(
    source: T,
 ): T["_explore"] {
+   // MALLOY-GAP(unfiled): PersistSource.explore. The public route,
+   // Model.getExploreByName(source.name), resolves a persisted dependency
+   // that is in no namespace to another source of that name
+   // (persist_source_columns.spec.ts).
    return source._explore;
 }
 
@@ -73,6 +79,9 @@ export function exploreOf<T extends { _explore: unknown }>(
 export function outputColumnsOf(source: {
    _explore: { structDef: unknown };
 }): [string | undefined, string | undefined, string | undefined][] {
+   // MALLOY-GAP(unfiled): a public numeric subtype on NumberField (integer or
+   // float); the public Field reads only `number`, and `intrinsicFields`
+   // leaves out the fields an `extend` computes, which this list keeps.
    const fields =
       (source._explore.structDef as { fields?: unknown[] }).fields ?? [];
    return fields.map((f) => {

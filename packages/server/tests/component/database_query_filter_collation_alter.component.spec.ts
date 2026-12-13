@@ -67,7 +67,7 @@ source: m_tab is raw extend {
   measure: c is count()
   measure: nb is count() { where: category = 'books' }
   view: v_books is { where: category = 'books'; select: id; order_by: id }
-  #@ persist name="qf_view"
+  #(materialize) name="qf_view"
   view: by_cat is { group_by: category; aggregate: c }
 }
 
@@ -76,7 +76,7 @@ source: r_src is raw extend {
   measure: rc is count()
 }
 
-#@ persist name="qf_query"
+#(materialize) name="qf_query"
 query: q_cat is raw -> { group_by: category; aggregate: n is count() }
 
 source: v is m_tab -> { select: id, category, sb is category = 'books' } extend {

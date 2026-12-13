@@ -1,0 +1,256 @@
+{
+  "bind": {
+    "buildErrors": {},
+    "built": [
+      {
+        "name": "mz_fact",
+        "tier": "database"
+      },
+      {
+        "name": "mz_dim",
+        "tier": "database"
+      }
+    ],
+    "verdicts": [
+      "mz_dim:serves",
+      "mz_fact:serves"
+    ],
+    "warnings": []
+  },
+  "queries": [
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "customers"
+          },
+          {
+            "classifications": [],
+            "path": "segment"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "segment"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "0a981de9cd246afb",
+          "kind": "reduce",
+          "measures": [
+            "customers"
+          ],
+          "source": "mz_dim",
+          "stages": 1
+        },
+        "source": "mz_dim"
+      },
+      "equalToLive": true,
+      "malloy": "run: mz_dim -> { group_by: segment; aggregate: customers }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "mz_dim",
+            "tableId": "d97e22c42cac6734195188c4a825c6947067a776f362f519546a5e1190f1d900"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "segment"
+          ],
+          "measures": [
+            "customers"
+          ],
+          "sourceName": "mz_dim"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "d97e22c42cac6734195188c4a825c6947067a776f362f519546a5e1190f1d900",
+          "tableSql": "sha256:fe613bd6e44da72b",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "the dimension source alone",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "region"
+          },
+          {
+            "classifications": [],
+            "path": "total"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "c0b69f6e16afa902",
+          "kind": "reduce",
+          "measures": [
+            "total"
+          ],
+          "source": "mz_fact",
+          "stages": 1
+        },
+        "source": "mz_fact"
+      },
+      "equalToLive": true,
+      "malloy": "run: mz_fact -> { group_by: region; aggregate: total }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "mz_fact",
+            "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "total"
+          ],
+          "sourceName": "mz_fact"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
+          "tableSql": "sha256:4f937df2d385f2df",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "the fact source alone",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "c.segment"
+          },
+          {
+            "classifications": [],
+            "path": "total"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "c.segment"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "aed4ad2a6d6eead2",
+          "kind": "reduce",
+          "measures": [
+            "total"
+          ],
+          "source": "mz_joined",
+          "stages": 1
+        },
+        "source": "mz_joined"
+      },
+      "equalToLive": true,
+      "malloy": "run: mz_joined -> { group_by: c.segment; aggregate: total }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "mz_fact",
+            "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "c.segment"
+          ],
+          "measures": [
+            "total"
+          ],
+          "sourceName": "mz_joined"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
+          "tableSql": "sha256:efe9454b1e2c2344",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "the fact source joined to the dimension",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    }
+  ]
+}

@@ -48,15 +48,6 @@ import {
    recordConnectionsManagedForTests,
 } from "./connection_type";
 
-// The package sandbox stands in for a warehouse in these fixtures: a
-// `storage=` build cannot read the sandbox, and the plan refuses a `storage=`
-// source on it (storage_source_unsupported).
-let restoreConnectionTypes: () => void;
-beforeAll(() => {
-   restoreConnectionTypes = recordConnectionsAsForTests({ duckdb: "postgres" });
-});
-afterAll(() => restoreConnectionTypes());
-
 let rootDir: string;
 let envPath: string;
 let harness: MetricsHarness;
@@ -140,8 +131,7 @@ describe("an invalid #@ persist annotation fails the load", () => {
          const message = await loadError(
             `${RAW}#@ persist name="t\n${ROLLUP}\n`,
          );
-         expect(message).toContain("model.malloy: ");
-         expect(message).toContain("does not parse");
+         expect(message).toMatch(/model\.malloy line \d+: .*does not parse/);
          expect(message).toContain("[persist-unparseable]");
       },
       { timeout: 30000 },
@@ -227,16 +217,8 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
          `${RAW}#@ persist name="t" partition="category"\n${ROLLUP}\n`,
       ],
       [
-         "a storage=",
-         `${RAW}#@ persist name="t" storage="lake" partition="category"\n${ROLLUP}\n`,
-      ],
-      [
          "a list-valued",
          `${RAW}#@ persist name="t" partition=[category]\n${ROLLUP}\n`,
-      ],
-      [
-         "a nested",
-         `${RAW}#@ persist { name="t" partition="category" }\n${ROLLUP}\n`,
       ],
       ["an otherwise-refused source's", GIVEN_IN_QUERY],
    ])(
@@ -254,12 +236,25 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
    );
 
    it(
-      "an unknown key, with the likely spelling",
+      "a key inside #@ persist { … } on a source, as an old key form alone",
+      async () => {
+         const message = await loadError(
+            `${RAW}#@ persist { name="t" partition="category" }\n${ROLLUP}\n`,
+         );
+         expect(message).toContain("[annotation-old-key-form]");
+         expect(message).not.toContain("[persist-retired-key]");
+         expect(message).not.toContain("[persist-unknown-key]");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "#12: an unknown key, with the likely spelling",
       async () => {
          const message = await loadError(
             `${RAW}#@ persist nmae="t"\n${ROLLUP}\n`,
          );
-         expect(message).toContain("did you mean `name=`?");
+         expect(message).toContain("did you mean `#(materialize) name=`?");
          expect(message).toContain("[persist-unknown-key]");
       },
       { timeout: 30000 },
@@ -271,62 +266,19 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
          `${RAW}#@ persist\nsource: passthrough is duckdb.table('rows.csv') extend { where: a > 0 }\n`,
       ],
       [
-         // A table base with only a measure added: Malloy plans nothing for
-         // it, and a run used to refuse every sibling's build over it.
-         "a table base with a measure, stored",
-         `${RAW}#@ persist storage="lake"\nsource: passthrough is duckdb.table('rows.csv') extend { measure: n is count() }\n`,
+         "a table base with a measure",
+         `${RAW}#@ persist\nsource: passthrough is duckdb.table('rows.csv') extend { measure: n is count() }\n`,
       ],
    ])(
-      "a #@ persist on a shape Malloy does not plan: %s",
+      "#@ persist on a table-shaped source loads, read as #(materialize): %s",
       async (_case, model) => {
-         const message = await loadError(model);
-         expect(message).toContain('#@ persist source "passthrough"');
-         expect(message).toContain("[persist-not-materializable]");
-      },
-      { timeout: 30000 },
-   );
-
-   it(
-      "names #(materialize) as the fix",
-      async () => {
-         const model = `${RAW}#@ persist\nsource: passthrough is duckdb.table('rows.csv') extend { where: a > 0 }\n`;
-         const on = await withMaterialize(() => loadError(model));
-         expect(on).toContain(
-            "Mark a table-shaped source `#(materialize)` instead, which stores a table-shaped source as well as a query-shaped one",
-         );
-         expect(on).toContain("[persist-not-materializable]");
-      },
-      { timeout: 60000 },
-   );
-});
-
-describe("a storage= source on a DuckLake catalog that carries author SQL", () => {
-   // The sandbox stands in for a DuckLake catalog: its build runs inside the
-   // catalog, on a session that runs only SQL Malloy generated.
-   let restore: () => void;
-   beforeAll(() => {
-      restore = recordConnectionsAsForTests({ duckdb: "ducklake" });
-   });
-   afterAll(() => restore());
-
-   it(
-      "is refused at load with persist-not-built, not left to fail at build",
-      async () => {
-         const pkg = await loadPackage(
-            `${RAW}#@ persist name="t" storage=lake\n${ROLLUP}\n`,
-         );
-         const [warning] = coded(pkg, "persist-not-built");
-         expect(warning).toMatchObject({ severity: "warn", subject: "daily" });
-         const refused = Object.values(
-            pkg.getBuildPlan()?.refusedSources ?? {},
-         );
-         expect(refused.map((r) => [r.name, r.tier, r.reason])).toEqual([
-            ["daily", "storage", "storage_source_unsupported"],
-         ]);
-         expect(refused[0].message).toContain(
-            "cannot be materialized: it reads source 'raw', which is an .sql() source, and its connection 'duckdb' is a DuckLake catalog",
-         );
-         expect(Object.keys(pkg.getBuildPlan()?.sources ?? {})).toEqual([]);
+         const pkg = await loadPackage(model);
+         expect(
+            Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => [
+               s.name,
+               s.origin,
+            ]),
+         ).toContainEqual(["passthrough", "materialize"]);
       },
       { timeout: 30000 },
    );
@@ -356,19 +308,19 @@ describe("a source over author SQL on a managed connection", () => {
       ]);
 
    it(
-      "is refused at load in the database tier, with persist-not-built",
+      "is refused at load in the database tier, with materialize-not-built",
       async () => {
          managed();
          const pkg = await loadPackage(
             `${RAW}#@ persist name="t"\n${ROLLUP}\n`,
          );
-         const [warning] = coded(pkg, "persist-not-built");
+         const [warning] = coded(pkg, "materialize-not-built");
          expect(warning).toMatchObject({ severity: "warn", subject: "daily" });
          expect(warning.message).toContain(
             "it reads source 'raw', which is an .sql() source, and its connection 'duckdb' is a managed database",
          );
          expect(refusals(pkg)).toEqual([
-            ["daily", "database", "storage_source_unsupported"],
+            ["daily", "database", "managed_author_sql"],
          ]);
          expect(Object.keys(pkg.getBuildPlan()?.sources ?? {})).toEqual([]);
          // Answered live: no table is bound, and the query reads the source.
@@ -394,7 +346,7 @@ describe("a source over author SQL on a managed connection", () => {
 source: lab_sql is duckdb.sql("""SELECT 'A' AS category""")
 `,
          );
-         const [warning] = coded(pkg, "persist-not-built");
+         const [warning] = coded(pkg, "materialize-not-built");
          expect(warning.subject).toBe("lab_sql");
          expect(warning.message).toContain(
             "cannot be materialized: it is an .sql() source, and its connection",
@@ -417,7 +369,7 @@ source: lab_sql is duckdb.sql("""SELECT 'A' AS category""")
                subject: "kept",
             });
             expect(refusals(pkg)).toEqual([
-               ["kept", "database", "storage_source_unsupported"],
+               ["kept", "database", "managed_author_sql"],
             ]);
          });
       },
@@ -445,7 +397,7 @@ describe("annotation findings on a loaded package", () => {
       "codes a pre-aggregation of a field the source hides",
       async () => {
          const pkg = await loadPackage(`${RAW}source: orders is raw extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   private measure: total is amount.sum()
 }
 `);
@@ -487,12 +439,12 @@ describe("annotation findings on a loaded package", () => {
    );
 
    it(
-      "plans #(materialize) name= at that name, whatever the package's scope, database or stored",
+      "plans #(materialize) name= at that name, whatever the package's scope",
       async () => {
          await withMaterialize(async () => {
             for (const [manifest, keys] of [
                [{}, ""],
-               [{ materialization: { scope: "package" } }, ' storage="lake"'],
+               [{ materialization: { scope: "package" } }, ""],
                [{ materialization: { scope: "version" } }, ""],
             ] as const) {
                for (const [name, written] of [
@@ -548,7 +500,7 @@ source: v2 is raw extend { where: amount > 0 }
                .split("\n")
                .filter((l) => l.includes("[materialization-table-collision]"));
             expect(
-               lines.some((l) => l.includes('#@ persist source "v1"')),
+               lines.some((l) => l.includes('#(materialize) on source "v1"')),
             ).toBe(true);
             expect(lines.some((l) => l.includes('source "v2"'))).toBe(true);
          });
@@ -563,9 +515,9 @@ source: v2 is raw extend { where: amount > 0 }
             const message =
                await loadError(`${RAW}source: orders is raw extend {
   measure: n is count()
-  #@ persist name="t5"
+  #(materialize) name="t5"
   view: by_a is { group_by: category; aggregate: n }
-  #@ persist name="t5"
+  #(materialize) name="t5"
   view: by_b is { group_by: amount; aggregate: n }
 }
 `);
@@ -588,7 +540,7 @@ describe("an invalid #(materialize) fails the load", () => {
       ],
       [
          "partition=",
-         '#(materialize) name="t" storage="lake" partition="category"',
+         '#(materialize) name="t" partition="category"',
          "[materialize-retired-key]",
          "partition= is not supported",
       ],
@@ -627,10 +579,10 @@ describe("an invalid #(materialize) fails the load", () => {
                });
                return loadPackage(model, manifest);
             };
-            const defaultedAndNamed = `${RAW}#(materialize) storage="lake"
+            const defaultedAndNamed = `${RAW}#(materialize)
 source: daily is raw extend { where: amount > 0 }
 
-#(materialize) name="daily" storage="lake"
+#(materialize) name="daily"
 source: other is raw extend { where: amount < 0 }
 `;
             for (const manifest of [
@@ -640,10 +592,10 @@ source: other is raw extend { where: amount < 0 }
                const pkg = await reload(defaultedAndNamed, manifest);
                expect(coded(pkg, "materialize-not-built")).toEqual([]);
             }
-            const twoNamed = `${RAW}#(materialize) name="t" storage="lake"
+            const twoNamed = `${RAW}#(materialize) name="t"
 source: daily is raw extend { where: amount > 0 }
 
-#(materialize) name="t" storage="lake"
+#(materialize) name="t"
 source: other is raw extend { where: amount < 0 }
 `;
             const collisions = (message: string) =>
@@ -723,11 +675,11 @@ describe("the load failure for invalid materialization annotations", () => {
    it("names every malformed finding on any route, and nothing unservable", () => {
       const finding = (
          route: string,
-         tier: PackageAnnotationFinding["tier"],
+         outcome: PackageAnnotationFinding["outcome"],
          code: string,
       ): PackageAnnotationFinding => ({
          route,
-         tier,
+         outcome,
          code,
          message: `${code} on ${route}`,
          subject: "orders",
@@ -735,14 +687,14 @@ describe("the load failure for invalid materialization annotations", () => {
       });
       expect(
          failureOf([
-            finding("preaggregate", "malformed", "rollup-invalid"),
+            finding("preaggregate", "malformed", "preaggregate-retired"),
             finding("materialize", "malformed", "materialize-unparseable"),
             finding("materialize", "unservable", "materialize-not-built"),
             finding("@", "malformed", "persist-unknown-key"),
             finding("@", "unservable", "persist-view-not-built"),
          ]).split("\n"),
       ).toEqual([
-         "m.malloy: rollup-invalid on preaggregate. [rollup-invalid]",
+         "m.malloy: preaggregate-retired on preaggregate. [preaggregate-retired]",
          "m.malloy: materialize-unparseable on materialize. [materialize-unparseable]",
          "m.malloy: persist-unknown-key on @. [persist-unknown-key]",
       ]);

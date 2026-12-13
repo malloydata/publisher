@@ -7,8 +7,6 @@ import assert from "node:assert";
 import {
    assertAtMostOneRequiredFilterPerIndexedDimension,
    assertNoRequiredParametersOnIndexedDimension,
-   assertIndexedFieldIsDimension,
-   assertNoForbiddenIndexPolicyKeys,
    type DimIndexCandidate,
 } from "./dim_index_discovery";
 
@@ -146,84 +144,6 @@ describe("assertNoRequiredParametersOnIndexedDimension", () => {
       assert.doesNotThrow(() =>
          assertNoRequiredParametersOnIndexedDimension(
             candidates,
-            "orders.malloy",
-         ),
-      );
-   });
-});
-
-describe("assertIndexedFieldIsDimension", () => {
-   const base = {
-      sourceName: "orders",
-      fieldName: "total",
-      modelFilePath: "orders.malloy",
-   };
-
-   test("rejects #(index) on a non-dimension (measure/view/join)", () => {
-      assert.throws(
-         () =>
-            assertIndexedFieldIsDimension({
-               ...base,
-               isDimension: false,
-            }),
-         /is not a dimension|only dimension\/column fields can be indexed/i,
-      );
-   });
-
-   test("allows #(index) on a dimension", () => {
-      // Non-public fields never reach this assert — they are skipped upstream
-      // in collectDimIndexCandidates — so it only guards the placement (kind)
-      // of a public tagged field.
-      assert.doesNotThrow(() =>
-         assertIndexedFieldIsDimension({
-            ...base,
-            fieldName: "carrier",
-            isDimension: true,
-         }),
-      );
-   });
-});
-
-describe("assertNoForbiddenIndexPolicyKeys", () => {
-   test("throws when the #(index) declares schedule=", () => {
-      assert.throws(
-         () =>
-            assertNoForbiddenIndexPolicyKeys(
-               candidate(),
-               ['#(index schedule="0 */6 * * *")'],
-               "orders.malloy",
-            ),
-         /schedule.*package-level|Remove schedule= from #\(index\)/i,
-      );
-   });
-
-   test("throws when the #(index) declares sharing=", () => {
-      assert.throws(
-         () =>
-            assertNoForbiddenIndexPolicyKeys(
-               candidate(),
-               ["#(index sharing=private)"],
-               "orders.malloy",
-            ),
-         /scope is a package-level mode|Remove sharing= from #\(index\)/i,
-      );
-   });
-
-   test("allows an #(index) with only freshness/refresh", () => {
-      assert.doesNotThrow(() =>
-         assertNoForbiddenIndexPolicyKeys(
-            candidate(),
-            ['#(index freshness.window="24h" refresh=full)'],
-            "orders.malloy",
-         ),
-      );
-   });
-
-   test("allows a bare #(index)", () => {
-      assert.doesNotThrow(() =>
-         assertNoForbiddenIndexPolicyKeys(
-            candidate(),
-            ["#(index)"],
             "orders.malloy",
          ),
       );

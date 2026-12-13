@@ -47,13 +47,13 @@ instruction list. Absent, strict must refuse. Present, strict must be satisfied.
 
 source: orders is orders_pg.table('public.sbh_orders')
 
-#@ persist name="sbh_daily" storage=lake
+#@ persist name="sbh_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="sbh_rollup" storage=lake
+#@ persist name="sbh_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -65,8 +65,8 @@ Both sources in one strict instruction list, upstream first. `daily` is built
 here, so `rollup` must resolve it from this build rather than refusing — and
 must not recompute it from raw either, which is what strict exists to forbid.
 
-- daily -> sbh_daily__g1 @ lake
-- rollup -> sbh_rollup__g1 @ lake
+- daily -> sbh_daily__g1
+- rollup -> sbh_rollup__g1
 
 ## Bind sbh
 

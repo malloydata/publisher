@@ -32,7 +32,7 @@
  *   once ANY field in the package carries a class (`classificationWarnings`
  *   in ./classification_report.ts). Self-declaring: a package that
  *   classifies nothing is not warned about. A malformed annotation warns
- *   `classification-malformed` naming the field and the fix.
+ *   `classification-unread` naming the field and the fix.
  * - **Ceiling.** `#(carries)` on a source lists the classes a caller may
  *   reach from it. A field reachable from that source (own, inherited,
  *   inferred, or through a join) with any class off the list, or no class at
@@ -49,15 +49,17 @@
  * `#(doc)` and the gates, the other annotations an agent reads for meaning
  * and policy, and Malloy claims no interpretation of it. The one rule a route
  * imposes is that the tokens follow the closing parenthesis, since Malloy
- * ends a route at the first whitespace: `#(classification phi)` warns
- * `malformed-route` at compile; `#(classification) "phi"` is the form.
+ * ends a route at the first whitespace: `#(classification phi)` is
+ * Malloy's `malformed-route` at compile and the package's
+ * `annotation-malformed-route` warning at load, and declares nothing;
+ * `#(classification) "phi"` is the form.
  */
 
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import {
    byCodepoint,
-   isOnRoute,
-   payloadsOnRoute,
+   governanceRouteOf,
+   governancePayloads,
    readRouteList,
    tokenSet,
 } from "./annotation_reader";
@@ -81,7 +83,7 @@ export type ApiPackageWarning = NonNullable<
 /** `PackageWarning.code` of a published source with unclassified fields. */
 export const CLASSIFICATION_COVERAGE = "classification-coverage";
 /** `PackageWarning.code` of a `#(classification)` or `#(carries)` annotation that names nothing usable. */
-export const CLASSIFICATION_MALFORMED = "classification-malformed";
+export const CLASSIFICATION_UNREAD = "classification-unread";
 /** `PackageWarning.code` of a computed field that declares a lower class than the fields it reads. */
 export const CLASSIFICATION_DOWNGRADE = "classification-downgrade";
 
@@ -92,9 +94,10 @@ function annotationText(a: AnnotationText): string {
    return typeof a === "string" ? a : a.value;
 }
 
-/** Whether an annotation line is a `#(classification)` or `#(carries)` note. */
+/** Whether an annotation line is a `#(classification)` or `#(carries)` note, read wide (`governanceRouteOf`). */
 export function isClassificationLine(text: string): boolean {
-   return isOnRoute(text, "classification") || isOnRoute(text, "carries");
+   const route = governanceRouteOf(text);
+   return route === "classification" || route === "carries";
 }
 
 /** Codepoint order, so two servers on identical bytes agree (see annotation_reader.ts). */
@@ -110,7 +113,7 @@ export function readClassification(
    annotations: ReadonlyArray<AnnotationText> | undefined,
 ): { values: string[]; malformed?: string } {
    if (!annotations || annotations.length === 0) return { values: [] };
-   const contents = payloadsOnRoute(
+   const contents = governancePayloads(
       annotations.map(annotationText),
       "classification",
    );
@@ -151,7 +154,7 @@ export function readCarries(annotations: AnnotationsDef | undefined): {
             malformed: `has an annotation chain deeper than ${MAX_CARRIES_HOPS} levels, past which its #(carries) cannot be read`,
          };
       }
-      const contents = payloadsOnRoute(ownTexts(node), "carries");
+      const contents = governancePayloads(ownTexts(node), "carries");
       if (contents.length > 0) {
          const classes = new Set<string>();
          for (const content of contents) {
@@ -629,8 +632,10 @@ function walkForCarries(
          const notes = obj[key];
          if (
             Array.isArray(notes) &&
-            notes.some((n) =>
-               isOnRoute(String((n as { text?: unknown })?.text), "carries"),
+            notes.some(
+               (n) =>
+                  governanceRouteOf(String((n as { text?: unknown })?.text)) ===
+                  "carries",
             )
          ) {
             return true;

@@ -25,8 +25,8 @@ source: region_day is orders_raw -> {
   aggregate: day_total is amount.sum(), day_orders is count()
 }
 
-#(materialize) storage="lake" inline=["d"]
-source: orders_day is __served_copy_alias_of_lake.virtual('cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20')::orders_day__served extend {
+#(materialize) inline=["d"]
+source: orders_day is duckdb.virtual('cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20')::orders_day__served extend {
   internal rename:
     d__region__stored is d__region
     d__order_date__stored is d__order_date
@@ -44,15 +44,15 @@ source: orders_day is __served_copy_alias_of_lake.virtual('cf6c2281690c971942ff3
     customer_id__stored is customer_id
     order__stored is order
   dimension:
-    id is id__stored::"HUGEINT"
-    customer_id is customer_id__stored::"HUGEINT"
-    order is order__stored::"HUGEINT"
+    id is id__stored::"BIGINT"
+    customer_id is customer_id__stored::"BIGINT"
+    order is order__stored::"BIGINT"
 
   measure: n is count()
 }
 
 // Refused: a term that is not an equality between two fields.
-#(materialize) storage="lake" inline=["d"]
+#(materialize) inline=["d"]
 source: orders_day_filtered is orders_raw extend {
   join_one: d is region_day on region = d.region and d.day_orders > 1
   measure: n is count()

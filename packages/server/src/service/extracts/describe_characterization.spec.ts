@@ -503,7 +503,7 @@ async function rendered(): Promise<string> {
    );
 
    const unsupported = await describeExtractColumns(
-      { name: "sf", dialectName: "snowflake" } as unknown as Connection,
+      { name: "my", dialectName: "mysql" } as unknown as Connection,
       { sql: "SELECT 1", columns: [] },
       { target },
    );

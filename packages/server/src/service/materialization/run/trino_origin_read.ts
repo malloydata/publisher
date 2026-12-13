@@ -21,12 +21,11 @@
  */
 
 import type { components } from "../../../api";
-import { castFix, targetText } from "../../extracts/extract_findings";
 import {
    castHead,
    type ExtractDescribedColumn,
 } from "../../extracts/extract_types";
-import { parseTrinoType, type TrinoType } from "../../extracts/trino_describe";
+import { parseTrinoType, type TrinoType } from "../../extracts/trino_type";
 import { TRINO } from "../../dialects/trino";
 import { quoteIdentifier } from "../../quoting";
 import {
@@ -204,7 +203,7 @@ export function trinoOriginRead(
       const x = `__o.${q(column.name)}`;
       return `CASE WHEN ${pastMicroseconds(x, column.type, v)} THEN ${pastMicrosecondsValue(x, column.type, v)} END AS ${q(check)}`;
    });
-   const where = `${targetText(extractTargetFormOf(planned))}.`;
+   const label = planned.label ?? planned.queryName;
    const target = extractTargetFormOf(planned);
    return {
       wrap: (sql) =>
@@ -230,19 +229,22 @@ export function trinoOriginRead(
                      ...target,
                      column: column.name,
                   },
-                  message: `${where}${column.name} holds ${String(row[check])} on ${planned.originConnection}, a ${column.originType} with a digit past the microsecond; the extract stores timestamps to the microsecond`,
+                  message: `${label}.${column.name} holds ${String(row[check])} on ${planned.originConnection}, a ${column.originType} with a digit past the microsecond; the extract stores timestamps to the microsecond`,
                   why: "an extract must hold every value exactly, and its timestamps hold microseconds",
                   fix: top
                      ? [
                           {
-                             ...castFix(
-                                target,
-                                column.name,
-                                `${castHead(column.name)}::"${micro}"`,
-                                true,
-                                "rounds to the microsecond at the origin",
-                             ),
-                          } as ExtractFinding["fix"][number],
+                             requiresConfirmation: true,
+                             note: "rounds to the microsecond at the origin",
+                             edits: [
+                                {
+                                   kind: "set_query_column",
+                                   ...target,
+                                   column: column.name,
+                                   expression: `${castHead(column.name)}::"${micro}"`,
+                                },
+                             ],
+                          },
                        ]
                      : [],
                };

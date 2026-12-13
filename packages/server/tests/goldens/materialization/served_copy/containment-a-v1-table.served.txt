@@ -14,13 +14,13 @@ type: p_kept__served is {
 
 source: events is duckdb.table('events')
 
-#@ persist storage="lake"
-source: p_kept is __served_copy_alias_of_unknown.virtual('h0')::p_kept__served extend {
+#@ persist
+source: p_kept is duckdb.virtual('<table of p_kept>')::p_kept__served extend {
   measure: total is amount.sum()
 }
 
-#@ persist storage="lake"
-source: p_broken is __served_copy_alias_of_unknown.virtual('h1')::p_broken__served extend {
+#@ persist
+source: p_broken is duckdb.virtual('<table of p_kept>')::p_broken__served extend {
   measure: total is amount.sum()
 }
 
@@ -35,12 +35,12 @@ type: p_kept__served is {
 
 source: events is duckdb.table('events')
 
-#@ persist storage="lake"
-source: p_kept is __served_copy_alias_of_unknown.virtual('h0')::p_kept__served extend {
+#@ persist
+source: p_kept is duckdb.virtual('<table of p_kept>')::p_kept__served extend {
   measure: total is amount.sum()
 }
 
-#@ persist storage="lake"
+#@ persist
 source: p_broken is events -> { select: org, amount } extend {
   measure: total is amount.sum()
 }

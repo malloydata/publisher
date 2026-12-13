@@ -47,16 +47,28 @@ describe("the incremental refresh's dialect facts", () => {
    it("decodes a table path by each decoding dialect's identifier rules", () => {
       const decode = (dialect: string, p: string) =>
          decodeTablePathSegments(dialect, p) ?? null;
-      // Unquoted parts keep their case in DuckDB and BigQuery, fold to lower
-      // in Postgres and to upper in Snowflake; quoted parts keep theirs.
-      expect(decode("duckdb", "Lake.Main.T")).toEqual(["Lake", "Main", "T"]);
-      expect(decode("standardsql", "Lake.Main.T")).toEqual([
-         "Lake",
-         "Main",
+      // A plain name Publisher wrote keeps its case everywhere, as the build
+      // created it. In a name written as SQL, unquoted parts keep their case
+      // in DuckDB and BigQuery, fold to lower in Postgres and to upper in
+      // Snowflake; quoted parts keep theirs.
+      for (const dialect of [
+         "duckdb",
+         "standardsql",
+         "postgres",
+         "snowflake",
+      ]) {
+         expect(decode(dialect, "Lake.Main.T")).toEqual(["Lake", "Main", "T"]);
+      }
+      expect(decode("postgres", 'Lake.Main."T"')).toEqual([
+         "lake",
+         "main",
          "T",
       ]);
-      expect(decode("postgres", "Lake.Main.T")).toEqual(["lake", "main", "t"]);
-      expect(decode("snowflake", "Lake.Main.T")).toEqual(["LAKE", "MAIN", "T"]);
+      expect(decode("snowflake", 'Lake.Main."T"')).toEqual([
+         "LAKE",
+         "MAIN",
+         "T",
+      ]);
       expect(decode("snowflake", '"a.b".c')).toEqual(["a.b", "C"]);
       expect(decode("postgres", '"S"."T"')).toEqual(["S", "T"]);
       // A backticked part is BigQuery's quote; a double-quoted one is not.

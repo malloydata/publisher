@@ -11,6 +11,7 @@
  * a table takes from the sources served through it, as v1 stamped it.
  */
 
+import { parseSourceID } from "../../source_identity";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -23,7 +24,6 @@ import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { splitSourceID } from "../domain/table_plans";
 import {
    collectModelBuildPlan,
    derivePackagePlan,
@@ -117,7 +117,7 @@ async function plan(text: string, prefix = "p"): Promise<Planned> {
          null,
       );
       const wire = packagePlan.plan;
-      const nameOf = (id: string) => splitSourceID(id)?.name ?? id;
+      const nameOf = (id: string) => parseSourceID(id)?.name ?? id;
       const index = declaredFreshnessIndex(wire);
       return {
          wire: Object.fromEntries(
@@ -324,11 +324,6 @@ describe("a table takes the narrowest freshness of every source served through i
          "a base with no freshness, an extension's window and stale_ok: no stale serving",
          `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n#@ freshness.window="5s" freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 5, freshnessFallback: "live" },
-      ],
-      [
-         "a base's fail over an extension's stale_ok: fail",
-         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="fail"\nsource: q is ${QUERY}\n#@ freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n`,
-         { freshnessWindowSeconds: 5, freshnessFallback: "fail" },
       ],
       [
          "a base's stale_ok and an extension's narrower window: stale_ok kept, the extension inheriting it",

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { tablePathParts } from "../quoting";
+import { TablePath } from "../quoting";
 
 /**
  * The parts of a Trino table path (`catalog.schema.table`), each bare or in
@@ -12,5 +12,5 @@ import { tablePathParts } from "../quoting";
  */
 export function trinoNameParts(path: string | undefined): string[] {
    if (path === undefined) return [];
-   return tablePathParts(path, "trino", { strict: true }) ?? [];
+   return TablePath.parts(path, "trino", { strict: true }) ?? [];
 }

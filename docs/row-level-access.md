@@ -237,8 +237,15 @@ curl -s -X POST $API/index.malloy/query -H 'content-type: application/json' \
 
 ## Locking the base source
 
-Neither `where:` nor `#(access_filter)` is walked through joins — both apply to the source a query
-enters through. (A row-level gate on the entry point may _reference_ a field on a joined source —
+A gate is not walked through joins: an author join never carries the joined source's
+`#(access_filter)` or `#(authorize)`, at any depth, so both apply only to the source a query
+enters through. A joined source's own `where:` is different: it is part of what that source means,
+so it does apply through the join, live and from a stored table alike, and a `where:` that reads a
+given is bound to each caller's values. That makes it useful for scoping what a join reads (the
+[visibility idiom](materialization.md#a-join-to-a-given-scoped-source)), but it is not a gate:
+it does not lock or filter the entry point, and a source that reads the same rows without that
+`where:` (its base, or a join to the base) is not held by it.
+(A row-level gate on the entry point may _reference_ a field on a joined source —
 see [authorize.md § entry point](authorize.md#the-entry-point-and-only-the-entry-point) — but that
 is not the same as a joined source's own gate firing; the rule here is unchanged. When such a source
 is materialized in its warehouse and its table stores that joined value, through an `inline=` join or

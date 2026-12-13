@@ -11,6 +11,7 @@
 import {
    autoGeneration,
    autoMode,
+   generationPrefix,
    generationTable,
    type EchoedGeneration,
    type ExtractBuildOrder,
@@ -89,7 +90,7 @@ export async function autoExtractOrders(
             listed: (
                await rowsOf(
                   session,
-                  `SELECT lower(table_name) AS t FROM duckdb_tables() WHERE lower(database_name) = lower(${duckdbString(site.destinationName)}) AND lower(schema_name) = lower(${duckdbString(site.schema)}) AND starts_with(lower(table_name), ${duckdbString(`${p.address}__g`)})`,
+                  `SELECT lower(table_name) AS t FROM duckdb_tables() WHERE lower(database_name) = lower(${duckdbString(site.destinationName)}) AND lower(schema_name) = lower(${duckdbString(site.schema)}) AND starts_with(lower(table_name), ${duckdbString(generationPrefix(p.address))})`,
                )
             ).map((r) => String(r.t)),
             tagged: await taggedSnapshots(

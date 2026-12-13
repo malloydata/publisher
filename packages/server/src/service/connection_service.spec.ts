@@ -865,6 +865,7 @@ describe("service/connection_service", () => {
             config: duckdbConnection,
          };
          const mockProject = {
+            listStorageDestinations: sinon.stub().returns([]),
             listApiConnections: sinon.stub().returns([duckdbConnection]),
             getApiConnection: sinon.stub().returns(duckdbConnection),
             updateConnections: sinon.stub(),

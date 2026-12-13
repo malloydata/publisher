@@ -55,7 +55,7 @@ function model(who: string): string {
       `source: base2 is warehouse.sql("SELECT '${who}' AS who, 2 AS k")`,
       "#@ persist",
       "source: summary is base1 -> { group_by: who }",
-      '#@ persist name="named_t"',
+      '#(materialize) name="named_t"',
       "source: named is base2 -> { group_by: who }",
       "",
    ].join("\n");
@@ -342,7 +342,7 @@ describe("two packages on one warehouse connection", () => {
          [
             "##! experimental.persistence",
             `source: base1 is warehouse.sql("SELECT 'pa' AS who, 1 AS k")`,
-            `#@ persist name="${summaryTable("pb")}"`,
+            `#(materialize) name="${summaryTable("pb")}"`,
             "source: summary is base1 -> { group_by: who }",
             "",
          ].join("\n"),
@@ -351,7 +351,7 @@ describe("two packages on one warehouse connection", () => {
       // (the build's own ownership check stays, behind it).
       await expect(
          env.getPackage(parsePackageName("pa"), true),
-      ).rejects.toThrow("[persist-invalid]");
+      ).rejects.toThrow("[materialize-invalid]");
       await build("pb");
       expect(await who("pb", "summary")).toBe("pb");
    });

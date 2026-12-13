@@ -3,7 +3,7 @@
 
 import { DEFAULT_CALLER_HEADER } from "../../constants";
 import { setting } from "../setting";
-import { boolean, integer, oneOf, string, structured } from "../types";
+import { boolean, integer, list, oneOf, string, structured } from "../types";
 
 /** The configuration design's "Server (top level)" table. */
 export const server = [
@@ -72,6 +72,36 @@ export const server = [
       aliases: { env: ["PUBLISHER_RATE_LIMIT"] },
    }),
    setting({
+      key: "contractLargeColumns",
+      type: integer({ min: 1 }),
+      default: 5000,
+      description:
+         "Columns above which a version's inferred input contract warns `load-contract-large`.",
+      notes: "A published version's inferred input contract (docs/inputs.md) covers every column of every source it exports, and the columns everything else in it reads. Above this many columns, summed over every table it reads, each load that checks the contract reports the warning `load-contract-large`, naming the column and table counts. It never refuses anything, and there is no cap. Narrow the package's exported sources with `accept:` and `except:` to shrink the contract. Must be a positive integer, or startup fails.",
+   }),
+   setting({
+      key: "contractLocationRoots",
+      type: list({
+         ordered: false,
+         item: {
+            // A gs:// or s3:// bucket with a `/` after it (the whole bucket is
+            // `gs://bucket/`, written so) and a key of non-empty segments, or
+            // an absolute path other than `/`; no `..` or `.` segment, no
+            // empty one, no percent-encoding, backslash, `?`, `#` or control
+            // character.
+            pattern:
+               // eslint-disable-next-line no-control-regex
+               /^(?![\s\S]*(?:^|\/)\.{1,2}(?:\/|$))(?![\s\S]*[%\\?#\u0000-\u001f\u007f])(?:(?:gs|s3):\/\/[a-z0-9][a-z0-9._-]*\/(?:[^/]+(?:\/[^/]+)*\/?)?|\/[^/]+(?:\/[^/]+)*\/?)$/,
+            expected:
+               "gs://bucket/prefix, s3://bucket/prefix or absolute-path roots (a whole bucket written gs://bucket/)",
+         },
+      }),
+      default: [],
+      description:
+         "Where a version's `contractLocation` may be, besides the environment's package storage.",
+      notes: "A host keeps each published version's input contract (docs/inputs.md, section 2) and names it as `contractLocation` on a placement, bind or reload. A `contractLocation` must be under the environment's package storage or under one of these roots: a `gs://bucket/prefix`, an `s3://bucket/prefix` or an absolute local path. A root matches by whole path segments of the same scheme and bucket: `gs://bucket/prefix` admits `gs://bucket/prefix/v1/contract.json`, never `gs://bucket-other/...` or `gs://bucket/prefix2/...`; a whole bucket is written `gs://bucket/`. A location with a `..`, `.` or empty segment, percent-encoding or a backslash is refused, and a local one is resolved through its symlinks first and read at the resolved path. Nothing a request names (its `manifestLocation` included) widens this. Empty by default: package storage only. A relative path, `/` alone, another scheme, a bucket with no `/` after it, an empty segment, or a `?`, `#` or control character fails startup.",
+   }),
+   setting({
       key: "frameAncestors",
       type: string(),
       default: "'self'",
@@ -104,10 +134,10 @@ export const server = [
    setting({
       key: "packageInlineFields",
       type: oneOf(["off", "on"]),
-      default: "on",
+      default: "off",
       description:
-         "on keeps the fields that moved off Package (buildPlan, secureGivens, embeddingIndex, the manifest-binding and serving fields) inline in a package response, marked deprecated; off leaves each where it now lives. A transition setting a later release turns off, then removes.",
-      notes: "`on` or `off`: whether a package response carries the deprecated fields `api-doc.yaml` marks on `Package`, and a `GET /status` entry the whole package response. Off, each is read only at its own route: the serving and manifest-binding fields (`status`, `loaded`, `archiveStatus`, `servedRevision`, `sourceContentSha`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri`, `storageServeBindings`) at `GET …/packages/{pkg}/status`, `buildPlan` at `…/build-plan`, `embeddingIndex` at `…/embedding-index`, `classification` at `…/classification`, and `secureGivens` as each model's `givens[].secure` at `…/entities`. `warnings` and `exploresWarnings` stay on the package either way. A transition flag: a later release turns it off by default and the one after removes it with the fields, so move readers to the new locations now. Any other value fails startup.",
+         "on keeps the fields that moved off Package (buildPlan, secureGivens, embeddingIndex, the manifest-binding and serving fields) inline in a package response, marked deprecated; off leaves each where it now lives. A transition setting, off by default; a later release removes it.",
+      notes: "`on` or `off`: whether a package response carries the deprecated fields `api-doc.yaml` marks on `Package`, and a `GET /status` entry the whole package response. Off, each is read only at its own route: the serving and manifest-binding fields (`status`, `loaded`, `archived`, `servedRevision`, `sourceContentSha`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri`) at `GET …/packages/{pkg}/status`, `buildPlan` at `…/build-plan`, `embeddingIndex` at `…/embedding-index`, `classification` at `…/classification`, and `secureGivens` as each model's `givens[].secure` at `…/entities`. `warnings` and `exploresWarnings` stay on the package either way. A transition flag, off by default: a later release removes it with the fields, so move readers to the new locations now. Any other value fails startup.",
       // A transition setting, which the design gives no flag.
       noFlag: true,
       aliases: { env: ["PUBLISHER_PACKAGE_INLINE_FIELDS"] },

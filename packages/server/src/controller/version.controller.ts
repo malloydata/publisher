@@ -1,17 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { requestContractLocation } from "../service/inputs/contract_location";
 import {
    isManifestLocation,
    MANIFEST_LOCATION_FORMS,
 } from "./manifest_location";
 import { components } from "../api";
 import { API_PREFIX } from "../constants";
-import {
-   BadRequestError,
-   FrozenConfigError,
-   PackageNotFoundError,
-} from "../errors";
+import { BadRequestError, PackageNotFoundError } from "../errors";
 import type {
    ConfigFreezeReader,
    PackageLookup,
@@ -20,6 +17,7 @@ import type { Package } from "../service/package";
 import type { VersionService } from "../service/versions/version_service";
 import type { Version } from "../storage/DatabaseInterface";
 import { parseEnvironmentName } from "../service/identity";
+import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 
 type ApiPackageVersion = components["schemas"]["PackageVersion"];
 type ApiPackage = components["schemas"]["Package"];
@@ -75,16 +73,18 @@ export class VersionController {
       version: unknown,
       body: unknown,
    ): Promise<ApiPackageVersion> {
-      this.assertWritable();
-      const status = (body as { archiveStatus?: unknown } | null)
-         ?.archiveStatus;
-      if (status !== "archive" && status !== "unarchive") {
+      await this.assertWritable(
+         environmentName,
+         "archiving or restoring a version",
+      );
+      const archived = (body as { archived?: unknown } | null)?.archived;
+      if (typeof archived !== "boolean") {
          throw new BadRequestError(
-            '`archiveStatus` must be "archive" or "unarchive".',
+            "`archived` must be true (archive the version) or false (put it back in service).",
          );
       }
       const { versions } = await this.service(environmentName);
-      const row = await versions.setArchiveStatus(packageName, version, status);
+      const row = await versions.setArchived(packageName, version, archived);
       return toApiVersion(
          environmentName,
          row,
@@ -103,7 +103,7 @@ export class VersionController {
       packageName: string,
       version: unknown,
    ): Promise<ApiPackageVersion> {
-      this.assertWritable();
+      await this.assertWritable(environmentName, "deleting a version");
       const { versions } = await this.service(environmentName);
       const deleted = await versions.deleteVersion(packageName, version);
       return toApiVersion(environmentName, deleted.version, null);
@@ -121,15 +121,36 @@ export class VersionController {
          json?: boolean;
       } = {},
    ): Promise<ApiPackage> {
-      this.assertWritable();
+      await this.assertWritable(
+         environmentName,
+         "binding a version's manifest",
+      );
       const location = request.legacyPatch
          ? legacyPatchLocation(body)
          : putLocation(body, request.json ?? true);
+      // Where the version's host keeps its input contract (docs/inputs.md,
+      // §2), read in place of a capture at the version's next load.
+      const named = (body as Record<string, unknown> | null | undefined)
+         ?.contractLocation;
+      // The bind body's `contractLocation` is a non-empty string when given
+      // (api-doc: a string, minLength 1, not nullable): an empty one or a
+      // null is refused before anything is bound, never read as absent.
+      if (!request.legacyPatch && (named === "" || named === null)) {
+         throw new BadRequestError(
+            "`contractLocation` must be a non-empty string; omit it to name none.",
+         );
+      }
+      const contractLocation = request.legacyPatch
+         ? undefined
+         : requestContractLocation(named);
       const { versions, environment } = await this.service(environmentName);
+      // Read and recorded under the version's write lock, before anything is
+      // bound, and put back if the bind fails (VersionService.setManifest).
       const loaded: Package = await versions.setManifest(
          packageName,
          version,
          location as string | null,
+         contractLocation,
       );
       return environment.describePackage(loaded);
    }
@@ -139,17 +160,22 @@ export class VersionController {
       packageName: string,
       body: unknown,
    ): Promise<ApiPackageVersion> {
-      this.assertWritable();
+      await this.assertWritable(environmentName, "setting the latest version");
       const version = (body as { version?: unknown } | null)?.version;
       const { versions } = await this.service(environmentName);
       const row = await versions.setLatest(packageName, version);
       return toApiVersion(environmentName, row, row.versionId);
    }
 
-   private assertWritable(): void {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+   private assertWritable(
+      environmentName: string,
+      action: string,
+   ): Promise<void> {
+      return assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         action,
+      );
    }
 
    private async service(environmentName: string): Promise<{
@@ -180,7 +206,7 @@ function toApiVersion(
       packageName: v.packageName,
       id: v.versionId,
       latest: v.versionId === latest,
-      archiveStatus: v.archiveStatus,
+      archived: v.archived,
       archivedAt: v.archivedAt?.toISOString() ?? null,
       promotedAt: v.promotedAt?.toISOString() ?? null,
       demotedAt: v.demotedAt?.toISOString() ?? null,
@@ -221,13 +247,13 @@ function putLocation(body: unknown, json: boolean): string | null {
    }
    const fields = (body ?? {}) as Record<string, unknown>;
    const unknownKeys = Object.keys(fields).filter(
-      (key) => key !== "manifestLocation",
+      (key) => key !== "manifestLocation" && key !== "contractLocation",
    );
    if (unknownKeys.length > 0) {
       throw new BadRequestError(
          `Unknown field${unknownKeys.length > 1 ? "s" : ""} ` +
             `${unknownKeys.map((k) => `\`${k}\``).join(", ")}: the body takes ` +
-            "only `manifestLocation`.",
+            "only `manifestLocation` and `contractLocation`.",
       );
    }
    return checkedLocation(fields.manifestLocation ?? null, "(or absent) ");

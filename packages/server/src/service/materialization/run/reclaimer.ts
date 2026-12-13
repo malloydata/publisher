@@ -3,8 +3,7 @@
 
 /**
  * Giving back what materializations built ({@link Reclaimer}): the tables of a
- * deleted run, of a failed run whose manifest names no table, of an archived or
- * deleted version, the tables a readable name replaced, and at startup a
+ * deleted run, of an archived or deleted version, the tables a readable name replaced, and at startup a
  * version reclaim a crash cut short. Each table is dropped through its own
  * tier's adapter, with any `name=` view an earlier release left beside it.
  * Reached as the materialization service's `reclaimer`, by the service and
@@ -19,6 +18,9 @@
 import { errorCodeOf } from "../../../error_code";
 import {
    dropVerdict,
+   droppedGenerationSnapshots,
+   generationKept,
+   isExtractGeneration,
    isTransientGuard,
    keptReasonOf,
    renameVerdict,
@@ -37,12 +39,14 @@ import { logger } from "../../../logger";
 import { UnquotableIdentifierError } from "../../quoting";
 import {
    recordDropTables,
-   recordStorageTableRetained,
    reportReclaimKept,
    withReclaimReport,
 } from "./run_telemetry";
 import type { DropOccasion } from "../../../materialization_metrics";
-import { Materialization } from "../../../storage/DatabaseInterface";
+import {
+   isSweptRun,
+   Materialization,
+} from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName, parsePackageName } from "../../identity";
 import type { ApiConnection } from "../../model";
@@ -56,6 +60,7 @@ import {
    type ServingReader,
    tableNamesIn,
    WRITES_TABLES_KEY,
+   WRITES_TARGETS_KEY,
    writeTargetsIn,
    type WriteTarget,
 } from "../../versions/materialization_scope";
@@ -70,11 +75,14 @@ import {
    type KeptTable,
    type KeptTableReason,
    ManifestEntry,
+   entryDestination,
 } from "../domain/types";
 import { DatabaseTier } from "./database_build_strategy";
-import { StorageBuildStrategy } from "./storage_build_strategy";
-import { expireGenerationSnapshots } from "./storage_admin";
-import { backupSuffix, stagingSuffix } from "./build_table_names";
+import {
+   dropStorageTable as dropDestinationTableSql,
+   expireGenerationSnapshots,
+} from "./storage_admin";
+import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
@@ -89,24 +97,23 @@ import {
 } from "./table_ownership";
 import { ownedTableProbeSql } from "./warehouse_sql";
 import { dependedOn } from "./database_build_strategy";
+import { onWritableConnection } from "./managed_build";
 import {
    atTableSite,
    databaseTableSite,
    type TableSiteContext,
 } from "./table_site";
 import { capabilitiesOf } from "../domain/dialect";
-import { isGenerationTableName } from "../domain/extract_generation";
 import { type RunLifecycle } from "./run_lifecycle";
 import {
-   entryTable,
    leafKey,
    mayBeSameTable,
    recordedTableKey,
-   type TableRecord,
-   tableKey,
+   referencedTableKey,
 } from "../domain/physical_table";
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
+import { readRunHistory } from "../../versions/run_history";
 
 /**
  * The one occasion a reclaim drops on: a run's delete is record-only, so
@@ -114,11 +121,8 @@ import { hasReservedTableSuffix } from "../domain/table_name";
  */
 type ReclaimOccasion = Extract<DropOccasion, "reclaim">;
 
-/** The tiers a drop reaches a table through. */
+/** The tier a drop reaches a database table through. */
 const DATABASE = new DatabaseTier();
-// Only its drop. A build goes through the service's adapter, which routes a
-// chained build through the run's collaborators; this one would not.
-const STORAGE: Pick<StorageBuildStrategy, "drop"> = new StorageBuildStrategy();
 
 /**
  * Where a run records the tables it built under new names or in new places
@@ -182,11 +186,12 @@ function newestListing(
  * whenever the package (re)loads, as its served tables are.
  */
 export function keptTablesResolverFor(
-   repository: Pick<RunStore, "listMaterializations">,
+   repository: Pick<RunStore, "listMaterializations" | "listRunHistory">,
    environmentId: string,
 ): (packageName: string, reader: ServingReader) => Promise<KeptTable[]> {
    return async (packageName, reader) => {
-      const runs = await repository.listMaterializations(
+      const runs = await readRunHistory(
+         repository,
          environmentId,
          packageName,
          reader.owned !== undefined ? { version: reader.owned } : undefined,
@@ -243,17 +248,6 @@ function committedAt(m: Materialization): number {
 }
 
 /**
- * Whether an entry is an extract's generation: its `extract`, or a table
- * named as one, as a run's write targets name it without the entry.
- */
-function isExtractTableEntry(entry: ManifestEntry): boolean {
-   return (
-      entry.extract !== undefined ||
-      isGenerationTableName(entry.physicalTableName)
-   );
-}
-
-/**
  * Expire the snapshots of the extract generations a reclaim dropped
  * (`dropped`), per destination, but each snapshot a run in `others` still
  * names: a drop alone frees no files (docs/extracts.md, "Garbage
@@ -265,21 +259,10 @@ async function expireDroppedGenerations(
    dropped: readonly ManifestEntry[],
    others: readonly Materialization[],
 ): Promise<void> {
-   const keep = new Set<number>();
-   for (const m of others) {
-      for (const e of Object.values(m.manifest?.entries ?? {})) {
-         if (typeof e.extract?.snapshot === "number")
-            keep.add(e.extract.snapshot);
-      }
-   }
-   const byDestination = new Map<string, number[]>();
-   for (const e of dropped) {
-      const snapshot = e.extract?.snapshot;
-      if (!e.storageDestinationName || typeof snapshot !== "number") continue;
-      const list = byDestination.get(e.storageDestinationName) ?? [];
-      list.push(snapshot);
-      byDestination.set(e.storageDestinationName, list);
-   }
+   const { byDestination, keep } = droppedGenerationSnapshots(
+      dropped,
+      others.map((m) => Object.values(m.manifest?.entries ?? {})),
+   );
    for (const [destinationName, snapshots] of byDestination) {
       const destinationConnection = destinationForCleanup(
          environment,
@@ -334,6 +317,45 @@ function reclaimableEntries(m: Materialization): ManifestEntry[] {
       });
    }
    return entries;
+}
+
+/**
+ * How long a reclaim of swept runs may go on starting drops. Past it no
+ * further drop starts, and every table not yet dropped stays recorded for
+ * the next derivation. A drop already running is awaited, the package's
+ * locks held: a table name is reused by every run, so a drop released to
+ * finish after the locks could take a table a run started since has built.
+ */
+export const SWEPT_DROP_DEADLINE_MS = 60_000;
+
+/** The `code` logged when a reclaim of swept runs reaches {@link SWEPT_DROP_DEADLINE_MS}. */
+export const SWEPT_DROP_TIMED_OUT_CODE = "swept_drop_timed_out";
+
+/**
+ * Set on a swept run once {@link Reclaimer.reclaimSweptRunTables} has
+ * decided every table it owed: it is not decided again.
+ */
+const SWEPT_RECLAIMED_KEY = "sweptReclaimed";
+
+/**
+ * The tables swept auto-run `m` recorded writing that a reclaim of swept
+ * runs drops ({@link Reclaimer.reclaimSweptRunTables}): Publisher-named ones,
+ * since a table at an author's `name=` may have stood before the run wrote
+ * it, and no extract generation, which only its version's reclaim drops.
+ * Empty for any other run.
+ */
+function sweptTablesOwed(m: Materialization): WriteTarget[] {
+   if (
+      !isSweptRun(m) ||
+      m.metadata?.mode !== "auto" ||
+      m.metadata?.[SWEPT_RECLAIMED_KEY] === true
+   ) {
+      return [];
+   }
+   return writeTargetsIn(m.metadata ?? null).filter(
+      (t) =>
+         hasReservedTableSuffix(t.physicalTableName) && !isExtractGeneration(t),
+   );
 }
 
 /**
@@ -426,14 +448,17 @@ function dropReach(
 }
 
 /**
- * Drop one `storage=` table in its destination, through a READ-WRITE attach
- * (the serve attach is read-only). Best-effort: false when the destination is
- * no longer configured or the drop failed, which is logged.
+ * Drop one table in a storage destination (an extract's generation, or a
+ * table an older release recorded there), through a READ-WRITE attach (the
+ * serve attach is read-only), with the backup name a crash can leave beside
+ * it when the table names its source (`leftoversOf`). Best-effort: false when
+ * the destination is no longer configured or the drop failed, which is
+ * logged.
  */
 async function dropStorageTable(
    environment: BuildEnvironment,
    destinationName: string,
-   table: Parameters<typeof STORAGE.drop>[1],
+   table: { physicalTableName: string; leftoversOf?: string },
    occasion: DropOccasion,
    materializationId?: string,
 ): Promise<boolean> {
@@ -448,20 +473,25 @@ async function dropStorageTable(
       destinationName,
    };
    try {
-      await STORAGE.drop(
-         {
-            destinationName,
-            destinationConnection,
-            environmentPath: environment.getEnvironmentPath(),
-         },
-         table,
-      );
-      recordDropTables("success", "storage", occasion);
-      logger.info("Dropped a materialized storage table", context);
+      await dropDestinationTableSql({
+         destinationName,
+         destinationConnection,
+         physicalTableName: table.physicalTableName,
+         environmentPath: environment.getEnvironmentPath(),
+         ...(table.leftoversOf !== undefined
+            ? {
+                 alsoDrop: [
+                    backupNameOf(table.physicalTableName, table.leftoversOf),
+                 ],
+              }
+            : {}),
+      });
+      recordDropTables("success", "extract", occasion);
+      logger.info("Dropped a table in a storage destination", context);
       return true;
    } catch (err) {
-      recordDropTables("failure", "storage", occasion);
-      logger.warn("Failed to drop a materialized storage table", {
+      recordDropTables("failed", "extract", occasion);
+      logger.warn("Failed to drop a table in a storage destination", {
          ...context,
          // The drop attaches read-write, so a failure can echo the catalog
          // connstring.
@@ -469,16 +499,6 @@ async function dropStorageTable(
       });
       return false;
    }
-}
-
-/**
- * The key {@link tablesStillReferenced} holds a referenced table under, in its
- * place: case-folded in a destination (DuckDB folds), exactly as written on a
- * connection, whose dialect is not known here. A case variant on a folding
- * warehouse is still kept, by its table segment ({@link leafReferenceKey}).
- */
-function referenceKey(entry: TableRecord): string {
-   return tableKey(entryTable(entry), !!entry.storageDestinationName);
 }
 
 /**
@@ -507,7 +527,7 @@ function tablesStillReferenced(
       if (other.status !== "MANIFEST_FILE_READY") continue;
       for (const e of Object.values(other.manifest?.entries ?? {})) {
          if (e.physicalTableName) {
-            stillReferenced.add(referenceKey(e));
+            stillReferenced.add(referencedTableKey(e));
             stillReferenced.add(leafReferenceKey(e.physicalTableName));
          }
       }
@@ -530,10 +550,10 @@ async function keptInPlace(
    { siteContext, owner }: ReturnType<typeof dropReach>,
    materializationId: string,
 ): Promise<boolean> {
-   const destForKey = entry.storageDestinationName ?? connectionName;
+   const destForKey = entryDestination(entry) ?? connectionName;
    const verdict = dropVerdict({
       referencedThere: stillReferenced.has(
-         referenceKey({ ...entry, connectionName, physicalTableName }),
+         referencedTableKey({ ...entry, connectionName, physicalTableName }),
       ),
       referencedByLeaf: stillReferenced.has(
          leafReferenceKey(physicalTableName),
@@ -562,8 +582,8 @@ async function keptInPlace(
    const markedBy = await atTableSite(
       {
          connectionName,
-         ...(entry.storageDestinationName
-            ? { storageDestinationName: entry.storageDestinationName }
+         ...(entryDestination(entry)
+            ? { storageDestinationName: entryDestination(entry) }
             : {}),
       },
       siteContext,
@@ -610,24 +630,30 @@ async function dropDatabaseTable(
          );
          return "skipped";
       }
-      await DATABASE.drop(
-         {
-            connection,
-            // Tagged for attribution like a build, but as `ops`.
-            runOptions: dropRunSQLOptions(
-               environment,
-               connectionName,
-               environmentName,
-               packageName,
-               materializationId,
+      await onWritableConnection(
+         environment,
+         connectionName,
+         connection,
+         (writable) =>
+            DATABASE.drop(
+               {
+                  connection: writable,
+                  // Tagged for attribution like a build, but as `ops`.
+                  runOptions: dropRunSQLOptions(
+                     environment,
+                     connectionName,
+                     environmentName,
+                     packageName,
+                     materializationId,
+                  ),
+               },
+               {
+                  physicalTableName,
+                  // Its staging and backup names, which a crash part-way through a
+                  // build can leave.
+                  leftoversOf: entry.sourceEntityId,
+               },
             ),
-         },
-         {
-            physicalTableName,
-            // Its staging and backup names, which a crash part-way through a
-            // build can leave.
-            leftoversOf: entry.sourceEntityId,
-         },
       );
       recordDropTables("success", "database", occasion);
       logger.info("Dropped materialized table on delete", {
@@ -649,7 +675,7 @@ async function dropDatabaseTable(
          );
          return "unquotable";
       }
-      recordDropTables("failure", "database", occasion);
+      recordDropTables("failed", "database", occasion);
       logger.warn("Failed to drop materialized table on delete", {
          runId: materializationId,
          physicalTableName,
@@ -665,7 +691,7 @@ function entryRenamedKey(entry: ManifestEntry): string {
    return renamedKey({
       previousName: entry.physicalTableName,
       connectionName: entry.connectionName ?? "",
-      storageDestinationName: entry.storageDestinationName,
+      storageDestinationName: entryDestination(entry),
    });
 }
 
@@ -688,8 +714,8 @@ function keptOf(entry: ManifestEntry, reason: KeptTableReason): KeptTable {
       sourceEntityId: entry.sourceEntityId,
       physicalTableName: entry.physicalTableName,
       connectionName: entry.connectionName ?? "",
-      ...(entry.storageDestinationName
-         ? { storageDestinationName: entry.storageDestinationName }
+      ...(entryDestination(entry)
+         ? { storageDestinationName: entryDestination(entry) }
          : {}),
       reason,
    };
@@ -819,8 +845,11 @@ function sqlStateOf(err: unknown): string | undefined {
  * answered with the reason it fits; undefined for any other failure (a 5xx).
  * Objects that depend on the table (Postgres 2BP01, DuckDB's "depend on it"):
  * `TABLE_IN_USE`. A connection not allowed to drop it (SQLSTATE 42501), or
- * an object that is not a table (42809): `TABLE_OWNED_ELSEWHERE`, since the
- * connection Publisher builds with does not hold it as a table of its own.
+ * a catalog attached read-only (DuckDB's "attached in read-only mode"), or
+ * an object that is not a table (42809): `TABLE_OWNED_ELSEWHERE`, each with a
+ * message saying which, since the connection cannot drop it as a table of its
+ * own. A failure to choose the connection that drops it is the server's (a
+ * 5xx, see onWritableConnection), never one of these.
  */
 function dropRefusalOf(
    err: unknown,
@@ -841,8 +870,20 @@ function dropRefusalOf(
       return new MaterializedTableDropRefusedError(
          "TABLE_OWNED_ELSEWHERE",
          `Table ${where} is not dropped (TABLE_OWNED_ELSEWHERE): the ` +
-            `connection may not drop it, so it is not a table this ` +
-            `package's builds own.`,
+            `warehouse denied the connection permission to drop it. Grant ` +
+            `the connection's user the right to drop it, or drop it in the ` +
+            `warehouse.`,
+      );
+   }
+   // DuckDB's refusal of a write to a catalog attached read-only, which
+   // carries no SQLSTATE: the connection may not drop it, as for 42501.
+   if (/attached in read-only mode/i.test(errMessage(err))) {
+      return new MaterializedTableDropRefusedError(
+         "TABLE_OWNED_ELSEWHERE",
+         `Table ${where} is not dropped (TABLE_OWNED_ELSEWHERE): the ` +
+            `connection attaches its catalog read-only, so it cannot drop ` +
+            `it. Drop it through a connection that attaches the catalog ` +
+            `read-write, or in the warehouse.`,
       );
    }
    if (state === "42809") {
@@ -878,9 +919,8 @@ function servingReadersOf(runs: Materialization[]): ServingReader[] {
 type DropManifestEntries = Reclaimer["dropManifestEntries"];
 
 /**
- * Giving back what materializations built: the tables of a deleted run, of a
- * failed run whose manifest names no table, and of an archived or deleted
- * version, and finishing at startup a version reclaim a crash cut short.
+ * Giving back what materializations built: the tables of a deleted run, and
+ * of an archived or deleted version, and finishing at startup a version reclaim a crash cut short.
  * Every drop is best-effort and never drops a table another committed run of
  * the package still references.
  */
@@ -920,6 +960,11 @@ export class Reclaimer {
             packageName: string,
             fn: () => Promise<T>,
          ) => Promise<T>;
+         /**
+          * How long a reclaim of swept runs may go on starting drops
+          * ({@link SWEPT_DROP_DEADLINE_MS}).
+          */
+         sweptDropDeadlineMs?: number;
       },
    ) {}
 
@@ -929,87 +974,6 @@ export class Reclaimer {
 
    private resolveEnvironmentId(environmentName: string): Promise<string> {
       return resolveEnvironmentId(this.repository, environmentName);
-   }
-
-   /**
-    * Drop the storage tables a FAILED run created: the run's manifest records
-    * no entry (at most each source's failure), and GC reclaims only the tables
-    * a manifest's entries record. Each guard closes a way to
-    * destroy live data:
-    *
-    * - ORCHESTRATED runs only (no `owner` for auto-run). Host-assigned
-    *   generational names are unique by construction. The still-referenced check
-    *   reads THIS environment only, and a BuildID has no environment input, so
-    *   with auto-run's stable names two environments sharing a destination could
-    *   resolve to the SAME table and a reclaim could drop one another serves.
-    *   Do not widen this until colliding persist targets are refused at
-    *   validation time.
-    * - Only entries this run CREATED (never a carried-forward one).
-    * - Only names no other MANIFEST_FILE_READY run references, the same
-    *   destination-and-name check a version's reclaim applies.
-    *
-    * Database failures are left alone: stable names in the customer's own
-    * warehouse are overwritten by the next build, and a DROP there is a far
-    * larger blast radius for no reclaim.
-    */
-   async reclaimStorageTablesFromFailedRun(
-      builtThisRun: ManifestEntry[],
-      environment: BuildEnvironment,
-      owner: { environmentId: string; packageName: string },
-   ): Promise<void> {
-      return withReclaimReport(
-         "failed_run",
-         { packageName: owner.packageName },
-         async () => {
-            if (builtThisRun.length === 0) return;
-            try {
-               const stillReferenced = tablesStillReferenced(
-                  (await this.repository.listMaterializations(
-                     owner.environmentId,
-                     owner.packageName,
-                  )) ?? [],
-                  () => true,
-               );
-               for (const entry of builtThisRun) {
-                  const dest = entry.storageDestinationName;
-                  const table = entry.physicalTableName;
-                  if (!dest || !table) continue;
-                  if (
-                     dropVerdict({
-                        referencedThere: stillReferenced.has(
-                           referenceKey(entry),
-                        ),
-                        referencedByLeaf: stillReferenced.has(
-                           leafReferenceKey(table),
-                        ),
-                     }) !== "drop"
-                  ) {
-                     logger.info(
-                        "Keeping a table from a failed run: a live manifest still serves it",
-                        {
-                           packageName: owner.packageName,
-                           destinationName: dest,
-                           physicalTableName: table,
-                        },
-                     );
-                     continue;
-                  }
-                  await dropStorageTable(
-                     environment,
-                     dest,
-                     { physicalTableName: table },
-                     "reclaim",
-                  );
-               }
-            } catch (err) {
-               // Never let cleanup mask the build failure that triggered it.
-               logger.warn("Failed-run table reclaim did not complete", {
-                  packageName: owner.packageName,
-                  code: errorCodeOf(err),
-               });
-            }
-         },
-      );
    }
 
    /**
@@ -1061,7 +1025,8 @@ export class Reclaimer {
             if (request.targets.length === 0) return;
             try {
                const listed =
-                  (await this.repository.listMaterializations(
+                  (await readRunHistory(
+                     this.repository,
                      environmentId,
                      packageName,
                   )) ?? [];
@@ -1135,6 +1100,275 @@ export class Reclaimer {
             }
          },
       );
+   }
+
+   /**
+    * Give back the tables the package's swept runs wrote ({@link isSweptRun}:
+    * the store's open sweep or its lease sweep failed them, mid-run), once
+    * its build plan is derived again, by a load or by a run. The sweep drops
+    * nothing itself. Decided and dropped under the package's lock and its
+    * table lock, so no run of the package starts meanwhile, from a fresh
+    * read of the package's runs.
+    *
+    * Of what a swept auto-run recorded writing ({@link sweptTablesOwed}),
+    * each table is dropped through {@link dropManifestEntries}, except:
+    * - a table any committed run of the package names, of any version;
+    * - a table an active run records writing, or one this process is
+    *   writing now (`inFlight`);
+    * - a table a loaded copy of any package in the environment is bound to;
+    * - a table another package has marked as its own since (the drop's).
+    *
+    * Nothing is decided while a copy cannot say which tables it is bound
+    * to, or while another active run has not recorded what it writes: the
+    * next derivation decides. Each swept run then forgets the tables
+    * dropped, and keeps the rest recorded for its version's archive.
+    * An orchestrated run's tables are its caller's. Best-effort: never throws.
+    */
+   async reclaimSweptRunTables(request: {
+      environmentName: string;
+      packageName: string;
+      /** The run whose plan derivation asks; it has recorded what it writes. */
+      runId?: string;
+      /** The tables runs of the package in this process are writing now, read under the locks. */
+      inFlight?: () => readonly string[];
+   }): Promise<void> {
+      const { environmentName, packageName } = request;
+      return withReclaimReport(
+         "swept",
+         { environmentName, packageName },
+         async () => {
+            if (this.skippedUnderSimulation("swept")) return;
+            try {
+               const environmentId =
+                  await this.resolveEnvironmentId(environmentName);
+               const owing = async () =>
+                  (
+                     (await readRunHistory(
+                        this.repository,
+                        environmentId,
+                        packageName,
+                     )) ?? []
+                  ).filter((m) => sweptTablesOwed(m).length > 0);
+               // Read before the locks: nearly always, nothing is owed.
+               const before = await owing();
+               if (before.length === 0) return;
+               const environment = await this.deps.host.getEnvironment(
+                  parseEnvironmentName(environmentName),
+                  false,
+               );
+               // Resolved outside the locks: resolving may load the package,
+               // which takes the package's lock.
+               const resolvers = new Map<
+                  string | null,
+                  (name: string) => Promise<MalloyConnection | undefined>
+               >();
+               for (const version of new Set(before.map((m) => m.version))) {
+                  resolvers.set(
+                     version,
+                     await this.connectionResolverFor(
+                        environment,
+                        packageName,
+                        version,
+                     ),
+                  );
+               }
+               const withRunLock =
+                  this.deps.withRunLock ??
+                  ((_e, _i, _p, _v, fn: () => Promise<void>) => fn());
+               const withTableLock =
+                  this.deps.withTableLock ??
+                  ((_i, _p, fn: () => Promise<void>) => fn());
+               await withRunLock(
+                  environment,
+                  environmentId,
+                  packageName,
+                  undefined,
+                  () =>
+                     withTableLock(environmentId, packageName, () =>
+                        this.dropSweptRunTables(
+                           environment,
+                           environmentName,
+                           environmentId,
+                           packageName,
+                           resolvers,
+                           request,
+                        ),
+                     ),
+               );
+            } catch (err) {
+               logger.warn("Failed to reclaim the tables of swept runs", {
+                  environmentName,
+                  packageName,
+                  code: errorCodeOf(err),
+               });
+            }
+         },
+      );
+   }
+
+   /** {@link reclaimSweptRunTables}'s decision and drops, under its locks. */
+   private async dropSweptRunTables(
+      environment: MaterializationEnvironment,
+      environmentName: string,
+      environmentId: string,
+      packageName: string,
+      resolvers: ReadonlyMap<
+         string | null,
+         (name: string) => Promise<MalloyConnection | undefined>
+      >,
+      request: { runId?: string; inFlight?: () => readonly string[] },
+   ): Promise<void> {
+      const listed =
+         (await readRunHistory(this.repository, environmentId, packageName)) ??
+         [];
+      const swept = listed.filter(
+         (m) => sweptTablesOwed(m).length > 0 && resolvers.has(m.version),
+      );
+      if (swept.length === 0) return;
+      const active = listed.filter((m) => isActiveRun(m.status));
+      const writing = (m: Materialization) => [
+         ...tableNamesIn(m.metadata, WRITES_TABLES_KEY),
+         ...writeTargetsIn(m.metadata ?? null).map((t) => t.physicalTableName),
+      ];
+      // A run that has not recorded its tables may be about to write any.
+      const unrecorded = active.find(
+         (m) => m.id !== request.runId && writing(m).length === 0,
+      );
+      if (unrecorded) {
+         logger.info(
+            "Keeping the tables of swept runs: another run of the package has not recorded what it writes",
+            { packageName, activeRunId: unrecorded.id },
+         );
+         return;
+      }
+      const sweptIds = new Set(swept.map((m) => m.id));
+      const stillReferenced = tablesStillReferenced(
+         listed,
+         (other) => !sweptIds.has(other.id),
+      );
+      for (const table of [
+         ...active.flatMap(writing),
+         ...(request.inFlight?.() ?? []),
+      ]) {
+         stillReferenced.add(leafReferenceKey(table));
+      }
+      // What a loaded copy serves: a host's manifest, an extract generation.
+      const copies = [
+         ...(await this.loadedCopies(environment, environmentId, (pkg) =>
+            boundNames(pkg, "boundTableNames"),
+         )),
+         ...(await this.loadedCopies(environment, environmentId, (pkg) =>
+            boundNames(pkg, "boundStorageTableNames"),
+         )),
+      ];
+      const unknown = copies.find((c) => c.names === undefined);
+      if (unknown) {
+         logger.warn(
+            "Keeping the tables of swept runs: a loaded copy cannot say which tables it is bound to",
+            { packageName, copy: unknown.label },
+         );
+         return;
+      }
+      for (const copy of copies) {
+         for (const name of copy.names!) {
+            stillReferenced.add(leafReferenceKey(name));
+         }
+      }
+      // Past the deadline no drop starts; the one running is awaited.
+      const deadline = new AbortController();
+      const timer = setTimeout(() => {
+         deadline.abort();
+         logger.warn(
+            "Reclaiming the tables of swept runs reached its deadline: no further drop starts, and the package's locks are held until the drop running settles",
+            { code: SWEPT_DROP_TIMED_OUT_CODE },
+         );
+      }, this.deps.sweptDropDeadlineMs ?? SWEPT_DROP_DEADLINE_MS);
+      (timer as { unref?: () => void }).unref?.();
+      try {
+         for (const m of swept) {
+            if (deadline.signal.aborted) return;
+            try {
+               await this.dropOneSweptRun(
+                  environment,
+                  environmentName,
+                  packageName,
+                  m,
+                  stillReferenced,
+                  resolvers.get(m.version)!,
+                  deadline.signal,
+               );
+            } catch (err) {
+               logger.warn("Failed to reclaim the tables of a swept run", {
+                  runId: m.id,
+                  packageName,
+                  code: errorCodeOf(err),
+               });
+            }
+         }
+      } finally {
+         clearTimeout(timer);
+      }
+   }
+
+   /**
+    * Drop what swept run `m` owes, then record what it decided: a table
+    * dropped is forgotten; every other one stays recorded, for a later
+    * reclaim (its version's archive) once nothing keeps it. The run stops
+    * owing ({@link SWEPT_RECLAIMED_KEY}) unless a drop failed, which the
+    * next derivation tries again. A run deleted meanwhile is left alone.
+    */
+   private async dropOneSweptRun(
+      environment: MaterializationEnvironment,
+      environmentName: string,
+      packageName: string,
+      m: Materialization,
+      stillReferenced: Set<string>,
+      connectionFor: (name: string) => Promise<MalloyConnection | undefined>,
+      deadline: AbortSignal,
+   ): Promise<void> {
+      const owes = sweptTablesOwed(m);
+      const skipped: ManifestEntry[] = [];
+      const owed = await this.deps.dropManifestEntries(
+         environment,
+         environmentName,
+         packageName,
+         m.id,
+         "reclaim",
+         owes.map((target) => ({
+            sourceEntityId: target.sourceEntityId,
+            physicalTableName: target.physicalTableName,
+            connectionName: target.connectionName,
+            ...(target.storageDestinationName
+               ? { storageDestinationName: target.storageDestinationName }
+               : {}),
+         })),
+         stillReferenced,
+         connectionFor,
+         skipped,
+         false,
+         deadline,
+      );
+      const left = new Set([...owed, ...skipped].map(recordedTableKey));
+      const dropped = new Set(
+         owes.map(recordedTableKey).filter((key) => !left.has(key)),
+      );
+      const current = await this.repository.getMaterializationById(m.id);
+      if (!current) return;
+      const metadata = { ...(current.metadata ?? {}) };
+      const kept = writeTargetsIn(current.metadata ?? null).filter(
+         (t) => !dropped.has(recordedTableKey(t)),
+      );
+      if (kept.length > 0) metadata[WRITES_TARGETS_KEY] = kept;
+      else delete metadata[WRITES_TARGETS_KEY];
+      if (owed.length === 0) metadata[SWEPT_RECLAIMED_KEY] = true;
+      await this.repository.updateMaterialization(m.id, { metadata });
+      if (owed.length > 0 && !deadline.aborted) {
+         logger.warn("A swept run left tables it could not drop", {
+            runId: m.id,
+            packageName,
+            tables: owed.map((e) => e.physicalTableName),
+         });
+      }
    }
 
    /**
@@ -1233,7 +1467,8 @@ export class Reclaimer {
             withTableLock(environmentId, packageName, () =>
                withOwnedNameLock(physicalTableName, async () => {
                   const runs =
-                     (await this.repository.listMaterializations(
+                     (await readRunHistory(
+                        this.repository,
                         environmentId,
                         packageName,
                      )) ?? [];
@@ -1241,7 +1476,16 @@ export class Reclaimer {
                   // A loaded copy's binding: read after the records, under the
                   // lock no run's start or commit passes.
                   await this.assertNotBound(request);
-                  return this.probeAndDrop(request, evidence);
+                  // A managed DuckLake connection's serve attach is
+                  // read-only: its tables are probed and dropped on a
+                  // read-write session, as they were built.
+                  return onWritableConnection(
+                     environment,
+                     request.connectionName,
+                     request.connection,
+                     (connection) =>
+                        this.probeAndDrop({ ...request, connection }, evidence),
+                  );
                }),
             ),
       );
@@ -1324,12 +1568,10 @@ export class Reclaimer {
          .find(
             (e) =>
                e.physicalTableName &&
-               [stagingSuffix, backupSuffix].some(
-                  (suffix) =>
+               [stagingNameOf, backupNameOf].some(
+                  (nameOf) =>
                      leafKey(physicalTableName) ===
-                     leafKey(
-                        `${e.physicalTableName}${suffix(e.sourceEntityId)}`,
-                     ),
+                     leafKey(nameOf(e.physicalTableName, e.sourceEntityId)),
                ),
          );
       if (copyOf) {
@@ -1342,7 +1584,7 @@ export class Reclaimer {
       const recordsHere = (m: Materialization) =>
          reclaimableEntries(m).find(
             (e) =>
-               !e.storageDestinationName &&
+               !entryDestination(e) &&
                e.connectionName === connectionName &&
                e.physicalTableName === physicalTableName,
          );
@@ -1373,11 +1615,20 @@ export class Reclaimer {
       const copies = await this.loadedCopies(
          environment,
          environmentId,
-         (pkg) => pkg.boundTableNames?.() ?? [],
+         (pkg) => boundNames(pkg, "boundTableNames"),
       );
-      const bound = copies.find((c) =>
-         c.names.some((name) => leafKey(name) === identity),
+      const bound = copies.find(
+         (c) =>
+            c.names === undefined ||
+            c.names.some((name) => leafKey(name) === identity),
       );
+      if (bound?.names === undefined && bound) {
+         throw unknownBindings(
+            `Table '${physicalTableName}' on connection '${connectionName}'`,
+            bound.label,
+            "boundTableNames",
+         );
+      }
       if (bound) {
          throw new MaterializedTableDropRefusedError(
             "TABLE_IN_USE",
@@ -1397,9 +1648,9 @@ export class Reclaimer {
    private async loadedCopies(
       environment: MaterializationEnvironment,
       environmentId: string,
-      names: (pkg: MaterializationPackage) => string[],
-   ): Promise<{ label: string; names: string[] }[]> {
-      const copies: { label: string; names: string[] }[] = [];
+      names: (pkg: MaterializationPackage) => string[] | undefined,
+   ): Promise<LoadedCopy[]> {
+      const copies: LoadedCopy[] = [];
       for (const pkg of environment.getLoadedPackages()) {
          copies.push({
             label: `package '${pkg.getPackageName()}'`,
@@ -1430,8 +1681,7 @@ export class Reclaimer {
     * committed run of a loaded (not archived or deleted) version, other
     * than `materializationId`'s, names it, while `materializationId`'s run
     * is the one the package or a version serves, or while a loaded copy
-    * here is bound to it (a `storage=` binding, or an extract generation
-    * on it); 400 for a build's staging or backup copy; and
+    * here is bound to it (an extract generation on it); 400 for a build's staging or backup copy; and
     * `TableNotFoundError` when no run record of the package records it in
     * this destination.
     */
@@ -1467,7 +1717,8 @@ export class Reclaimer {
             withTableLock(environmentId, packageName, () =>
                withOwnedNameLock(physicalTableName, async (): Promise<void> => {
                   const runs =
-                     (await this.repository.listMaterializations(
+                     (await readRunHistory(
+                        this.repository,
                         environmentId,
                         packageName,
                      )) ?? [];
@@ -1481,13 +1732,26 @@ export class Reclaimer {
                         environment,
                         environmentId,
                         (pkg) =>
-                           pkg.boundStorageTableNames?.(
+                           boundNames(
+                              pkg,
+                              "boundStorageTableNames",
                               request.destinationName,
-                           ) ?? [],
+                           ),
                      )
-                  ).find((c) =>
-                     c.names.some((n) => mayBeSameTable(n, physicalTableName)),
+                  ).find(
+                     (c) =>
+                        c.names === undefined ||
+                        c.names.some((n) =>
+                           mayBeSameTable(n, physicalTableName),
+                        ),
                   );
+                  if (bound?.names === undefined && bound) {
+                     throw unknownBindings(
+                        `Table ${where}`,
+                        bound.label,
+                        "boundStorageTableNames",
+                     );
+                  }
                   if (bound) {
                      throw new MaterializedTableDropRefusedError(
                         "TABLE_IN_USE",
@@ -1546,7 +1810,7 @@ export class Reclaimer {
          );
       }
       const here = (e: ManifestEntry) =>
-         e.storageDestinationName === destinationName &&
+         entryDestination(e) === destinationName &&
          !!e.physicalTableName &&
          mayBeSameTable(e.physicalTableName, physicalTableName);
       const entriesOf = (m: Materialization) =>
@@ -1591,10 +1855,10 @@ export class Reclaimer {
             (e) =>
                e.storageDestinationName === destinationName &&
                e.physicalTableName &&
-               [stagingSuffix, backupSuffix].some((suffix) =>
+               [stagingNameOf, backupNameOf].some((nameOf) =>
                   mayBeSameTable(
                      physicalTableName,
-                     `${e.physicalTableName}${suffix(e.sourceEntityId)}`,
+                     nameOf(e.physicalTableName, e.sourceEntityId),
                   ),
                ),
          );
@@ -1717,7 +1981,7 @@ export class Reclaimer {
          // The table alone: what the answer reports on.
          await DATABASE.drop(tier, { physicalTableName });
       } catch (err) {
-         recordDropTables("failure", "database", "caller");
+         recordDropTables("failed", "database", "caller");
          logger.warn(
             "Failed to drop a materialized table at a caller's request",
             {
@@ -1748,12 +2012,12 @@ export class Reclaimer {
       // that cannot be dropped is logged and counted as a failed drop.
       if (leftoversOf) {
          for (const copy of [
-            `${physicalTableName}${stagingSuffix(leftoversOf)}`,
-            `${physicalTableName}${backupSuffix(leftoversOf)}`,
+            stagingNameOf(physicalTableName, leftoversOf),
+            backupNameOf(physicalTableName, leftoversOf),
          ]) {
             await DATABASE.drop(tier, { physicalTableName: copy }).catch(
                (err: unknown) => {
-                  recordDropTables("failure", "database", "caller");
+                  recordDropTables("failed", "database", "caller");
                   logger.warn(
                      "Dropped a table at a caller's request, but not a build's leftover copy of it",
                      {
@@ -1797,19 +2061,20 @@ export class Reclaimer {
       // referenced, another package's now, or in an unloaded version's
       // in-memory duckdb), for a caller that must not read them as dropped.
       skipped?: ManifestEntry[],
-      // Whether an extract's generation may be dropped: only an archived or
-      // deleted version's own auto-run tables (docs/extracts.md, "Garbage
-      // collection"). Every other reclaim keeps them: deleting a run is
-      // record-only for an extract, a host's generations are the host's,
-      // and an incremental generation's table is an earlier one's.
+      // Whether this reclaims an archived or deleted version's own auto-run
+      // tables, the only reclaim that may drop an extract's generation
+      // (generationKept; docs/extracts.md, "Garbage collection").
       dropsExtracts = false,
+      // Aborted: no further drop starts, and each entry not yet tried is
+      // returned as owed.
+      signal?: AbortSignal,
    ): Promise<ManifestEntry[]> {
       const m = { id: materializationId };
       const owed: ManifestEntry[] = [];
-      if (!dropsExtracts) {
-         const kept = entries.filter(isExtractTableEntry);
+      if (generationKept({ versionReclaimed: dropsExtracts })) {
+         const kept = entries.filter(isExtractGeneration);
          skipped?.push(...kept);
-         entries = entries.filter((e) => !isExtractTableEntry(e));
+         entries = entries.filter((e) => !isExtractGeneration(e));
       }
       const reach = dropReach(
          environment,
@@ -1819,7 +2084,11 @@ export class Reclaimer {
          occasion,
          connectionFor,
       );
-      for (const entry of entries) {
+      for (const [index, entry] of entries.entries()) {
+         if (signal?.aborted) {
+            owed.push(...entries.slice(index));
+            break;
+         }
          const connectionName = entry.connectionName;
          const physicalTableName = entry.physicalTableName;
          if (!connectionName || !physicalTableName) {
@@ -1844,12 +2113,13 @@ export class Reclaimer {
             continue;
          }
 
-         // A storage= table lives in its destination, not the source
+         // A table in a storage destination lives there, not in the source
          // warehouse. A failure is logged and the sweep continues.
-         if (entry.storageDestinationName) {
+         const destination = entryDestination(entry);
+         if (destination) {
             const dropped = await dropStorageTable(
                environment,
-               entry.storageDestinationName,
+               destination,
                {
                   physicalTableName,
                   // Its backup name, which an earlier release's build could
@@ -1882,8 +2152,8 @@ export class Reclaimer {
     * The one rename rule: once an auto-run has committed and every loaded
     * copy of the package is bound to it, drop each table it, or an earlier
     * run of the same serving line, replaced (RENAMED_TABLES_KEY: a table
-    * renamed, moved to another container or another `storage=`
-    * destination, or named before readable names) that Publisher can prove
+    * renamed, moved to another container or destination, or named before
+    * readable names) that Publisher can prove
     * is its own, and list the ones it keeps at an author's `name=` or
     * under a name the package serves elsewhere (KEPT_TABLES_KEY). A table is dropped only when every guard holds,
     * and is otherwise left and logged; a table Publisher cannot prove is
@@ -1910,7 +2180,7 @@ export class Reclaimer {
     *    alone, whatever the place: a table's name does not say where it
     *    is, and two places (two names for one DuckLake, a connection that
     *    reaches a destination) can reach one table. So a table left by a
-    *    `storage=` or tier move that kept its name is never dropped: kept,
+    *    move that kept its name is never dropped: kept,
     *    listed, and logged as `may_be_served`, since it may be the very
     *    table the package serves now.
     *
@@ -1972,7 +2242,8 @@ export class Reclaimer {
                );
                const decide = async (log: boolean) => {
                   const runs =
-                     (await this.repository.listMaterializations(
+                     (await readRunHistory(
+                        this.repository,
                         environmentId,
                         packageName,
                      )) ?? [];
@@ -2095,10 +2366,8 @@ export class Reclaimer {
       // A table in a destination no longer configured cannot be reached.
       const toDrop: ManifestEntry[] = [];
       for (const entry of decision.reclaimable) {
-         if (
-            entry.storageDestinationName &&
-            !destinationConfigured(environment, entry.storageDestinationName)
-         ) {
+         const destination = entryDestination(entry);
+         if (destination && !destinationConfigured(environment, destination)) {
             logKept(entry, "destination_missing");
             kept.push(keptOf(entry, "destination_missing"));
             continue;
@@ -2296,8 +2565,8 @@ export class Reclaimer {
          await this.repository
             .deleteIncrementalLedgerEntry(environmentId, {
                connectionName: entry.connectionName ?? "",
-               ...(entry.storageDestinationName
-                  ? { storageDestinationName: entry.storageDestinationName }
+               ...(entryDestination(entry)
+                  ? { storageDestinationName: entryDestination(entry) }
                   : {}),
                physicalTableName: entry.physicalTableName,
             })
@@ -2455,8 +2724,7 @@ export class Reclaimer {
                         packageName,
                         versionId,
                      );
-                     if (row !== null && row.archiveStatus !== "archive")
-                        return;
+                     if (row !== null && !row.archived) return;
                      await this.reclaimOwnedRuns(
                         environment,
                         environmentName,
@@ -2574,7 +2842,8 @@ export class Reclaimer {
       versionId: string,
    ): Promise<void> {
       const environmentId = await this.resolveEnvironmentId(environmentName);
-      const runs = await this.repository.listMaterializations(
+      const runs = await readRunHistory(
+         this.repository,
          environmentId,
          packageName,
          { version: versionId },
@@ -2606,10 +2875,8 @@ export class Reclaimer {
       // out of service, so it starts no run, and its tables carry its name,
       // so no other version's run writes them.
       const listed =
-         (await this.repository.listMaterializations(
-            environmentId,
-            packageName,
-         )) ?? [];
+         (await readRunHistory(this.repository, environmentId, packageName)) ??
+         [];
       const runs = listed.filter(
          (m) =>
             m.version === versionId &&
@@ -2625,12 +2892,22 @@ export class Reclaimer {
       );
       // A table a loaded copy is bound to (a host's manifest, an extract
       // generation it serves) is kept as a run's reference is.
-      for (const copy of await this.loadedCopies(
+      const copies = await this.loadedCopies(
          environment,
          environmentId,
-         (pkg) => pkg.boundStorageTableNames?.() ?? [],
-      )) {
-         for (const name of copy.names) {
+         (pkg) => boundNames(pkg, "boundStorageTableNames"),
+      );
+      const unknown = copies.find((c) => c.names === undefined);
+      if (unknown) {
+         // Which tables it serves cannot be told: nothing is reclaimed.
+         logger.warn(
+            "A retired version's tables are kept: a loaded copy cannot say which tables it is bound to",
+            { environmentId, packageName, copy: unknown.label },
+         );
+         return;
+      }
+      for (const copy of copies) {
+         for (const name of copy.names!) {
             stillReferenced.add(leafReferenceKey(name));
          }
       }
@@ -2661,7 +2938,7 @@ export class Reclaimer {
          droppedGenerations.push(
             ...entries.filter(
                (e) =>
-                  isExtractTableEntry(e) &&
+                  isExtractGeneration(e) &&
                   !skipped.includes(e) &&
                   !owed.includes(e),
             ),
@@ -2723,7 +3000,7 @@ export class Reclaimer {
                );
                const archived = new Set(
                   rows
-                     .filter((row) => row.archiveStatus === "archive")
+                     .filter((row) => row.archived)
                      .map((row) => `${row.packageName}@${row.versionId}`),
                );
                // Each version with its own auto-runs still recorded, once:
@@ -2769,60 +3046,39 @@ export class Reclaimer {
    }
 }
 
-/**
- * Name the stored tables a failed run wrote and did not reclaim. Otherwise
- * there is no record at all (no manifest committed, and the host's orphan
- * sweep does not cover storage destinations; see
- * {@link isReclaimableStorageTable}).
- *
- * Deliberately does NOT call them orphans: `refresh: "full"` covers both a
- * rebuild at a fresh generational name (unreferenced) and a seed fallback on
- * the stable name a previous manifest still binds (live). It reports only what
- * is certain.
- */
-export function reportRetainedStorageTables(
-   retained: ManifestEntry[],
-   packageName: string,
-): void {
-   for (const entry of retained) {
-      recordStorageTableRetained();
-      logger.warn(
-         "A failed run left a table in a storage destination and did not reclaim " +
-            "it: the source is refreshed incrementally, so this name may be the " +
-            "one it serves from. Unreferenced if the run was building a fresh " +
-            "generation, in which case reclaiming it needs the destination sweep.",
-         {
-            packageName,
-            sourceName: entry.sourceName,
-            destinationName: entry.storageDestinationName,
-            physicalTableName: entry.physicalTableName,
-            refresh: entry.refresh,
-         },
-      );
-   }
+/** A loaded copy of a package, and the tables it is bound to: undefined when it cannot say. */
+interface LoadedCopy {
+   label: string;
+   names: string[] | undefined;
 }
 
 /**
- * Whether a manifest entry names a stored table a failed run may reclaim.
- *
- * An INCREMENTALLY REFRESHED source (`entry.refresh` present) is never
- * reclaimed: its physical name is stable across runs, a prior manifest may bind
- * it, and a refresh writes it in place. Dropping it because a later source
- * failed would take the source off its table until a rebuild. A source with a
- * stored upstream is retained on the same terms, because the host sees its
- * `refresh="incremental"` and hands it a stable serving name too.
- *
- * Conservative in one direction: an incremental source's FIRST (or forced)
- * build is at a fresh, unbound name that `entry.refresh` cannot distinguish,
- * so it leaks. The host's orphan sweep does not catch it (it enumerates a
- * connection's catalog and skips storage-destination rows), and the reclaim's
- * `stillReferenced` check only sees READY manifests of the SAME package name.
- * Accepted: a destination already accumulates superseded generations, and
- * leaking costs storage while reclaiming a serving table costs data. The
- * premise (an incremental source is built at the name it serves from) is the
- * host's to keep; minting generations per source rather than per address
- * breaks it.
+ * The tables `pkg` is bound to, by host method `method`; undefined for a
+ * host object without it (one built against older types, or plain JS),
+ * which is then taken to be bound to every table.
  */
-export function isReclaimableStorageTable(entry: ManifestEntry): boolean {
-   return !!entry.storageDestinationName && entry.refresh === undefined;
+function boundNames(
+   pkg: MaterializationPackage,
+   method: "boundTableNames" | "boundStorageTableNames",
+   destination?: string,
+): string[] | undefined {
+   const read = (pkg as Partial<MaterializationPackage>)[method];
+   if (typeof read !== "function") return undefined;
+   return method === "boundStorageTableNames"
+      ? pkg.boundStorageTableNames(destination)
+      : pkg.boundTableNames();
+}
+
+/** A drop refused because `label`'s host cannot say which tables it is bound to. */
+function unknownBindings(
+   table: string,
+   label: string,
+   method: string,
+): MaterializedTableDropRefusedError {
+   return new MaterializedTableDropRefusedError(
+      "TABLE_IN_USE",
+      `${table} is not dropped (TABLE_IN_USE): ${label} cannot say which ` +
+         `tables it is bound to (its host does not implement ${method}), so ` +
+         `it may be serving it.`,
+   );
 }

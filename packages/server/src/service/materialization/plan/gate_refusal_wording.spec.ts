@@ -50,10 +50,10 @@ source: locked_trips is duckdb.sql("select 1 as trip_id, 1 as station") extend {
   join_one: l is locked_stations with station
 }
 
-#@ persist name="via_join"
+#(materialize) name="via_join"
 source: via_join is trips -> { group_by: s.region; aggregate: c is count() }
 
-#@ persist name="via_lock"
+#(materialize) name="via_lock"
 source: via_lock is locked_trips -> { group_by: l.region; aggregate: c is count() }
 
 source: gated_viewed is gated_stations extend {

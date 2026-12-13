@@ -3,6 +3,7 @@
 
 import type { components } from "../../api";
 import { compareText } from "../../compare_text";
+import { indexPolicyOf } from "../index_note";
 import type {
    Entity,
    Given,
@@ -92,6 +93,10 @@ function toApiField(entity: Entity): ApiEntityField {
             entity.dim_index_fingerprint.required_filter_dimensions,
       };
    }
+   if (field.kind === "dimension" || field.kind === "column") {
+      const indexPolicy = indexPolicyOf(entity.tags ?? []);
+      if (indexPolicy) field.indexPolicy = indexPolicy;
+   }
    return field;
 }
 
@@ -169,9 +174,6 @@ function toApiSources(result: ModelCompileResult): ApiSourceEntities[] {
       switch (row.metadataType) {
          case "DOCS":
             if (row.metadata !== "") entry.doc = row.metadata;
-            break;
-         case "AGENT_HIDDEN":
-            entry.agentHidden = true;
             break;
          case "NOT_QUERYABLE":
             entry.queryable = false;

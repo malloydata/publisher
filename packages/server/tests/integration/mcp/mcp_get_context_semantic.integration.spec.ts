@@ -213,7 +213,7 @@ describe.serial("MCP getContext semantic retrieval (E2E Integration)", () => {
    });
 
    it(
-      "reports indexing while the index builds, then answers semantically with scores",
+      "reports indexing while the index builds, then answers semantically, with no scores",
       async () => {
          const first = await callGetContext({
             targetType: "measure",
@@ -238,12 +238,18 @@ describe.serial("MCP getContext semantic retrieval (E2E Integration)", () => {
 
          const entities = rankedEntities(payload);
          expect(entities.length).toBeGreaterThan(0);
+         // No score is sent: the order of sources and entities is the ranking.
          for (const entity of entities) {
-            expect(typeof entity.relevance).toBe("number");
+            expect(entity.relevance).toBeUndefined();
          }
-         // The bigram embedding puts "total sales revenue" on top of the
-         // total_sales measure ("total sales" once humanized).
-         expect(entities.some((e) => e.name === "total_sales")).toBe(true);
+         // With no model to pick, each cluster sends its best measure under the
+         // bigram embedding: percent_of_sales, whose indexed text ("Share of
+         // total sales. Computed from total sales (Total revenue)") lands
+         // nearer "total sales revenue" than total_sales' own.
+         expect(entities[0].name).toBe("percent_of_sales");
+         for (const entity of entities) {
+            expect(entity.entity_type).toBe("measure");
+         }
       },
       { timeout: 60000 },
    );

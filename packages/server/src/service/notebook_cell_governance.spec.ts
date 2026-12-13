@@ -59,7 +59,7 @@ source: plain is duckdb.table('orgtable') extend {
 }
 `;
 
-const REPORT = `## artifact { layout=linear title="Cells" tiles=["gated -> { aggregate: c }", "locked -> { aggregate: c }", "both -> { aggregate: c }", "plain -> { aggregate: c }", "refined -> { aggregate: c }"] }
+const REPORT = `## artifact { layout="linear" title="Cells" tiles=["gated -> { aggregate: c }", "locked -> { aggregate: c }", "both -> { aggregate: c }", "plain -> { aggregate: c }", "refined -> { aggregate: c }"] }
 import "m.malloy"
 `;
 

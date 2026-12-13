@@ -3,6 +3,7 @@
 
 /// <reference types="bun-types" />
 
+import { DuckDBInstance } from "@duckdb/node-api";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import {
    afterAll,
@@ -38,7 +39,9 @@ import { pollFor, TERMINAL_STATUSES } from "../materialization/polling";
  * GC happens to run. RSS is logged, not asserted: without a forced GC it is
  * dominated by the JS heap.
  *
- * The destination loop needs a Postgres catalog: set
+ * The destination loop builds an extract into a DuckLake destination and
+ * reads its copy through the managed connection over the same catalog, which
+ * needs a Postgres catalog: set
  * PUBLISHER_TEST_POSTGRES_URL to a server the test may create and drop
  * databases on, e.g. `postgresql://postgres:pw@127.0.0.1:5432/postgres`.
  */
@@ -308,6 +311,17 @@ describe.skipIf(!measurable || !url)("DuckDB storage destination churn", () => {
             type: "postgres",
             postgresConnection: { ...pg, databaseName: warehouse },
          },
+         {
+            name: "lake",
+            type: "ducklake",
+            managed: true,
+            ducklakeConnection: {
+               catalog: {
+                  postgresConnection: { ...pg, databaseName: catalog },
+               },
+               storage: { bucketUrl: lake.dir },
+            },
+         },
       ],
       storageDestinations: [
          {
@@ -318,6 +332,7 @@ describe.skipIf(!measurable || !url)("DuckDB storage destination churn", () => {
                   postgresConnection: { ...pg, databaseName: catalog },
                },
                storage: { bucketUrl: lake.dir },
+               destinationSchema: "extracts",
             },
          },
       ],
@@ -342,6 +357,22 @@ describe.skipIf(!measurable || !url)("DuckDB storage destination churn", () => {
          "CREATE TABLE orders AS SELECT g AS id, (ARRAY['a','b','c'])[1 + g % 3] AS category, (g % 97)::float AS amount FROM generate_series(1, 20000) g",
       );
       await wh.close();
+      // The destination builds into its own schema, which the catalog's
+      // owner creates.
+      const instance = await DuckDBInstance.create(":memory:");
+      const host = await instance.connect();
+      try {
+         await host.run(
+            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+         );
+         await host.run(
+            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalog} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${lake.dir}/')`,
+         );
+         await host.run("CREATE SCHEMA lake.extracts");
+      } finally {
+         host.closeSync();
+         instance.closeSync();
+      }
       fs.writeFileSync(
          path.join(pkg.dir, "publisher.json"),
          JSON.stringify({ name: "st", version: "1.0.0" }),
@@ -349,9 +380,8 @@ describe.skipIf(!measurable || !url)("DuckDB storage destination churn", () => {
       fs.writeFileSync(
          path.join(pkg.dir, "m.malloy"),
          [
-            "##! experimental.persistence",
             "source: orders is wh.table('public.orders')",
-            '#@ persist storage="lake" name="by_category"',
+            '#(extract) into="lake.by_category"',
             "source: by_category is orders -> {",
             "  group_by: category",
             "  aggregate: n is count(), revenue is amount.sum()",
@@ -414,7 +444,8 @@ describe.skipIf(!measurable || !url)("DuckDB storage destination churn", () => {
                120_000,
             );
             expect(settled.error ?? null).toBeNull();
-            // Served from the destination: this is what opens its instance.
+            // Served from the extract's copy: this opens the managed
+            // connection's instance, as the build opened the destination's.
             const res = await call(
                server,
                "POST",
@@ -428,7 +459,7 @@ describe.skipIf(!measurable || !url)("DuckDB storage destination churn", () => {
             expect(
                (res.body.path as { servedBy?: { kind?: string } })?.servedBy
                   ?.kind,
-            ).toBe("materialized");
+            ).toBe("extract");
             expect(JSON.parse(res.body.result as string)[0].t).toBe(20000);
             await ok(server, "DELETE", "/environments/dest");
          },

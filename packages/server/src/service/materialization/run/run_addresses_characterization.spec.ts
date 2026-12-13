@@ -11,7 +11,7 @@
  * plan's address, a table the plan could not address throws the plan's
  * reason, and the chained plan facts address each table the same way, so
  * the run can read the address from its plan. The shapes cover each fold:
- * a `name=` collision, a `storage=` twin, a `storage=` `except:`, the
+ * a `name=` collision, an `except:` twin, the
  * upstream readings, and gated and given-reading sources.
  */
 
@@ -26,22 +26,28 @@ source: raw is duckdb.sql("""SELECT 1 AS id, DATE '2024-01-01' AS d, 'A' AS c, 2
 source: raw2 is duckdb.sql("""SELECT 1 AS id, 'B' AS e""") extend { primary_key: id }
 `;
 
-const SHAPES: { name: string; model: string; folded?: true }[] = [
+const SHAPES: {
+   name: string;
+   model: string;
+   folded?: true;
+   /** Sources the run plan must hold, so their addresses are checked. */
+   planned?: string[];
+}[] = [
    {
       name: "a chain of persisted queries joining persisted sources",
-      model: `${RAW}#@ persist name="pa"
+      model: `${RAW}#(materialize) name="pa"
 source: pa is raw -> { group_by: id, c }
-#@ persist name="pb"
+#(materialize) name="pb"
 source: pb is raw2 -> { group_by: id, e }
-#@ persist name="pc"
+#(materialize) name="pc"
 source: pc is pb extend { join_one: pa on pa.id = id } -> { group_by: id, c is pa.c, e }
 `,
    },
    {
-      name: "#(materialize) over #@ persist, inlining a join, and a rollup and view",
-      model: `${RAW}#@ persist name="pa"
+      name: "#(materialize) over #(materialize), inlining a join, and a rollup and view",
+      model: `${RAW}#(materialize) name="pa"
 source: pa is raw -> { group_by: id, c, v } extend { primary_key: id }
-#@ persist name="pb"
+#(materialize) name="pb"
 source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
 #(materialize) name="ma" inline=["pb"]
 source: ma is pa extend { join_one: pb on pb.id = id
@@ -53,39 +59,37 @@ source: ext is pa extend {
   dimension: c2 is upper(c)
   #(rollup) grain=["c2"]
   measure: n is count()
-  #@ persist name="ev"
+  #(materialize) name="ev"
   view: by_c2 is { group_by: c2, aggregate: n2 is count() }
 }
 `,
    },
    {
       name: "two name= tables of one build (the name fold)",
-      model: `${RAW}#@ persist name="t_one"
+      model: `${RAW}#(materialize) name="t_one"
 source: one is raw -> { group_by: id, c }
-#@ persist name="t_two"
+#(materialize) name="t_two"
 source: two is raw -> { group_by: id, c }
 `,
       folded: true,
    },
    {
-      name: "a database table and its storage= twin, and an except: projection",
-      model: `${RAW}#@ persist name="db_t"
+      name: "a database table and its twin's except: projection",
+      model: `${RAW}#(materialize) name="db_t"
 source: db_t is raw -> { group_by: id, c, d }
-#@ persist storage="lake" name="lake_t"
-source: lake_t is raw -> { group_by: id, c, d }
-#@ persist storage="lake" name="lake_x"
-source: lake_x is raw -> { group_by: id, c, d } extend { except: d }
+#@ persist name="db_x"
+source: db_x is raw -> { group_by: id, c, d } extend { except: d }
 `,
-      folded: true,
+      planned: ["db_t", "db_x"],
    },
    {
       name: "gated and given-reading sources",
       model: `${RAW}given:
   SUB :: string
 #(access_filter) c = $SUB
-#@ persist name="gated"
+#(materialize) name="gated"
 source: gated is raw -> { group_by: c, id }
-#@ persist name="reads_given"
+#(materialize) name="reads_given"
 source: reads_given is raw -> { where: c = $SUB; group_by: id }
 #@ persist storage="lake"
 source: open_lake is raw -> { group_by: c, d }
@@ -117,6 +121,10 @@ describe("every address a run computes is its plan's", () => {
          );
          const ids = Object.keys(runPlan.tables);
          expect(ids.length).toBeGreaterThan(0);
+         if (shape.planned) {
+            const names = ids.map((id) => runPlan.tables[id].source.name);
+            expect(names).toEqual(expect.arrayContaining(shape.planned));
+         }
          if (shape.folded) {
             expect(
                Object.keys(runPlan.tableFolds ?? {}).length,

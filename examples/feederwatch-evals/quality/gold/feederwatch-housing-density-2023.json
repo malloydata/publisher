@@ -1,0 +1,55 @@
+{
+ "qid": "feederwatch-housing-density-2023",
+ "truthQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: name is st.housing_density ? pick 'Rural' when 1 pick 'Rural/suburban' when 2 pick 'Suburban' when 3 pick 'Urban' when 4 else null; aggregate: value is count(SUB_ID); order_by: value desc }",
+ "verifyQuery": "run: t_observations extend { join_one: st is t_sites on LOC_ID = st.loc_id and PROJ_PERIOD_ID = st.proj_period_id } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: SUB_ID, h is st.housing_density } -> { group_by: h; aggregate: value is count(); order_by: value desc }",
+ "truthRows": [
+  {
+   "name": "Suburban",
+   "value": 82792
+  },
+  {
+   "name": "Rural/suburban",
+   "value": 54503
+  },
+  {
+   "name": "Rural",
+   "value": 47192
+  },
+  {
+   "name": null,
+   "value": 32620
+  },
+  {
+   "name": "Urban",
+   "value": 16643
+  }
+ ],
+ "verifyRows": [
+  {
+   "h": 3,
+   "value": 82792
+  },
+  {
+   "h": 2,
+   "value": 54503
+  },
+  {
+   "h": 1,
+   "value": 47192
+  },
+  {
+   "h": null,
+   "value": 32620
+  },
+  {
+   "h": 4,
+   "value": 16643
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

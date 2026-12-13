@@ -8,18 +8,7 @@
       }
     ],
     "verdicts": [],
-    "warnings": [
-      {
-        "code": "deprecated-preaggregate-annotation",
-        "message": "Measure `total` on source `orders` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"region\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-        "subject": "orders"
-      },
-      {
-        "code": "deprecated-preaggregate-annotation",
-        "message": "Measure `n` on source `orders` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"region\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-        "subject": "orders"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -92,6 +81,7 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -177,6 +167,7 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -256,6 +247,7 @@
           "sourceName": "orders_ext"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -341,6 +333,7 @@
           "sourceName": "orders_ext"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",

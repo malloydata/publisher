@@ -12,9 +12,9 @@ import {
 import { openDocument } from "./testing/fixtures";
 
 const BLOCK = `##! experimental.givens
-##| artifact { layout=linear title="Review"
+##| artifact { layout="linear" title="Review"
   tiles=[
-    intro { kind=text },
+    "intro" { kind="text" },
     "a_tiles -> overview",
     "a_tiles -> detail"
   ]
@@ -34,7 +34,7 @@ source: a_tiles is a extend {
 
 const SINGLE = BLOCK.replace(
    /##\| artifact[\s\S]*?\|##\n/,
-   `## artifact { layout=linear title="Review" tiles=[intro { kind=text }, "a_tiles -> overview", "a_tiles -> detail"] }\n`,
+   `## artifact { layout="linear" title="Review" tiles=["intro" { kind="text" }, "a_tiles -> overview", "a_tiles -> detail"] }\n`,
 );
 
 async function writes(
@@ -84,7 +84,7 @@ describe("the artifact tag written as a ##| block", () => {
          d.tiles.reverse();
       });
       expect(out).toContain(
-         `  tiles=[\n    "a_tiles -> detail",\n    "a_tiles -> overview",\n    intro { kind=text }\n  ]\n}\n|##\n`,
+         `  tiles=[\n    "a_tiles -> detail",\n    "a_tiles -> overview",\n    "intro" { kind="text" }\n  ]\n}\n|##\n`,
       );
       expect(document.tiles.map((t) => t.name)).toEqual([
          "detail",
@@ -98,7 +98,7 @@ describe("the artifact tag written as a ##| block", () => {
          d.tiles = d.tiles.filter((t) => t.name !== "detail");
       });
       expect(out).toContain(
-         `  tiles=[\n    intro { kind=text },\n    "a_tiles -> overview"\n  ]\n}\n|##\n`,
+         `  tiles=[\n    "intro" { kind="text" },\n    "a_tiles -> overview"\n  ]\n}\n|##\n`,
       );
       expect(out).not.toContain("detail");
       expect(document.tiles.map((t) => t.name)).toEqual(["intro", "overview"]);
@@ -114,7 +114,7 @@ describe("the artifact tag written as a ##| block", () => {
          });
       });
       expect(out).toContain(
-         `    "a_tiles -> detail",\n    outro { kind=text },\n    "a_tiles -> extra"\n  ]\n}\n|##\n`,
+         `    "a_tiles -> detail",\n    "outro" { kind="text" },\n    "a_tiles -> extra"\n  ]\n}\n|##\n`,
       );
       expect(out).toContain("##|(markdown) outro\nBye.\n|##\n");
       expect(document.tiles.map((t) => t.name)).toEqual([
@@ -131,8 +131,8 @@ describe("the artifact tag written as a ##| block", () => {
          const intro = d.tiles.find(isTextTile);
          if (intro) intro.colspan = 6;
       });
-      expect(out).toContain(`    intro { kind=text colspan=6 },\n`);
-      expect(out).toContain(`##| artifact { layout=linear title="Review"\n`);
+      expect(out).toContain(`    "intro" { kind="text" colspan=6 },\n`);
+      expect(out).toContain(`##| artifact { layout="linear" title="Review"\n`);
    });
 
    it("patches the title where it is, without collapsing the lines", async () => {
@@ -140,7 +140,7 @@ describe("the artifact tag written as a ##| block", () => {
          d.title = "Renamed";
       });
       expect(out).toContain(
-         `##| artifact { layout=linear title="Renamed"\n  tiles=[\n`,
+         `##| artifact { layout="linear" title="Renamed"\n  tiles=[\n`,
       );
       expect(document.title).toBe("Renamed");
    });
@@ -150,7 +150,7 @@ describe("the artifact tag written as a ##| block", () => {
          d.autorun = false;
       });
       expect(out).toContain(
-         `    "a_tiles -> detail"\n  ]\n  autorun=false\n}\n|##\n`,
+         `    "a_tiles -> detail"\n  ]\n  autorun=@false\n}\n|##\n`,
       );
       expect(document.autorun).toBe(false);
    });
@@ -161,7 +161,7 @@ describe("the artifact tag written as a ##| block", () => {
          d.columns = 12;
       });
       expect(asDashboard.out).toContain(
-         `##| artifact { layout=grid title="Review"\n  tiles=[\n`,
+         `##| artifact { layout="grid" title="Review"\n  tiles=[\n`,
       );
       expect(asDashboard.document.layout).toBe("grid");
       expect(asDashboard.document.columns).toBe(12);
@@ -173,7 +173,7 @@ describe("the artifact tag written as a ##| block", () => {
       expect(back.document.layout).toBe("linear");
       expect(back.document.columns).toBeUndefined();
       expect(back.out).not.toContain("dashboard {");
-      expect(back.out).toContain(`\n  tiles=[\n    intro { kind=text },\n`);
+      expect(back.out).toContain(`\n  tiles=[\n    "intro" { kind="text" },\n`);
       expect(back.out).toBe(BLOCK);
    });
 
@@ -220,7 +220,7 @@ describe("the artifact tag written as a ##| block", () => {
       expect(document.description).toBe("What this review covers.");
       expect(out).toContain(`##" What this review covers.\n`);
       expect(out).toContain(
-         `##| artifact { layout=linear title="Review"\n  tiles=[\n`,
+         `##| artifact { layout="linear" title="Review"\n  tiles=[\n`,
       );
       const cleared = await writes(out, (d) => {
          d.description = undefined;
@@ -234,7 +234,7 @@ describe("the artifact tag written as a ##| block", () => {
          d.title = "Renamed";
       });
       expect(out.split("\n")[1]).toBe(
-         `## artifact { layout=linear title="Renamed" tiles=["a_tiles -> detail", "a_tiles -> overview", intro { kind=text }] }`,
+         `## artifact { layout="linear" title="Renamed" tiles=["a_tiles -> detail", "a_tiles -> overview", "intro" { kind="text" }] }`,
       );
    });
 });

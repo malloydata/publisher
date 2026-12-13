@@ -14,15 +14,9 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import type { components } from "../../api";
+import type { QueryMetadata } from "../query_metadata";
 import { trinoSessionOfConnection } from "./trino_describe";
-import {
-   type TrinoTypeSignature,
-   trinoPages,
-   trinoSessionOf,
-} from "./trino_session";
-
-type ApiConnection = components["schemas"]["Connection"];
+import { type TrinoTypeSignature, trinoPages } from "./trino_session";
 
 /**
  * `value`, of the type `sig` describes as the protocol writes it, with each
@@ -61,23 +55,44 @@ export function namedValue(value: unknown, sig: TrinoTypeSignature): unknown {
 }
 
 /**
- * The rows of `sql` on a Trino origin, from the extract's own session
- * (`config`, else the configuration `connection` was resolved from), each
- * an object of its column names, as they arrive.
+ * `sql` led by `queryMetadata` as the connection's driver writes it (a
+ * `-- KEY="value"` comment line, validated by Malloy), or as it is when the
+ * connection writes none.
+ */
+export function withQueryMetadata(
+   connection: Connection,
+   sql: string,
+   queryMetadata: QueryMetadata | undefined,
+): string {
+   const tagger = connection as Partial<{
+      sqlWithQueryMetadata(sql: string, meta?: QueryMetadata): string;
+   }>;
+   return queryMetadata !== undefined &&
+      typeof tagger.sqlWithQueryMetadata === "function"
+      ? tagger.sqlWithQueryMetadata(sql, queryMetadata)
+      : sql;
+}
+
+/**
+ * The rows of `sql` on Trino origin `connection`, from the extract's own
+ * session (built from the configuration `connection` was resolved from),
+ * each an object of its column names, as they arrive. `queryMetadata` leads
+ * the statement as a comment, as the connection's own driver writes it.
+ * `fetchImpl` is a test seam.
  */
 export async function* trinoRowStream(
    connection: Connection,
-   config: ApiConnection | undefined,
    sql: string,
    signal?: AbortSignal,
+   queryMetadata?: QueryMetadata,
+   fetchImpl?: typeof fetch,
 ): AsyncGenerator<Record<string, unknown>> {
-   const session =
-      config !== undefined
-         ? trinoSessionOf(config)
-         : trinoSessionOfConnection(connection);
+   const session = trinoSessionOfConnection(connection);
+   const tagged = withQueryMetadata(connection, sql, queryMetadata);
    let columns: { name: string; sig: TrinoTypeSignature }[] | undefined;
-   for await (const page of trinoPages(session, sql, {
+   for await (const page of trinoPages(session, tagged, {
       ...(signal ? { signal } : {}),
+      ...(fetchImpl ? { fetchImpl } : {}),
    })) {
       if (columns === undefined && page.columns) {
          columns = page.columns.map((c) => {

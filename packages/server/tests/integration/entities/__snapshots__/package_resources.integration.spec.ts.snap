@@ -120,6 +120,7 @@ exports[`the package resource and its sub-resources GET …/entities reports the
           ],
           "sqlHash": "231faf770b8f8a79dd1e083d9dab0c8612c05911c85d1c5715413a6943e92d74",
         },
+        "indexPolicy": {},
         "kind": "dimension",
         "name": "region_label",
         "source": "orders",
@@ -219,7 +220,7 @@ exports[`the package resource and its sub-resources GET …/entities reports the
 exports[`the package resource and its sub-resources each response's field set, with inline fields off and on 1`] = `
 {
   "off: /status entry": [
-    "archiveStatus",
+    "archived",
     "boundManifestDigest",
     "boundManifestUri",
     "latestVersion",
@@ -259,7 +260,7 @@ exports[`the package resource and its sub-resources each response's field set, w
     "warnings",
   ],
   "off: …/status": [
-    "archiveStatus",
+    "archived",
     "boundManifestDigest",
     "boundManifestUri",
     "loaded",
@@ -273,7 +274,7 @@ exports[`the package resource and its sub-resources each response's field set, w
     "versionId",
   ],
   "on: /status entry": [
-    "archiveStatus",
+    "archived",
     "boundManifestDigest",
     "boundManifestUri",
     "buildPlan",
@@ -345,7 +346,7 @@ exports[`the package resource and its sub-resources each response's field set, w
     "warnings",
   ],
   "on: …/status": [
-    "archiveStatus",
+    "archived",
     "boundManifestDigest",
     "boundManifestUri",
     "loaded",

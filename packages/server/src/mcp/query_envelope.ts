@@ -55,8 +55,9 @@ interface QueryEnvelope {
     */
    _query_id?: string;
    /**
-    * Which tier answered, when a materialized table did: REST's `servedFrom`
-    * (`database`, `storage`, `live_fallback`), null for a live answer.
+    * Which tier answered, when a materialized table or an extract did:
+    * REST's `servedFrom` (`database`, `extract`, `live_fallback`), null for a
+    * live answer.
     * Present whenever the server produced a path report for the query.
     */
    servedFrom?: QueryProvenance["servedFrom"];

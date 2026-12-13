@@ -69,16 +69,16 @@ source: r is raw extend {
 // A persisted view on an extension of a bound invocation.
 source: bad is reads_x(x is 5) extend {
   dimension: kk is 1
-  #@ persist name="bad_v"
+  #(materialize) name="bad_v"
   view: v is { group_by: cat; aggregate: c is count() }
 }
 
 // A persisted named query over it.
-#@ persist name="bad_q"
+#(materialize) name="bad_q"
 query: bad_query is bad -> { group_by: cat; aggregate: c is count() }
 
 // Normal, but forced unkeyable at run through the addressing seam.
-#@ persist name="forced"
+#(materialize) name="forced"
 source: forced is raw -> { group_by: cat; aggregate: n is count() }
 `;
 
@@ -193,8 +193,9 @@ describe("a self-instructed run with sources that cannot be keyed", () => {
          live.set(q, (await ask(q)).rows);
       }
       // The seam: the run's compile keys `forced` as Malloy could not.
+      // The seam sees the generated build source the run compiles for it.
       addressing.forceUnkeyableForTests((source) =>
-         source.name === "forced"
+         source.name === "forced__mat"
             ? "Parameter 'x' has no value supplied."
             : undefined,
       );
@@ -240,8 +241,8 @@ describe("a self-instructed run with sources that cannot be keyed", () => {
          .map((w) => w.code)
          .sort();
       expect(warned).toEqual([
-         "persist-query-not-built",
-         "persist-view-not-built",
+         "materialize-query-not-built",
+         "materialize-view-not-built",
       ]);
    });
 

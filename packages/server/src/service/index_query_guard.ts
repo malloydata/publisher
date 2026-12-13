@@ -195,6 +195,8 @@ export async function unbuiltIndexSource(args: {
    // does not hold (a host may build elsewhere): never claimed here.
    return {
       sourceName: name,
-      unbuiltReason: args.plan?.refused(sourceID) ? "refused" : "unbuilt",
+      unbuiltReason: args.plan?.refused(sourceID)
+         ? "refused"
+         : "awaiting_build",
    };
 }

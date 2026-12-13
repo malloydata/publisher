@@ -35,6 +35,30 @@ materialization write, such as `malloy-pub materialize`, answers 409 `SIMULATION
 without it, for instance to build a real local table, run `npm start -- --no-materialize-simulate`;
 the last flag wins. The `reset` script carries the same flag.
 
+## Inside a repository that already sets up agents
+
+If the folder you scaffold into sits inside a repository with its own `.claude/skills/`,
+`AGENTS.md`, `CLAUDE.md` or `.mcp.json`, pass `--client none`:
+
+```bash
+npm create @malloy-publisher/malloy-package@latest sales -- --client none
+```
+
+It writes the package, `package.json`, `publisher.config.json` and `.gitignore`, and no agent files.
+Its `start` and `reset` scripts pass `--no-mcp-config-file-enabled`, so the server does not write a
+`.mcp.json` of its own when it starts outside a git repository.
+That holds for a new workspace. A rerun over an existing one keeps its `package.json`, and so keeps
+scripts without the flag; add `--force` to set them again.
+Agent files already in the folder, from an earlier run or your own, are left as they were, and the
+run names them: an agent session started there still reads them, and an old `.mcp.json` may name
+other ports.
+Without it, an agent session working in that folder loads two sets of agent files, the repository's
+and the scaffolder's. A run without `--client none` warns when a folder above it (up to the git root)
+has a `.claude/skills/`, an `AGENTS.md` or a `CLAUDE.md`, which a session started below also loads,
+but still writes the files. A `.mcp.json` above is not counted: a session reads one only from the
+folder it starts in. Your home folder is never counted, even through a symlink: your own
+`~/.claude/skills/` or `CLAUDE.md` there is not a repository's setup.
+
 ## Sample data, or your own
 
 Run bare, the package comes with a small sample dataset, so there is something to query before you

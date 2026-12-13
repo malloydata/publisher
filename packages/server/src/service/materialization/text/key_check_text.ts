@@ -2,17 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The text of every key check: one Malloy writer for the five checks that
- * compile through the model, and the SQL of a stored table's check, which
- * runs on a destination's own session. Each writes the predicate its kind's
+ * The text of every key check: one Malloy writer for the checks that
+ * compile through the model. Each writes the predicate its kind's
  * NULL rule (`domain/key_check.ts`) says: a query returns a row exactly when
  * the check fails.
  *
  * Pure.
  */
 
-import { identifier } from "../../malloy_text";
+import { identifier, quotedPath } from "../../malloy_text";
 import { KEY_RULES, type KeyCheckKind } from "../domain/key_check";
+import { probeColumn, type KeyTypeProbeSides } from "../domain/key_type_probe";
 
 /** The names a check's query writes, per kind. */
 const SPELLING = {
@@ -41,12 +41,12 @@ export function keyCheckPipeline(
    keyColumn: string | readonly string[],
 ): string;
 export function keyCheckPipeline(
-   kind: Exclude<KeyCheckKind, "stored_key">,
+   kind: KeyCheckKind,
    source: string,
    keyColumn: string,
 ): string;
 export function keyCheckPipeline(
-   kind: Exclude<KeyCheckKind, "stored_key">,
+   kind: KeyCheckKind,
    source: string,
    keyColumns: string | readonly string[],
 ): string {
@@ -123,16 +123,22 @@ function tupleCheckPipeline(
 }
 
 /**
- * The SQL of a stored table's key check, over `quotedTable` (a DuckDB path,
- * as the destination's session reads it): one row when a value of
- * `keyColumn` repeats or, by the `stored_key` rule, is NULL.
+ * A key type probe's pipeline `<source> -> { select: … }`: both sides of
+ * each key, named as {@link probeColumn} names them, for a build to describe
+ * (never run) and read the native type each compares in.
  */
-export function storedKeyCheckSql(
-   quotedTable: string,
-   keyColumn: string,
+export function keyTypeProbePipeline(
+   source: string,
+   keys: readonly KeyTypeProbeSides[],
 ): string {
-   const k = `"${keyColumn.replace(/"/g, '""')}"`;
-   const nulls =
-      KEY_RULES.stored_key.nullKey === "fails" ? ` OR ${k} IS NULL` : "";
-   return `SELECT ${k} FROM ${quotedTable} GROUP BY ${k} HAVING COUNT(*) > 1${nulls} LIMIT 1`;
+   const select = keys.flatMap((k, i) => [
+      `    ${probeColumn(i, "joined")} is ${quotedPath(k.joined)}`,
+      `    ${probeColumn(i, "joining")} is ${quotedPath(k.joining)}`,
+   ]);
+   // malloy-text: each line names a fixed probe column and a quotedPath
+   const lines = select.join("\n");
+   return `${identifier(source)} -> {
+  select:
+${lines}
+}`;
 }

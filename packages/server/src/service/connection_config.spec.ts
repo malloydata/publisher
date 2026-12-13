@@ -2412,3 +2412,28 @@ describe("a name DuckDB reserves for its own catalogs is refused where it become
       expect(rejected[0].reason).toMatch(/DuckDB reserves/);
    });
 });
+
+describe("assembleEnvironmentConnections — managed", () => {
+   const postgres = (managed: boolean): ApiConnection => ({
+      name: "wh",
+      type: "postgres",
+      managed,
+      postgresConnection: { host: "h", databaseName: "d" },
+   });
+
+   it("rejects managed: true on a connection that is not DuckLake, naming it", () => {
+      expect(() => assembleEnvironmentConnections([postgres(true)])).toThrow(
+         "Connection 'wh' sets managed: true, which only a DuckLake connection takes",
+      );
+      // A 400 an API caller can act on, not a 500.
+      expect(() => assembleEnvironmentConnections([postgres(true)])).toThrow(
+         BadRequestError,
+      );
+   });
+
+   it("accepts managed: false on any type", () => {
+      expect(() =>
+         assembleEnvironmentConnections([postgres(false)]),
+      ).not.toThrow();
+   });
+});

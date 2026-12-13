@@ -1054,7 +1054,7 @@ describe("what the relay admits of a Snowflake remote's answer", () => {
       ).toThrow("not this server's cast of geo");
    });
 
-   it("relays a template cast and a NUMBER cast only once a describer declares them", () => {
+   it("relays a template cast and a NUMBER cast that Snowflake's describer declares, and no other", () => {
       const template = {
          columns: [{ name: "geo", originType: "GEOGRAPHY", strings: [] }],
          notices: [],
@@ -1069,32 +1069,39 @@ describe("what the relay admits of a Snowflake remote's answer", () => {
             finding("extract-numeric-unconstrained", "n", 'n::"NUMBER(38,9)"'),
          ],
       };
-      // This server's describers write neither.
-      expect(relayed(template)).toBe(
-         "an edit's expression is not this server's cast of geo",
-      );
-      expect(relayed(number)).toBe(
-         "an edit's expression is not this server's cast of n",
-      );
-      // A Snowflake describer declares both: a template and a cast type.
-      const base = describerRelayTable();
-      const snowflake = {
-         ...base,
-         castTypes: { ...base.castTypes, "NUMBER(p,s)": "numeric" as const },
-         templates: { "st_aswkt!string({})": "text" as const },
-         comparisons: ["unsupported"],
-      };
-      const withSnowflake = (answer: object) =>
-         matchingRequest(relayedDescription(answer), request, snowflake);
-      expect(withSnowflake(template).findings[0].fix[0].edits[0]).toMatchObject(
-         { expression: "st_aswkt!string(geo)" },
-      );
-      expect(withSnowflake(number).findings[0].fix[0]).toMatchObject({
-         requiresConfirmation: true,
-         edits: [{ expression: 'n::"NUMBER(38,9)"' }],
+      // Snowflake's registration declares both: a template and a cast type.
+      const table = describerRelayTable();
+      expect(table.templates["st_aswkt!string({})"]).toBe("text");
+      expect(table.castTypes["NUMBER(p,s)"]).toBe("numeric");
+      expect(table.comparisons).toContain("unsupported");
+      expect(relayed(template)).toMatchObject({
+         findings: [
+            { fix: [{ edits: [{ expression: "st_aswkt!string(geo)" }] }] },
+         ],
       });
-      expect(() =>
-         withSnowflake({
+      expect(relayed(number)).toMatchObject({
+         findings: [
+            {
+               fix: [
+                  {
+                     requiresConfirmation: true,
+                     edits: [{ expression: 'n::"NUMBER(38,9)"' }],
+                  },
+               ],
+            },
+         ],
+      });
+      // One no describer declares is refused.
+      expect(
+         relayed({
+            ...template,
+            findings: [
+               finding("extract-type-unmapped", "geo", "st_astext!string(geo)"),
+            ],
+         }),
+      ).toBe("an edit's expression is not this server's cast of geo");
+      expect(
+         relayed({
             ...number,
             findings: [
                finding(
@@ -1104,7 +1111,7 @@ describe("what the relay admits of a Snowflake remote's answer", () => {
                ),
             ],
          }),
-      ).toThrow("not this server's cast of n");
+      ).toBe("an edit's expression is not this server's cast of n");
    });
 });
 

@@ -33,9 +33,9 @@ import {
    type AdmissionVerdict,
    type Comparison,
    type ComparisonDecline,
-   type ComparisonProbes,
    type ComparisonWhy,
    mayAttempt,
+   type ProbeAnswer,
    type ProbeRequest,
    type QueryFilterFacts,
    type ReadFacts,
@@ -45,15 +45,10 @@ import type { Binding, Snapshot } from "../domain/binding";
 import type { ColumnContract } from "../domain/column_contract";
 import type { TableRead } from "../domain/gate_policy";
 import { LegDecline } from "../domain/leg_decline";
-import {
-   gateColumnsExactOf,
-   gateReadsOfQuery,
-   queryFilterReadsOfQuery,
-} from "../reads/gate_reads";
+import { gateReadsOfQuery, queryFilterReadsOfQuery } from "../reads/gate_reads";
 import type { GateReads, ProbedTable } from "../reads/gate_reads_types";
 import { type CollationLookup, collationLookup } from "./admission_lookup";
 import type { LegAnswer, LegKind, QueryFacts } from "./leg";
-import { givensRenderAsDouble } from "../domain/number_given_literal";
 import { type ResultReads, resultReadsOfQuery } from "../reads/result_reads";
 import { type QueryWalkSite, reportQueryWalk } from "./query_walks";
 
@@ -340,10 +335,6 @@ export class ReadAdmission {
       const judged = await this.gateColumnsOf(read, scopeReads);
       const reads =
          leg === "served" || leg === "rollup" ? await scopeReads() : undefined;
-      // Only a `storage=` table compares a given as its destination writes it.
-      const doubleNumberGiven =
-         read.some((t) => t.tier === "storage") &&
-         doubleNumberGivenOf(await scopeReads(), this.givens);
       const filters = await this.queryFilters(leg, answer);
       const result = await this.resultOrder(leg, answer);
       const readsAsOfBuild = [
@@ -368,7 +359,6 @@ export class ReadAdmission {
                   ? undefined
                   : { scoped: reads.scoped, gated: reads.gated },
             columnsListed: judged !== read,
-            ...(doubleNumberGiven ? { doubleNumberGiven } : {}),
             queryFilters: filters.facts,
             resultOrder: result.facts,
             ...(readsAsOfBuild
@@ -439,10 +429,10 @@ export class ReadAdmission {
    /**
     * What the query's result orders and groups strings by, over the stored
     * tables the answer reads, when the source's dialect's collation is read
-    * (Postgres per column, DuckDB per instance, BigQuery per project). A `storage=` table compares
-    * bytes, so the source's collation is judged against that; a database
+    * (Postgres per column, DuckDB per instance, BigQuery per project). A
     * table sits in its source's warehouse, so its stored columns are judged
-    * against the source's (an `ALTER` after the build changes them). Which stages count: every one on the served copy and a
+    * against the source's (an `ALTER` after the build changes them). Which
+    * stages count: every one on the served copy and a
     * rollup; on a persisted view or named query, the later stages, and the
     * ordering its read applies again to its own last stage's stored rows.
     */
@@ -463,11 +453,9 @@ export class ReadAdmission {
               ...(answer.resultTableRead ? [answer.resultTableRead] : []),
            ]
          : (answer.gateTablesRead ?? answer.tablesRead ?? []);
-      // A stored table, of either tier: what a result is judged on, as the
-      // `storage=`-only rule before it was (a read naming no tier is not one).
-      const tables = read.filter(
-         (t) => t.tier === "storage" || t.tier === "database",
-      );
+      // A stored table: what a result is judged on (a read naming no tier is
+      // not one).
+      const tables = read.filter((t) => t.tier === "database");
       if (tables.length === 0) return { facts: { applies: false }, tables };
       let fromStage = 0;
       let orderOnly: number | undefined;
@@ -538,42 +526,32 @@ export class ReadAdmission {
             ? g.tables
             : request.comparison === "filters"
               ? g.filterTables
-              : g.resultTables.filter((t) => t.tier === "database");
+              : g.resultTables;
       const givens = {
          ...(this.givens ? { givens: this.givens } : {}),
          ...(this.bind ? { bind: this.bind } : {}),
       };
-      const answered =
-         request.side === "source"
-            ? await this.collation.sourceRefusal({
-                 authorRunnable: this.query.authorRunnable,
-                 reads,
-                 ...givens,
-              })
-            : await this.collation.storedRefusal({
-                 tables: tables as readonly ProbedTable[],
-                 answerRunnable: answer.runnable,
-                 virtualMap: answer.virtualMap,
-                 authorRunnable: this.query.authorRunnable,
-                 reads,
-                 storedReads: g.storedReads,
-                 ...(request.comparison === "result_ordered" ||
-                 request.comparison === "result_grouped"
-                    ? { unlistedPasses: true }
-                    : {}),
-                 ...givens,
-              });
-      const probes: Partial<Record<Comparison, ComparisonProbes>> = {
+      const answered = await this.collation.storedRefusal({
+         tables: tables as readonly ProbedTable[],
+         answerRunnable: answer.runnable,
+         virtualMap: answer.virtualMap,
+         authorRunnable: this.query.authorRunnable,
+         reads,
+         storedReads: g.storedReads,
+         ...(request.comparison === "result_ordered" ||
+         request.comparison === "result_grouped"
+            ? { unlistedPasses: true }
+            : {}),
+         ...givens,
+      });
+      const probes: Partial<Record<Comparison, ProbeAnswer>> = {
          ...facts.probes,
       };
       // A lookup answers text, or text with the comparison it declined on.
-      probes[request.comparison] = {
-         ...probes[request.comparison],
-         [request.side]:
-            answered === undefined || typeof answered === "string"
-               ? { refusal: answered }
-               : answered,
-      };
+      probes[request.comparison] =
+         answered === undefined || typeof answered === "string"
+            ? { refusal: answered }
+            : answered;
       return { ...facts, probes };
    }
 }
@@ -765,7 +743,6 @@ function builtOverSourceIDs(
 ): Set<string> {
    const addresses = new Set<string>();
    for (const t of tables) {
-      if (t.tier !== "database") continue;
       const handle = (t as { virtualHandle?: unknown }).virtualHandle;
       if (typeof handle !== "string") continue;
       for (const b of snapshot?.entries[handle]?.builtFrom ?? []) {
@@ -775,7 +752,7 @@ function builtOverSourceIDs(
    const ids = new Set<string>();
    if (addresses.size === 0) return ids;
    for (const b of snapshot?.bindings ?? []) {
-      if (b.tier !== "database" || !addresses.has(b.virtualHandle)) continue;
+      if (!addresses.has(b.virtualHandle)) continue;
       for (const id of b.sourceIDs ?? []) ids.add(id);
    }
    return ids;
@@ -799,12 +776,8 @@ function storedSourceIDs(tables: readonly TableRead[]): Set<string> {
  * type and its exactness (`gateExact`) are read from the table's column
  * contract, which the bind holds the table to. A gate column stored as a
  * float, which an exact number rounds to, admits a neighbour's rows unless
- * its build recorded it exact. Fail closed: a `storage=` table with no
- * contract, or whose gates cannot be read or name a column no table read
- * holds, keeps no gate.
- *
- * Whether a gate column holding an exact number is compared as a double is
- * admission's (`ReadFacts.doubleNumberGiven`, {@link doubleNumberGivenOf}).
+ * its build recorded it exact. A table holds the source's own types; only a
+ * column its contract records as not exact (a DuckLake double) is judged.
  */
 async function withRecordedGateColumns(
    tables: readonly TableRead[],
@@ -817,35 +790,10 @@ async function withRecordedGateColumns(
    };
    const inexact = (t: TableRead) =>
       (contractOf(t)?.columns ?? []).filter((c) => !c.gateExact);
-   const storage = tables.filter((t) => t.tier === "storage");
-   if (
-      storage.length === 0 &&
-      !tables.some((t) => t.tier === "database" && inexact(t).length > 0)
-   ) {
-      return tables;
-   }
+   if (!tables.some((t) => inexact(t).length > 0)) return tables;
    const reads = await readsOf();
-   const { types, exact } = gateColumnsExactOf(reads, storage.map(contractOf));
    const held = new Set((reads?.columns ?? []).flat());
-   const readsNoColumn =
-      reads !== undefined &&
-      !reads.unresolved &&
-      reads.columns.length === 0 &&
-      reads.names.size === 0;
    return tables.map((t) => {
-      if (t.tier === "storage") {
-         const i = storage.indexOf(t);
-         return {
-            ...t,
-            gateColumnTypes: types[i],
-            ...(exact[i] !== undefined
-               ? { gateColumnsExactRecorded: exact[i] }
-               : {}),
-            ...(readsNoColumn ? { gatesReadNoColumn: true } : {}),
-         };
-      }
-      // A database table holds the source's own types; only a column its
-      // contract records as not exact (a DuckLake double) is judged.
       const moved = inexact(t);
       if (moved.length === 0) return t;
       const judged =
@@ -858,28 +806,6 @@ async function withRecordedGateColumns(
          gateColumnsExactRecorded: judged.length === 0,
       };
    });
-}
-
-/**
- * Whether a value the gates and row scope compare would be written as a
- * literal the `storage=` destination reads as a double
- * (`ReadFacts.doubleNumberGiven`): the caller's value of a given they compare
- * (every given, when the reads do not name them: the rows are also scoped by
- * a `where:`), by `givensRenderAsDouble` (domain/number_given_literal.ts), or
- * a number literal in their text.
- */
-function doubleNumberGivenOf(
-   reads: GateReads | undefined,
-   givens: Readonly<Record<string, unknown>> | undefined,
-): boolean {
-   const names = reads?.givenNames;
-   const compared =
-      names === undefined
-         ? givens
-         : Object.fromEntries(
-              Object.entries(givens ?? {}).filter(([name]) => names.has(name)),
-           );
-   return givensRenderAsDouble(compared) || reads?.doubleLiteral === true;
 }
 
 /**

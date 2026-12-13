@@ -50,46 +50,46 @@ type: recent__served is {
 import "raw.malloy"
 
 // Lower bound: rows newer than a moving instant.
-#(materialize) storage="lake"
-source: recent is __served_copy_alias_of_lake.virtual('06f65db1905c6c613f21f6fa5ce13753ab3247676cb1dea31390e0370d60d5c2')::recent__served extend { where: created_at >= now - 30 days } extend {
+#(materialize)
+source: recent is duckdb.virtual('06f65db1905c6c613f21f6fa5ce13753ab3247676cb1dea31390e0370d60d5c2')::recent__served extend { where: created_at >= now - 30 days } extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id
     order__stored is order
   dimension:
-    id is id__stored::"HUGEINT"
-    customer_id is customer_id__stored::"HUGEINT"
-    order is order__stored::"HUGEINT"
+    id is id__stored::"BIGINT"
+    customer_id is customer_id__stored::"BIGINT"
+    order is order__stored::"BIGINT"
   where: created_at >= now - 30 days
   measure: n is count()
 }
 
 // Upper bound: rows older than a moving instant.
-#(materialize) storage="lake"
-source: older is __served_copy_alias_of_lake.virtual('a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e')::older__served extend { where: created_at < now - 30 days } extend {
+#(materialize)
+source: older is duckdb.virtual('a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e')::older__served extend { where: created_at < now - 30 days } extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id
     order__stored is order
   dimension:
-    id is id__stored::"HUGEINT"
-    customer_id is customer_id__stored::"HUGEINT"
-    order is order__stored::"HUGEINT"
+    id is id__stored::"BIGINT"
+    customer_id is customer_id__stored::"BIGINT"
+    order is order__stored::"BIGINT"
   where: created_at < now - 30 days
   measure: n is count()
 }
 
 // Two-sided.
-#(materialize) storage="lake"
-source: between is __served_copy_alias_of_lake.virtual('5e2703da57e062e1d9937960233fffd5f765019c6495e5879eeca4f87d84e11d')::between__served extend { where: created_at >= now - 60 days, created_at < now - 30 days } extend {
+#(materialize)
+source: between is duckdb.virtual('5e2703da57e062e1d9937960233fffd5f765019c6495e5879eeca4f87d84e11d')::between__served extend { where: created_at >= now - 60 days, created_at < now - 30 days } extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id
     order__stored is order
   dimension:
-    id is id__stored::"HUGEINT"
-    customer_id is customer_id__stored::"HUGEINT"
-    order is order__stored::"HUGEINT"
+    id is id__stored::"BIGINT"
+    customer_id is customer_id__stored::"BIGINT"
+    order is order__stored::"BIGINT"
   where: created_at >= now - 60 days and created_at < now - 30 days
   measure: n is count()
 }
@@ -99,15 +99,15 @@ source: older_base is orders_raw extend {
 }
 
 // Inherited from a base.
-#(materialize) storage="lake"
-source: older_inherited is __served_copy_alias_of_lake.virtual('a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e')::older_inherited__served extend { where: created_at < now - 30 days } extend {
+#(materialize)
+source: older_inherited is duckdb.virtual('a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e')::older_inherited__served extend { where: created_at < now - 30 days } extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id
     order__stored is order
   dimension:
-    id is id__stored::"HUGEINT"
-    customer_id is customer_id__stored::"HUGEINT"
-    order is order__stored::"HUGEINT"
+    id is id__stored::"BIGINT"
+    customer_id is customer_id__stored::"BIGINT"
+    order is order__stored::"BIGINT"
   measure: n is count()
 }

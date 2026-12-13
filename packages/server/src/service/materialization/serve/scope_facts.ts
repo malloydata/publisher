@@ -17,18 +17,43 @@
  * - whether its entry point reads a row filter declared on a composite.
  *
  * Kept per model runtime, for the snapshot it was recorded over: a query
- * pinned to another snapshot, on a source written inline, or reading a set
- * of stored sources nothing recorded walks as before.
+ * pinned to another snapshot, on a source written inline, or reading a pair
+ * of sets no recorded walk answers walks as before.
+ *
+ * Each source keeps a decision tree of its walks' own questions, not one
+ * entry per pair of sets. A gate-read walk reads its stored and re-rooted
+ * sets only through `has()` and is otherwise a pure function of the model
+ * (the invariant documented on `IdMembership`, `reads/stored_upstream.ts`),
+ * so the next question a walk asks is decided by the answers it got so far:
+ * a node is one question (which set, which ID), its two children the
+ * question asked next on each answer, and a leaf the reads the walk
+ * returned. A lookup asks the query's own sets the same questions from the
+ * root and stops at a leaf, or at a missing child (unrecorded). Recording
+ * does the same descent for each pair of sets and walks only where it stops
+ * short.
+ *
+ * The invariant is the requirement: a recorded answer equals the walk's
+ * because the walk is a pure function of the model and its answers. The
+ * recording also looks for a walk that is not, two ways, and catches one
+ * whose difference shows while it records: each source's first walk is
+ * taken twice and must ask the same questions and read the same, and a walk
+ * whose questions leave the path its answers lead to was not decided by
+ * them. Either way that source records nothing, flags included, and read
+ * admission walks it live (see {@link RecordedScopeFacts}). Neither check
+ * proves a walk pure: one whose outside state changes only after these
+ * walks would pass them.
  */
 
 import type { ModelDef } from "@malloydata/malloy";
 import { parseAuthorizeAnnotation } from "../../authorize";
 import { rowFilterOnComposite } from "../../composite_row_filter";
+import { errorCodeOf } from "../../../error_code";
 import { createEventLoopYielder } from "../../event_loop_yield";
 import { resolveStructRefSource } from "../../governance/ir/prepared_query";
 import type { Binding, Snapshot } from "../domain/binding";
 import { gateReadsOfSource } from "../reads/gate_reads";
 import type { GateReads } from "../reads/gate_reads_types";
+import type { IdMembership } from "../reads/stored_upstream";
 
 /** One named source's flags. */
 interface SourceFlags {
@@ -51,25 +76,160 @@ export interface RecordedScope {
    readonly tables: string;
    readonly lane?: ScopeLane;
    readonly flags: ReadonlyMap<string, SourceFlags>;
-   /** Gate reads by {@link readsKey}; a source whose reads no stored set changes under `name` alone. */
-   readonly reads: ReadonlyMap<string, GateReads | undefined>;
+   /** Each named source's gate reads; a source missing here is unrecorded. */
+   readonly reads: ReadonlyMap<string, SourceReads>;
+}
+
+/** Which of a walk's two sets a question asks. */
+type Which = "stored" | "rerooted";
+
+/** One question a walk asked: does `which` set hold `id`? */
+interface Question {
+   readonly which: Which;
+   readonly id: string;
+}
+
+/** A question in a source's tree, and what was asked next on each answer. */
+interface AskNode extends Question {
+   yes?: TreeNode;
+   no?: TreeNode;
+}
+
+/** Where a walk ended: the reads it returned. */
+interface Leaf {
+   readonly reads: GateReads | undefined;
+}
+
+type TreeNode = AskNode | Leaf;
+
+function isLeaf(node: TreeNode): node is Leaf {
+   return !("which" in node);
+}
+
+/** One named source's gate reads. */
+type SourceReads =
+   /** Its reads name nothing a stored set could change: they answer every pair. */
+   | { readonly any: true; readonly reads: GateReads | undefined }
+   /** Its walks' questions, from the first asked. */
+   | { readonly any: false; readonly root: TreeNode };
+
+/**
+ * A walk's two sets, keeping each distinct question it asks and its answer
+ * in the order asked. Asking the same ID of the same set again is not a new
+ * question: the answer cannot change.
+ */
+class QuestionLog {
+   readonly asked: (Question & { readonly answer: boolean })[] = [];
+   private readonly answers = { stored: new Map(), rerooted: new Map() } as {
+      [W in Which]: Map<string, boolean>;
+   };
+   constructor(private readonly sets: { [W in Which]: ReadonlySet<string> }) {}
+   /** The set `which` as the walk reads it. */
+   membership(which: Which): IdMembership {
+      return {
+         has: (id: string) => {
+            const known = this.answers[which].get(id);
+            if (known !== undefined) return known;
+            const answer = this.sets[which].has(id);
+            this.answers[which].set(id, answer);
+            this.asked.push({ which, id, answer });
+            return answer;
+         },
+      };
+   }
+}
+
+/**
+ * Where the query's sets lead in `root`: the leaf they reach, or the node
+ * and answer whose child no walk recorded. Asks each set only the tree's
+ * questions on that path.
+ */
+function descend(
+   root: TreeNode,
+   sets: { [W in Which]: ReadonlySet<string> },
+): { leaf: Leaf } | { at: AskNode; answer: boolean } {
+   let node = root;
+   while (!isLeaf(node)) {
+      const answer = sets[node.which].has(node.id);
+      const next = answer ? node.yes : node.no;
+      if (next === undefined) return { at: node, answer };
+      node = next;
+   }
+   return { leaf: node };
+}
+
+/** Whether two walks asked the same questions, in order, with the same answers. */
+function sameQuestions(
+   a: QuestionLog["asked"],
+   b: QuestionLog["asked"],
+): boolean {
+   return (
+      a.length === b.length &&
+      a.every(
+         (q, i) =>
+            q.which === b[i].which &&
+            q.id === b[i].id &&
+            q.answer === b[i].answer,
+      )
+   );
+}
+
+/** Whether `set` holds none of `ids`. */
+function holdsNone(
+   set: ReadonlySet<string>,
+   ids: ReadonlySet<string>,
+): boolean {
+   const [small, large] = set.size <= ids.size ? [set, ids] : [ids, set];
+   for (const id of small) if (large.has(id)) return false;
+   return true;
+}
+
+/** A chain of `asked[from…]`'s questions ending in `leaf`. */
+function chain(
+   asked: QuestionLog["asked"],
+   from: number,
+   leaf: Leaf,
+): TreeNode {
+   let node: TreeNode = leaf;
+   for (let i = asked.length - 1; i >= from; i--) {
+      const { which, id, answer } = asked[i];
+      node = answer ? { which, id, yes: node } : { which, id, no: node };
+   }
+   return node;
+}
+
+/**
+ * Add a walk's questions and reads under `root`, or return false when they
+ * leave the tree: a node asking another question than the walk did next, a
+ * leaf where the walk asked more, or the walk ending on a question. A walk
+ * that is a pure function of the model and its answers can do none of
+ * these.
+ */
+function insert(
+   root: TreeNode,
+   asked: QuestionLog["asked"],
+   leaf: Leaf,
+): boolean {
+   let node = root;
+   for (let i = 0; i < asked.length; i++) {
+      if (isLeaf(node)) return false;
+      const { which, id, answer } = asked[i];
+      if (node.which !== which || node.id !== id) return false;
+      const next = answer ? node.yes : node.no;
+      if (next === undefined) {
+         const rest = chain(asked, i + 1, leaf);
+         if (answer) node.yes = rest;
+         else node.no = rest;
+         return true;
+      }
+      node = next;
+   }
+   // Every question was already in the tree: the descent that sent this
+   // pair to a walk would have reached the same place.
+   return false;
 }
 
 const recorded = new WeakMap<object, RecordedScope>();
-
-/** The key of one source's gate reads over a stored and a re-rooted set. */
-function readsKey(
-   name: string,
-   stored?: ReadonlySet<string>,
-   rerooted?: ReadonlySet<string>,
-): string {
-   if (stored === undefined) return name;
-   return [
-      name,
-      [...stored].sort().join("\n"),
-      [...(rerooted ?? [])].sort().join("\n"),
-   ].join("\0");
-}
 
 /** Whether a source's gate reads name nothing any stored set could change. */
 function readsNothing(r: GateReads | undefined): boolean {
@@ -85,123 +245,246 @@ function readsNothing(r: GateReads | undefined): boolean {
 }
 
 /**
- * An empty set that keeps every ID it is asked about. The walk reads its
- * stored and re-rooted sets only through `has`, and is otherwise a pure
- * function of the model, so a walk over sets holding none of the IDs a walk
- * over two of these asked about takes the same path and returns the same
- * reads.
+ * Whether two gate reads hold the same values: arrays in order, sets as
+ * sets, objects by their own keys (a key holding `undefined` differs from
+ * an absent one, so only exact copies match).
  */
-class AskedSet extends Set<string> {
-   readonly asked = new Set<string>();
-   override has(value: string): boolean {
-      this.asked.add(value);
-      return super.has(value);
+function sameReads(a: unknown, b: unknown): boolean {
+   if (a === b) return true;
+   if (typeof a !== "object" || typeof b !== "object") return false;
+   if (a === null || b === null) return false;
+   if (a instanceof Set || b instanceof Set) {
+      if (!(a instanceof Set && b instanceof Set) || a.size !== b.size) {
+         return false;
+      }
+      for (const x of a) if (!b.has(x)) return false;
+      return true;
    }
+   if (Array.isArray(a) || Array.isArray(b)) {
+      return (
+         Array.isArray(a) &&
+         Array.isArray(b) &&
+         a.length === b.length &&
+         a.every((x, i) => sameReads(x, b[i]))
+      );
+   }
+   const ka = Object.keys(a);
+   if (ka.length !== Object.keys(b).length) return false;
+   return ka.every(
+      (k) =>
+         Object.hasOwn(b, k) &&
+         sameReads(
+            (a as Record<string, unknown>)[k],
+            (b as Record<string, unknown>)[k],
+         ),
+   );
 }
 
-function disjoint(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-   for (const id of a) if (b.has(id)) return false;
-   return true;
+/**
+ * A cheap key two reads {@link sameReads} holds equal always share: the
+ * sizes of their lists and sets, their flags, each column's path, and each
+ * column's stored upstream (what single-table sets most often read
+ * differently). Arrays in their order, as `sameReads` compares them; never
+ * a set's order.
+ */
+function fingerprint(r: GateReads | undefined): string {
+   if (r === undefined) return "";
+   return JSON.stringify([
+      r.columns.length,
+      r.names.size,
+      r.entryPaths.length,
+      r.unresolved,
+      r.scoped,
+      r.gated,
+      r.columns,
+      r.columnUpstreams,
+   ]);
 }
 
-/** Walks taken and reused since the last read; see {@link takeScopeFactWalksForTesting}. */
-const walks = { walked: 0, reused: 0 };
+/** Counts since the last read; see {@link takeScopeFactWalksForTesting}. */
+const walks = { walked: 0, reused: 0, undecided: 0 };
 
 /**
  * Visible for tests: how many gate-read walks recordings took over a bound
- * set, and how many reused a source's first walk instead, since the last
- * call. Do NOT call from production code.
+ * set, how many pairs a recorded walk answered instead, and how many
+ * sources were left unrecorded because a walk was not decided by its
+ * answers, since the last call. Do NOT call from production code.
  */
 export function takeScopeFactWalksForTesting(): {
    walked: number;
    reused: number;
+   undecided: number;
 } {
    const taken = { ...walks };
    walks.walked = 0;
    walks.reused = 0;
+   walks.undecided = 0;
    return taken;
+}
+
+/** What a recording left out, for its caller to report. */
+export interface RecordedScopeFacts {
+   /**
+    * Sources a walk of which was not decided by its answers: its first
+    * walk taken again asked or read otherwise, or a walk asked a question
+    * the tree's path did not, or stopped or went on where the path did
+    * not. The invariant on `IdMembership` does not hold for them, so
+    * nothing is recorded for them, flags included, and read admission
+    * walks them live.
+    */
+   readonly undecided: readonly string[];
+   /**
+    * Sources whose recording threw, each with its error's code (never its
+    * message): unrecorded, so read admission walks them live. This layer
+    * logs nothing; the caller logs these.
+    */
+   readonly failed: readonly {
+      readonly source: string;
+      readonly code: string;
+   }[];
 }
 
 /**
  * Record, for `runtime`'s model, every named source's scope facts over the
- * tables `snapshot` binds. Called by each bind commit; never throws.
+ * tables `snapshot` binds. Called by each bind commit. A source whose
+ * recording throws (IR it cannot read) is left unrecorded, so read
+ * admission walks it live; a malformed snapshot throws, for the caller to
+ * catch.
  *
- * A source is walked once over no stored set, and again over a binding's
- * set only when that set holds an ID the first walk asked about; otherwise
- * the first walk's reads stand for it. The loop yields to the event loop
- * as it goes: a model with many sources and a snapshot with many bound
- * tables is otherwise one long main-thread task.
+ * A source is walked once over no stored set, then each pair of sets
+ * descends its tree; a walk is taken only where the descent stops short,
+ * and added to the tree. A walk that reads what an earlier one did keeps
+ * the earlier one's object. The loop yields to the event loop as it goes:
+ * a model with many sources and a snapshot with many bound tables is
+ * otherwise one long main-thread task.
  */
 export async function recordScopeFacts(
    runtime: object,
    args: { modelDef: ModelDef; snapshot: Snapshot; lane?: ScopeLane },
-): Promise<void> {
+): Promise<RecordedScopeFacts> {
    const { modelDef, snapshot, lane } = args;
    const yielder = createEventLoopYielder();
    const flags = new Map<string, SourceFlags>();
-   const reads = new Map<string, GateReads | undefined>();
+   const reads = new Map<string, SourceReads>();
+   const undecided: string[] = [];
+   const failed: { source: string; code: string }[] = [];
    const empty = new Set<string>();
-   const storedSets: ReadonlySet<string>[] = [];
-   const seen = new Set<string>();
-   const addSet = (ids: readonly string[]) => {
-      const set = new Set(ids);
-      const key = readsKey("", set, empty);
-      if (seen.has(key)) return;
-      seen.add(key);
-      storedSets.push(set);
-   };
+   // Every pair of sets a lookup is made over: each binding's set, alone
+   // and under the lane's re-rooted sources, and the lane's own.
+   const pairs: { [W in Which]: ReadonlySet<string> }[] = [];
    for (const b of snapshot.bindings as readonly Binding[]) {
-      addSet(b.sourceIDs ?? []);
+      const set = new Set(b.sourceIDs ?? []);
+      for (const rerooted of lane ? [empty, lane.rerooted] : [empty]) {
+         pairs.push({ stored: set, rerooted });
+      }
    }
-   for (const name of Object.keys(modelDef.contents ?? {})) {
-      await yielder.maybeYield();
-      const struct = resolveStructRefSource<unknown>(name, modelDef);
-      if (struct === undefined) continue;
-      flags.set(name, {
-         carriesGate: carriesAGate(struct),
-         compositeRowFilter: compositeOf(struct, modelDef),
-      });
-      const askedStored = new AskedSet();
-      const askedRerooted = new AskedSet();
-      const none = gateReadsOfSource(
+   if (lane) pairs.push({ stored: lane.stored, rerooted: lane.rerooted });
+   const walk = (
+      struct: unknown,
+      sets: { [W in Which]: ReadonlySet<string> },
+   ) => {
+      const log = new QuestionLog(sets);
+      const out = gateReadsOfSource(
          struct,
          modelDef,
-         askedStored,
-         askedRerooted,
+         log.membership("stored"),
+         log.membership("rerooted"),
       );
-      if (readsNothing(none)) {
-         reads.set(readsKey(name), none);
-         continue;
-      }
-      reads.set(readsKey(name, empty, empty), none);
-      const readsOver = (
-         set: ReadonlySet<string>,
-         rerooted: ReadonlySet<string>,
-      ): GateReads | undefined => {
+      return { log, out };
+   };
+   for (const name of Object.keys(modelDef.contents ?? {})) {
+      await yielder.maybeYield();
+      // One source that cannot be read leaves only itself unrecorded.
+      try {
+         const struct = resolveStructRefSource<unknown>(name, modelDef);
+         if (struct === undefined) continue;
+         flags.set(name, {
+            carriesGate: carriesAGate(struct),
+            compositeRowFilter: compositeOf(struct, modelDef),
+         });
+         const first = walk(struct, { stored: empty, rerooted: empty });
+         // The same walk again, over the same sets: a walk decided by the
+         // model and its answers asks the same questions and reads the
+         // same. One whose outside state differs between the two shows
+         // here, whatever the bound sets, even where its walks never meet
+         // on a question (one bound set), and is dropped before anything is
+         // recorded. A yield first, so the replay is its own task.
+         await yielder.maybeYield();
+         const again = walk(struct, { stored: empty, rerooted: empty });
          if (
-            disjoint(set, askedStored.asked) &&
-            disjoint(rerooted, askedRerooted.asked)
+            !sameQuestions(first.log.asked, again.log.asked) ||
+            !sameReads(first.out, again.out)
          ) {
-            walks.reused++;
-            return none;
+            flags.delete(name);
+            walks.undecided++;
+            undecided.push(name);
+            continue;
          }
-         walks.walked++;
-         return gateReadsOfSource(struct, modelDef, set, rerooted);
-      };
-      for (const set of storedSets) {
-         for (const rerooted of lane ? [empty, lane.rerooted] : [empty]) {
-            const key = readsKey(name, set, rerooted);
-            if (!reads.has(key)) {
-               reads.set(key, readsOver(set, rerooted));
-               await yielder.maybeYield();
+         if (readsNothing(first.out)) {
+            reads.set(name, { any: true, reads: first.out });
+            continue;
+         }
+         const root = chain(first.log.asked, 0, { reads: first.out });
+         // The IDs the first walk asked about, per set: a pair holding none
+         // of them answers each of its questions "no", as the empty sets
+         // did, so it ends at the first walk's leaf without a descent (a
+         // scoped source over many joins and many unrelated bound tables
+         // would otherwise walk the whole path once per pair).
+         const firstAsked = {
+            stored: new Set<string>(),
+            rerooted: new Set<string>(),
+         };
+         for (const q of first.log.asked) firstAsked[q.which].add(q.id);
+         // The source's distinct reads so far, each once, by fingerprint: a
+         // new walk's reads are compared only with those that could equal
+         // them, so a source whose every walk reads something else costs one
+         // fingerprint per walk, not a comparison with each earlier one.
+         const distinct = new Map<string, (GateReads | undefined)[]>([
+            [fingerprint(first.out), [first.out]],
+         ]);
+         let decided = true;
+         for (const sets of pairs) {
+            if (
+               holdsNone(sets.stored, firstAsked.stored) &&
+               holdsNone(sets.rerooted, firstAsked.rerooted)
+            ) {
+               walks.reused++;
+            } else if ("leaf" in descend(root, sets)) {
+               walks.reused++;
+            } else {
+               walks.walked++;
+               const { log, out } = walk(struct, sets);
+               // One copy of each distinct read per source.
+               const print = fingerprint(out);
+               const like = distinct.get(print) ?? [];
+               const at = like.findIndex((d) => sameReads(d, out));
+               if (at < 0) distinct.set(print, [...like, out]);
+               const leaf = { reads: at < 0 ? out : like[at] };
+               if (!insert(root, log.asked, leaf)) {
+                  decided = false;
+                  break;
+               }
             }
+            await yielder.maybeYield();
          }
-      }
-      if (lane) {
-         reads.set(
-            readsKey(name, lane.stored, lane.rerooted),
-            readsOver(lane.stored, lane.rerooted),
-         );
+         if (decided) {
+            reads.set(name, { any: false, root });
+         } else {
+            flags.delete(name);
+            walks.undecided++;
+            undecided.push(name);
+         }
+      } catch (err) {
+         flags.delete(name);
+         reads.delete(name);
+         let code = "Error";
+         try {
+            code = errorCodeOf(err);
+         } catch {
+            // An error whose own accessors throw: keep the generic code, so
+            // it cannot stop the other sources' recording.
+         }
+         failed.push({ source: name, code });
       }
    }
    recorded.set(runtime, {
@@ -211,6 +494,7 @@ export async function recordScopeFacts(
       flags,
       reads,
    });
+   return { undecided, failed };
 }
 
 /** What the last bind commit recorded for `runtime`'s model over `snapshot`. */
@@ -247,7 +531,9 @@ function tablesOf(snapshot: Snapshot): string {
 
 /**
  * The recorded gate reads of source `name` over the stored and re-rooted
- * sets, or `unrecorded`.
+ * sets, or `unrecorded`: the source's tree descended by asking the two sets
+ * its own questions, whether or not the bind recorded that pair itself.
+ * Asks only the questions on the path it takes.
  */
 export function recordedReads(
    facts: RecordedScope,
@@ -255,10 +541,11 @@ export function recordedReads(
    stored: ReadonlySet<string>,
    rerooted: ReadonlySet<string>,
 ): GateReads | undefined | "unrecorded" {
-   const any = readsKey(name);
-   if (facts.reads.has(any)) return facts.reads.get(any);
-   const key = readsKey(name, stored, rerooted);
-   return facts.reads.has(key) ? facts.reads.get(key) : "unrecorded";
+   const source = facts.reads.get(name);
+   if (source === undefined) return "unrecorded";
+   if (source.any) return source.reads;
+   const found = descend(source.root, { stored, rerooted });
+   return "leaf" in found ? found.leaf.reads : "unrecorded";
 }
 
 /** Whether the entry point reads a row filter declared on a composite; fails closed. */

@@ -13,8 +13,8 @@
  * A simulated load and query of a package records every series a load and
  * query of the same package with simulation off records, with the same
  * counts, and nothing more, once the labelled query durations are folded
- * into their unlabelled series: on DuckDB, and on a Postgres warehouse with
- * a DuckLake destination when `PUBLISHER_TEST_POSTGRES_URL` names a server.
+ * into their unlabelled series: on DuckDB, and on a Postgres warehouse when
+ * `PUBLISHER_TEST_POSTGRES_URL` names a server.
  * The one exception is the simulation's own read count, which the
  * environment records after the unmetered scope has ended.
  * A real run's served query still counts its route.
@@ -28,7 +28,6 @@ import {
    expect,
    it,
 } from "bun:test";
-import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import * as fs from "fs";
 import * as os from "os";
@@ -97,19 +96,17 @@ afterEach(async () => {
    await harness.shutdown();
 });
 
-/** A package to load and query, on the connections and destinations it needs. */
+/** A package to load and query, on the connections it needs. */
 interface Fixture {
    model: string;
    queries: readonly string[];
    connections: unknown[];
-   destinations: unknown[];
 }
 
 const DUCKDB: Fixture = {
    model: MODEL,
    queries: QUERIES,
    connections: [],
-   destinations: [],
 };
 
 /**
@@ -135,7 +132,6 @@ async function loadAndQuery(
       "e",
       envPath,
       fixture.connections as never,
-      fixture.destinations as never,
    );
    try {
       const p = await env.getPackage(parsePackageName("pkg"), false);
@@ -235,7 +231,7 @@ describe("simulated materialization and the metric registry", () => {
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
 describe.skipIf(!POSTGRES_URL)(
-   "simulated materialization and the metric registry, with a storage= destination (Postgres, DuckLake)",
+   "simulated materialization and the metric registry (Postgres)",
    () => {
       const token = `${process.pid}_${Date.now()}`;
       const parsed = new URL(POSTGRES_URL ?? "postgres://x@localhost/x");
@@ -252,15 +248,12 @@ describe.skipIf(!POSTGRES_URL)(
          });
       const databases: string[] = [];
 
-      /** A fresh warehouse and lake, so neither run sees the other's. */
-      async function storageFixture(n: number): Promise<Fixture> {
+      /** A fresh warehouse, so neither run sees the other's. */
+      async function postgresFixture(n: number): Promise<Fixture> {
          const warehouseDb = `simmetrics_wh_${token}_${n}`;
-         const catalogDb = `simmetrics_lake_${token}_${n}`;
-         databases.push(warehouseDb, catalogDb);
+         databases.push(warehouseDb);
          const a = admin();
-         for (const db of [warehouseDb, catalogDb]) {
-            await a.runSQL(`CREATE DATABASE ${db}`);
-         }
+         await a.runSQL(`CREATE DATABASE ${warehouseDb}`);
          await a.close();
          const seed = new PostgresConnection({
             name: "seed",
@@ -273,38 +266,14 @@ describe.skipIf(!POSTGRES_URL)(
             "CREATE TABLE public.sm_orders AS SELECT * FROM (VALUES (1, 'x'), (2, 'x'), (3, 'y'), (4, 'z')) AS t(id, cust)",
          );
          await seed.close();
-         const dataDir = fs.mkdtempSync(
-            path.join(os.tmpdir(), "simmetrics-lake-"),
-         );
-         const lake = new MalloyDuckDBConnection("make_lake", ":memory:");
-         await lake.runSQL(
-            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
-         );
-         await lake.runSQL(
-            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS made (DATA_PATH '${dataDir}/')`,
-         );
-         await lake.runSQL("DETACH made");
-         await lake.close();
          return {
-            model: STORAGE_MODEL,
-            queries: STORAGE_QUERIES,
+            model: POSTGRES_MODEL,
+            queries: POSTGRES_QUERIES,
             connections: [
                {
                   name: "warehouse",
                   type: "postgres",
                   postgresConnection: { ...pg, databaseName: warehouseDb },
-               },
-            ],
-            destinations: [
-               {
-                  name: "lake",
-                  type: "ducklake",
-                  ducklakeConnection: {
-                     catalog: {
-                        postgresConnection: { ...pg, databaseName: catalogDb },
-                     },
-                     storage: { bucketUrl: dataDir },
-                  },
                },
             ],
          };
@@ -321,35 +290,35 @@ describe.skipIf(!POSTGRES_URL)(
       });
 
       it("records every series and count a load and query with simulation off records, and nothing more, beyond the query durations labelled simulated", async () => {
-         const simulated = await loadAndQuery(true, await storageFixture(1));
+         const simulated = await loadAndQuery(true, await postgresFixture(1));
          await harness.shutdown();
          harness = await startMetricsHarness();
          resetMaterializationTelemetryForTesting();
-         const live = await loadAndQuery(false, await storageFixture(2));
+         const live = await loadAndQuery(false, await postgresFixture(2));
          expectNothingSimulationAdds({ simulated, live });
       }, 120_000);
    },
 );
 
-/** A `storage=` pair table, `#@ persist` sources over it and over that, and a database one. */
-const STORAGE_MODEL = `##! experimental.persistence
+/** A pair table, and `#@ persist` sources over it, over that, and over the warehouse. */
+const POSTGRES_MODEL = `##! experimental.persistence
 source: items is warehouse.table('public.sm_items') extend {
   primary_key: item_id
 }
 
-#(materialize) storage="lake" inline=["items"]
+#(materialize) inline=["items"]
 source: orders is warehouse.table('public.sm_orders') extend {
   primary_key: id
   join_many: items is items on items.order_id = id
 }
 
-#@ persist storage="lake"
+#@ persist
 source: p is orders -> {
   group_by: id
   aggregate: n is count(), price_avg is items.price.avg()
 }
 
-#@ persist storage="lake"
+#@ persist
 source: p2 is p -> {
   group_by: many is n > 1
   aggregate: c is count()
@@ -362,7 +331,7 @@ source: d is warehouse.table('public.sm_orders') -> {
 }
 `;
 
-const STORAGE_QUERIES = [
+const POSTGRES_QUERIES = [
    "run: p -> { select: id, n; order_by: id }",
    "run: p2 -> { select: many, c; order_by: many }",
    "run: d -> { select: cust, k; order_by: cust }",

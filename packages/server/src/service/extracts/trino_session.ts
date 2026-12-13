@@ -187,6 +187,59 @@ export function exactJson(text: string): unknown {
 }
 
 /**
+ * The HTTP statuses that say the coordinator was not reached (a gateway in
+ * front of it with no answer from it) or is not taking statements yet.
+ */
+const UNREACHABLE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+/** Bun's fetch failure codes, as the socket codes Node's would carry. */
+const SOCKET_CODES: Readonly<Record<string, string>> = {
+   ConnectionRefused: "ECONNREFUSED",
+   FailedToOpenSocket: "ECONNREFUSED",
+   ConnectionClosed: "ECONNRESET",
+   ConnectionReset: "ECONNRESET",
+   Timeout: "ETIMEDOUT",
+   TimeoutError: "ETIMEDOUT",
+};
+
+/**
+ * A statement whose request never reached the coordinator, or that a gateway
+ * answered for it: `code` is the socket code a driver's error carries, so it
+ * reads as unreachable (`transient_database_errors.ts`), never as the
+ * coordinator's answer to the query.
+ */
+export class TrinoUnreachableError extends Error {
+   constructor(
+      message: string,
+      readonly code: string,
+      options?: { cause?: unknown },
+   ) {
+      super(message, options);
+   }
+
+   /** A fetch's rejection, its socket code kept or mapped from Bun's. */
+   static of(error: unknown): TrinoUnreachableError {
+      const codeOf = (e: unknown) =>
+         (e as { code?: unknown } | null)?.code ?? undefined;
+      const raw =
+         codeOf(error) ?? codeOf((error as { cause?: unknown })?.cause);
+      // A Node socket code is kept; any other failure to get an answer
+      // reads as a lost connection.
+      const code =
+         typeof raw !== "string"
+            ? "ECONNRESET"
+            : (SOCKET_CODES[raw] ??
+              (/^E[A-Z_]+$/.test(raw) ? raw : "ECONNRESET"));
+      const message = error instanceof Error ? error.message : String(error);
+      return new TrinoUnreachableError(
+         `Trino could not be reached: ${message}`,
+         code,
+         { cause: error },
+      );
+   }
+}
+
+/**
  * Run `sql` as one statement, yielding its result pages as they arrive.
  * `prepared` is an `X-Trino-Prepared-Statement` value; `signal` bounds every
  * request. A statement left before its last page is cancelled. `fetchImpl`
@@ -208,14 +261,28 @@ export async function* trinoPages(
          ? { "X-Trino-Prepared-Statement": options.prepared }
          : {}),
    };
-   const send = (url: string, method: string, body?: string) =>
-      fetchImpl(url, {
-         method,
-         headers,
-         redirect: "error",
-         ...(body !== undefined ? { body } : {}),
-         ...(options.signal ? { signal: options.signal } : {}),
-      });
+   const send = async (url: string, method: string, body?: string) => {
+      let response: Response;
+      try {
+         response = await fetchImpl(url, {
+            method,
+            headers,
+            redirect: "error",
+            ...(body !== undefined ? { body } : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+         });
+      } catch (error) {
+         if (options.signal?.aborted) throw error;
+         throw TrinoUnreachableError.of(error);
+      }
+      if (UNREACHABLE_STATUSES.has(response.status)) {
+         throw new TrinoUnreachableError(
+            `Trino answered ${response.status}`,
+            "ECONNRESET",
+         );
+      }
+      return response;
+   };
    let next: string | undefined;
    let finished = false;
    try {

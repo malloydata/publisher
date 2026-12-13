@@ -247,7 +247,7 @@ describe.skipIf(!TRINO_URL)("extract describe on Trino", () => {
       try {
          expect(
             await stageRows(
-               trinoRowStream(connection, config, read.wrap(plannedSql)),
+               trinoRowStream(connection, read.wrap(plannedSql)),
                staged,
                file,
             ),
@@ -312,7 +312,6 @@ describe.skipIf(!TRINO_URL)("extract describe on Trino", () => {
       const rows: Record<string, unknown>[] = [];
       for await (const row of trinoRowStream(
          connection,
-         config,
          read.wrap(plannedSql),
       )) {
          rows.push(row);

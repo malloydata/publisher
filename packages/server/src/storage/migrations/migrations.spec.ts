@@ -103,7 +103,12 @@ describe("the migration history", () => {
          (release) => release !== "0.0.190" && release !== "0.0.206",
       );
       expect(eras.filter((release) => !completed.has(release))).toEqual([]);
-      expect(MIGRATIONS.length).toBe(19);
+      // 0001 to 0019 are the schema's history up to 0.18.10, the last release
+      // before the ledger; migrations after it are new changes.
+      expect(MIGRATIONS[18]?.name).toBe("versions_restore_status");
+      expect(MIGRATIONS.slice(0, 19).map((m) => m.id)).toEqual(
+         Array.from({ length: 19 }, (_, i) => i + 1),
+      );
    });
 
    for (const [id, release] of Object.entries(COMPLETES)) {
@@ -309,7 +314,7 @@ describe("the ledger", () => {
       fail = false;
       expect(
          (await migrate(db, [...MIGRATIONS, flaky], checksumOf)).applied,
-      ).toEqual(["0020_flaky"]);
+      ).toEqual([migrationLabel(flaky)]);
    });
 
    it("refuses ids out of order", async () => {
@@ -335,7 +340,7 @@ describe("what a boot logs", () => {
             "publisher.db: applied migration 0001_drop_projects_schema",
          );
          expect(lines).toContain(
-            "publisher.db: applied 19 migration(s), 0001_drop_projects_schema to 0019_versions_restore_status",
+            `publisher.db: applied ${MIGRATIONS.length} migration(s), 0001_drop_projects_schema to ${migrationLabel(MIGRATIONS.at(-1)!)}`,
          );
       } finally {
          info.mockRestore();
@@ -355,7 +360,7 @@ describe("what a boot logs", () => {
          expect(
             lines.some((l) =>
                l.startsWith(
-                  "publisher.db has no migration ledger (written by 0.18.10 or earlier): ran 0001_drop_projects_schema to 0019_versions_restore_status",
+                  `publisher.db has no migration ledger (written by 0.18.10 or earlier): ran 0001_drop_projects_schema to ${migrationLabel(MIGRATIONS.at(-1)!)}`,
                ),
             ),
          ).toBe(true);
@@ -373,7 +378,7 @@ describe("what a boot logs", () => {
       try {
          await migrate(db);
          expect(infoLines(first).at(-1)).toBe(
-            "publisher.db: migrations complete, schema verified at 0019_versions_restore_status (19 recorded, 19 applied this boot)",
+            `publisher.db: migrations complete, schema verified at ${migrationLabel(MIGRATIONS.at(-1)!)} (${MIGRATIONS.length} recorded, ${MIGRATIONS.length} applied this boot)`,
          );
       } finally {
          first.mockRestore();
@@ -382,7 +387,7 @@ describe("what a boot logs", () => {
       try {
          await migrate(db);
          expect(infoLines(later)).toEqual([
-            "publisher.db: migrations complete, schema verified at 0019_versions_restore_status (19 recorded, none applied this boot)",
+            `publisher.db: migrations complete, schema verified at ${migrationLabel(MIGRATIONS.at(-1)!)} (${MIGRATIONS.length} recorded, none applied this boot)`,
          ]);
       } finally {
          later.mockRestore();
@@ -391,6 +396,12 @@ describe("what a boot logs", () => {
 });
 
 describe("a store a newer release migrated", () => {
+   /** The label of a migration one past this release's last. */
+   const FUTURE_LABEL = migrationLabel({
+      id: MIGRATIONS.length + 1,
+      name: "from_the_future",
+   });
+
    async function migratedThenNewer(compatible: boolean) {
       const db = await store();
       await migrate(db);
@@ -408,7 +419,7 @@ describe("a store a newer release migrated", () => {
       );
       const refused = migrate(db);
       await expect(refused).rejects.toBeInstanceOf(StoreTooNewError);
-      await expect(refused).rejects.toThrow("0020_from_the_future");
+      await expect(refused).rejects.toThrow(FUTURE_LABEL);
       expect(
          await db.all("SELECT table_name FROM duckdb_tables() ORDER BY 1"),
       ).toEqual(tablesBefore);
@@ -421,7 +432,7 @@ describe("a store a newer release migrated", () => {
       await db.run("ALTER TABLE versions ADD COLUMN from_the_future VARCHAR");
       const result = await migrate(db);
       expect(result.applied).toEqual([]);
-      expect(result.newer).toEqual(["0020_from_the_future"]);
+      expect(result.newer).toEqual([FUTURE_LABEL]);
    });
 });
 

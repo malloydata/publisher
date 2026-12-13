@@ -4,11 +4,11 @@
     "built": [
       {
         "name": "mat",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "wide",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "orders__rollup__m_region__75e7c0f9",
@@ -110,6 +110,7 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -578,20 +579,21 @@
           "sourceName": "mat"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
-          "tableSql": "sha256:13cd77046aace262",
-          "tier": "storage",
+          "tableSql": "sha256:99e6090f55f91138",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a materialized source's stored day, no zone",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -674,20 +676,21 @@
           "timeZone": "America/Los_Angeles"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
-          "tableSql": "sha256:6cee5e7a05021c02",
-          "tier": "storage",
+          "tableSql": "sha256:5d5ecfb36299eeca",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a materialized source's stored day under a query time zone",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {

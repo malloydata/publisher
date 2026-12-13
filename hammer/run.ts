@@ -2,8 +2,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Hammer harness entrypoint. One command: brings up Postgres (DuckLake catalog +
-// source warehouse), builds + boots the real Publisher server (on demand) and
+// Hammer harness entrypoint. One command: brings up Postgres (the source
+// warehouse), builds + boots the real Publisher server (on demand) and
 // runs the selected scenarios against it, prints a report, tears
 // everything down.
 //
@@ -14,7 +14,6 @@
 
 import {
    copyFileSync,
-   existsSync,
    mkdirSync,
    mkdtempSync,
    readdirSync,
@@ -25,7 +24,6 @@ import {
 import os from "os";
 import path from "path";
 import {
-   ducklakeDest,
    duckdbConn,
    postgresSource,
    writeConfig,
@@ -34,7 +32,6 @@ import {
    type PackageRef,
 } from "./lib/config";
 import { writePackage } from "./lib/packages";
-import { runLakeSql } from "./lib/ducklake";
 import { reapStaleContainers, startPostgres } from "./lib/postgres";
 import { installSignalTeardown } from "./lib/signals";
 
@@ -168,7 +165,7 @@ const bootStats = { count: 0, ms: 0, stopMs: 0, startMs: 0 };
 
 /**
  * The publishers ONE scenario runs against: named processes sharing that
- * scenario's config, so they share its source warehouse + DuckLake tier. Each
+ * scenario's config, so they share its source warehouse. Each
  * name is a distinct server on its own ports and server-root; `use(name, …)`
  * boots it on first reference. Most
  * scenarios touch only the "default" publisher; a multi-publisher scenario
@@ -443,8 +440,8 @@ class PublisherCluster {
  * database, one DuckLake catalog, and one environment, so any two that picked the
  * same package name or seeded the same table silently corrupted each other — the
  * symptom being a mystery failure in an unrelated scenario. Each scenario now gets
- * its own environment, source database, and catalog, addressed through the SAME
- * connection names (`orders_pg`, `lake`) so scenario markdown is unchanged.
+ * its own environment and source database, addressed through the SAME
+ * connection name (`orders_pg`) so scenario markdown is unchanged.
  *
  * One Postgres server is still shared — a warehouse legitimately pre-exists a
  * scenario — so the physical database names carry the scenario slug. The
@@ -456,9 +453,6 @@ interface ScenarioResources {
    sourceDb: string;
    /** Logical env name -> physical env name. */
    envFor(logical: string): string;
-   /** Connection name -> its catalog database (ducklake connections only). */
-   catalogDbFor(conn: string): string;
-   storageDirFor(conn: string): string;
 }
 
 /** Postgres-safe, collision-free stem for a scenario id. */
@@ -471,18 +465,12 @@ function slugOf(id: string, index: number): string {
    return `${base.slice(0, 40)}_${index}`;
 }
 
-function resourcesFor(
-   id: string,
-   index: number,
-   workdir: string,
-): ScenarioResources {
+function resourcesFor(id: string, index: number): ScenarioResources {
    const slug = slugOf(id, index);
    return {
       slug,
       sourceDb: `src_${slug}`,
       envFor: (logical) => `${slug}__${logical}`,
-      catalogDbFor: (conn) => `cat_${slug}__${conn}`,
-      storageDirFor: (conn) => path.join(workdir, `store_${slug}__${conn}`),
    };
 }
 
@@ -545,15 +533,12 @@ async function main(): Promise<void> {
 
    // Capabilities this run provides. A scenario whose `requires` names a token
    // outside this set is SKIPPED (e.g. a `dialect:snowflake` scenario with no
-   // Snowflake connection wired). The harness wires exactly these two
-   // connections (see the `connections` array below), so these are the defaults
+   // Snowflake connection wired). The harness wires exactly this one
+   // connection (see the `connections` array below), so these are the defaults
    // every scenario can assume; add to this set when the harness wires more.
    const available = new Set<string>([
       "connection:orders_pg",
       "dialect:postgres",
-      "connection:lake",
-      "dialect:duckdb",
-      "dialect:ducklake",
    ]);
 
    await buildServerIfNeeded(repoRoot, args.rebuild);
@@ -610,31 +595,13 @@ async function main(): Promise<void> {
    // One set of physical resources per scenario, addressed through the same
    // connection names its markdown already uses.
    const resources = new Map<string, ScenarioResources>();
-   scenarios.forEach((s, i) =>
-      resources.set(s.id, resourcesFor(s.id, i, workdir)),
-   );
+   scenarios.forEach((s, i) => resources.set(s.id, resourcesFor(s.id, i)));
 
    try {
-      // Fresh databases each run (matters when reusing the pg container): a stale
-      // DuckLake catalog would carry old data-path bindings and table metadata.
+      // Fresh databases each run (matters when reusing the pg container).
       // Every database in ONE psql session — a `docker exec psql` per database was
       // ~100ms of spawn overhead each, several times the statement's own cost.
-      const lakesOf = (s: Scenario): string[] => [
-         "lake",
-         ...(s.connections ?? [])
-            .filter((c) => c.kind === "ducklake")
-            .map((c) => c.name),
-      ];
-      const dbs: string[] = [];
-      for (const s of scenarios) {
-         const r = resources.get(s.id)!;
-         dbs.push(r.sourceDb);
-         for (const name of lakesOf(s)) {
-            dbs.push(r.catalogDbFor(name));
-            mkdirSync(r.storageDirFor(name), { recursive: true });
-         }
-      }
-      await pg.resetDbs(dbs);
+      await pg.resetDbs(scenarios.map((s) => resources.get(s.id)!.sourceDb));
       // Seeding is per-database, so it still fans out.
       await pooled(scenarios, 8, async (s) => {
          const r = resources.get(s.id)!;
@@ -672,14 +639,10 @@ async function main(): Promise<void> {
 
       // Scenario-declared connections (`## Connection <name> (type=…)`), collected
       // per environment. A declared `postgres` reuses the run's source warehouse;
-      // a declared `ducklake` gets its OWN catalog db + storage dir so it is a
-      // genuinely separate destination — and lands in the DESTINATION list, not
-      // the connection list, because that is the only list `storage=` resolves
-      // through. Deduped by (env, name); each declared ducklake catalog is reset
-      // like the default one. Names become available capability tokens so a
+      // a declared `duckdb` is a local-dialect source over it. Deduped by
+      // (env, name). Names become available capability tokens so a
       // `requires: connection:<name>` scenario doesn't skip.
       const declaredByEnv = new Map<string, ConnectionConfig[]>();
-      const declaredDestinationsByEnv = new Map<string, ConnectionConfig[]>();
       const declaredSeen = new Set<string>();
       for (const s of scenarios) {
          const r = resources.get(s.id)!;
@@ -689,39 +652,20 @@ async function main(): Promise<void> {
             const key = `${cEnv} ${c.name}`;
             if (declaredSeen.has(key)) continue;
             declaredSeen.add(key);
-            if (c.kind === "ducklake") {
-               // Catalog + storage already provisioned above.
-               const dest = ducklakeDest(
-                  c.name,
-                  pg,
-                  r.catalogDbFor(c.name),
-                  r.storageDirFor(c.name),
-                  c.metadataSchema,
-                  c.recordedDataPath,
-               );
-               if (!declaredDestinationsByEnv.has(cEnv))
-                  declaredDestinationsByEnv.set(cEnv, []);
-               declaredDestinationsByEnv.get(cEnv)!.push(dest);
-            } else {
-               const conn =
-                  c.kind === "duckdb"
-                     ? duckdbConn(c.name, pg, r.sourceDb)
-                     : postgresSource(c.name, pg, r.sourceDb);
-               if (!declaredByEnv.has(cEnv)) declaredByEnv.set(cEnv, []);
-               declaredByEnv.get(cEnv)!.push(conn);
-            }
+            const conn =
+               c.kind === "duckdb"
+                  ? duckdbConn(c.name, pg, r.sourceDb)
+                  : postgresSource(c.name, pg, r.sourceDb);
+            if (!declaredByEnv.has(cEnv)) declaredByEnv.set(cEnv, []);
+            declaredByEnv.get(cEnv)!.push(conn);
             available.add(`connection:${c.name}`);
          }
       }
 
-      // Every environment gets the SAME base connection set — the same source
-      // warehouse and, deliberately, the SAME DuckLake catalog + storage (so a
-      // cross-environment same-name collision is observable against a SHARED
-      // destination) — plus any connections that env's scenarios declared.
-      // A physical env name is `<scenarioSlug>__<logicalEnv>`, so the owning
-      // scenario's resources are recoverable from it. Both of a two-environment
-      // scenario's envs therefore share ONE catalog — which is what keeps
-      // cross-environment-same-name's premise (a SHARED destination) intact.
+      // Every environment gets the SAME base connection set — the source
+      // warehouse — plus any connections that env's scenarios declared. A
+      // physical env name is `<scenarioSlug>__<logicalEnv>`, so the owning
+      // scenario's resources are recoverable from it.
       const ownerOf = new Map<string, ScenarioResources>();
       for (const s of scenarios) {
          const r = resources.get(s.id)!;
@@ -729,39 +673,11 @@ async function main(): Promise<void> {
             if (e.startsWith(`${r.slug}__`)) ownerOf.set(e, r);
          }
       }
-      const destinationsFor = (envName: string): ConnectionConfig[] => {
-         const r = ownerOf.get(envName);
-         if (!r) throw new Error(`no scenario owns environment "${envName}"`);
-         return [
-            ducklakeDest(
-               "lake",
-               pg,
-               r.catalogDbFor("lake"),
-               r.storageDirFor("lake"),
-            ),
-            ...(declaredDestinationsByEnv.get(envName) ?? []),
-         ];
-      };
-
-      /**
-       * A destination is not reachable by name from a model or the connection
-       * endpoints, so a scenario that needs to LOOK at a lake — count its tables,
-       * check a name was not re-quoted — gets a connection of its own pointing at
-       * the same catalog and storage, named `<dest>_probe`. It is an ordinary user
-       * connection: proof, incidentally, that the two lists address the same
-       * warehouse independently.
-       */
-      const probeFor = (dest: ConnectionConfig): ConnectionConfig => ({
-         ...dest,
-         name: `${dest.name}_probe`,
-      });
-
       const connectionsFor = (envName: string): ConnectionConfig[] => {
          const r = ownerOf.get(envName);
          if (!r) throw new Error(`no scenario owns environment "${envName}"`);
          return [
             postgresSource("orders_pg", pg, r.sourceDb),
-            ...destinationsFor(envName).map(probeFor),
             ...(declaredByEnv.get(envName) ?? []),
          ];
       };
@@ -769,7 +685,6 @@ async function main(): Promise<void> {
       const environments: EnvSpec[] = [...envs].map((name) => ({
          name,
          connections: connectionsFor(name),
-         storageDestinations: destinationsFor(name),
          packages: pkgsByEnv.get(name) ?? [],
       }));
 
@@ -838,57 +753,33 @@ async function main(): Promise<void> {
 
       // Operator DDL: provisioning a scenario does out-of-band, as an operator
       // would — never through the publisher, whose own paths are deliberately
-      // narrower (the serve attach is read-only, and the connection SQL endpoint
-      // cannot run a statement that returns no rows).
-      //
-      // Two backends, because a persist target can live in either: a DuckLake
-      // destination is reached by a read-write attach, and a source warehouse is
-      // reached by psql against the scenario's own database. A database persist
-      // whose `name=` carries a schema needs that schema to exist first, and only
-      // this path can create it.
+      // narrower (the connection SQL endpoint cannot run a statement that
+      // returns no rows). It runs by psql against the scenario's own source
+      // database: a database persist whose `name=` carries a schema needs that
+      // schema to exist first, and only this path can create it.
       const operatorSqlFor =
-         (r: ScenarioResources, lakes: Set<string>, warehouses: Set<string>) =>
+         (r: ScenarioResources, warehouses: Set<string>) =>
          async (
             conn: string,
             sql: string,
          ): Promise<Record<string, string>[]> => {
-            if (!lakes.has(conn)) {
-               // A name this scenario never declared is a typo, and running it
-               // anyway is worse than failing: the statement lands in the source
-               // warehouse, the scenario goes green, and the step guards nothing.
-               if (!warehouses.has(conn))
-                  throw new Error(
-                     `operatorSql: connection "${conn}" is not one this scenario declared ` +
-                        `(warehouses: ${[...warehouses].join(", ")}; ` +
-                        `ducklake destinations: ${[...lakes].join(", ")})`,
-                  );
-               // A source warehouse. Its named connections all resolve to the one
-               // scenario database, so the name is a label here rather than a
-               // lookup key.
-               //
-               // `query` for a statement that returns rows, `sql` otherwise: psql
-               // errors on a no-result statement asked to produce tuples, and DDL
-               // is the common case here.
-               return RETURNS_ROWS.test(sql)
-                  ? await pg.query(r.sourceDb, sql)
-                  : (await pg.sql(r.sourceDb, sql), []);
-            }
-            // Provisioning and asserting are one path here, as they are for the
-            // warehouse arm above: an operator that can create a schema on a
-            // destination is the one that can read back what the tier wrote to
-            // it. `## Connection <lake>_probe` remains the way to ask the same
-            // question THROUGH the publisher, which is a different question.
-            return await runLakeSql(
-               {
-                  host: pg.host,
-                  port: pg.hostPort,
-                  user: pg.user,
-                  password: pg.password,
-                  catalogDb: r.catalogDbFor(conn),
-                  storageDir: r.storageDirFor(conn),
-               },
-               sql,
-            );
+            // A name this scenario never declared is a typo, and running it
+            // anyway is worse than failing: the statement lands in the source
+            // warehouse, the scenario goes green, and the step guards nothing.
+            if (!warehouses.has(conn))
+               throw new Error(
+                  `operatorSql: connection "${conn}" is not one this scenario declared ` +
+                     `(warehouses: ${[...warehouses].join(", ")})`,
+               );
+            // Its named connections all resolve to the one scenario database, so
+            // the name is a label here rather than a lookup key.
+            //
+            // `query` for a statement that returns rows, `sql` otherwise: psql
+            // errors on a no-result statement asked to produce tuples, and DDL
+            // is the common case here.
+            return RETURNS_ROWS.test(sql)
+               ? await pg.query(r.sourceDb, sql)
+               : (await pg.sql(r.sourceDb, sql), []);
          };
 
       // One allocator for the whole run, so no two of its publishers — across
@@ -931,19 +822,11 @@ async function main(): Promise<void> {
          const started = performance.now();
          const bootsBefore = { ...bootStats };
          const r = resources.get(s.id)!;
-         const lakes = new Set<string>([
-            "lake",
-            ...(s.connections ?? [])
-               .filter((c) => c.kind === "ducklake")
-               .map((c) => c.name),
-         ]);
          // `orders_pg` is wired into every scenario's config; anything else has to
          // have been declared by this scenario to be addressable.
          const warehouses = new Set<string>([
             "orders_pg",
-            ...(s.connections ?? [])
-               .filter((c) => c.kind !== "ducklake")
-               .map((c) => c.name),
+            ...(s.connections ?? []).map((c) => c.name),
          ]);
          // A scenario may address a non-primary environment of its own, so every
          // Rest is bound to the environment the step meant.
@@ -956,7 +839,6 @@ async function main(): Promise<void> {
             env: r.envFor(PRIMARY),
             envFor: (logical) => r.envFor(logical),
             sourceDb: r.sourceDb,
-            catalogDbFor: (conn) => r.catalogDbFor(conn),
             usePublisher: async (name, opts) => bind(await mgr.use(name, opts)),
             // Shorthand for the single "default" publisher (hooks).
             use: async (opts) => bind(await mgr.use("default", opts)),
@@ -977,22 +859,7 @@ async function main(): Promise<void> {
             editPackageModel: editPackageModelFor(r),
             packageDir: (pkg: string, pkgEnv: string = PRIMARY) =>
                path.join(packagesDir, r.envFor(pkgEnv), pkg),
-            operatorSql: operatorSqlFor(r, lakes, warehouses),
-            storedTables: (conn, schema) => {
-               // DuckLake writes `<storage>/<schema>/<table>/<file>.parquet`.
-               const dir = path.join(r.storageDirFor(conn), schema);
-               if (!existsSync(dir)) return [];
-               return readdirSync(dir, { withFileTypes: true })
-                  .filter(
-                     (d) =>
-                        d.isDirectory() &&
-                        readdirSync(path.join(dir, d.name)).some((f) =>
-                           f.endsWith(".parquet"),
-                        ),
-                  )
-                  .map((d) => d.name)
-                  .sort();
-            },
+            operatorSql: operatorSqlFor(r, warehouses),
             writeManifest,
          };
          try {

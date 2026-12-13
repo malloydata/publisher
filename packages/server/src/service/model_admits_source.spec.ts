@@ -160,7 +160,7 @@ const CASES: [string, string, boolean, string][] = [
       "reports/linear.malloy",
       "linear_orders",
       true,
-      "layout=linear is a served report",
+      'layout="linear" is a served report',
    ],
    [
       "top.malloy",

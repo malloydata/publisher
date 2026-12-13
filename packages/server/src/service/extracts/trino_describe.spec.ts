@@ -8,10 +8,10 @@ import { judgeExtractColumns } from "./extract_types";
 import {
    describeTrinoColumns,
    leadingWord,
-   parseTrinoType,
    type TrinoQuery,
    trinoOriginType,
 } from "./trino_describe";
+import { parseTrinoType } from "./trino_type";
 
 const conn = { name: "tr", dialectName: "trino" } as unknown as Connection;
 

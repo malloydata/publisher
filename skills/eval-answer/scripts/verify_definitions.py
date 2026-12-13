@@ -75,6 +75,7 @@ USAGE
         --model-path ecommerce.malloy
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import hashlib

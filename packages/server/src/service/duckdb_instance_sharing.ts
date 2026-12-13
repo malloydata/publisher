@@ -81,8 +81,44 @@ import {
    preloadExcel,
    recordInstancePin,
    relativeReadEntries,
+   removeInstanceSecretDirectory,
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
+import {
+   refuseSetupLeftTransactionOpen,
+   rollBackFailedSetup,
+} from "./duckdb_open_transaction";
+import { sqlString } from "./quoting";
+
+/** A connection's setupSQL must end every transaction it begins (duckdb_open_transaction.ts). */
+async function refuseOpenSetupTransaction(
+   connection: DuckDBConnectionInternals,
+): Promise<void> {
+   if (!hasSetupSQL(connection)) return;
+   await refuseSetupLeftTransactionOpen(connection.name, (sql) =>
+      connection.runDuckDBQuery(sql),
+   );
+}
+
+const hasSetupSQL = (connection: DuckDBConnectionInternals): boolean =>
+   (connection.normalized.setupSQL ?? "").trim() !== "";
+
+/** Run `setup`, which runs the connection's setupSQL; when it fails, roll back whatever transaction the setupSQL began before rethrowing. */
+async function rollingBackFailedSetup(
+   connection: DuckDBConnectionInternals,
+   setup: () => Promise<void>,
+): Promise<void> {
+   try {
+      await setup();
+   } catch (error) {
+      if (hasSetupSQL(connection) && connection.connection !== null) {
+         await rollBackFailedSetup(connection.name, (sql) =>
+            connection.runDuckDBQuery(sql),
+         );
+      }
+      throw error;
+   }
+}
 
 /** A connection's settings, as `@malloydata/db-duckdb` normalized them. */
 interface NormalizedDuckDBConfig {
@@ -107,6 +143,8 @@ interface DuckDBConnectionInternals {
    setupOnce(): Promise<void>;
    applyFinalBaseline(): Promise<void>;
    runDuckDBQuery(sql: string): Promise<unknown>;
+   // MALLOY-GAP(unfiled): a public DuckDBConnection read of whether its setup has run (and a way to have it run again), in place of this private field
+   /** `@malloydata/db-duckdb`'s private flag: its setupSQL has run on this connection, so a shareable connection's idle re-attach skips it. */
    connectionSetupRan?: boolean;
 }
 
@@ -171,6 +209,20 @@ const openFiles = new Map<string, OpenFile>();
 const fileOf = new WeakMap<DuckDBActiveInstance, [string, OpenFile]>();
 /** The instance each connection's last open registered or joined, as read when its init settled. */
 const registeredOn = new WeakMap<object, DuckDBActiveInstance>();
+/** The connections whose db-duckdb init is running right now (it builds its instance options synchronously). */
+const opening = new WeakSet<object>();
+/**
+ * The secret directory a connection's own open created
+ * ({@link openTimeLockdownOptions}), held until its init settles.
+ */
+const openedSecretDirectory = new WeakMap<object, string>();
+/**
+ * The secret directory each instance opened with, by its shared instance (or,
+ * in shareable mode, by the connection that owns its instance): removed when
+ * that instance closes, so a secret written there goes with it (a process
+ * exit leaves it, and nothing reads it again).
+ */
+const secretDirectoryOf = new WeakMap<object, string>();
 /** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
 const deadFiles = new Map<string, OpenFile>();
 /** The share key each no-file instance was opened under: its connection's identity once the instance is gone. */
@@ -182,8 +234,11 @@ const heldDownScopes = new Map<
    string,
    { source: HeldDownSource; dead?: DuckDBActiveInstance }
 >();
-/** Connections whose own setup crashed their database engine, by their config's key ({@link setupCrashKey}): a fault of that configuration, so only an edit of it, which changes the key, clears it. Not listed as held down: a restart reruns the crash. */
-const setupCrashes = new Map<string, "INTERNAL" | "FATAL">();
+/** Connections whose own setup crashed their database engine, by their config's key ({@link setupCrashKey}): a fault of that configuration, so an edit of it, which changes the key, clears it. Process memory, so a restart clears it too, and usually reruns the crash; not listed as held down. */
+const setupCrashes = new Map<
+   string,
+   { fatalType: "INTERNAL" | "FATAL"; connection: string }
+>();
 /** Dead instances whose lost connection is already logged. */
 const lostLogged = new WeakSet<DuckDBActiveInstance>();
 /** Dead instances a lookup has already waited a full window for without a drain. */
@@ -440,8 +495,8 @@ export function installDuckDBInstanceSharing(): void {
    // (config.ts, getDuckDBThreads). The shareable-mode `:memory:` primary
    // passes through here too.
    // Every instance also opens under the open-time lockdown
-   // (duckdb_lockdown.ts): the host's persistent secrets never read, and
-   // none writable.
+   // (duckdb_lockdown.ts): the host's persistent secrets never read, and an
+   // unrestricted instance's own secret directory, which no other reads.
    proto.buildInstanceOptions = function (
       this: DuckDBConnectionInternals,
       opts?: unknown,
@@ -449,9 +504,18 @@ export function installDuckDBInstanceSharing(): void {
       const restricted =
          this.normalized.lockConfiguration === true ||
          (this.normalized.securityPolicy ?? "none") !== "none";
+      // Only an open gets a secret directory of its own. Any other call reads
+      // the options without opening anything, and gets them with persistent
+      // secrets off, so an open that ever bypassed init stays closed to them.
+      const lockdown = openTimeLockdownOptions(
+         restricted || !opening.has(this),
+      );
+      if (lockdown.secret_directory !== undefined) {
+         openedSecretDirectory.set(this, lockdown.secret_directory);
+      }
       return {
          ...withThreadCap(buildInstanceOptions.call(this, opts)),
-         ...openTimeLockdownOptions(restricted),
+         ...lockdown,
       };
    };
 
@@ -463,11 +527,19 @@ export function installDuckDBInstanceSharing(): void {
    const initThenPreload = function (
       this: DuckDBConnectionInternals,
    ): Promise<void> {
-      return init.call(this).then(async () => {
+      opening.add(this);
+      let initialized: Promise<void>;
+      try {
+         initialized = init.call(this);
+      } finally {
+         opening.delete(this);
+      }
+      return initialized.then(async () => {
          // Read before the awaits below: a joiner can kill the instance meanwhile, dropping its share key.
          const registered = DuckDBConnection.activeDBs[this.shareKey];
          if (registered) registeredOn.set(this, registered);
          else registeredOn.delete(this);
+         keepSecretDirectory(this, registered);
          const restricted =
             this.normalized.lockConfiguration === true ||
             (this.normalized.securityPolicy ?? "none") !== "none";
@@ -480,7 +552,7 @@ export function installDuckDBInstanceSharing(): void {
             if (typeof workingDirectory === "string") {
                await raw
                   .run(
-                     `SET GLOBAL file_search_path='${workingDirectory.replace(/'/g, "''")}'`,
+                     `SET GLOBAL file_search_path=${sqlString(workingDirectory, "duckdb")}`,
                   )
                   .catch(() => {});
             }
@@ -495,7 +567,7 @@ export function installDuckDBInstanceSharing(): void {
                await raw
                   .run(
                      `SET allowed_paths=[${files
-                        .map((file) => `'${file.replace(/'/g, "''")}'`)
+                        .map((file) => sqlString(file, "duckdb"))
                         .join(",")}]`,
                   )
                   .catch(() => {});
@@ -538,20 +610,39 @@ export function installDuckDBInstanceSharing(): void {
          // Malloy's own split (duckdb_connection.ts, splitSetupSQL).
          const setupSQL = this.normalized.setupSQL ?? "";
          await runAsOperatorSetup(async () => {
-            for (const statement of setupSQL
-               .split(";\n")
-               .map((part) => part.trim())
-               .filter((part) => part !== "")) {
-               await this.runDuckDBQuery(statement);
-            }
+            await rollingBackFailedSetup(this, async () => {
+               for (const statement of setupSQL
+                  .split(";\n")
+                  .map((part) => part.trim())
+                  .filter((part) => part !== "")) {
+                  await this.runDuckDBQuery(statement);
+               }
+            });
+            await refuseOpenSetupTransaction(this);
          });
          this.connectionSetupRan = true;
          return;
       }
       // Malloy's baseline and the operator's setupSQL, before any caller
       // statement: not held to the one-statement rule (duckdb_lockdown.ts).
-      await runAsOperatorSetup(() => setupOnce.call(this));
-      if (this.normalized.lockConfiguration === true) markInstanceLocked(this);
+      // Malloy's own rule: a shareable connection's idle re-attach runs no setupSQL, so there is nothing to check, and a transaction open then is the caller's.
+      // MALLOY-GAP(unfiled): a public DuckDBConnection read of whether its setup has run, in place of the private connectionSetupRan
+      const reattachOnly =
+         this.normalized.effectiveShareable === true &&
+         this.connectionSetupRan === true;
+      await runAsOperatorSetup(async () => {
+         if (reattachOnly) return setupOnce.call(this);
+         await rollingBackFailedSetup(this, () => setupOnce.call(this));
+         // Before the check, which can refuse: the native instance is locked either way, and a joiner must know it.
+         if (this.normalized.lockConfiguration === true)
+            markInstanceLocked(this);
+         await refuseOpenSetupTransaction(this).catch((error: unknown) => {
+            // Malloy marked the setup as run; a refused one has not, so the setup after an idle() runs it, and refuses it, again.
+            // MALLOY-GAP(unfiled): a public DuckDBConnection way to have its setup run again, in place of writing the private connectionSetupRan
+            this.connectionSetupRan = false;
+            throw error;
+         });
+      });
    };
 
    // A confined connection's allowlist also takes its root's cwd-anchored
@@ -767,7 +858,13 @@ export function installDuckDBInstanceSharing(): void {
                );
          void connecting.then(closeLater, closeLater);
       }
-      return close.call(this);
+      return close.call(this).then(() => {
+         // Shareable mode: the instance this connection owned is closed.
+         const dir = secretDirectoryOf.get(this);
+         if (dir === undefined) return;
+         secretDirectoryOf.delete(this);
+         removeInstanceSecretDirectory(dir);
+      });
    };
 
    proto.detachInstance = function (this: DuckDBConnectionInternals): void {
@@ -921,7 +1018,34 @@ function recordScope(
    if (!activeDB || connection.setupError) return;
    // A fresh open under another key or file brings the connection back, whatever an old key still refuses; a retired generation's does not.
    if (isCurrentConnection(connection)) heldDownScopes.delete(scope);
-   if (!instanceScopes.has(activeDB)) instanceScopes.set(activeDB, scope);
+   if (!instanceScopes.has(activeDB)) {
+      instanceScopes.set(activeDB, scope);
+      for (const listener of [...instanceOpenedListeners]) {
+         try {
+            listener(connection);
+         } catch {
+            // Telemetry: a listener never fails the open.
+         }
+      }
+   }
+}
+
+/** Who hears of each instance opened, by the connection that opened it. */
+const instanceOpenedListeners: Array<(connection: object) => void> = [];
+
+/**
+ * Call `listener` with the connection that opened each new instance, once per
+ * instance: a connection that joins an open instance is not heard of. Returns
+ * the unsubscribe.
+ */
+export function onDuckDBInstanceOpened(
+   listener: (connection: object) => void,
+): () => void {
+   instanceOpenedListeners.push(listener);
+   return () => {
+      const at = instanceOpenedListeners.indexOf(listener);
+      if (at >= 0) instanceOpenedListeners.splice(at, 1);
+   };
 }
 
 /**
@@ -986,6 +1110,94 @@ function describeScope(scope: string): HeldDownConnection {
    return { owner, root, connection, kind };
 }
 
+/**
+ * Whether `connection` was built for a storage destination: inside a
+ * {@link withDuckDBIsolationScope} whose owner is `destination`, as every
+ * member of a destination's session pool is. False for a connection that has
+ * not opened yet, and for every connection when the db-duckdb internals this
+ * module patches have changed shape ({@link dbDuckDBInternalsMatch}).
+ */
+export function isStorageDestinationConnection(connection: unknown): boolean {
+   const scope = connectionScopes.get(connection as object);
+   return scope !== undefined && describeScope(scope).owner === "destination";
+}
+
+/** Every owner {@link openDuckDBInstancesByOwner} reports, so each has a series even at 0. */
+const INSTANCE_OWNERS: readonly (
+   | DuckDBIsolationScope["owner"]
+   | typeof UNSCOPED
+)[] = ["environment", "destination", "package", "session", UNSCOPED];
+
+/**
+ * The open DuckDB instances of this thread, each counted once whatever
+ * aliases it is cached under, by the owner of the isolation scope it was
+ * opened for (`unscoped` for one opened outside any). Every owner is in the
+ * map, at 0 when it has none. Every package sandbox is counted: package loads
+ * run in worker threads, but those own no DuckDB instance and look every
+ * connection up through the main thread (package_load_worker.ts), so a
+ * package's sandbox is opened here. A storage destination's instances live in
+ * the main thread too. Publisher's own metadata store is not a db-duckdb
+ * instance and is not counted.
+ *
+ * Read at every metrics scrape, so it never throws: when db-duckdb's
+ * instance cache is not where this module expects it, every owner reads 0.
+ */
+export function openDuckDBInstancesByOwner(): Map<string, number> {
+   const counts = new Map<string, number>(
+      INSTANCE_OWNERS.map((owner) => [owner, 0]),
+   );
+   for (const { owner } of openDuckDBInstances()) {
+      counts.set(owner, (counts.get(owner) ?? 0) + 1);
+   }
+   return counts;
+}
+
+/**
+ * The open DuckDB instances of this thread, each once whatever aliases it is
+ * cached under, with the owner of the isolation scope it was opened for, as
+ * {@link openDuckDBInstancesByOwner} counts them. Empty when db-duckdb's
+ * instance cache is not where this module expects it. Never throws.
+ */
+export function openDuckDBInstances(): {
+   activeDB: DuckDBActiveInstance;
+   owner: HeldDownConnection["owner"];
+}[] {
+   if (!hasActiveDBs()) return [];
+   try {
+      return [...new Set(Object.values(DuckDBConnection.activeDBs))].map(
+         (activeDB) => {
+            const scope = instanceScopes.get(activeDB);
+            return {
+               activeDB,
+               owner:
+                  scope === undefined ? UNSCOPED : describeScope(scope).owner,
+            };
+         },
+      );
+   } catch {
+      return [];
+   }
+}
+
+/**
+ * Hold `activeDB` open for a reader's own native connection, as a joining
+ * open is held ({@link pinInstance}): a connect or statement racing the last
+ * detach's close would use a freed database. Undefined, and nothing held, when
+ * the instance is already closing (no connection left on it). The release
+ * closes the instance if nothing else holds it, as the last detach would
+ * have.
+ */
+export function holdDuckDBInstanceOpen(
+   activeDB: DuckDBActiveInstance,
+   owner: object,
+): (() => void) | undefined {
+   if (activeDB.connections.length === 0) return undefined;
+   const unpin = pinInstance(activeDB, owner);
+   return () => {
+      unpin();
+   };
+}
+
 /** The connections no lookup reopens for now, each once: the record `EnvironmentStore.getUnrecoverable` maps to the list `/status` and strict liveness read. */
 export function heldDownConnections(): HeldDownConnection[] {
    return [...heldDownScopes.keys()].map(describeScope);
@@ -1017,7 +1229,7 @@ function holdDown(
          ? "A DuckDB connection is refused until the instance draining on its file closes"
          : "A DuckDB connection is down until the server restarts; an edit that opens it under a new file or share key frees it, a refused one stays refused",
       {
-         code: "duckdb_connection_unrecoverable",
+         code: "duckdb_instance_unrecoverable",
          source,
          ...describeScope(scope),
          instance: duckDBInstanceId(undefined, dead.instance),
@@ -1046,7 +1258,7 @@ export function logSetupCrash(
    logger.error(
       scope.owner === "package"
          ? "A package's DuckDB sandbox setup crashed its database engine; its lookups fail until the package is loaded again"
-         : "A DuckDB connection's own setup crashed its database engine; requests for it fail until its configuration is edited",
+         : "A DuckDB connection's own setup crashed its database engine; requests for it fail until its configuration is edited or the server restarts",
       { code: "duckdb_connection_setup_crashed", fatalType, ...scope },
    );
 }
@@ -1059,7 +1271,7 @@ export function latchSetupCrash(
 ): void {
    if (setupCrashes.has(key)) return;
    const fatalType = fatalErrorType(killer);
-   setupCrashes.set(key, fatalType);
+   setupCrashes.set(key, { fatalType, connection: scope.connection });
    logSetupCrash(scope, fatalType);
 }
 
@@ -1067,10 +1279,10 @@ export function latchSetupCrash(
 export function setupCrashOf(
    key: string,
 ): ConnectionSetupCrashedError | undefined {
-   const fatalType = setupCrashes.get(key);
-   return fatalType === undefined
+   const crash = setupCrashes.get(key);
+   return crash === undefined
       ? undefined
-      : new ConnectionSetupCrashedError(fatalType);
+      : new ConnectionSetupCrashedError(crash.fatalType, crash.connection);
 }
 
 /**
@@ -1089,6 +1301,34 @@ function dropAliases(activeDB: DuckDBActiveInstance): void {
       if (record.databases.size > 0) countAttachmentOwner(owner, -1);
    }
    attachmentsOn.delete(activeDB);
+   const dir = secretDirectoryOf.get(activeDB);
+   if (dir !== undefined) {
+      secretDirectoryOf.delete(activeDB);
+      removeInstanceSecretDirectory(dir);
+   }
+}
+
+/**
+ * Give the secret directory `connection`'s open created to the instance it
+ * opened (`registered`), or to the connection itself when it owns its
+ * instance (shareable mode), so the directory goes when the instance closes.
+ * An open that left no instance of its own removes it at once.
+ */
+function keepSecretDirectory(
+   connection: DuckDBConnectionInternals,
+   registered: DuckDBActiveInstance | undefined,
+): void {
+   const dir = openedSecretDirectory.get(connection);
+   if (dir === undefined) return;
+   openedSecretDirectory.delete(connection);
+   const handle = connection.connection;
+   if (handle && connection.normalized.effectiveShareable) {
+      secretDirectoryOf.set(connection, dir);
+   } else if (handle && registered?.connections.includes(handle as never)) {
+      secretDirectoryOf.set(registered, dir);
+   } else {
+      removeInstanceSecretDirectory(dir);
+   }
 }
 
 /** Close an instance nothing holds any more, and forget it. */

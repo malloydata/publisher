@@ -348,7 +348,7 @@ describe("creating", () => {
          { source: string },
       ];
       expect(path).toBe("by-category.malloy");
-      expect(body.source).toContain("layout=linear");
+      expect(body.source).toContain('layout="linear"');
       expect(body.source).not.toContain("kind=notebook");
       await waitFor(() => {
          expect(listReports).toHaveBeenCalledTimes(before.reports + 1);
@@ -373,7 +373,7 @@ describe("creating", () => {
          { source: string },
       ];
       expect(path).toBe("by-category.malloy");
-      expect(body.source).toContain("layout=grid");
+      expect(body.source).toContain('layout="grid"');
       expect(body.source).toContain('from "storefront.malloy"');
    });
 

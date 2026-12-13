@@ -116,7 +116,7 @@ start() {
    shift
    port=$next_port
    next_port=$((next_port + 1))
-   docker run -d --name "$PREFIX-$name" -p "$port:4000" \
+   docker run -d --name "$PREFIX-$name" -p "127.0.0.1:$port:4000" \
       "$@" "$IMAGE" >/dev/null
    containers+=("$PREFIX-$name")
 }

@@ -444,6 +444,15 @@ function validateConnectionShape(
       validateProxyShape(connection, connection.proxy);
    }
 
+   // `managed` serves a DuckLake catalog of its own tables. On another type,
+   // raw SQL would be gated as managed while builds treated it as unmanaged.
+   if (connection.managed === true && connection.type !== DUCKLAKE.type) {
+      throw new BadRequestError(
+         `Connection '${connection.name}' sets managed: true, which only a DuckLake connection takes; ` +
+            `it is type '${connection.type}'. Remove managed, or set it to false.`,
+      );
+   }
+
    // A direct connection's sslmode, when set, replaces the deployment
    // PGSSLMODE. A connectionString carries its own sslmode, so alongside one
    // the field is ignored; warn once per config load.
@@ -885,6 +894,18 @@ function buildCoreEntry(
    return dialect.coreEntry(connection, environmentPath);
 }
 
+/**
+ * DuckDB files the server itself writes (the logs store), by absolute path.
+ * An environment `duckdb` connection on one of them is exempt from the rule
+ * that a DuckDB connection declares attachedDatabases or setupSQL.
+ */
+const publisherOwnedDuckDBFiles = new Set<string>();
+
+/** Mark `databasePath` as a DuckDB file the server owns; see {@link publisherOwnedDuckDBFiles}. */
+export function registerPublisherOwnedDuckDBFile(databasePath: string): void {
+   publisherOwnedDuckDBFiles.add(databasePath);
+}
+
 export function assembleEnvironmentConnections(
    connections: ApiConnection[] = [],
    environmentPath = "",
@@ -917,18 +938,22 @@ export function assembleEnvironmentConnections(
             `${refusal} Publisher will not attach a database under it.`,
          );
       }
-      validateConnectionShape(connection, origin);
+      const isDuckLake = connection.type === "ducklake";
+      const isDuckdb = connection.type === "duckdb";
+      const databasePath = isDuckdb
+         ? path.join(environmentPath, `${connection.name}.duckdb`)
+         : undefined;
+      // A file Publisher owns (the logs store) needs no setup to be useful:
+      // the server writes it. Every other DuckDB connection must declare one.
+      if (!(databasePath && publisherOwnedDuckDBFiles.has(databasePath))) {
+         validateConnectionShape(connection, origin);
+      }
       warnOnConnectionQueryMetadata(connection);
 
       const apiConnection = cloneApiConnection(connection);
       apiConnection.attributes = getStaticConnectionAttributes(connection.type);
       const attachedDatabases =
          connection.duckdbConnection?.attachedDatabases ?? [];
-      const isDuckLake = connection.type === "ducklake";
-      const isDuckdb = connection.type === "duckdb";
-      const databasePath = isDuckdb
-         ? path.join(environmentPath, `${connection.name}.duckdb`)
-         : undefined;
 
       metadata.set(connection.name, {
          apiConnection,

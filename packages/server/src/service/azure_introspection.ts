@@ -20,7 +20,7 @@ import {
    isDataFile,
    standardizeRunSQLResult,
 } from "./gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "./introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "./introspection_sql";
 
 type ApiTable = components["schemas"]["Table"];
 
@@ -171,16 +171,16 @@ async function describeRemoteFile(
    let describeQuery: string;
    switch (fileType) {
       case "csv":
-         describeQuery = `DESCRIBE SELECT * FROM read_csv('${sqlLiteral(fileUri, DUCKDB_DIALECT)}', auto_detect=true) LIMIT 1`;
+         describeQuery = `DESCRIBE SELECT * FROM read_csv(${sqlLiteralForType(fileUri, DUCKDB_DIALECT)}, auto_detect=true) LIMIT 1`;
          break;
       case "parquet":
-         describeQuery = `DESCRIBE SELECT * FROM read_parquet('${sqlLiteral(fileUri, DUCKDB_DIALECT)}') LIMIT 1`;
+         describeQuery = `DESCRIBE SELECT * FROM read_parquet(${sqlLiteralForType(fileUri, DUCKDB_DIALECT)}) LIMIT 1`;
          break;
       case "json":
-         describeQuery = `DESCRIBE SELECT * FROM read_json('${sqlLiteral(fileUri, DUCKDB_DIALECT)}', auto_detect=true) LIMIT 1`;
+         describeQuery = `DESCRIBE SELECT * FROM read_json(${sqlLiteralForType(fileUri, DUCKDB_DIALECT)}, auto_detect=true) LIMIT 1`;
          break;
       case "jsonl":
-         describeQuery = `DESCRIBE SELECT * FROM read_json('${sqlLiteral(fileUri, DUCKDB_DIALECT)}', format='newline_delimited', auto_detect=true) LIMIT 1`;
+         describeQuery = `DESCRIBE SELECT * FROM read_json(${sqlLiteralForType(fileUri, DUCKDB_DIALECT)}, format='newline_delimited', auto_detect=true) LIMIT 1`;
          break;
       default:
          logger.warn(`Unsupported file type for file: ${fileUri}`);

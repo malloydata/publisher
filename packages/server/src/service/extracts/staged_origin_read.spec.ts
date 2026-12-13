@@ -14,8 +14,14 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { DuckDBStreamStalledError } from "../../errors";
+import { installSettings } from "../../test_helpers/settings_env";
 import { recordConnectionType } from "../connection_type";
+import { installDuckDBStatementGate } from "../duckdb_statement_gate";
+import { removeStaleBuildDirs } from "../materialization";
 import {
+   assertStagingSpace,
+   SPACE_CHECK_BYTES,
    stagedSelect,
    stageOriginRead,
    stageRows,
@@ -37,14 +43,46 @@ const COLUMNS: StagedColumn[] = [
    { name: "name", type: "VARCHAR" },
 ];
 
+/**
+ * `read`, again when DuckDB's streaming fetch stalls: DuckDB 1.5.5 can spin in
+ * one (about 2 in 12,000 streams of 300,000 rows under a 1-CPU quota), and the
+ * watchdog fails that read retryably, as a build would retry it.
+ */
+async function retryingStall<T>(read: () => Promise<T>): Promise<T> {
+   for (let attempt = 1; ; attempt++) {
+      try {
+         return await read();
+      } catch (error) {
+         if (!(error instanceof DuckDBStreamStalledError) || attempt === 3) {
+            throw error;
+         }
+      }
+   }
+}
+
 describe("an extract's staged origin read", () => {
    let dir: string;
    let origin: DuckDBConnection;
    let dest: DuckDBConnection;
+   let restoreSettings: () => void;
 
    beforeAll(async () => {
+      // A stalled stream fails in seconds, not at the file's timeout.
+      restoreSettings = installSettings({
+         env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "10000" },
+      }).restore;
+      // The statement gate production installs: a stream holds its
+      // connection from its first row to its end.
+      installDuckDBStatementGate();
       dir = fs.mkdtempSync(path.join(os.tmpdir(), "staged-read-"));
-      origin = new DuckDBConnection("duckdb", path.join(dir, "origin.duckdb"));
+      // One thread, as Publisher runs on a one-CPU host: DuckDB streams every
+      // read through its simple buffer, whose stall the watchdog's interrupt
+      // ends (its batched buffer never reads the interrupt).
+      origin = new DuckDBConnection({
+         name: "duckdb",
+         databasePath: path.join(dir, "origin.duckdb"),
+         threads: 1,
+      });
       dest = new DuckDBConnection("dest", path.join(dir, "dest.duckdb"));
       await dest.runSQL("INSTALL ducklake; LOAD ducklake;");
       await dest.runSQL(
@@ -70,6 +108,7 @@ describe("an extract's staged origin read", () => {
       await origin.close();
       await dest.close();
       fs.rmSync(dir, { recursive: true, force: true });
+      restoreSettings();
    });
 
    /** Every column of `table`, as text a comparison cannot round. */
@@ -134,9 +173,10 @@ describe("an extract's staged origin read", () => {
             yield { n: 2n ** 100n, x: Number.NaN };
             yield { n: -(2n ** 64n), x: Number.POSITIVE_INFINITY };
             yield { n: 1n, x: Number.NEGATIVE_INFINITY, ignored: "y" };
-            yield { x: 0.1 };
+            yield { n: null, x: 0.1 };
+            yield { n: 0n, x: -0 };
          }
-         expect(await stageRows(rows(), columns, file)).toBe(4);
+         expect(await stageRows(rows(), columns, file)).toBe(5);
          const read = await dest.runSQL(
             `SELECT n::VARCHAR AS n, x::VARCHAR AS x FROM (${stagedSelect(file, columns)})`,
             { rowLimit: 10 },
@@ -146,7 +186,129 @@ describe("an extract's staged origin read", () => {
             { n: "-18446744073709551616", x: "inf" },
             { n: "1", x: "-inf" },
             { n: null, x: "0.1" },
+            { n: "0", x: "-0.0" },
          ]);
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("refuses a row that lacks a column's key, rather than staging a NULL the origin never held", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const columns = [
+            { name: "id", type: "INTEGER" },
+            { name: "x", type: "DOUBLE" },
+         ];
+         async function* rows() {
+            yield { id: 1, x: null };
+            yield { id: 2, x: undefined };
+            yield { id: 3 };
+         }
+         await expect(
+            stageRows(rows(), columns, path.join(staging.dir, "short.ndjson")),
+         ).rejects.toThrow("row 3 of the origin's read has no value for x");
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("reads columns named __proto__, constructor and toString from the row itself", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const { select, rows } = await stageOriginRead(
+            { connection: origin },
+            `SELECT 1 AS "__proto__", 2 AS "constructor", 3 AS "toString"`,
+            [
+               { name: "__proto__", type: "INTEGER" },
+               { name: "constructor", type: "INTEGER" },
+               { name: "toString", type: "INTEGER" },
+            ],
+            staging.dir,
+         );
+         expect(rows).toBe(1);
+         expect(
+            (await dest.runSQL(`SELECT * FROM (${select})`, { rowLimit: 2 }))
+               .rows,
+         ).toEqual([{ __proto__: 1, constructor: 2, toString: 3 }]);
+      } catch (error) {
+         // A driver that sets __proto__ as a prototype gives the row no own
+         // key of that name: refused, never staged from the prototype.
+         expect(String(error)).toContain("has no value for __proto__");
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("never reads a key a row lacks from its prototype", async () => {
+      const staging = await stagingDirectory();
+      try {
+         async function* rows() {
+            yield { id: 1 };
+         }
+         await expect(
+            stageRows(
+               rows(),
+               [
+                  { name: "id", type: "INTEGER" },
+                  { name: "toString", type: "VARCHAR" },
+               ],
+               path.join(staging.dir, "proto.ndjson"),
+            ),
+         ).rejects.toThrow(
+            "row 1 of the origin's read has no value for toString",
+         );
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("fails a stream the build's cancel ends quietly, rather than staging its rows as whole", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const abort = new AbortController();
+         async function* rows() {
+            yield { id: 1 };
+            // A stream that stops on its signal returns, with no error.
+            abort.abort();
+         }
+         await expect(
+            stageRows(
+               rows(),
+               [{ name: "id", type: "INTEGER" }],
+               path.join(staging.dir, "cut.ndjson"),
+               abort.signal,
+            ),
+         ).rejects.toThrow("the build was cancelled");
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("refuses text that is not valid Unicode, at the top or nested, naming its row and column", async () => {
+      const staging = await stagingDirectory();
+      try {
+         for (const [value, file] of [
+            ["a\uD800b", "top.ndjson"],
+            [["ok", "\uDC00"], "nested.ndjson"],
+         ] as const) {
+            async function* rows() {
+               yield { id: 1, x: "fine" };
+               yield { id: 2, x: value };
+            }
+            await expect(
+               stageRows(
+                  rows(),
+                  [
+                     { name: "id", type: "INTEGER" },
+                     { name: "x", type: "VARCHAR" },
+                  ],
+                  path.join(staging.dir, file),
+               ),
+            ).rejects.toThrow(
+               "row 2 of the origin's read holds text in x that is not valid Unicode (a lone surrogate), which the copy cannot hold",
+            );
+         }
       } finally {
          await staging.remove();
       }
@@ -181,14 +343,16 @@ describe("an extract's staged origin read", () => {
    it("streams a large read to its file rather than holding it", async () => {
       const staging = await stagingDirectory();
       try {
-         const { select, rows } = await stageOriginRead(
-            { connection: origin },
-            "SELECT i AS id, repeat('x', 200) AS pad FROM range(300000) r(i)",
-            [
-               { name: "id", type: "BIGINT" },
-               { name: "pad", type: "VARCHAR" },
-            ],
-            staging.dir,
+         const { select, rows } = await retryingStall(() =>
+            stageOriginRead(
+               { connection: origin },
+               "SELECT i AS id, repeat('x', 200) AS pad FROM range(300000) r(i)",
+               [
+                  { name: "id", type: "BIGINT" },
+                  { name: "pad", type: "VARCHAR" },
+               ],
+               staging.dir,
+            ),
          );
          expect(rows).toBe(300000);
          const [counted] = (
@@ -202,48 +366,36 @@ describe("an extract's staged origin read", () => {
       }
    }, 60_000);
 
-   it("streams through the streamer its connection type registers, ahead of its own runSQLStream", async () => {
-      const fake = recordConnectionType(
-         {
-            name: "fake",
-            runSQLStream: () => {
-               throw new Error("its own stream is not read");
-            },
-         },
-         "fakedb",
-      );
+   it("stages the rows its connection's own runSQLStream gives, text values exactly", async () => {
       const asked: string[] = [];
-      const streams = new Map([
-         [
-            "fakedb",
-            async function* (
-               connection: { name: string },
-               config: { name?: string; type?: string } | undefined,
-               sql: string,
-            ) {
-               asked.push(`${connection.name} (${config?.type}): ${sql}`);
-               yield { id: "9007199254740993", amount: "12.3400000001" };
-               yield { id: "2", amount: null };
-            },
-         ],
-      ]);
+      const fake = {
+         name: "fake",
+         runSQLStream: async function* (sql: string) {
+            asked.push(sql);
+            yield {
+               id: "9007199254740993",
+               amount: "12.3400000001",
+               __publisher_total: 2,
+            };
+            yield { id: "2", amount: null, __publisher_total: 2 };
+         },
+      };
       const staging = await stagingDirectory();
       try {
          const { select, rows } = await stageOriginRead(
-            {
-               connection: fake as never,
-               config: { name: "fake", type: "fakedb" as never },
-            },
+            { connection: fake as never },
             "SELECT id, amount FROM t",
             [
                { name: "id", type: "BIGINT" },
                { name: "amount", type: "DECIMAL(20,10)" },
             ],
             staging.dir,
-            { streams: streams as never },
          );
          expect(rows).toBe(2);
-         expect(asked).toEqual(["fake (fakedb): SELECT id, amount FROM t"]);
+         expect(asked).toHaveLength(1);
+         expect(asked[0]).toStartWith(
+            "SELECT __publisher_read.*, COUNT(*) OVER () AS __publisher_total FROM (\nSELECT id, amount FROM t\n) AS __publisher_read",
+         );
          const read = await dest.runSQL(
             `SELECT id::VARCHAR AS id, amount::VARCHAR AS amount FROM (${select}) ORDER BY id`,
             { rowLimit: 10 },
@@ -257,7 +409,7 @@ describe("an extract's staged origin read", () => {
       }
    });
 
-   it("refuses an origin with neither a registered streamer nor its own runSQLStream, never reading it through runSQL", async () => {
+   it("refuses an origin with no runSQLStream of its own, never reading it through runSQL", async () => {
       let ranSQL = false;
       const plain = recordConnectionType(
          {
@@ -282,6 +434,179 @@ describe("an extract's staged origin read", () => {
             "plain cannot stream a query's rows, which an extract's staged read needs: its connection type registers no row streamer",
          );
          expect(ranSQL).toBe(false);
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("stages beside the build sessions' working directories, where the startup sweep removes a dead process's", async () => {
+      const staging = await stagingDirectory();
+      expect(path.basename(staging.dir)).toMatch(
+         new RegExp(`^malloy-build-${process.pid}-`),
+      );
+      // As a restarted process sees a directory its pid left before it began.
+      expect(
+         removeStaleBuildDirs(path.dirname(staging.dir), Date.now() + 60_000),
+      ).toBeGreaterThan(0);
+      expect(fs.existsSync(staging.dir)).toBe(false);
+   });
+
+   it("stops a stage that would leave its disk under the free-space floor", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const disk = (free: number) => async () =>
+            ({ bavail: free, bsize: 1, blocks: 10 * 1024 ** 3 }) as never;
+         await assertStagingSpace(staging.dir, disk(4 * 1024 ** 3));
+         await expect(
+            assertStagingSpace(staging.dir, disk(100 * 1024 ** 2)),
+         ).rejects.toThrow("would leave its disk under 1024 MiB free");
+         async function* rows() {
+            for (let i = 0; i < 2; i++) {
+               yield { pad: "x".repeat(SPACE_CHECK_BYTES) };
+            }
+         }
+         await expect(
+            stageRows(
+               rows(),
+               [{ name: "pad", type: "VARCHAR" }],
+               path.join(staging.dir, "big.ndjson"),
+               undefined,
+               disk(100 * 1024 ** 2),
+            ),
+         ).rejects.toThrow("would leave its disk under");
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("keeps the read whole while a serving query on its connection waits behind it", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const read = retryingStall(() =>
+            stageOriginRead(
+               { connection: origin },
+               "SELECT i AS id FROM range(200000) r(i)",
+               [{ name: "id", type: "BIGINT" }],
+               staging.dir,
+            ),
+         );
+         const serving = origin.runSQL("SELECT 42 AS x");
+         const [staged, served] = await Promise.all([read, serving]);
+         expect(staged.rows).toBe(200000);
+         expect(served.rows).toEqual([{ x: 42 }]);
+      } finally {
+         await staging.remove();
+      }
+   }, 60_000);
+
+   it("fails a stream that ends before the total its own statement counted", async () => {
+      const asked: string[] = [];
+      const short = {
+         name: "short",
+         runSQLStream: async function* (sql: string) {
+            asked.push(sql);
+            yield { id: 1, __publisher_total: 3 };
+            yield { id: 2, __publisher_total: 3 };
+         },
+      };
+      const staging = await stagingDirectory();
+      try {
+         await expect(
+            stageOriginRead(
+               { connection: short as never },
+               "SELECT id FROM t",
+               [{ name: "id", type: "BIGINT" }],
+               staging.dir,
+            ),
+         ).rejects.toThrow(
+            "short streamed 2 rows of a read whose own total is 3: the stream ended early, so nothing is written",
+         );
+         // One statement: the read with its window total, never a second count.
+         expect(asked).toHaveLength(1);
+         expect(asked[0]).toContain("COUNT(*) OVER () AS __publisher_total");
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("carries the total of a multi-stage query in the same statement, and stages none of it", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const { select, rows } = await stageOriginRead(
+            { connection: origin },
+            "WITH a AS (SELECT i FROM range(5) r(i)), b AS (SELECT i * 2 AS id FROM a WHERE i > 0) SELECT id FROM b",
+            [{ name: "id", type: "BIGINT" }],
+            staging.dir,
+         );
+         expect(rows).toBe(4);
+         expect(
+            (await dest.runSQL(`SELECT * FROM (${select}) ORDER BY id`)).rows,
+         ).toEqual([{ id: "2" }, { id: "4" }, { id: "6" }, { id: "8" }]);
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   // Open descriptors are counted from /dev/fd, which Windows does not have.
+   it.skipIf(process.platform === "win32")(
+      "closes its file when the read fails at the origin, is cancelled, or lacks a key",
+      async () => {
+         const openFiles = () => fs.readdirSync("/dev/fd").length;
+         const origin = (
+            stream: () => AsyncIterable<Record<string, unknown>>,
+         ) => ({ name: "fake", runSQLStream: stream }) as never;
+         const failing = async function* () {
+            yield { id: 1, __publisher_total: 2 };
+            throw new Error("the origin dropped its connection");
+         };
+         const cancel = new AbortController();
+         const cancelled = async function* () {
+            yield { id: 1, __publisher_total: 2 };
+            cancel.abort();
+            yield { id: 2, __publisher_total: 2 };
+         };
+         const keyless = async function* () {
+            yield { id: 1, __publisher_total: 2 };
+            yield { __publisher_total: 2 };
+         };
+         const reads = [
+            [failing, {}, "the origin dropped its connection"],
+            [cancelled, { signal: cancel.signal }, "the build was cancelled"],
+            [keyless, {}, "row 2 of the origin's read has no value for id"],
+         ] as const;
+         const staging = await stagingDirectory();
+         try {
+            const before = openFiles();
+            for (let round = 0; round < 10; round++) {
+               for (const [stream, options, message] of reads) {
+                  await expect(
+                     stageOriginRead(
+                        { connection: origin(stream) },
+                        "SELECT id FROM t",
+                        [{ name: "id", type: "BIGINT" }],
+                        staging.dir,
+                        options,
+                     ),
+                  ).rejects.toThrow(message);
+               }
+            }
+            expect(openFiles()).toBe(before);
+         } finally {
+            await staging.remove();
+         }
+      },
+   );
+
+   it("reads a sample once, so its own total agrees with its rows", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const { rows } = await stageOriginRead(
+            { connection: origin },
+            "SELECT i AS id FROM range(1000) r(i) WHERE random() < 0.5",
+            [{ name: "id", type: "BIGINT" }],
+            staging.dir,
+         );
+         expect(rows).toBeGreaterThan(0);
       } finally {
          await staging.remove();
       }

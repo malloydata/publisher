@@ -18,7 +18,7 @@
  * grants file, which is what time passing does to it; no stored table holds
  * it. Being after the build, it also catches a `now` the build froze. After it expires, every answer leaves the
  * document out, as live does; a table as of its build would still hold the
- * grant. Run on both tiers.
+ * grant.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -36,8 +36,8 @@ import {
 /** The moving grant's expiry before the clock passes it. */
 const AHEAD = "2100-06-01 00:00:00";
 
-function files(moving: string, storage: boolean): Record<string, string> {
-   const out: Record<string, string> = {
+function files(moving: string): Record<string, string> {
+   return {
       // doc 10: granted forever; doc 20: granted until `moving`, which the
       // clock passes during the test; doc 30: the grant expired long ago.
       "data/grants.csv": `doc_id,user_id,expires_at\n10,1,2100-01-01 00:00:00\n20,1,${moving}\n30,1,2001-01-01 00:00:00\n`,
@@ -243,15 +243,6 @@ source: vis_a9 is draw_t11 extend { join_one: g is graw_t11 on g.doc_id = id } -
   select: id, user_id is g.user_id
 }`,
    };
-   if (storage) {
-      for (const k of Object.keys(out)) {
-         out[k] = out[k].replace(
-            /#@ persist name="([a-z0-9_]+)"/g,
-            '#@ persist name="$1" storage="lake"',
-         );
-      }
-   }
-   return out;
 }
 
 /** Each access decision, the query it answers, and the relation it reads. */
@@ -371,96 +362,88 @@ function ids(o: Outcome): number[] | string {
    return o.answer.rows.map((r) => Number(r.id)).sort((x, y) => x - y);
 }
 
-for (const storage of [false, true]) {
-   describe(`an access decision over a relation that reads the current time (${storage ? "storage=" : "database"})`, () => {
-      let loader: Awaited<ReturnType<typeof loadFixture>>;
-      let fixture: LoadedFixture;
-      let builtAt: number;
-      const live: Record<string, number[] | string> = {};
-      beforeAll(async () => {
-         await freshLoadPool();
-         loader = await loadFixture(files(AHEAD, storage));
-         for (const [s, { query }] of Object.entries(CASES)) {
-            live[s] = ids(await loader.run("m.malloy", query, GIVENS));
-         }
-         fixture = await loader.bind();
-         builtAt = Date.now();
-      }, 300_000);
-      afterAll(async () => {
-         await fixture?.dispose();
-         await freshLoadPool();
-      });
-
-      it("refuses each relation an access decision reads, as current_time", () => {
-         const refused = new Map(
-            Object.values(fixture.pkg.getBuildPlan()?.refusedSources ?? {}).map(
-               (r) => [r.name, r.reason],
-            ),
-         );
-         // Every case at once, so a failure names each one that is wrong.
-         const wrong = Object.entries(CASES).flatMap(([s, { frozen, what }]) =>
-            frozen === undefined ||
-            (refused.get(frozen) === "current_time" &&
-               !fixture.built.some((b) => b.name === frozen))
-               ? []
-               : [
-                    `${s} (${what}): ${frozen} is ${refused.get(frozen) ?? "built"}`,
-                 ],
-         );
-         expect(wrong).toEqual([]);
-      });
-
-      it("stores a relation no access decision of the model reads, as of its build", () => {
-         expect(fixture.built.some((b) => b.name === "vis_a9")).toBe(true);
-      });
-
-      it("leaves the expired grant out of every answer once it expires, as live does", async () => {
-         expect(
-            Object.entries(live).filter(
-               ([, ids]) => JSON.stringify(ids) !== "[10,20]",
-            ),
-         ).toEqual([]);
-         // The clock passes the moving grant's expiry.
-         const passed = await anInstantPassedSince(builtAt);
-         const csv = path.join(
-            loader.pkg.getPackagePath(),
-            "data",
-            "grants.csv",
-         );
-         fs.writeFileSync(
-            csv,
-            fs
-               .readFileSync(csv, "utf8")
-               .replace(`20,1,${AHEAD}`, `20,1,${passed}`),
-         );
-         // No stored table holds the expiry: each relation over the grants
-         // is refused or filters them at its build. One that held it would
-         // need its copy rewritten too.
-         expect(
-            await updateStoredRows(loader, {
-               set: `expires_at = TIMESTAMP '${passed}'`,
-               where: "doc_id = 20",
-               columns: ["doc_id", "expires_at"],
-            }),
-         ).toEqual([]);
-         const wrong: string[] = [];
-         for (const [s, { query, what }] of Object.entries(CASES)) {
-            const after = ids(await fixture.run("m.malloy", query, GIVENS));
-            if (JSON.stringify(after) !== "[10]") {
-               wrong.push(`${s} (${what}): ${JSON.stringify(after)}`);
-            }
-         }
-         expect(wrong).toEqual([]);
-         // The same table, read by a query that is no access decision,
-         // answers as of its build: the expired grant is still there.
-         const plain = await fixture.run(
-            "m.malloy",
-            "run: vis_a9 -> { group_by: id; order_by: id }",
-         );
-         expect(ids(plain)).toEqual([10, 20]);
-         expect("answer" in plain && plain.answer.servedBy).toBe(
-            "materialized",
-         );
-      });
+describe("an access decision over a relation that reads the current time", () => {
+   let loader: Awaited<ReturnType<typeof loadFixture>>;
+   let fixture: LoadedFixture;
+   let builtAt: number;
+   const live: Record<string, number[] | string> = {};
+   beforeAll(async () => {
+      await freshLoadPool();
+      loader = await loadFixture(files(AHEAD));
+      for (const [s, { query }] of Object.entries(CASES)) {
+         live[s] = ids(await loader.run("m.malloy", query, GIVENS));
+      }
+      fixture = await loader.bind();
+      builtAt = Date.now();
+   }, 300_000);
+   afterAll(async () => {
+      await fixture?.dispose();
+      await freshLoadPool();
    });
-}
+
+   it("refuses each relation an access decision reads, as current_time", () => {
+      const refused = new Map(
+         Object.values(fixture.pkg.getBuildPlan()?.refusedSources ?? {}).map(
+            (r) => [r.name, r.reason],
+         ),
+      );
+      // Every case at once, so a failure names each one that is wrong.
+      const wrong = Object.entries(CASES).flatMap(([s, { frozen, what }]) =>
+         frozen === undefined ||
+         (refused.get(frozen) === "current_time" &&
+            !fixture.built.some((b) => b.name === frozen))
+            ? []
+            : [
+                 `${s} (${what}): ${frozen} is ${refused.get(frozen) ?? "built"}`,
+              ],
+      );
+      expect(wrong).toEqual([]);
+   });
+
+   it("stores a relation no access decision of the model reads, as of its build", () => {
+      expect(fixture.built.some((b) => b.name === "vis_a9")).toBe(true);
+   });
+
+   it("leaves the expired grant out of every answer once it expires, as live does", async () => {
+      expect(
+         Object.entries(live).filter(
+            ([, ids]) => JSON.stringify(ids) !== "[10,20]",
+         ),
+      ).toEqual([]);
+      // The clock passes the moving grant's expiry.
+      const passed = await anInstantPassedSince(builtAt);
+      const csv = path.join(loader.pkg.getPackagePath(), "data", "grants.csv");
+      fs.writeFileSync(
+         csv,
+         fs
+            .readFileSync(csv, "utf8")
+            .replace(`20,1,${AHEAD}`, `20,1,${passed}`),
+      );
+      // No stored table holds the expiry: each relation over the grants
+      // is refused or filters them at its build. One that held it would
+      // need its copy rewritten too.
+      expect(
+         await updateStoredRows(loader, {
+            set: `expires_at = TIMESTAMP '${passed}'`,
+            where: "doc_id = 20",
+            columns: ["doc_id", "expires_at"],
+         }),
+      ).toEqual([]);
+      const wrong: string[] = [];
+      for (const [s, { query, what }] of Object.entries(CASES)) {
+         const after = ids(await fixture.run("m.malloy", query, GIVENS));
+         if (JSON.stringify(after) !== "[10]") {
+            wrong.push(`${s} (${what}): ${JSON.stringify(after)}`);
+         }
+      }
+      expect(wrong).toEqual([]);
+      // The same table, read by a query that is no access decision,
+      // answers as of its build: the expired grant is still there.
+      const plain = await fixture.run(
+         "m.malloy",
+         "run: vis_a9 -> { group_by: id; order_by: id }",
+      );
+      expect(ids(plain)).toEqual([10, 20]);
+      expect("answer" in plain && plain.answer.servedBy).toBe("materialized");
+   });
+});

@@ -31,8 +31,7 @@
           }
         ],
         "persist": {
-          "name": "nvt_daily",
-          "storage": "lake"
+          "name": "nvt_daily"
         },
         "sourceID": "daily_orders@<hammer>/nvt/nvt.malloy",
         "sourceName": "daily_orders",
@@ -81,8 +80,7 @@
     "sources": {
       "daily_orders@<hammer>/nvt/nvt.malloy": {
         "annotationFields": {
-          "name": "nvt_daily",
-          "storage": "lake"
+          "name": "nvt_daily"
         },
         "columns": [
           {

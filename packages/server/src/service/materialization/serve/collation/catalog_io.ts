@@ -10,7 +10,10 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import { runAsInternalStatement } from "../../../duckdb_lockdown";
+import {
+   runAsInternalStatement,
+   runInternalSQL,
+} from "../../../duckdb_lockdown";
 import {
    bigqueryTableGet,
    type BigQueryTableResource,
@@ -28,7 +31,8 @@ export interface CatalogIO {
    readonly dialectName: string;
    /**
     * Rows of Publisher's own catalog read, admitted past a locked DuckDB
-    * instance's gate (which refuses settings reads to caller and author SQL).
+    * instance's gate (which refuses settings reads to caller and author SQL):
+    * every row, or a throw past `runInternalSQL`'s bound.
     */
    rows(sql: string): Promise<Record<string, unknown>[]>;
    /**
@@ -122,13 +126,13 @@ type Rows = { rows: Record<string, unknown>[] };
 
 /**
  * Publisher's own catalog read over `connection`, admitted past a locked
- * DuckDB instance's gate (duckdb_lockdown.ts), at the connection's default
- * page unless `options` asks for more rows.
+ * DuckDB instance's gate (duckdb_lockdown.ts), asking for `options.rowLimit`
+ * rows.
  */
 async function catalogRead(
    connection: Connection,
    sql: string,
-   options?: { rowLimit: number },
+   options: { rowLimit: number },
 ): Promise<Rows & { totalRows?: unknown }> {
    return (await runAsInternalStatement(sql, () =>
       connection.runSQL(sql, options),
@@ -405,7 +409,7 @@ export function catalogIO(connection: Connection): CatalogIO {
    return {
       dialectName: connection.dialectName,
       async rows(sql) {
-         return (await catalogRead(connection, sql)).rows ?? [];
+         return (await runInternalSQL(connection, sql)).rows ?? [];
       },
       async completeRows(sql) {
          const result = await catalogRead(connection, sql, {

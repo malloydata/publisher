@@ -162,7 +162,7 @@ describe("#(rollup) path grains (#2048)", () => {
          const { plans, refused } = await plan(`  #(rollup) grain=["${grain}"]
   measure: mrr is amount.sum()`);
          expect(plans).toEqual([]);
-         expect(refused.map((r) => [r.tier, r.code, r.message])).toEqual([
+         expect(refused.map((r) => [r.outcome, r.code, r.message])).toEqual([
             [
                "malformed",
                "rollup-unknown-grain",
@@ -210,7 +210,7 @@ source: subs is duckdb.sql("""select 10 as sub_id, 1 as account_id, 5.0 as amoun
       expect(plans).toEqual([]);
       expect(
          refused.map((r) => [
-            r.tier,
+            r.outcome,
             "refused" in r ? r.refused.reason : undefined,
          ]),
       ).toEqual([["unservable", "access_filter"]]);

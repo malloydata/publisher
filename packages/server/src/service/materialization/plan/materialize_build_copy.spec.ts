@@ -9,8 +9,10 @@ import {
 import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { accessLiftEdits, applyEdits } from "../text/declaration_text";
-import { addressSQL, buildSQLOf, derivePackagePlan } from "./build_plan";
+import { derivePackagePlan } from "./build_plan";
+import { addressSQL, buildSQLOf } from "./addressing";
 import { compilePackageBuildPlan } from "./build_plan_compile";
+import { planAddressOf } from "./addressing";
 import { type MaterializePlan } from "../domain/table_plans";
 import {
    FixedConnectionMap,
@@ -20,7 +22,7 @@ import {
 import {
    buildCopyText,
    crossFileCopyTexts,
-   storedSourceCopyText,
+   storedSourcesCopyText,
 } from "./materialize_build_copy";
 
 /**
@@ -124,7 +126,7 @@ source: base is raw extend {
   private dimension: base_secret is amount * 3
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend {
   private dimension: secret is amount * 2
   internal dimension: big is amount > 15
@@ -183,7 +185,7 @@ source: orders is base extend {
 source: base is raw extend { internal dimension: region_code is upper(region) }
 `,
                "m.malloy": `import 'base.malloy'
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend { dimension: east is region_code = 'EAST' }
 `,
             });
@@ -196,7 +198,7 @@ source: orders is base extend { dimension: east is region_code = 'EAST' }
          "never stores an except:ed field, and stores a hidden one with a timeframe",
          async () => {
             const { plans } = await planOf(`${HEAD}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw include { public: *; except: region } extend {
   private dimension: order_day is ts.day
   internal dimension: order_month is ts.month
@@ -233,7 +235,7 @@ source: orders is raw include { public: *; except: region } extend {
 given: ORG :: string is 'acme'
 source: raw is duckdb.sql("select 1 as id, 'acme' as org_id")
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw include { private: org_id; public: * } extend {
   where: org_id = $ORG
 }
@@ -257,41 +259,39 @@ source: orders is raw include { private: org_id; public: * } extend {
 
    describe("a source whose build reads a #@ persist source", () => {
       it(
-         "is built from the author's file, storing its public fields only",
+         "is built through its build copy, storing its hidden fields too, as over a #(materialize) source",
          async () => {
-            const { c, plans } =
+            const { plans } =
                await planOf(`##! experimental { access_modifiers persistence }
 source: raw is duckdb.sql("select 1 as id, 'acme' as org_id")
 
 #@ persist name="raw_t"
 source: raw_p is raw -> { select: * }
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw_p -> { select: id, org_id } extend {
   private dimension: secret is id * 2
 }
 `);
-            // Its copy would declare raw_p a second time, so no copy is made.
-            expect(stored(plans[0])).toEqual(["id", "org_id"]);
-            const nodes = c.builds.flatMap((b) => b.order);
-            expect(
-               nodes.every((id) => !id.includes(".materialize-build.")),
-            ).toBe(true);
+            // `#@ persist` on raw_p is `#(materialize)`'s synonym, which the
+            // copy never declares to Malloy, so the copy is made.
+            const orders = plans.find((p) => p.sourceName === "orders")!;
+            expect(stored(orders)).toEqual(["id", "org_id", "secret:private"]);
          },
          { timeout: 30000 },
       );
    });
 
-   // G3 on the storage tier, a maintainer-approved exception made ahead of the
-   // question-14 review: a source's own row-level gate is kept at read on
-   // either tier, so its hidden columns land in the destination either way.
-   describe("a gated source's hidden columns land in the destination under its own row-level gate (G3)", () => {
+   // G3, a maintainer-approved exception made ahead of the question-14
+   // review: a source's own row-level gate is kept at read, so its hidden
+   // columns land in its table.
+   describe("a gated source's hidden columns land in its table under its own row-level gate (G3)", () => {
       const GATED = `##! experimental { access_modifiers givens }
 given: GROUPS :: string[]
 source: raw is duckdb.sql("select 1 as id, 'acme' as org_id, 2.5 as amount")
 
 #(access_filter) org_id in $GROUPS
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw include { internal: org_id; private: id; public: * }
 `;
 
@@ -307,8 +307,13 @@ source: orders is raw include { internal: org_id; private: id; public: * }
             ]);
             const outcome = derivePackagePlan(c, null);
             const [sourceID] = Object.keys(materializePlansIn(c) ?? {});
-            expect(outcome.sourceEligibility.eligible).toEqual([sourceID]);
-            expect(outcome.sourceEligibility.gateKept).toEqual([sourceID]);
+            expect([
+               ...outcome.databaseSourceEligibility.eligibleEntityIds,
+            ]).toEqual([planAddressOf(c, sourceID)]);
+            expect(c.tables[sourceID].gate).toMatchObject({
+               classification: "row_level",
+               attributed: true,
+            });
             expect(outcome.plan?.refusedSources?.[sourceID]).toBeUndefined();
          },
          { timeout: 30000 },
@@ -327,18 +332,18 @@ source: regions is duckdb.sql("select 'east' as code, 'East' as label") extend {
   primary_key: code
 }
 
-#(materialize) storage="lake" inline=["r"]
+#(materialize) inline=["r"]
 source: by_region is orders0 extend {
   join_one: r is regions with region
 }
 
-#(materialize) storage="lake" inline=["r"]
+#(materialize) inline=["r"]
 source: hidden_join is orders0 extend {
   internal join_one: r is regions with region
   dimension: region_label is r.label
 }
 
-#(materialize) storage="lake" inline=["r"]
+#(materialize) inline=["r"]
 source: private_join is orders0 extend {
   private join_one: r is regions with region
 }
@@ -405,13 +410,13 @@ source: items is duckdb.sql("select 1 as item_id, 1 as order_id, 'x' as sku") ex
   primary_key: item_id
 }
 
-#(materialize) storage="lake" inline=["i"]
+#(materialize) inline=["i"]
 source: hidden_many is orders0 extend {
   internal join_many: i is items on id = i.order_id
   measure: skus is count(i.sku)
 }
 
-#(materialize) storage="lake" inline=["i"]
+#(materialize) inline=["i"]
 source: private_many is orders0 extend {
   private join_many: i is items on id = i.order_id
   rename: amt is amount
@@ -477,12 +482,12 @@ source: items is duckdb.sql("select 1 as item_id, 1 as order_id, 'x' as sku") ex
   internal join_many: opts on opts.item_id = item_id
 }
 
-#(materialize) storage="lake" inline=["i.opts"]
+#(materialize) inline=["i.opts"]
 source: hop is orders0 extend {
   internal join_many: i is items on id = i.order_id
 }
 
-#(materialize) storage="lake" inline=["o"]
+#(materialize) inline=["o"]
 source: one_hop is orders0 extend {
   private join_many: o is opts on id = o.item_id
 }
@@ -620,7 +625,7 @@ source: raw is duckdb.sql("""
          name: "statement labels on every kind of definition",
          files: {
             "m.malloy": `${HEAD}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw extend {
   private dimension: a is amount * 2, b is amount * 3
   internal
@@ -647,7 +652,7 @@ source: orders is raw extend {
          name: "include lists, wildcards and except:, chained",
          files: {
             "m.malloy": `${HEAD}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw include { internal: org_id, region; except: ts; public: * } include { private: id; public: * }
 `,
          },
@@ -659,7 +664,7 @@ source: orders is raw include { internal: org_id, region; except: ts; public: * 
          name: "a block whose wildcard hides everything",
          files: {
             "m.malloy": `${HEAD}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw include { internal: *; public: amount }
 `,
          },
@@ -675,7 +680,7 @@ source: orders is raw include { internal: *; public: amount }
          name: "a hidden field of a query-shaped source",
          files: {
             "m.malloy": `${HEAD}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is raw -> { select: id, org_id, amount } include { private: org_id; public: * } extend {
   measure: n is count()
 }
@@ -694,7 +699,7 @@ source: base is raw include { private: id; internal: org_id; public: * } extend 
 `,
             "m.malloy": `import 'base.malloy'
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend { dimension: east is region_code = 'EAST' }
 `,
          },
@@ -741,7 +746,7 @@ source: orders is base extend { dimension: east is region_code = 'EAST' }
    });
 });
 
-describe("storedSourceCopyText: a source re-rooted on its own build source", () => {
+describe("storedSourcesCopyText: a source re-rooted on its own build source", () => {
    const text = [
       "##! experimental.persistence",
       "source: raw is duckdb.table('t')",
@@ -773,12 +778,13 @@ describe("storedSourceCopyText: a source re-rooted on its own build source", () 
 
    it("re-roots the declaration, drops the stored computed dimension, keeps the measures, and imports the build source", () => {
       expect(
-         storedSourceCopyText(
-            text,
-            plan,
-            declaration as never,
-            "m.malloy.materialize.malloy",
-         ),
+         storedSourcesCopyText(text, [
+            {
+               plan: plan,
+               declaration: declaration as never,
+               importFrom: "m.malloy.materialize.malloy",
+            },
+         ]),
       ).toBe(
          [
             "##! experimental.persistence",
@@ -801,18 +807,19 @@ describe("storedSourceCopyText: a source re-rooted on its own build source", () 
          "}",
       ].join("\n");
       expect(
-         storedSourceCopyText(
-            clipped,
-            plan,
+         storedSourcesCopyText(clipped, [
             {
-               url: "file:///pkg/m.malloy",
-               range: {
-                  start: { line: 0, character: 8 },
-                  end: { line: 3, character: 1 },
-               },
-            } as never,
-            "m.malloy.materialize.malloy",
-         ),
+               plan,
+               declaration: {
+                  url: "file:///pkg/m.malloy",
+                  range: {
+                     start: { line: 0, character: 8 },
+                     end: { line: 3, character: 1 },
+                  },
+               } as never,
+               importFrom: "m.malloy.materialize.malloy",
+            },
+         ]),
       ).toBe(
          [
             "import { orders__mat } from 'm.malloy.materialize.malloy'",
@@ -826,18 +833,19 @@ describe("storedSourceCopyText: a source re-rooted on its own build source", () 
 
    it("is undefined when the declaration is not where the range says", () => {
       expect(
-         storedSourceCopyText(
-            text,
-            plan,
+         storedSourcesCopyText(text, [
             {
-               ...declaration,
-               range: {
-                  start: { line: 40, character: 0 },
-                  end: { line: 41, character: 0 },
-               },
-            } as never,
-            "m.malloy.materialize.malloy",
-         ),
+               plan,
+               declaration: {
+                  ...declaration,
+                  range: {
+                     start: { line: 40, character: 0 },
+                     end: { line: 41, character: 0 },
+                  },
+               } as never,
+               importFrom: "m.malloy.materialize.malloy",
+            },
+         ]),
       ).toBeUndefined();
    });
 });

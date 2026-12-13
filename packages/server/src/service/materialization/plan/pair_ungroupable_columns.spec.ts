@@ -116,12 +116,16 @@ async function compiled(model: string) {
    return compilePackageBuildPlan(pkg);
 }
 
-/** A station source over `parent` with a join_many to trips over `child`, inlined. */
+/**
+ * A station source over `parent` with a join_many to trips over `child`,
+ * inlined; on BigQuery under a dataset-qualified name, which a table there
+ * needs.
+ */
 function pairModel(parent: string, child: string, connection = "bq"): string {
    return `source: trips is ${connection}.sql("select * from ${child}") extend {
   primary_key: trip_id
 }
-#(materialize) storage="lake" inline=["trips"]
+#(materialize) ${connection === "bq" ? 'name="ds.s" ' : ""}inline=["trips"]
 source: s is ${connection}.sql("select * from ${parent}") extend {
   primary_key: station_id
   join_many: trips on trips.start_station_id = station_id
@@ -182,7 +186,7 @@ describe("a BigQuery pair table", () => {
 
    it("is still stored without the join_many inlined: the build selects, not groups", async () => {
       const c = await compiled(
-         `#(materialize) storage="lake"
+         `#(materialize) name="ds.s"
 source: s is bq.sql("select * from stations_geo") extend {
   primary_key: station_id
   measure: n is count()

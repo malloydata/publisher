@@ -12,9 +12,6 @@
  *  2. Aged from `dataAsOf` (the snapshot start the host supplies), not from
  *     build completion: the window bounds the data's age.
  *
- * `fail` degrades to answering live, as `live` does: erroring a query that
- * joins a stale source is not implemented.
- *
  * Pure: the caller passes the instant.
  *
  * One model for every mechanism and mode: a `#@ persist`, `#(materialize)` or
@@ -35,7 +32,7 @@ export type Freshness = "fresh" | "stale_ok" | "stale";
 interface FreshnessFacts {
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok" | "fail";
+   freshnessFallback?: FreshnessFallback;
 }
 
 /**
@@ -71,7 +68,7 @@ export function stopsReadAt(facts: FreshnessFacts): number | undefined {
 }
 
 /** The `fallback` values a declaration may give. */
-export const FRESHNESS_FALLBACKS = ["live", "stale_ok", "fail"] as const;
+export const FRESHNESS_FALLBACKS = ["live", "stale_ok"] as const;
 export type FreshnessFallback = (typeof FRESHNESS_FALLBACKS)[number];
 
 /** Whether `value` is a `fallback` a declaration may give. */
@@ -82,6 +79,59 @@ export function isFreshnessFallback(
       typeof value === "string" &&
       (FRESHNESS_FALLBACKS as readonly string[]).includes(value)
    );
+}
+
+/**
+ * Why a `freshness.fallback=` value is refused, or undefined when it is one
+ * a declaration may give. `fail` is retired, and named as such.
+ */
+export function freshnessFallbackProblem(value: unknown): string | undefined {
+   if (isFreshnessFallback(value)) return undefined;
+   if (value === "fail") return FRESHNESS_FALLBACK_FAIL_RETIRED;
+   return `has a freshness.fallback= that is not one of ${FRESHNESS_FALLBACKS.join(", ")}`;
+}
+
+/** What a declaration of the retired `freshness.fallback="fail"` is told. */
+const FRESHNESS_FALLBACK_FAIL_RETIRED =
+   '`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"';
+
+/** The keys of a `freshness` group: `freshness.window=` and `freshness.fallback=`. */
+export const FRESHNESS_KEYS: ReadonlySet<string> = new Set([
+   "window",
+   "fallback",
+]);
+
+/**
+ * Why one `freshness` key's value is refused, or undefined when it reads:
+ * a window that is not a positive duration ({@link freshnessWindowSeconds}),
+ * or a fallback other than `live` or `stale_ok` (the retired `fail` named as
+ * such). The one value grammar every route that takes the group reads.
+ */
+export function freshnessKeyProblem(
+   key: "window" | "fallback",
+   value: unknown,
+): string | undefined {
+   if (key === "fallback") return freshnessFallbackProblem(value);
+   return typeof value === "string" &&
+      freshnessWindowSeconds(value) !== undefined
+      ? undefined
+      : FRESHNESS_WINDOW_PROBLEM;
+}
+
+/**
+ * Why a `freshness` group's values cannot be read, or undefined: the first
+ * of its window and fallback that {@link freshnessKeyProblem} refuses.
+ */
+export function freshnessValueProblem(group: {
+   has(...path: string[]): boolean;
+   text(...path: string[]): string | undefined;
+}): string | undefined {
+   for (const key of ["window", "fallback"] as const) {
+      if (!group.has(key)) continue;
+      const problem = freshnessKeyProblem(key, group.text(key));
+      if (problem !== undefined) return problem;
+   }
+   return undefined;
 }
 
 /** Seconds per unit of a window: `s`, `m`, `h`, `d`, `w`. */
@@ -116,41 +166,17 @@ export const FRESHNESS_WINDOW_PROBLEM =
    "has a freshness.window= that is not a positive duration: write a whole " +
    'number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"';
 
-/**
- * Seconds per unit of a duration a `#@ persist` key takes (`lookback=`): the
- * window's letters, and each unit's word, singular or plural. No month or
- * year, whose length varies.
- */
-const DURATION_UNITS: Readonly<Record<string, number>> = {
-   ...WINDOW_UNITS,
-   second: 1,
-   seconds: 1,
-   minute: 60,
-   minutes: 60,
-   hour: 3600,
-   hours: 3600,
-   day: 86_400,
-   days: 86_400,
-   week: 604_800,
-   weeks: 604_800,
-};
-
 /** The units {@link durationSeconds} reads, for a message. */
-export const DURATION_UNIT_TEXT =
-   "seconds, minutes, hours, days or weeks (s, m, h, d or w)";
+export const DURATION_UNIT_TEXT = "s, m, h, d or w";
 
 /**
- * A declared duration in seconds: a positive whole number and one unit,
- * written as a window is (`36h`, `2d`) or in words (`2 days`, `1 hour`,
- * `90 minutes`). Undefined for any other text. Lower case, as every
- * annotation value is case-sensitive.
+ * A declared duration in seconds (`lookback=`): the one duration grammar,
+ * as a window is written, a positive whole number and one unit letter
+ * (`90m`, `36h`, `2d`). Undefined for any other text; a word unit
+ * (`"2 days"`) is an old key form the load refuses with its rewrite.
  */
 export function durationSeconds(text: string): number | undefined {
-   const match = /^\s*(\d+)\s*([a-z]+)\s*$/.exec(text);
-   if (!match || !Object.hasOwn(DURATION_UNITS, match[2])) return undefined;
-   const count = Number(match[1]);
-   if (!Number.isSafeInteger(count) || count <= 0) return undefined;
-   return count * DURATION_UNITS[match[2]];
+   return freshnessWindowSeconds(text);
 }
 
 /** A declared freshness policy, as a plan source carries it. */
@@ -170,7 +196,7 @@ export interface DeclaredFreshnessFacts {
  * undefined when none declares a window or a fallback. Several sources can
  * share one table (one content address): the narrowest window wins, so no
  * source's table is served past its own window, and `stale_ok` holds only
- * when every source on the table says so (`live` before `fail` otherwise). A
+ * when every source on the table says so (`live` otherwise). A
  * source that declares no fallback (a declaration without one, or none at
  * all) votes as no fallback means, stale answers live: beside a `stale_ok`
  * it stamps `live`, so a table's sharers can only tighten one another,
@@ -203,11 +229,9 @@ export function declaredFreshnessFacts(
    if (silent && fallbacks.has("stale_ok")) fallbacks.add("live");
    const fallback: FreshnessFallback | undefined = fallbacks.has("live")
       ? "live"
-      : fallbacks.has("fail")
-        ? "fail"
-        : fallbacks.has("stale_ok")
-          ? "stale_ok"
-          : undefined;
+      : fallbacks.has("stale_ok")
+        ? "stale_ok"
+        : undefined;
    return {
       ...(window !== undefined ? { freshnessWindowSeconds: window } : {}),
       ...(fallback !== undefined ? { freshnessFallback: fallback } : {}),

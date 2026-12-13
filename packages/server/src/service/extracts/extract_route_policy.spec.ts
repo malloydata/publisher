@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The connection routes' policy for a package that declares extracts: raw
- * SQL on a connection it extracts into is refused at package scope,
- * whatever it names, and a declared target is not a table there (left out
- * of a listing, its own read refused), in every spelling the contract names
- * and failing closed on any other.
+ * The connection routes' policy for a package that declares extracts: a
+ * declared target is not a table of a connection it extracts into at package
+ * scope (left out of a listing, its own read refused), in every spelling the
+ * contract names and failing closed on any other. Raw SQL is not held here.
  */
 
 import { MalloyConfig } from "@malloydata/malloy";
@@ -15,15 +14,13 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
-   ExtractSqlRefusedError,
    ExtractTargetRefusedError,
    ServiceUnavailableError,
    internalErrorToHttpError,
 } from "../../errors";
-import { snapshotsChanging } from "../materialization/run/extract_catalog";
+import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { ExtractBinder } from "./extract_binding";
 import {
-   assertNoRawSqlOnBoundConnection,
    assertNotDeclaredTarget,
    namesDeclaredTarget,
    routeExtractTargets,
@@ -39,7 +36,7 @@ function binderConfig(packagePath: string): MalloyConfig {
       { packageName: "sales", packagePath },
       {
          environmentName: "e",
-         snapshotsChanging,
+         snapshotsChangingTables,
          destinations: () => [],
          destinationConfig: () => config,
       },
@@ -79,32 +76,14 @@ describe("the extract route policy", () => {
       const config = binderConfig(path.join(tmp, "no-such-package"));
       const read = routeExtractTargets(config, "credible");
       await expect(read).rejects.toBeInstanceOf(ServiceUnavailableError);
-      expect(
-         internalErrorToHttpError(
-            (await read.catch((e: unknown) => e)) as Error,
-            { log: false },
-         ).status,
-      ).toBe(503);
-   });
-
-   it("refuses raw SQL on a connection the package extracts into whatever it names, in the contract's words", () => {
-      let thrown: unknown;
-      try {
-         assertNoRawSqlOnBoundConnection(
-            new Set(["orders", "accounts"]),
-            "credible",
-            "sales",
-         );
-      } catch (error) {
-         thrown = error;
-      }
-      expect(thrown).toBeInstanceOf(ExtractSqlRefusedError);
-      expect((thrown as Error).message).toBe(
-         "extract-raw-sql: raw SQL on credible is refused in package sales, which declares extracts into it (credible.accounts, credible.orders): an extract is read only through the package's models, and credible's own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's credible connection, which reads the database as it is.",
+      const answer = internalErrorToHttpError(
+         (await read.catch((e: unknown) => e)) as Error,
+         { log: false },
       );
-      expect(() =>
-         assertNoRawSqlOnBoundConnection(new Set(), "credible", "sales"),
-      ).not.toThrow();
+      expect(answer.status).toBe(503);
+      // Only a reload clears it, so it names itself and asks for no retry.
+      expect(answer.json.reason).toBe("EXTRACT_DECLARATIONS_UNREADABLE");
+      expect(answer.headers?.["Retry-After"]).toBeUndefined();
    });
 
    it("names a declared target in main in every spelling the contract names, case-insensitively", () => {
@@ -210,7 +189,7 @@ describe("the extract route policy", () => {
       ).toEqual([{ resource: "orders" }]);
    });
 
-   it("refuses with a typed reason: EXTRACT_SQL_REFUSED and EXTRACT_TARGET_REFUSED, each a 400", () => {
+   it("refuses a declared target's read with a typed reason, EXTRACT_TARGET_REFUSED, a 400", () => {
       const answerOf = (fn: () => void) => {
          try {
             fn();
@@ -222,11 +201,6 @@ describe("the extract route policy", () => {
          }
          return undefined;
       };
-      expect(
-         answerOf(() =>
-            assertNoRawSqlOnBoundConnection(ORDERS, "credible", "sales"),
-         ),
-      ).toEqual([400, "EXTRACT_SQL_REFUSED"]);
       expect(
          answerOf(() =>
             assertNotDeclaredTarget(

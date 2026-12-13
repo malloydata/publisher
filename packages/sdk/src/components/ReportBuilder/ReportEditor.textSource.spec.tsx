@@ -47,7 +47,7 @@ const compiled = (givenNames: string[]) => ({
       status: "success",
       problems: [],
       document: {
-         kind: "dashboard",
+         layout: "grid",
          manifest: {
             name: "ops",
             title: "Ops",

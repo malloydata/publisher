@@ -215,11 +215,17 @@ export async function routeQuery<Extra>(
  * failed at run time and the query was answered live, so that variant counts
  * as `fallback` with reason `READ_FAILED`, not `used`. A candidate that did
  * not apply is not counted. When live answered a query the router counted a
- * candidate for, `live` counts as `used`.
+ * candidate for, `live` counts as `used`. With `readExtracts`, the run read an
+ * extract: `extract` counts as `used`, whether or not the router counted a
+ * candidate, beside a variant used, and in place of `live` when no variant
+ * was chosen (the extract stands in for what live would read). A chosen
+ * variant that failed at run time was answered live, so `live` counts as
+ * `used` beside `extract` then.
  */
 export function recordVariantRouting(
    considered: readonly ConsideredVariant[],
    runFailed = false,
+   readExtracts = false,
 ): void {
    for (const c of considered) {
       if (c.outcome === "used") {
@@ -230,13 +236,13 @@ export function recordVariantRouting(
          recordQueryRoute(c.kind, "skipped", routeReasonOf(c));
       }
    }
+   const chosen = considered.some((c) => c.outcome === "used");
+   if (readExtracts) recordQueryRoute("extract", "used", "NONE");
    const counted = considered.some((c) => c.reason !== "not_applicable");
-   if (
-      counted &&
-      (runFailed || !considered.some((c) => c.outcome === "used"))
-   ) {
-      recordQueryRoute("live", "used", "NONE");
-   }
+   const liveAnswered = readExtracts
+      ? runFailed && chosen
+      : counted && (runFailed || !chosen);
+   if (liveAnswered) recordQueryRoute("live", "used", "NONE");
 }
 
 /**

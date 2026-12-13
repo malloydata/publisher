@@ -96,7 +96,7 @@ describe("a decline for a stored column the served copy leaves out", () => {
          leftOutWhy: new Map(
             tables.map((t) => [idOf(t), new Map([["v", WHY[t]]])]),
          ),
-         aliased: tables.map(
+         rerooted: tables.map(
             (t) =>
                ({
                   sourceIDs: [idOf(t)],

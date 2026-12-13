@@ -45,7 +45,7 @@ const TARGET = `ccal_target_${SUFFIX}`;
 const MODEL = `##! experimental.persistence
 source: orders is warehouse.table('${DATA}.orders')
 
-#@ persist name="${TARGET}.by_region"
+#(materialize) name="${TARGET}.by_region"
 source: by_region is orders -> { group_by: region; aggregate: total is amount.sum() }
 `;
 
@@ -126,7 +126,7 @@ describe.skipIf(!URL)("a name= schema created after the load", () => {
 
    function notBuiltWarning(p: Package) {
       return (p.getPackageMetadata().warnings ?? []).find(
-         (w) => w.code === "persist-not-built" && w.subject === "by_region",
+         (w) => w.code === "materialize-not-built" && w.subject === "by_region",
       );
    }
 

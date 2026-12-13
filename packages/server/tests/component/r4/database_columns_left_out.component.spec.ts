@@ -74,7 +74,6 @@ source: inh is ev_ny extend { measure: total is amt.sum() }
                (2, 20.0, TIMESTAMP '2024-03-15 03:05:00')
              ) AS t(id, amt, ts)`,
          ],
-         database: ["inh"],
       });
    });
    afterAll(disposeScenarios);
@@ -176,7 +175,6 @@ describe("R4: a database v1 #@ persist table holding MAP, BLOB, INTERVAL, UUID a
       r4 = await buildScenario({
          files: { "m.malloy": EXOTIC_MODEL },
          seedSql: [],
-         database: ["exotic", "dropped", "gated"],
       });
    });
    afterAll(disposeScenarios);

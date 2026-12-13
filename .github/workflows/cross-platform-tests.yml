@@ -30,6 +30,13 @@ on:
         type: boolean
         required: false
         default: false
+      skip_tests:
+        description: >-
+          build.yml's test gate skips (.github/actions/test-gate): the Linux
+          groups skip and the `Platform: (ubuntu-latest)` gate passes.
+        type: boolean
+        required: false
+        default: false
       restore_cache:
         description: >-
           Restore and save the Bun install cache. release-gates.yml passes
@@ -76,7 +83,7 @@ jobs:
 
   linux_server_component:
     name: "Linux: server component (${{ matrix.shard }}/3)"
-    if: inputs.linux
+    if: inputs.linux && !inputs.skip_tests
     strategy:
       fail-fast: false
       matrix:
@@ -109,7 +116,7 @@ jobs:
 
   linux_server_unit:
     name: "Linux: server unit (${{ matrix.shard }}/2)"
-    if: inputs.linux
+    if: inputs.linux && !inputs.skip_tests
     strategy:
       fail-fast: false
       matrix:
@@ -153,7 +160,7 @@ jobs:
 
   linux_server_integration:
     name: "Linux: server integration"
-    if: inputs.linux
+    if: inputs.linux && !inputs.skip_tests
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -174,7 +181,7 @@ jobs:
 
   linux_clients:
     name: "Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder"
-    if: inputs.linux
+    if: inputs.linux && !inputs.skip_tests
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -264,7 +271,12 @@ jobs:
       - name: Require every Linux group to pass
         env:
           NEEDS: ${{ toJSON(needs) }}
+          SKIP: ${{ inputs.skip_tests }}
         run: |
+          if [ "$SKIP" = "true" ]; then
+            echo "Skipped by build.yml's test gate."
+            exit 0
+          fi
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           failed=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success") | .key] | join(", ")')
           if [ -n "$failed" ]; then
