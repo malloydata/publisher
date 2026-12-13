@@ -15,9 +15,9 @@ limit by default. This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, materialization values and response fields.
-3. [Operators](#3-operators): configuration and startup, new metrics, the admin listener, Postgres
-   sessions, materialization metrics and rebuilds, the memory governor, input contracts, and the
-   DuckDB memory defaults.
+3. [Operators](#3-operators): configuration and startup, new metrics, the query cancellation
+   metric, the admin listener, Postgres sessions, materialization metrics and rebuilds, the memory
+   governor, input contracts, and the DuckDB memory defaults.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry

@@ -51,7 +51,7 @@ What changes for an operator:
   `idle_in_transaction_session_timeout`, and an `application_name` such as
   `malloy-publisher/metadata/collation`. A statement that times out or is abandoned is cancelled on
   the database, not only stopped being waited on.
-- **DuckDB's own Postgres attaches are capped** at one session each, a build's or an extract's
+- **[breaking] DuckDB's own Postgres attaches are capped** at one session each, a build's or an extract's
   too, with `pg_pool_acquire_mode = 'wait'`, and an attached Postgres database or a build's
   attach counts against its database's cap. As many builds run at once on one database as the
   build lane's ceiling: 1 at the default cap of 5, 2 at 6 or 7, 3 from a cap of 8. A connection's attached Postgres database takes a query
