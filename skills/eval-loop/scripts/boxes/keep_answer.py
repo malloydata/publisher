@@ -30,7 +30,8 @@ from boxes import decide_rules as dr
 # (compare_rules.counted). 5: an aimed-at question with no verdict on any try
 # with the edit leaves it undecided with no more runs asked (aimed_unmeasured);
 # so does every aimed-at question set aside or held for repair, unless another
-# rule fails on its own (aimed_not_compared).
+# rule fails on its own (aimed_not_compared); and a lot of movement is kept
+# only with a reason that names each lost question (decide_rules.reason_missing).
 KEEP_RULE_VERSION = 5
 
 # A case is critical when its `tags` hold this: a loss on it makes the
@@ -598,9 +599,10 @@ def condition(cond: dict[str, Any], c: Any, aims: list[str]) -> tuple[bool | Non
         fired = "; ".join(f"{k}: {', '.join(v)}" for k, v in fired_.items())
         if not fired:
             return True, "no trigger needs a written reason"
-        if len((p.get("explanation") or "").strip()) >= dr.EXPLANATION_MIN_CHARS:
+        missing = dr.reason_missing(fired_, p.get("explanation"))
+        if not missing:
             return True, f"explained ({fired}): {p['explanation']}"
-        return None, f"needs a written reason before it is kept ({fired})"
+        return None, f"needs {missing} before it is kept ({fired})"
     rule = r["rules"][name]
     detail = rule["detail"]
     if rule["ok"] is None and name in ("targets tried", "regressions"):

@@ -172,7 +172,8 @@ REASON_WORDS = {k: w for k, (_, w) in REASONS.items()}
 
 # The triggers that ask for a written reason before a quality candidate is
 # kept (record.py EXPLAIN_TRIGGERS stores their codes), in words.
-TRIGGER_WORDS = {"movement": "a lot of movement: it lost at least as many questions as its net",
+TRIGGER_WORDS = {"movement": "a lot of movement: it lost at least as many questions as its net, so the reason "
+                             "defends each lost question by its id",
                  "easy_lost": "it lost a question that passed every try before",
                  "easy_neither": "a question that passed every try before was neither right nor wrong on two "
                                  "or more tries with it",
@@ -193,6 +194,24 @@ KEPT_REPLAYED_WORDS = "kept, built and checked"
 # for it). A latency change: latency_keep, which asks nothing to get faster.
 KEPT_WORDS = {"latency": "a stored table answered the queries it was aimed at, every answer held, and no "
                          "query got slower than the band"}
+
+
+def reason_missing(explain: dict[str, list[str]], explanation: str | None) -> str | None:
+    """What a written reason still lacks before a candidate a trigger fired on
+    is kept; None when it is enough. Every trigger asks for a sentence of
+    EXPLANATION_MIN_CHARS or more. A lot of movement (lost at least net) asks
+    for judgement, not a number: the reason defends each lost question,
+    named by its id (the owner's ruling Q1)."""
+    import re
+    text = (explanation or "").strip()
+    if len(text) < EXPLANATION_MIN_CHARS:
+        return f"a written reason of at least {EXPLANATION_MIN_CHARS} characters"
+    moved = list(explain.get("movement") or [])
+    unnamed = [q for q in moved if not re.search(rf"(?<![\w-]){re.escape(q)}(?![\w-])", text)]
+    if unnamed:
+        return (f"a reason that defends each question it lost (it lost at least as many as its net): name each "
+                f"lost question by its id: {', '.join(moved)}; not named: {', '.join(unnamed)}")
+    return None
 
 
 def words(result: str, reason: str | None = None) -> str:
@@ -235,11 +254,10 @@ def decide_quality(r: dict[str, Any], *, checks: Iterable[tuple[str, str | None]
         return out(r["result"], r.get("reason") or "other",
                    ("; ".join(f"{k}: {rules[k]['detail']}" for k in unread)
                     or r.get("haltWhy") or DEFAULT_DETAIL[r["result"]]))
-    if explain and len((explanation or "").strip()) < EXPLANATION_MIN_CHARS:
+    missing = reason_missing(explain, explanation) if explain else None
+    if missing:
         fired = "; ".join(f"{k}: {', '.join(v)}" for k, v in explain.items())
-        return out("undecided", "needs_reason",
-                   f"needs a written reason of at least {EXPLANATION_MIN_CHARS} characters before it is "
-                   f"kept ({fired})")
+        return out("undecided", "needs_reason", f"needs {missing} before it is kept ({fired})")
     return out("kept", None, "; ".join(["every rule holds", *(r.get("notes") or [])]) + (
         f"; explained: {explanation.strip()}" if explain and explanation else ""))
 

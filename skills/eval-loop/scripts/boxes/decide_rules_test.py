@@ -95,10 +95,22 @@ class DecideQuality(unittest.TestCase):
         self.assertEqual((d(halt)["result"], d(halt)["reason"], d(halt)["detail"]), ("undecided", "doubted_golden", "it hinges"))
         more = {"result": "undecided", "reason": "more_runs", "rules": {"targets tried": {"ok": None, "detail": "x"}}}
         self.assertEqual((d(more)["result"], d(more)["reason"]), ("undecided", "more_runs"))
-        fired = {**self.KEPT, "explain": {"movement": ["q3"]}}
+        fired = {**self.KEPT, "explain": {"easy_lost": ["q3"]}}
         self.assertEqual(d(fired)["reason"], "needs_reason")                       # nobody to write it
         self.assertEqual(d(fired, explanation="too short")["reason"], "needs_reason")
-        self.assertEqual(d(fired, explanation="the loss is a judge that flips on q3")["result"], "kept")
+        self.assertEqual(d(fired, explanation="the loss is a judge that flips on that one")["result"], "kept")
+        # The owner's ruling Q1: a lot of movement asks for judgement, not a
+        # sentence. The reason defends each lost question, by its id.
+        moved = {**self.KEPT, "explain": {"movement": ["q3", "q12"]}}
+        got = d(moved, explanation="it reads the fiscal year everywhere now; the losses are calendar readings")
+        self.assertEqual(got["reason"], "needs_reason")
+        self.assertIn("name each lost question by its id: q3, q12", got["detail"])
+        self.assertIn("not named: q3, q12", got["detail"])
+        self.assertEqual(d(moved, explanation="q3 and q12 read the calendar year, which the golden "
+                                              "does not ask for")["result"], "kept")
+        self.assertEqual(d(moved, explanation="q3 read the calendar year, as q12 does not")["result"], "kept")
+        self.assertEqual(d(moved, explanation="q30 and q120 read the calendar year everywhere")["reason"],
+                         "needs_reason")                                         # q3 is not q30
         self.assertEqual(d(self.KEPT, flips={"q1": "gained by c1"})["explain"], {"flip": ["q1"]})
         self.assertEqual(d(self.KEPT, flips={"q1": "gained by c1"})["reason"], "needs_reason")
 

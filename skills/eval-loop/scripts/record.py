@@ -6505,18 +6505,23 @@ def cmd_decide(a) -> int:
     explain = d["explain"] if r.get("result") == "kept" else {}
     if d["reason"] == "needs_reason":
         sc = r.get("score") or {}
-        told = "; ".join(f"{decide_rules.TRIGGER_WORDS[k]}: {', '.join(v[:20])}"
-                         + (f" and {len(v) - 20} more" if len(v) > 20 else "") for k, v in explain.items())
+        # A lot of movement hands over every question gained and lost (the
+        # owner's ruling Q1); the other triggers name at most 20.
+        told = "; ".join(f"{decide_rules.TRIGGER_WORDS[k]}: " + (
+            f"gained {', '.join(sc.get('gained') or []) or 'none'}; lost {', '.join(v)}"
+            if k == "movement" else ', '.join(v[:20]) + (f" and {len(v) - 20} more" if len(v) > 20 else ""))
+            for k, v in explain.items())
         told += "".join(f"; {q} was {how}" for q, how in flips.items())
         short = (a.explain or "").strip()
         raise Refused(f"the keep rule would keep {c['id']} (gained {len(sc.get('gained') or [])}, lost "
                       f"{len(sc.get('lost') or [])}, net {sc.get('net', 0):+d}), but it asks for your judgement "
-                      f"first. {told}." + (f" Your reason is {len(short)} characters; it needs "
-                                           f"{decide_rules.EXPLANATION_MIN_CHARS}." if short else "")
+                      f"first. {told}." + (f" Your reason lacks {decide_rules.reason_missing(explain, short)}."
+                                           if short else "")
                       + " Nothing is recorded.",
                       "read the lost questions' verdicts in R show and what diagnose wrote about them "
                       "(never their answers: that reads a held-out golden), then either R decide --explain "
-                      "\"<what changed in behaviour, and why the gains outweigh the losses>\", or R reject "
+                      "\"<what changed in behaviour, and why the gains outweigh the losses; with a lot of movement, "
+                      "each lost question by its id>\", or R reject "
                       "--reason trade when it only reshuffles which questions pass")
     if rc in (0, 1, 5):
         siblings(a, st, c)

@@ -127,8 +127,8 @@ class Referee(unittest.TestCase):
         # accept.check alone says kept; R decide (decide_quality) and Decide
         # both say undecided until the reason is written.
         self.assertEqual((old["result"], d.result, decision_reason(d)), ("kept", "undecided", "needs_reason"))
-        self.assertEqual(d.reason, "undecided: needs a written reason before it is kept "
-                                   "(movement: keep; easy_lost: keep)")
+        self.assertEqual(d.reason, "undecided: needs a written reason of at least 20 characters before it is "
+                                   "kept (movement: keep; easy_lost: keep)")
         _, _, d = self.both("reason", explanation="keep's old reading was wrong")
         self.assertEqual(d.result, "kept")
 
@@ -197,14 +197,19 @@ class Referee(unittest.TestCase):
         diff.write_text("+ a change\n")
         cand, _ = box("candidate", "--subject", subjects["m-base"], "--diff", str(diff))
         _, said = box("decide", "--comparison", cid, "--candidate", cand)
-        self.assertIn("undecided: needs a written reason before it is kept (movement: keep; easy_lost: keep)", said)
+        self.assertIn("undecided: needs a written reason of at least 20 characters before it is kept (movement: "
+                      "keep; easy_lost: keep)", said)
         _, said = box("decide", "--comparison", cid, "--candidate", cand, "--explanation", "too short")
-        self.assertIn("undecided: needs a written reason before it is kept", said)
+        self.assertIn("undecided: needs a written reason of at least 20 characters", said)
+        # The owner's ruling Q1: a lot of movement wants each lost question defended by its id.
+        _, said = box("decide", "--comparison", cid, "--candidate", cand, "--explanation",
+                      "the judge misread the lost question on every try")
+        self.assertIn("name each lost question by its id: keep; not named: keep", said)
         _, said = box("decide", "--comparison", cid, "--candidate", cand, "--explanation",
                       "keep was misread by the judge on every try")
         self.assertIn(": kept: ", said)
         self.assertEqual({r["round"]: r["result"] for r in st.rows("decision", candidate_id=cand)},
-                         {1: "undecided", 2: "undecided", 3: "kept"})
+                         {1: "undecided", 2: "undecided", 3: "undecided", 4: "kept"})
         # A new judge prompt needs new votes, which are paid: redo says so and writes nothing.
         out = io.StringIO()
         with contextlib.redirect_stdout(out), NO_MODEL:
@@ -214,9 +219,9 @@ class Referee(unittest.TestCase):
         self.assertEqual(out.getvalue(), f"Refused: scorecard {bases[0]} needs a judge run: judgePromptSha changed, "
                          "and only tally and veto can be made again from the saved judge replies. Fix: run the judge "
                          "with run_baseline.py, then measure and score that run.\n")
-        # Another tally of the saved replies is free: ten Scorecards, one Comparison, three Decisions made again.
+        # Another tally of the saved replies is free: ten Scorecards, one Comparison, four Decisions made again.
         _, said = box("redo", "--scorecard", bases[0], "--tally", "first")
-        self.assertEqual([x.split()[0] for x in said.splitlines()], ["scored"] * 10 + ["compared"] + ["decided"] * 3)
+        self.assertEqual([x.split()[0] for x in said.splitlines()], ["scored"] * 10 + ["compared"] + ["decided"] * 4)
 
     def test_a_redo_reads_the_judges_replies_and_cost_from_the_stored_verdicts(self):
         rec, run = self.root / "record-replies", self.root / "replies-run"

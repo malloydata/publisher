@@ -60,7 +60,7 @@ first row that applies decides. A candidate ends **kept**, **dropped** or
 | 10 | A target short of its tries (3 a side, 5 when it is the only target), or a question that passed before failed with the candidate and has not had its reruns | undecided (`more_runs`), with the reruns named; after the last round, undecided (`targets_tried` or `regressions`) |
 | 10a | Every target was set aside or held for repair, so nothing it aimed at could be compared, and no rule above failed. A loss elsewhere still drops it (row 4) | undecided (`aimed_not_compared`) |
 | 10b | A target (an aimed-at question) had no verdict on any of as many tries with the candidate as it needs: out of turns every time, say. More of the same measures nothing | undecided (`aimed_unmeasured`) at once, with no reruns. `R decide` names the decision, the comparison, and each run's void reasons and transcripts for an agent to repair |
-| 11 | A trigger fired (below) and no written reason of 20 characters or more was given | undecided (`needs_reason`) |
+| 11 | A trigger fired (below) and no written reason of 20 characters or more was given; for a ton of movement, one that does not name each lost question by its id | undecided (`needs_reason`) |
 | 12 | Otherwise | kept |
 
 `eval.py accept` exits 0 when every rule holds, 1 when one fails, 3 when it
@@ -104,7 +104,10 @@ someone writes one explanation of at least 20 characters with
 routine), the candidate is undecided (`needs_reason`), never kept:
 
 - **a ton of movement:** net is above 0 and lost is at least net
-  (`CHURN_LOST_PER_NET`). +200/-199 fires; +100/-2 and +12/-4 do not;
+  (`CHURN_LOST_PER_NET`). +200/-199 fires; +100/-2 and +12/-4 do not. This
+  is judgement, not a number: `R decide` hands you every question gained
+  and lost, and the explanation must defend each lost question by its id,
+  or you reject the edit (`decide_rules.reason_missing`);
 - **a lost easy question:** a working stable pass regressed;
 - **an easy question went unsure:** a stable pass was neither on 2 or more
   candidate tries;
@@ -113,8 +116,9 @@ routine), the candidate is undecided (`needs_reason`), never kept:
   this target gained, or passes every try of one an earlier kept edit lost.
   `R decide` names that edit.
 
-Write one explanation for the edit, not one per question: what changed in the
-model's behaviour, and why the gains outweigh the losses. First look at the lost
+Write one explanation for the edit: what changed in the model's behaviour,
+and why the gains outweigh the losses. For a ton of movement it names each
+lost question and why its loss is acceptable. First look at the lost
 questions: their verdicts in `R show` and what diagnose wrote about them. Never
 open a run's answer files or stored answer rows: the golden audit counts them as
 a read of a held-out golden. Started by `R decide` with a request (unattended),

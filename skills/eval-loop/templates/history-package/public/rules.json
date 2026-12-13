@@ -286,7 +286,7 @@
   "easy_lost": "it lost a question that passed every try before",
   "easy_neither": "a question that passed every try before was neither right nor wrong on two or more tries with it",
   "flip": "it undoes an earlier kept change",
-  "movement": "a lot of movement: it lost at least as many questions as its net"
+  "movement": "a lot of movement: it lost at least as many questions as its net, so the reason defends each lost question by its id"
  },
  "unstable_at_base": "unstable before the edit: the base passed it on some tries and not others, so it counts as neither gained nor lost unless it passes every try with the edit"
 }

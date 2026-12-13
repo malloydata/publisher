@@ -5539,7 +5539,9 @@ class JudgementTest(Base):
         msg = self.refused("decide")
         self.assertIn("asks for your judgement", msg)
         self.assertIn("a lot of movement", msg)
-        self.assertIn("and 179 more", msg)
+        # The owner's ruling Q1: every question gained and lost is handed over.
+        self.assertIn("l198", msg)
+        self.assertNotIn("and 179 more", msg)
         self.assertIn("R reject --reason trade", msg)
         # Reading an answer mid-run reads a held-out golden, so the fix names
         # the verdicts and the diagnosis instead.
@@ -5548,6 +5550,10 @@ class JudgementTest(Base):
         # Refused: nothing recorded, the candidate still open.
         self.assertEqual((self.rows("opt_decision__"), self.state()["candidates"]["1"]["last"]), ([], "open"))
         why = "It now reads the fiscal year everywhere; the losses were calendar-year readings."
+        # A sentence is not enough: the reason defends each lost question by its id.
+        self.assertIn("name each lost question by its id", self.refused("decide", "--explain", why))
+        self.assertEqual(self.rows("opt_decision__"), [])
+        why += " " + ", ".join(f"l{i}" for i in range(199)) + " each asked for the calendar year."
         self.R("decide", "--explain", why)
         (d,) = self.rows("opt_decision__")
         self.assertEqual((d["result"], d["explain_triggers"], d["explanation"]), ("kept", "movement", why))

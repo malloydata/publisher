@@ -173,7 +173,8 @@ class OptimizeBase(record_test.Base):
                     "reason": "The golden summed the wrong grain; three derivations agree on the full total.",
                     "cost_usd": 0.4}
         else:
-            resp = {"explain": "the edit fixes the targets and loses nothing that passed before", "cost_usd": 0.1}
+            # A reason that defends the lost question by its id (q3 is the one the planted edits lose).
+            resp = {"explain": "the edit fixes the targets; q3 lost on a cut-off answer, not the edit", "cost_usd": 0.1}
         tr.write_text("".join(json.dumps({"type": "assistant", "message": {"content": [c]}}) + "\n" for c in calls))
         pathlib.Path(flag("--response")).write_text(json.dumps(resp))
         return 0

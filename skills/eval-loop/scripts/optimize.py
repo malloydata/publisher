@@ -215,7 +215,16 @@ def decide(run: Run, cid: str) -> str:
             got = run.conductor("explain", {"candidate": cid, "message": refused, "show": record.show_report(run.ns, st)},
                                 f"{cid}-explain")
             if len(str(got.get("explain") or "").strip()) >= record.decide_rules.EXPLANATION_MIN_CHARS:
-                run.R("decide", "--explain", str(got["explain"]))
+                still = run.try_R("decide", "--explain", str(got["explain"]))
+                if still:
+                    # The reason did not answer what the trigger asks (a lot of
+                    # movement wants each lost question defended): nobody else
+                    # is here to write it, so the edit is undecided, never kept.
+                    run.say(f"{cid}: the conductor's reason was not enough: {still.splitlines()[0][:200]}")
+                    st = run.st()
+                    record.leave_undecided(run.ns, st, next(x for x in st.cands().values() if x["id"] == cid),
+                                           "needs_reason")
+                    return "undecided"
                 decided = True
             else:
                 run.R("reject", "--reason", "trade", "--note", str(got.get("why") or "the conductor judged it a trade"))
