@@ -217,10 +217,13 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       (one per question and model version): commit them with the edit they
       were written for.
       Then, free and before any answer is paid for, `R measure` sends that
-      edit the searches the base's answerers sent and reads whether they
-      return every field of a route written for it. When one does not come
-      back, `R measure` stops and names the field, the question and the
-      searches: an answerer that searches the same way would never see the
+      edit the searches each stored try of the base sent, each try on its
+      own, and reads whether they return every field of a route written for
+      it. A field that does not come back still counts when a description
+      that did come back names it: the answerer reads the name. When a field
+      is neither returned nor named for some try, `R measure` stops and names
+      the field, the question and that try's searches: an answerer that
+      searches the same way would never see the
       new field. Make those words reach it (the field's `#(doc)`, an
       `#(index)`, or the package's search guide), reload and run `R measure`
       again; or go past it with `--why`, which is stored. The script decides
