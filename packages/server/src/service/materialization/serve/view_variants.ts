@@ -285,10 +285,18 @@ export function servableTable(
 ): ResolvedTable {
    const tableIds = table.tableId ? { tableIds: [table.tableId] } : {};
    if (!table.built) {
-      throw new LegDecline(`${kind}_not_built`, undefined, { ...tableIds });
+      throw new LegDecline(
+         kind === "view" ? "view_not_built" : "query_not_built",
+         undefined,
+         { ...tableIds },
+      );
    }
    if (table.stale || (!table.virtualMap && !table.databaseTable)) {
-      throw new LegDecline(`${kind}_stale`, undefined, { ...tableIds });
+      throw new LegDecline(
+         kind === "view" ? "view_stale" : "query_stale",
+         undefined,
+         { ...tableIds },
+      );
    }
    const altered = alteredColumnsRefusal(table);
    if (altered) throw missingFieldDecline(kind, name, altered);
@@ -302,7 +310,7 @@ export function missingFieldDecline(
    detail: string,
 ): LegDecline {
    return new LegDecline(
-      `${kind}_missing_field`,
+      kind === "view" ? "view_missing_field" : "query_missing_field",
       `the stored result cannot answer \`${name}\` with live's columns: ${detail}`,
    );
 }
