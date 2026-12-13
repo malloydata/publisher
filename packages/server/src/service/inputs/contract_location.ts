@@ -55,6 +55,22 @@ function bucketOf(location: string): string | undefined {
    return m ? `${m[1]}://${m[2]}` : undefined;
 }
 
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f\u2028\u2029]/;
+
+/**
+ * Whether a file:// URL names a `.` or `..` segment, plain or
+ * percent-encoded, which its parse would resolve away. A URL treats `\` as
+ * `/`.
+ */
+export function hasDotSegment(url: string): boolean {
+   return url
+      .slice("file://".length)
+      .split(/[?#]/)[0]
+      .split(/[/\\]/)
+      .some((s) => /^(\.|%2e){1,2}$/i.test(s));
+}
+
 /**
  * A local location as a path, or undefined for an object store. Throws for a
  * file:// URL that names no path on this platform (an encoded separator).
@@ -74,6 +90,10 @@ export function localPathRefusal(
    local: string,
    p: path.PlatformPath = path,
 ): string | undefined {
+   // A file:// URL's percent-encoding is decoded by now.
+   if (CONTROL.test(local)) {
+      return "contains a control or line-terminator character";
+   }
    if (!p.isAbsolute(local)) return "is not an absolute path";
    const segments = local.split(p.sep === "\\" ? /[\\/]/ : "/");
    if (segments.some((s) => s === ".." || s === ".")) {
@@ -156,8 +176,7 @@ export async function assertContractLocationAllowed(
          `\`contractLocation\` ${why}: it must be under this server's package storage or a configured contractLocationRoots root.`,
       );
    };
-   // eslint-disable-next-line no-control-regex
-   if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(location)) {
+   if (CONTROL.test(location)) {
       refuse("contains a control or line-terminator character");
    }
    const roots = allowed.roots ?? [];
@@ -177,6 +196,10 @@ export async function assertContractLocationAllowed(
          refuse("is in no configured object-store root");
       }
       return location;
+   }
+   // A file:// URL's dot segments, before its parse removes them.
+   if (location.startsWith("file://") && hasDotSegment(location)) {
+      refuse("may not contain . or .. segments");
    }
    let local: string | undefined;
    try {

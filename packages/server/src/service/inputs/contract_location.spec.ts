@@ -12,6 +12,7 @@ import { pathToFileURL } from "url";
 import { BadRequestError } from "../../errors";
 import {
    assertContractLocationAllowed,
+   hasDotSegment,
    localPathRefusal,
    localRootsOf,
 } from "./contract_location";
@@ -66,6 +67,20 @@ describe("a contractLocation under a configured root", () => {
       ["a backslash", "gs://bucket/prefix/..\\secret.json"],
       ["a local path through ..", `${hostRoot}/../elsewhere/c.json`],
       ["a local path under no root", path.join(elsewhere, "c.json")],
+      // A file:// URL's parse would resolve these away, inside the root.
+      [
+         "a file:// URL through ..",
+         `${pathToFileURL(hostRoot).href}/x/../c.json`,
+      ],
+      [
+         "a file:// URL through an encoded ..",
+         `${pathToFileURL(hostRoot).href}/x/%2E%2e/c.json`,
+      ],
+      ["a file:// URL through .", `${pathToFileURL(hostRoot).href}/./c.json`],
+      [
+         "a file:// URL with an encoded control character",
+         `${pathToFileURL(hostRoot).href}/a%00.json`,
+      ],
    ];
    for (const [label, location] of refused) {
       it(`is refused: ${label}`, async () => {
@@ -134,6 +149,34 @@ describe("a local contractLocation, as POSIX and Windows read it", () => {
       ]) {
          expect(localPathRefusal(local, path.win32)).toBeDefined();
       }
+   });
+
+   it("finds a file:// URL's dot segments, plain or encoded, before its parse", () => {
+      for (const url of [
+         "file:///data/../c.json",
+         "file:///data/%2e%2E/c.json",
+         "file:///data/./c.json",
+         "file:///C:/data/%2e/c.json",
+         "file:///C:/data\\..\\c.json",
+      ]) {
+         expect(hasDotSegment(url)).toBe(true);
+      }
+      for (const url of [
+         "file:///data/..report.json",
+         "file:///data/a%20contract.json",
+         "file:///C:/data/c.json",
+      ]) {
+         expect(hasDotSegment(url)).toBe(false);
+      }
+   });
+
+   it("refuses a control character a file:// URL decoded to", () => {
+      expect(localPathRefusal("/data/a\u0000.json", path.posix)).toMatch(
+         /control/,
+      );
+      expect(localPathRefusal("C:\\data\\a\u0001.json", path.win32)).toMatch(
+         /control/,
+      );
    });
 
    it("takes a configured root as local only when the platform reads it as absolute", () => {
