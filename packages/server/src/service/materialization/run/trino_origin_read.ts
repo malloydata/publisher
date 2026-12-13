@@ -36,13 +36,6 @@ import { fromSubselect } from "../subselect";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
-/** The read, as extract_origin_read.ts's `ExtractOriginRead` takes it. */
-export interface TrinoOriginRead {
-   wrap(sql: string): string;
-   readonly checks: readonly string[];
-   findings(row: Record<string, unknown>): ExtractFinding[];
-}
-
 const q = (name: string) => quoteIdentifier(name, TRINO.type);
 
 /** Whether `t` is a time type that may hold a digit past the microsecond. */
@@ -173,7 +166,12 @@ function pastMicrosecondsValue(
 export function trinoOriginRead(
    planned: PlannedExtract,
    described: readonly ExtractDescribedColumn[] = [],
-): TrinoOriginRead {
+): {
+   wrap(sql: string): string;
+   checks: string[];
+   witnesses?: Record<string, string>;
+   findings(row: Record<string, unknown>): ExtractFinding[];
+} {
    const v = lambdaVars();
    const typed = described.map((c) => ({
       name: c.name,
@@ -181,13 +179,25 @@ export function trinoOriginRead(
       type: parseTrinoType(c.originType),
    }));
    const taken = new Set(typed.map((c) => c.name));
-   const checks: { check: string; column: (typeof typed)[number] }[] = [];
+   const fresh = (name: string) => {
+      let out = name;
+      while (taken.has(out)) out = `_${out}`;
+      taken.add(out);
+      return out;
+   };
+   const checks: {
+      check: string;
+      witness: string;
+      column: (typeof typed)[number];
+   }[] = [];
    for (const c of typed) {
       if (!holds(c.type, finer)) continue;
-      let check = `__publisher_sub_us_${checks.length}`;
-      while (taken.has(check)) check = `_${check}`;
-      taken.add(check);
-      checks.push({ check, column: c });
+      const i = checks.length;
+      checks.push({
+         check: fresh(`__publisher_sub_us_${i}`),
+         witness: fresh(`__publisher_sub_us_value_${i}`),
+         column: c,
+      });
    }
    if (typed.length === 0) {
       return { wrap: (sql) => sql, checks: [], findings: () => [] };
@@ -199,9 +209,15 @@ export function trinoOriginRead(
       // as the describe read them.
       return `${holds(c.type, isRow) ? `CAST(${value} AS ${typeText(c.type)})` : value} AS ${q(c.name)}`;
    });
-   const checked = checks.map(({ check, column }) => {
+   // Each check is 0 on a row holding a digit past the microsecond, 1
+   // otherwise; its witness is the first such value's text on that row.
+   const checked = checks.flatMap(({ check, witness, column }) => {
       const x = `__o.${q(column.name)}`;
-      return `CASE WHEN ${pastMicroseconds(x, column.type, v)} THEN ${pastMicrosecondsValue(x, column.type, v)} END AS ${q(check)}`;
+      const past = pastMicroseconds(x, column.type, v);
+      return [
+         `CASE WHEN ${past} THEN 0 ELSE 1 END AS ${q(check)}`,
+         `CASE WHEN ${past} THEN ${pastMicrosecondsValue(x, column.type, v)} END AS ${q(witness)}`,
+      ];
    });
    const label = planned.label ?? planned.queryName;
    const target = extractTargetFormOf(planned);
@@ -209,12 +225,17 @@ export function trinoOriginRead(
       wrap: (sql) =>
          `SELECT ${[...projected, ...checked].join(", ")} ${fromSubselect(sql, "__o")}`,
       checks: checks.map((c) => c.check),
+      witnesses: Object.fromEntries(checks.map((c) => [c.check, c.witness])),
       findings: (row) =>
          checks
-            .filter(
-               ({ check }) => row[check] !== null && row[check] !== undefined,
-            )
-            .map(({ check, column }): ExtractFinding => {
+            // A check's least value is NULL when no row was read.
+            .filter(({ check }) => {
+               const value = row[check];
+               return (
+                  value !== null && value !== undefined && Number(value) === 0
+               );
+            })
+            .map(({ witness, column }): ExtractFinding => {
                const top = column.type.kind === "named";
                const micro =
                   column.type.kind === "named"
@@ -229,7 +250,7 @@ export function trinoOriginRead(
                      ...target,
                      column: column.name,
                   },
-                  message: `${label}.${column.name} holds ${String(row[check])} on ${planned.originConnection}, a ${column.originType} with a digit past the microsecond; the extract stores timestamps to the microsecond`,
+                  message: `${label}.${column.name} holds ${String(row[witness])} on ${planned.originConnection}, a ${column.originType} with a digit past the microsecond; the extract stores timestamps to the microsecond`,
                   why: "an extract must hold every value exactly, and its timestamps hold microseconds",
                   fix: top
                      ? [

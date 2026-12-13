@@ -240,7 +240,12 @@ describe.skipIf(!TRINO_URL)("extract describe on Trino", () => {
       );
       const staged = [
          ...d.columns.map((c) => ({ name: c.name, type: c.duckdbType! })),
-         ...read.checks.map((name) => ({ name, type: "VARCHAR" })),
+         // As the staged build stages them: checks BIGINT, witnesses VARCHAR.
+         ...read.checks.map((name) => ({ name, type: "BIGINT" })),
+         ...Object.values(read.witnesses ?? {}).map((name) => ({
+            name,
+            type: "VARCHAR",
+         })),
       ];
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "trino-stage-"));
       const file = path.join(dir, "rows.ndjson");
@@ -259,7 +264,11 @@ describe.skipIf(!TRINO_URL)("extract describe on Trino", () => {
                await duck.run(
                   `SELECT id::VARCHAR id, amount::VARCHAR amount, r, d, name, ts::VARCHAR ts, ts9::VARCHAR ts9,
                      epoch_us(tz) tz, "day"::VARCHAR "day", u::VARCHAR u, tags, item.sku sku, item.qty::VARCHAR qty,
-                     epoch_us(item.at) item_at, tm::VARCHAR tm, ${read.checks.map((c) => `"${c}"`).join(", ")}
+                     epoch_us(item.at) item_at, tm::VARCHAR tm, ${read.checks.map((c) => `"${c}"::INTEGER "${c}"`).join(", ")}, ${Object.values(
+                        read.witnesses ?? {},
+                     )
+                        .map((w) => `"${w}"`)
+                        .join(", ")}
                    FROM (${stagedSelect(file, staged)})`,
                )
             ).getRowObjectsJson()) as Record<string, unknown>[];
@@ -280,7 +289,9 @@ describe.skipIf(!TRINO_URL)("extract describe on Trino", () => {
                qty: "-9223372036854775807",
                item_at: String((Date.UTC(2026, 0, 1, 21, 34, 5) + 678) * 1000),
                tm: "01:02:03.456",
-               __publisher_sub_us_0: null,
+               // ts9 holds no digit past the microsecond.
+               __publisher_sub_us_0: 1,
+               __publisher_sub_us_value_0: null,
             });
          } finally {
             duck.closeSync();

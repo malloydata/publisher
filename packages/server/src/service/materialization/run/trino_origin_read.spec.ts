@@ -1,8 +1,15 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { stagedSelect, stageRows } from "../../extracts/staged_origin_read";
 import type { PlannedExtract } from "../domain/extract_generation";
+import { ExtractBuildFindingError } from "./extract_build_errors";
+import { refuseOnFindings } from "./extract_origin_read";
 import { trinoOriginRead } from "./trino_origin_read";
 
 const planned = {
@@ -52,9 +59,20 @@ describe("the Trino staged read", () => {
          "__publisher_sub_us_2",
          "__publisher_sub_us_3",
       ]);
+      // Each check is an integer, 0 on a flagged row (the staged build
+      // stores it as a BIGINT); its witness holds the value's text.
       expect(read.wrap(planned.sql)).toContain(
-         'CASE WHEN __o."ts" <> CAST(__o."ts" AS timestamp(6)) THEN CAST(__o."ts" AS varchar) END AS "__publisher_sub_us_0"',
+         'CASE WHEN __o."ts" <> CAST(__o."ts" AS timestamp(6)) THEN 0 ELSE 1 END AS "__publisher_sub_us_0"',
       );
+      expect(read.wrap(planned.sql)).toContain(
+         'CASE WHEN __o."ts" <> CAST(__o."ts" AS timestamp(6)) THEN CAST(__o."ts" AS varchar) END AS "__publisher_sub_us_value_0"',
+      );
+      expect(read.witnesses).toEqual({
+         __publisher_sub_us_0: "__publisher_sub_us_value_0",
+         __publisher_sub_us_1: "__publisher_sub_us_value_1",
+         __publisher_sub_us_2: "__publisher_sub_us_value_2",
+         __publisher_sub_us_3: "__publisher_sub_us_value_3",
+      });
       expect(read.wrap(planned.sql)).toContain(
          'CAST(__o."tz" AS timestamp(6) with time zone)',
       );
@@ -63,10 +81,14 @@ describe("the Trino staged read", () => {
          'any_match(__o."arr", __e0 -> __e0 <> CAST(__e0 AS timestamp(6)))',
       );
       expect(read.findings({})).toEqual([]);
+      expect(read.findings({ __publisher_sub_us_0: 1n })).toEqual([]);
       expect(
          read.findings({
-            __publisher_sub_us_0: "2020-01-01 00:00:00.123456789",
-            __publisher_sub_us_3: "2020-01-01 00:00:00.000000001",
+            __publisher_sub_us_0: 0n,
+            __publisher_sub_us_value_0: "2020-01-01 00:00:00.123456789",
+            __publisher_sub_us_1: 1,
+            __publisher_sub_us_3: 0,
+            __publisher_sub_us_value_3: "2020-01-01 00:00:00.000000001",
          }),
       ).toEqual([
          {
@@ -112,5 +134,50 @@ describe("the Trino staged read", () => {
 
    it("reads the SQL as it is when nothing was described", () => {
       expect(trinoOriginRead(planned).wrap(planned.sql)).toBe(planned.sql);
+   });
+
+   it("keeps the staged build's check contract: a flagged row, staged as the build stages it, fails extract-precision-lost naming its value", async () => {
+      const read = trinoOriginRead(planned, [col("ts", "timestamp(9)")]);
+      // The row the coordinator answers for a value past the microsecond.
+      const row = {
+         ts: "2026-01-06 00:00:00.123456",
+         __publisher_sub_us_0: "0",
+         __publisher_sub_us_value_0: "2026-01-06 00:00:00.123456789",
+      };
+      // As extract_staged_build.ts stages them: checks BIGINT, witnesses VARCHAR.
+      const columns = [
+         { name: "ts", type: "TIMESTAMP" },
+         ...read.checks.map((name) => ({ name, type: "BIGINT" })),
+         ...Object.values(read.witnesses ?? {}).map((name) => ({
+            name,
+            type: "VARCHAR",
+         })),
+      ];
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "trino-contract-"));
+      const duck = new DuckDBConnection("dest", ":memory:");
+      try {
+         const file = path.join(dir, "rows.ndjson");
+         async function* rows() {
+            yield row;
+         }
+         expect(await stageRows(rows(), columns, file)).toBe(1);
+         await duck.runSQL(
+            `CREATE TABLE staged AS ${stagedSelect(file, columns)}`,
+         );
+         const thrown = await refuseOnFindings(duck, "staged", read).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(thrown).toBeInstanceOf(ExtractBuildFindingError);
+         expect((thrown as ExtractBuildFindingError).finding).toMatchObject({
+            code: "extract-precision-lost",
+            message: expect.stringContaining(
+               "orders_extract.ts holds 2026-01-06 00:00:00.123456789 on tr",
+            ),
+         });
+      } finally {
+         await duck.close();
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
    });
 });
