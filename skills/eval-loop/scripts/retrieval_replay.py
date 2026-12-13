@@ -16,12 +16,15 @@ CASE FORMAT (a line of the set's cases.jsonl; `reference/retrieval-replay.md`)
 
   {"qid": "...", "question": "...", "tags": ["..."],
    "searchTargets": [{"target_type": "measure", "search_text": "total revenue",
-                      "expectedEntities": {"required": ["measure:order_items:total_sales"]}}],
-   "expectedEntities": {...}}                                     # optional
+                      "expectedEntities": {"required": ["measure:order_items:total_sales"]}}]}
 
-A case's labels are its own `expectedEntities` plus every target's, merged.
-`required` ids, `requiredAnyOf` groups and `acceptable` ids mean what they mean
-for an answer run (eval-answer's ledger-schema.md). A target may also say
+A case's labels are every target's own label (what that one search should
+return), merged, plus what the question's answer needs: the needs of its
+closest route on the served model version, when the set holds routes for it
+(golden_routes.py; score_rules.route_search, whose status is on the row as
+`route_search`). A case's own `expectedEntities` is not read: what an answer
+needs is the routes'. `required` ids, `requiredAnyOf` groups and `acceptable`
+ids mean what eval-answer's ledger-schema.md says. A target may also say
 `"absent": true` (nothing in the model answers it; `closest` lists the near
 misses a response may offer), and a case may carry its own `scope`, sent in
 place of the set's, so one set can span packages and pinned sources. A case's
@@ -34,11 +37,12 @@ its best pick is a required answer, and whether an `absent` target came back
 empty. These pool over targets, not cases, in `summary.json` `per_target`.
 
 SCORING is `score_retrieval.score_case`, the code that scores an answer run, on
-a `tool_call` event this script writes. So `precision` and the credited
-`recall` are the same numbers an answer run reports. `recall_exact` counts a
-need only when an id it names came back exactly; it is the headline, because
-the credited `recall` also accepts the same field name under another source,
-or a name mentioned in a returned source's docs.
+a `tool_call` event this script writes. So `precision` and `recall` are the
+same numbers an answer run reports. `recall_exact` counts a need only when an
+id it names came back exactly; it is the headline. `recall` counts a need
+that came back on its own source (score_rules.delivered): the same field name
+under another source, or a name only in a returned source's docs, does not
+count.
 
 OUTPUT, in <workdir>/runs/<label>/ unless --out says otherwise:
   run.json       the run's pins (ledger.run_config), phase `replay`
@@ -119,7 +123,6 @@ def case_problems(case: dict[str, Any]) -> list[str]:
     for key in ("givens", "filter_params"):
         if case.get(key) is not None and not isinstance(case[key], dict):
             out.append(f"{qid}: {key} must be an object of name to value, as get_context takes it")
-    out += label_problems(case.get("expectedEntities"), f"{qid}: expectedEntities")
     return out
 
 
@@ -160,15 +163,18 @@ def read_cases(set_dir: pathlib.Path, only: list[str] | None) -> tuple[list[dict
     return with_targets, len(cases) - len(with_targets)
 
 
-def labels_of(case: dict[str, Any]) -> dict[str, Any]:
-    """The case's own `expectedEntities` merged with every target's.
+def labels_of(case: dict[str, Any], needs: list[str] | None = None) -> dict[str, Any]:
+    """Every target's own label, merged with `needs`: what the question's
+    answer needs, which is its closest route's needs on the served model
+    version (`route_needs`), or nothing when the set holds no route for it.
+    The case's own `expectedEntities` is not read.
 
     A need named twice (the same id under two targets, or the same any-of
     group) counts once, and a one-member group that repeats a required id is
     dropped, so a repeated label cannot weigh a case twice.
     """
-    parts = [case.get("expectedEntities") or {}] + [t.get("expectedEntities") or {}
-                                                    for t in case["searchTargets"]]
+    parts = [{"required": list(needs or [])}] + [t.get("expectedEntities") or {}
+                                                 for t in case["searchTargets"]]
     required = list(dict.fromkeys(e for p in parts for e in p.get("required") or []))
     any_of: list[list[str]] = []
     for p in parts:
@@ -230,19 +236,37 @@ def response_checks(event: dict[str, Any], targets: list[dict[str, Any]]) -> dic
     return out
 
 
-def score(case: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
-    """One case's row. An errored request has no score: it is counted, never averaged."""
+def route_needs(routes: dict[str, Any] | None, event: dict[str, Any]) -> tuple[list[str], dict[str, Any] | None]:
+    """(the needs of the question's closest route, Score's reading of them)
+    for one response: score_rules.route_search over what came back. `routes`
+    is the question's routes line for the served model version, None when the
+    set holds none (a request with no question behind it, or a version the
+    golden agent has not written routes for): then no need, and no reading."""
+    if routes is None:
+        return [], None
+    from boxes import score_rules
+    rs = score_rules.route_search(routes, (event.get("rankedSummary") or {}).get("entityIds") or [])
+    return list(rs["needs"]), rs
+
+
+def score(case: dict[str, Any], event: dict[str, Any], routes: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One case's row. An errored request has no score: it is counted, never averaged.
+    `routes` is the question's routes line for the served model version (route_needs)."""
     qid = case["qid"]
     base = {"qid": qid, "tags": list(case.get("tags") or [])}
     if event.get("error"):
         return {**base, "error": event["error"], "recall": None, "recall_exact": None,
                 "precision": None, "n_returned": None}
-    labels = labels_of(case)
+    needs, rs = route_needs(routes, event)
+    labels = labels_of(case, needs)
     row = score_case({"qid": qid, "coverage": case.get("coverage"), "expectedEntities": labels},
                      [event], (qid, None, PHASE), verdict=None)
     keep = ("recall", "precision", "n_required", "n_returned", "delivery", "missing", "noise")
     out = {**base, "error": None, **{k: row[k] for k in keep}}
     out["scope"] = case.get("scopes") or case.get("scope")
+    # Score's status of the question's routes on this response (found, miss,
+    # nothing_to_find, no_routes), with its note; None for a case with no routes line.
+    out["route_search"] = rs and {k: rs[k] for k in ("status", "missing", "note")}
     # The headline: exact recall, by Score's one rule (score_retrieval.score_case
     # reads score_rules.delivered); the credited `recall` is beside it.
     out["recall_exact"] = row["recall_exact"]
@@ -307,6 +331,10 @@ def summarize(rows: list[dict[str, Any]], skipped: int) -> dict[str, Any]:
         **pooled(rows),
     }
     out["per_target"] = per_target(rows)
+    # Score's status of each question's routes (score_rules.ROUTE_SEARCH), counted;
+    # empty when no case has a routes line on the served model version.
+    statuses = [r["route_search"]["status"] for r in ok if r.get("route_search")]
+    out["routes"] = {k: statuses.count(k) for k in dict.fromkeys(statuses)}
     out["checks"] = {}
     for name in ("not_found_says_so", "pinned_source_only", "one_card_per_source", "cut_says_so"):
         seen = [(r["qid"], r["checks"][name]) for r in ok if (r.get("checks") or {}).get(name) is not None]
@@ -439,6 +467,9 @@ def print_report(rows: list[dict[str, Any]], s: dict[str, Any], mode: str) -> No
                 f"precision {fmt(pt['precision'])} of {pt['returned']} returned   "
                 f"best pick {fmt(pt['best_pick'])} of {pt['best_pick_targets']}   "
                 f"not found {fmt(pt['not_found'])} of {pt['not_found_targets']}")
+    if s.get("routes"):
+        print("routes on this model version (what each question's answer needs): "
+              + ", ".join(f"{k} {n}" for k, n in s["routes"].items()))
     pt = s["per_target"]
     print(f"per target ({pt['labelled']} labelled of {pt['targets']}): {target_line(pt)}")
     print(f"latency p50 {fmt(s['latency_p50_s'])} s   p90 {fmt(s.get('latency_p90_s'))} s   p95 {fmt(s['latency_p95_s'])} s")
@@ -508,6 +539,21 @@ def resolve(a: argparse.Namespace) -> config.Config:
         a.out = runs / a.label
     a.label = a.label or a.out.name
     return cfg
+
+
+def routes_of_served(a: argparse.Namespace) -> dict[str, dict[str, Any]]:
+    """{qid: its routes line} for the model version the server serves now
+    (golden_routes.routes_for, by the package's content hash). Empty when the
+    version cannot be read (a platform target, a bare REST endpoint) or the
+    set holds no routes for it: then each case is scored by its targets' own
+    labels alone."""
+    if a.target == "platform" or a.get_context_url or not getattr(a, "publisher", None):
+        return {}
+    sha = pin_rules.served_pins(a.publisher, a.environment, a.package)["packageSha"]
+    if not sha:
+        return {}
+    import golden_routes
+    return golden_routes.routes_for(a.set_dir, sha)
 
 
 def replay(a: argparse.Namespace, cfg: config.Config) -> int:
@@ -581,13 +627,14 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
             return rest_call(a.get_context_url, args, a.timeout, a.mcp_headers)
         return rb.mcp_call(a.mcp_url, "get_context", args, timeout=a.timeout, headers=a.mcp_headers)
 
+    routes = routes_of_served(a)
     events, rows = [], []
     for i, case in enumerate(cases, 1):
         args = request_for(case, scope)
         payload, error, latency = ask(args, send)
         ev = call_event(case["qid"], args, payload, error)
         events.append(ev)
-        row = score(case, ev)
+        row = score(case, ev, routes.get(case["qid"]))
         row["latency_s"] = latency
         rows.append(row)
         if i % 10 == 0 or i == len(cases):

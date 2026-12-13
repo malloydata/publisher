@@ -30,10 +30,16 @@ counted.
   `import_cases.py`. `target_type` and `search_text` are sent as written; a
   target with no `search_text` lists every entity of its type.
   `example_values` is sent on a `dimension` target, the only type that takes it.
-- The case's labels are its own `expectedEntities` plus every target's,
-  merged; `required`, `requiredAnyOf` and `acceptable` mean what
-  `reference/ledger-schema.md` says. An any-of group answered by different
-  targets goes on the case's own `expectedEntities`.
+- A target's `expectedEntities` is that one search's label: what it should
+  return. `required`, `requiredAnyOf` and `acceptable` mean what
+  `reference/ledger-schema.md` says. The case's labels are every target's,
+  merged, plus what the question's answer needs: the needs of its closest
+  route on the served model version, when the set holds routes for it
+  (`golden_routes.py`, `reference/framework.md`). The row's `route_search`
+  says what search returned of them (`found`, `miss`, `nothing_to_find`,
+  `no_routes`), and the summary counts each. A case's own `expectedEntities`
+  is not read. For a verdict on a question's search, use the search check
+  (`R measure --search`), which scores the routes alone.
 - `"absent": true` on a target labels it as not in the model; `closest` lists
   the near misses a response may offer instead. An absent target names no
   required id (`import_cases.py` refuses one that does).
@@ -86,7 +92,7 @@ same) in `summary.json` and on the console:
 | field | meaning |
 |---|---|
 | `recall_exact` | the share of needs with an id that came back exactly. The headline |
-| `recall` | also credits a sibling source or a name in returned docs (eval-answer SKILL.md, Step 4). Above `recall_exact` means the field came back only by that weaker route |
+| `recall` | the share of needs that came back on their own source, by Score's one rule (`score_rules.delivered`). The same name on another source, or a name only in returned docs, does not count |
 | `precision` | returned ids that are required, in an any-of group, or acceptable, over every returned id, source cards included. None when nothing came back (`empty_responses` counts it) |
 | `missing`, `noise` | needs that did not come back, and returned ids that are not labelled |
 | `targets` | per target: recall and precision of what that search returned against its own `expectedEntities` (`target_outcomes.py`, `skill:eval-answer`). Pooled as `target_recall` |

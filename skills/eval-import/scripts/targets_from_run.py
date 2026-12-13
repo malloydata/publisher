@@ -13,13 +13,14 @@ retrieval change, with no agent and no judge.
 
 What is copied: each distinct `{target_type, search_text, example_values}` from
 the case's `get_context` calls, first seen first. A target sent twice is copied
-once. What is NOT copied: a golden. A copied target has no `expectedEntities`, so
-the replay scores it against the case's own `expectedEntities` only, until
-someone keys each target (`skill:eval-import`, "Proposing search targets").
+once. What is NOT copied: a label. A copied target has no `expectedEntities`, so
+the replay scores the case against its routes' needs on the served model
+version only (golden_routes.py), until someone labels each target
+(`skill:eval-import`, "Proposing search targets").
 
 These are what one agent asked, not what a good agent asks. Treat them as the
-request to hold fixed while retrieval changes, and review them before they
-become the golden decomposition `score_targets.py` grades an agent against.
+request to hold fixed while retrieval changes, and review them before the
+search check sends them as the set's own searches.
 
 A case that already has `searchTargets` is left alone unless `--replace`.
 Writing changes `datasetSha`, so bump `datasetVersion` in set.json after it.
