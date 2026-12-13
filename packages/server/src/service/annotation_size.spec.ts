@@ -10,6 +10,8 @@
  * write. Each refusal is asserted fast, since the point is that no parse ran.
  */
 
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { FixedConnectionMap, Runtime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { execFileSync } from "child_process";
 import fsSync from "fs";
@@ -22,6 +24,7 @@ import { BadRequestError } from "../errors";
 import { registerCompileTool } from "../mcp/tools/compile_tool";
 import { QuerySlots } from "../query_concurrency";
 import { fakeOf } from "../test_helpers/store_fakes";
+import { testFileURL } from "../test_helpers/test_file_url";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { QueryUseCase, REST_QUERY_OPTIONS } from "../usecases/query";
 import {
@@ -37,7 +40,7 @@ import type { EnvironmentStore } from "./environment_store";
 import type { ConfigFreezeReader, PackageLookup } from "./environment_ports";
 import { MAX_ANNOTATION_CHARS } from "./motly";
 
-/** Refused before any parse ran. */
+/** Refused before any parse ran: never held to less than this. */
 const FAST_MS = 200;
 
 const MODEL = `source: s is duckdb.sql("select 1 as a") extend {
@@ -83,6 +86,33 @@ source: s${i} is duckdb.sql("select ${i} as a") extend {
 
 const ok = (text: string) => annotationLimitProblem([text]) === undefined;
 
+/**
+ * How long a refusal may take: under half of what compiling the nested tags
+ * unguarded takes on this machine now, so a refusal that parsed them first
+ * could not pass, and never less than FAST_MS. A fixed bound alone measures
+ * the machine: a macOS runner running three suites at once took 222-230 ms
+ * for a refusal a laptop makes in under 10 ms. The compile slows with it.
+ */
+let fastMs = FAST_MS;
+
+beforeAll(async () => {
+   const duckdb = new DuckDBConnection("duckdb", ":memory:");
+   try {
+      const runtime = new Runtime({
+         urlReader: { readURL: async () => NESTED_FLAGS },
+         connections: new FixedConnectionMap(
+            new Map([["duckdb", duckdb]]),
+            "duckdb",
+         ),
+      });
+      const started = performance.now();
+      await runtime.getModel(new URL(testFileURL("unguarded", "m.malloy")));
+      fastMs = Math.max(FAST_MS, (performance.now() - started) / 2);
+   } finally {
+      await duckdb.close();
+   }
+});
+
 async function refusedFast(
    run: () => Promise<unknown>,
    says: string,
@@ -92,7 +122,7 @@ async function refusedFast(
       () => new Error("expected a refusal"),
       (e: Error) => e,
    );
-   expect(performance.now() - started).toBeLessThan(FAST_MS);
+   expect(performance.now() - started).toBeLessThan(fastMs);
    expect(error).toBeInstanceOf(BadRequestError);
    expect(error.message).toContain(says);
 }
@@ -239,7 +269,7 @@ describe("annotationLimitProblem", () => {
       expect(() => assertAnnotationsWithinLimits([text])).toThrow(
          BadRequestError,
       );
-      expect(performance.now() - started).toBeLessThan(FAST_MS);
+      expect(performance.now() - started).toBeLessThan(fastMs);
    });
 });
 
@@ -354,7 +384,7 @@ describe("routes that take caller Malloy text", () => {
             source,
             scope: "file",
          });
-         expect(performance.now() - started).toBeLessThan(FAST_MS);
+         expect(performance.now() - started).toBeLessThan(fastMs);
          expect(result.isError).toBe(true);
          expect(JSON.stringify(result.content)).toContain(says);
       }
