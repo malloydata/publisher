@@ -974,6 +974,7 @@ words and, where a client may branch on it, a `code`:
 | `table_ownership_unverified` | Who holds the build's `name=` could not be read. | no |
 | `incremental_merge_key_null` | A stored incremental build's delta held a NULL merge key; nothing was written. | no |
 | `extract_finding` | An extract's build failed; `extractFinding` carries the finding, its `code` saying which ([extracts.md](extracts.md)). | only `extract-build-conflict` |
+| `connection_pool_exhausted` | The session broker had no database session for one of the build's statements; that statement wrote nothing. An earlier step of the build may have written its staging table: if its drop could not get a session either, the table is left and the next build of that source drops it first. `pool` says why (its `cause`: `queue_full`, `cap`, `breaker`, `lane`, `statements`, `login_rate` or `total`; see [connections.md](connections.md#sizing-the-session-budget)), and `retryAfterSeconds` when to build again, the 503's `Retry-After`. Also on an extract's failure. | yes |
 
 ## Fails the load, or refused alone
 
@@ -1161,7 +1162,10 @@ a working one: the build succeeds, the manifest binds, and every query is quietl
 
 `GET …/packages/{pkg}/status` reports the verdicts as `serveVerdicts`, recomputed from the build
 plan and the binding on every read. Its `tier` is where queries read the table: `database`, the
-source's own connection.
+source's own connection. Since 0.25.0 the list also has a row for each `#(extract)` its load did
+not refuse, `tier` and `origin` `extract`: `serves` while a generation its readers accept is
+bound, else `awaiting_build`, and never `live`, since an extract is never answered live
+([extracts](extracts.md#status-extracts-per-version)).
 
 | `verdict`        | Meaning                                                                                                                                                                                                               |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1678,8 +1682,11 @@ every rollup over a source on that reach, and every planned extract the index re
 (an index on an extract's reader, `credible.table('orders')` or `orders extend { … }`, lists it). An
 extract's address is the same for each of its generations, so a run that builds a new generation
 names it in its manifest's entries and the recipe below re-embeds the index; an extract the plan
-refuses has no table and is not listed. It is transitive, so an index over `y` built on `z`
-lists both. It is deliberately an over-approximation: an extra id costs a needless re-embed, never
+refuses has no table and is not listed. It is transitive through stored tables, so an index over
+`y` built on stored `z` lists both. It stops at an extract: an index on an extract's reader lists
+that extract and not the extracts its query reads, since the reader reads only that extract's
+generation, which does not change until that extract is rebuilt, and that rebuild names it in the
+run's manifest. It is deliberately an over-approximation: an extra id costs a needless re-embed, never
 a stale index. They are content addresses, the keys of `BuildManifest.entries` and of a run's
 failures, unlike `BuildNode.dependsOn`, which names sourceIDs.
 
@@ -2275,7 +2282,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 | `merge`                         | **yes**              | **yes**            | yes?          | yes?        | no           | no      | no       | no      | no          |
 | `mergeGatedByServerVersion`     | no                   | **yes**            | no            | no          | no           | no      | no       | no      | no          |
 | `mixedBigintKeys`               | **yes**              | no                 | no            | no          | no           | no      | no       | no      | no          |
-| `naiveWatermarkExact`           | yes?                 | yes?               | yes?          | yes?        | no           | no      | no       | no      | yes?        |
+| `naiveWatermarkExact`           | yes?                 | yes?               | yes?          | yes?        | yes?         | no      | no       | **yes** | yes?        |
 | `needsQualifiedTable`           | no                   | no                 | yes?          | no          | no           | no      | no       | no      | no          |
 | `nestedColumns`                 | **yes**              | no                 | yes?          | no          | no           | no      | no       | no      | no          |
 | `onlyBigIntegerType`            | none                 | none               | `INT64`?      | none        | none         | none    | none     | none    | none        |

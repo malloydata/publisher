@@ -157,6 +157,24 @@ const SIMULATED_MODE = "malloy.materialization.mode";
 const SIMULATION_ONLY = "publisher_materialization_simulation_reads_total";
 
 /**
+ * The session broker's series: its pools are the process's, shared by the two
+ * runs, so when a session closes (idle, or as an environment's connections
+ * close) depends on the order the runs ran in, not on simulation.
+ */
+const SESSION_BROKER = "publisher_db_session";
+
+/** `recorded` without the session broker's series ({@link SESSION_BROKER}). */
+function withoutSessionBroker(
+   recorded: Record<string, number>,
+): Record<string, number> {
+   return Object.fromEntries(
+      Object.entries(recorded).filter(
+         ([key]) => !key.startsWith(SESSION_BROKER),
+      ),
+   );
+}
+
+/**
  * `recorded` with each query duration labelled simulated folded into the
  * same series without that label, as a server with simulation off records
  * it: the one series simulation is meant to add. The simulation's own read
@@ -169,7 +187,9 @@ function withSimulatedLabelFolded(
    for (const [key, value] of Object.entries(recorded)) {
       const at = key.indexOf("{");
       const name = key.slice(0, at);
-      if (name === SIMULATION_ONLY) continue;
+      if (name === SIMULATION_ONLY || name.startsWith(SESSION_BROKER)) {
+         continue;
+      }
       const attributes = JSON.parse(key.slice(at)) as Record<string, unknown>;
       if (attributes[SIMULATED_MODE] === "simulated") {
          delete attributes[SIMULATED_MODE];
@@ -219,7 +239,9 @@ function expectNothingSimulationAdds(recorded: {
       false,
    );
    // Every series, and every count, as with simulation off.
-   expect(withSimulatedLabelFolded(simulated)).toEqual(live);
+   expect(withSimulatedLabelFolded(simulated)).toEqual(
+      withoutSessionBroker(live),
+   );
 }
 
 describe("simulated materialization and the metric registry", () => {
