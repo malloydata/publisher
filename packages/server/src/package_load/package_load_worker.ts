@@ -193,6 +193,7 @@ import {
    checkDeclaredPrecision,
    checkInferred,
    checkIncomplete,
+   virtualTypeConflict,
    contractLarge,
    declaredDrafts,
    type FindingDraft,
@@ -601,6 +602,17 @@ class ProxyConnection {
       schemas: Record<string, TableSourceDef>;
       errors: Record<string, string>;
    }> {
+      // The binding check's reads (the check file's compile of a declared
+      // input) are live: never answered from this worker's schema cache,
+      // which a compile before the warehouse changed filled, and never
+      // written to it (docs/inputs.md, §4).
+      if (this.diagnostic) {
+         return this.fetchSchemaForTablesFromMain(
+            tables,
+            { ...options, refreshTimestamp: Date.now() },
+            true,
+         );
+      }
       // A refresh is the main thread's to decide, since only its cache knows
       // when each schema was fetched. Its answer replaces the entries.
       if (options.refreshTimestamp !== undefined) {
@@ -2486,6 +2498,9 @@ async function checkInputs(
          job.inputs?.contractLargeColumns ?? DEFAULT_CONTRACT_LARGE_COLUMNS,
       );
       if (large) findings.push(large);
+      findings.push(
+         ...[...jobInputs.reads.inputs.values()].flatMap(virtualTypeConflict),
+      );
       return { findings };
    } catch (error) {
       logger.warn("The binding check did not run", {
@@ -2734,7 +2749,11 @@ async function captureContract(
          contract,
          job.inputs?.contractLargeColumns ?? DEFAULT_CONTRACT_LARGE_COLUMNS,
       );
-      return { contract, ...(large ? { findings: [large] } : {}) };
+      const findings = [
+         ...(large ? [large] : []),
+         ...reads.flatMap(virtualTypeConflict),
+      ];
+      return { contract, ...(findings.length > 0 ? { findings } : {}) };
    } catch (error) {
       return { captureError: errMessage(error) };
    }

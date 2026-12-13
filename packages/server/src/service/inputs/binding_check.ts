@@ -199,6 +199,11 @@ function wording(
             message: `The input of source ${source} does not exist.`,
             why: "The table the version's contract is bound to was not found. Restore it, or republish the version against the table that replaced it.",
          };
+      case "load-virtual-type-conflict":
+         return {
+            message: `Source ${source} declares a column of its input with another type than a source before it.`,
+            why: "Two declarations of one virtual() handle type a column differently. The input's contract holds the first type, so only that type is checked against the table; the other declaration is not. Declare the column with one type in every source that reads the handle.",
+         };
       case "load-check-incomplete":
          return {
             message: `The input of source ${source} was not fully checked.`,
@@ -267,9 +272,13 @@ function liveField(live: LiveRelation, name: string): unknown {
    );
 }
 
-/** A record's or array's nested fields, by name, type and kind, as text. */
+/**
+ * A record's or array's nested fields, by name, type and kind, as text. The
+ * field's own name is left out: the column was matched by name already (a
+ * case-only rename matches), and only its members' names are its shape.
+ */
 function nestedShape(field: unknown): string {
-   const shape = (f: unknown): unknown => {
+   const shape = (f: unknown, top = false): unknown => {
       const x = f as {
          name?: unknown;
          type?: unknown;
@@ -285,18 +294,18 @@ function nestedShape(field: unknown): string {
          /NULL/.test(x.rawType) &&
          withNullAsInteger(x.rawType) === "INTEGER";
       return {
-         name: x?.name,
+         ...(top ? {} : { name: x?.name }),
          type: nullMember ? "number" : x?.type,
          numberType: nullMember ? "integer" : x?.numberType,
          rawType: nullMember ? undefined : x?.rawType,
          ...(x?.type === "array" ? { element: shape(x.elementTypeDef) } : {}),
          // An array of records keeps its members on its own `fields`.
          ...(Array.isArray(x?.fields)
-            ? { fields: (x.fields as unknown[]).map(shape) }
+            ? { fields: (x.fields as unknown[]).map((m) => shape(m)) }
             : {}),
       };
    };
-   return JSON.stringify(shape(field));
+   return JSON.stringify(shape(field, true));
 }
 
 /** Which code a failed read of a bound relation is. */
@@ -472,6 +481,39 @@ export function checkInferred(
            })
          : []),
    ];
+}
+
+/**
+ * `load-virtual-type-conflict` (name pending): sources that declare a
+ * `virtual()` handle's column with another type than the first declaration.
+ * Only the first type is in the contract, so the others are not checked. A
+ * warning: it refuses nothing.
+ */
+export function virtualTypeConflict(read: {
+   connectionName: string;
+   handle: string;
+   sources: Iterable<string>;
+   typeConflicts?: readonly string[];
+}): FindingDraft[] {
+   if (!read.typeConflicts?.length) return [];
+   return [...read.sources].sort().map((source) => {
+      const words = wording("load-virtual-type-conflict", source);
+      return {
+         scope: "source",
+         cause: "model_text",
+         code: "load-virtual-type-conflict",
+         severity: "warn",
+         message: words.message,
+         why: `${words.why} Columns: ${read.typeConflicts!.join(", ")}.`,
+         location: { sourceName: source },
+         detail: {
+            provider: "runtime-default",
+            virtualName: read.handle,
+            connection: read.connectionName,
+            tableColumns: [...read.typeConflicts!],
+         },
+      } as FindingDraft;
+   });
 }
 
 /**

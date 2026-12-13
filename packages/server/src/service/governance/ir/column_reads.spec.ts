@@ -47,6 +47,8 @@ async function readsOf(
    model: string,
    surface: ColumnReadOptions["surface"],
    withGates = false,
+   /** Filled with how many field resolutions the walk ran. */
+   visits?: { resolutions: number },
 ): Promise<Record<string, string[] | "all">> {
    const urlReader = new InMemoryURLReader(
       new Map([[`${ROOT}m.malloy`, model]]),
@@ -65,6 +67,7 @@ async function readsOf(
       : undefined;
    const reads = new ColumnReads();
    reads.addModel(modelDefOf(compiled), { surface, gateUsage });
+   if (visits) visits.resolutions = reads.resolutions;
    return Object.fromEntries(
       [...reads.inputs.values()].map((r) => [
          `${r.connectionName} ${r.handle}`,
@@ -269,7 +272,7 @@ source: o is lake.table('orders') extend {
               ? "dimension: d1 is amount + 1"
               : `dimension: d${i} is d${i - 1} + d${i - 2}`,
       ).join("\n   ");
-      const started = performance.now();
+      const visits = { resolutions: 0 };
       expect(
          await readsOf(
             `source: o is lake.table('orders') extend {
@@ -277,9 +280,15 @@ source: o is lake.table('orders') extend {
    where: d99 > 0
 }`,
             new Set(),
+            false,
+            visits,
          ),
       ).toEqual({ "lake orders": "all" });
-      expect(performance.now() - started).toBeLessThan(5_000);
+      // Remembered resolutions: linear in the chain (a cut at the depth
+      // limit resolves again, but never once per branch reaching it, which
+      // is exponential).
+      expect(visits.resolutions).toBeGreaterThan(0);
+      expect(visits.resolutions).toBeLessThanOrEqual(50 * 100);
    });
 
    it("keys a virtual() handle by its handle, with its declared fields", async () => {
@@ -344,7 +353,7 @@ source: s is lake.sql("""SELECT * FROM (%{
       for (let i = 2; i < 40; i++) {
          dims.push(`dimension: d${i} is d${i - 1} + d${i - 2}`);
       }
-      const started = Date.now();
+      const visits = { resolutions: 0 };
       expect(
          await readsOf(
             `source: o is lake.table('orders') extend {
@@ -352,9 +361,12 @@ source: s is lake.sql("""SELECT * FROM (%{
    ${dims.join("\n   ")}
 }`,
             new Set(["o"]),
+            false,
+            visits,
          ),
       ).toEqual({ "lake orders": ["amount"] });
-      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(visits.resolutions).toBeGreaterThan(0);
+      expect(visits.resolutions).toBeLessThanOrEqual(4 * 40);
    });
 
    it("surfaces internal and private fields, which a caller or a build may read", async () => {

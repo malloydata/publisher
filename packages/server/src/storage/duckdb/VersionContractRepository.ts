@@ -114,6 +114,24 @@ export class VersionContractRepository {
          `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, updated_at)
           SELECT ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP) WHERE ${VERSION_EXISTS}
           ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+             -- A capture is tied to the content it was captured from: a
+             -- location recorded for other content forgets it, never
+             -- relabels it as that content's.
+             contract = CASE
+                WHEN excluded.content_hash IS NULL
+                   OR version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash
+                THEN version_contracts.contract
+             END,
+             contracts_malloy = CASE
+                WHEN excluded.content_hash IS NULL
+                   OR version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash
+                THEN version_contracts.contracts_malloy
+             END,
+             captured_at = CASE
+                WHEN excluded.content_hash IS NULL
+                   OR version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash
+                THEN version_contracts.captured_at
+             END,
              content_hash = coalesce(excluded.content_hash, version_contracts.content_hash),
              contract_location = excluded.contract_location,
              updated_at = excluded.updated_at`,

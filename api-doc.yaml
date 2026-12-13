@@ -6660,9 +6660,11 @@ components:
             so the version compiles live and is not checked),
             `load-check-incomplete` (warn: the check could not read all of
             an input by the load's deadline; the source keeps the verdict it
-            had), `load-input-columns-added`, `load-model-refused` (a model
-            file of an accepted version did not compile on a load with no
-            previous model: the file answers 409 `MODEL_REFUSED`),
+            had), `load-virtual-type-conflict` (warn: two declarations of one
+            `virtual()` handle type a column differently, and only the first
+            type is checked), `load-input-columns-added`, `load-model-refused`
+            (a model file of an accepted version did not compile on a load
+            with no previous model: the file answers 409 `MODEL_REFUSED`),
             `load-import-refused` (a file it imports did not compile: the
             same) or `load-curation-refused` (its `index.malloy` did not
             compile: the version is refused, 422 `VERSION_LOAD_REFUSED`). An

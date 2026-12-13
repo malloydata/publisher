@@ -29,7 +29,11 @@ import {
    rawTypeRefusal,
    schemaRefusal,
 } from "./schema_shape";
-import type { InputKind, InputRead } from "../governance/ir/column_reads";
+import {
+   readKey,
+   type InputKind,
+   type InputRead,
+} from "../governance/ir/column_reads";
 import type { InputVerdict } from "./verdict";
 
 /** The machine form's format; a stored contract in another is not read. */
@@ -337,18 +341,35 @@ function lossComment(column: ContractColumn): string | undefined {
    return undefined;
 }
 
-/** A `type:` name for `handle`, unique among `taken`. */
-function typeNameFor(handle: string, taken: Set<string>): string {
-   const base =
-      handle
-         .replace(/^sql:/, "sql_")
-         .replace(/[^A-Za-z0-9_]+/g, "_")
-         .replace(/^_+|_+$/g, "")
-         .replace(/^(\d)/, "_$1") || "input";
-   let name = `${base}_contract`;
-   for (let n = 2; taken.has(name); n++) name = `${base}_contract_${n}`;
-   taken.add(name);
-   return name;
+/**
+ * `type:` names for a contract's handles, each unique among those given.
+ * Each base keeps the next suffix to try, so handles that share a base do
+ * not search from 2 again each time; a name already taken (by another
+ * base's suffix) is still skipped.
+ */
+export class TypeNames {
+   private readonly next = new Map<string, number>();
+
+   constructor(private readonly taken: Set<string> = new Set()) {}
+
+   /** A `type:` name for `handle`. */
+   nameFor(handle: string): string {
+      const base =
+         handle
+            .replace(/^sql:/, "sql_")
+            .replace(/[^A-Za-z0-9_]+/g, "_")
+            .replace(/^_+|_+$/g, "")
+            .replace(/^(\d)/, "_$1") || "input";
+      let n = this.next.get(base) ?? 1;
+      let name = n === 1 ? `${base}_contract` : `${base}_contract_${n}`;
+      while (this.taken.has(name)) {
+         n++;
+         name = `${base}_contract_${n}`;
+      }
+      this.next.set(base, n + 1);
+      this.taken.add(name);
+      return name;
+   }
 }
 
 /** How a contract's input reads, for its header comment. */
@@ -371,7 +392,7 @@ function inputLabel(input: InputContract): string {
  * listed as a comment.
  */
 export function contractsMalloyText(contract: VersionContract): string {
-   const taken = new Set<string>();
+   const names = new TypeNames();
    const blocks = contract.inputs.map((input) => {
       const byName = new Map(
          fieldsOf(input.schema).map((f) => [f.name, f] as const),
@@ -408,7 +429,7 @@ export function contractsMalloyText(contract: VersionContract): string {
       });
       return [
          `// ${inputLabel(input)}, ${input.origin}`,
-         `type: ${identifier(typeNameFor(input.handle, taken))} is {`,
+         `type: ${identifier(names.nameFor(input.handle))} is {`,
          ...body,
          `}`,
       ].join("\n");
@@ -478,6 +499,9 @@ export function decodeContract(raw: unknown): VersionContract {
    }
    if (typeof r.capturedAt !== "string") fail("capturedAt is not a string");
    if (!Array.isArray(r.inputs)) fail("inputs is not an array");
+   // One entry per input: the check, the inputs answer and the contract's
+   // schema answers must agree on its baseline.
+   const seen = new Set<string>();
    for (const [i, input] of (r.inputs as unknown[]).entries()) {
       if (!isRecord(input)) fail(`inputs[${i}] is not an object`);
       const x = input as Record<string, unknown>;
@@ -492,6 +516,14 @@ export function decodeContract(raw: unknown): VersionContract {
       }
       if (x.origin !== "declared" && x.origin !== "inferred") {
          fail(`inputs[${i}].origin is not a known origin`);
+      }
+      // As a capture writes it: a virtual() handle's type is declared, a
+      // table's and a .sql() output's inferred. Another origin would send
+      // the input to the other check.
+      if ((x.kind === "virtual") !== (x.origin === "declared")) {
+         fail(
+            `inputs[${i}].origin is ${String(x.origin)}, which a ${String(x.kind)} input never is`,
+         );
       }
       if (
          !Array.isArray(x.columns) ||
@@ -523,6 +555,17 @@ export function decodeContract(raw: unknown): VersionContract {
          fail(`inputs[${i}].schema is not a schema with named fields`);
       }
       const handle = x.handle as string;
+      const identity = readKey(
+         x.connectionName as string,
+         x.kind as InputKind,
+         handle,
+      );
+      if (seen.has(identity)) {
+         fail(
+            `inputs[${i}] names input ${handle} on ${String(x.connectionName)} twice`,
+         );
+      }
+      seen.add(identity);
       // A handle is one line of text; a table's is its path.
       if (
          handle.length === 0 ||
@@ -567,6 +610,20 @@ export function decodeContract(raw: unknown): VersionContract {
          }
          if (x.selectStr !== undefined) {
             fail(`inputs[${i}] is a virtual() handle with SQL`);
+         }
+         // The check file declares each column again: one no type text
+         // declares would go unchecked.
+         const unrenderable = ((schema?.fields ?? []) as SchemaField[])
+            .filter(
+               (f) =>
+                  !(f.type === "sql native" && typeof f.rawType === "string") &&
+                  typeText(f) === undefined,
+            )
+            .map((f) => String(f.name));
+         if (unrenderable.length > 0) {
+            fail(
+               `inputs[${i}] declares ${unrenderable.join(", ")} with a type the binding check cannot declare`,
+            );
          }
          // A declared input's columns are its type's: read from its
          // fields, so a list that says otherwise cannot drop a column

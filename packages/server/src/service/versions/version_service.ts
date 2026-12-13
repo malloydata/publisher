@@ -846,6 +846,11 @@ export class VersionService<P = unknown> {
                promoteOnPublish(versionId, options.promotion),
                {
                   createPackage: holdingPackageLock,
+                  // The location the placement names, with the row: a
+                  // placement never commits without it (docs/inputs.md, §2).
+                  ...(options.contractLocation !== undefined
+                     ? { contractLocation: options.contractLocation }
+                     : {}),
                   // The package's own description is one a request set. A
                   // package that was unversioned may carry one synced from
                   // its old tree's publisher.json: its first version clears
@@ -879,12 +884,15 @@ export class VersionService<P = unknown> {
             throw err;
          }
 
-         await host.keepCommittedContract?.(
-            packageName,
-            { versionId, contentHash: staged.contentHash },
-            loaded,
-            options.contractLocation,
-         );
+         // A location was recorded by the commit; a capture is kept now.
+         if (options.contractLocation === undefined) {
+            await host.keepCommittedContract?.(
+               packageName,
+               { versionId, contentHash: staged.contentHash },
+               loaded,
+               undefined,
+            );
+         }
          this.adopt(packageName, versionId, loaded);
          if (committed.promoted) this.latestSeen.set(packageName, versionId);
          if (held) {
@@ -975,6 +983,19 @@ export class VersionService<P = unknown> {
          }
       });
 
+      // A copy served now that was not checked against the contract this
+      // placement names is not what the placement answers: it leaves the
+      // cache, and the load below checks the version against that contract
+      // (docs/inputs.md, §2), as a cold replica's would.
+      const resident = this.cache.peek(packageName, versionId);
+      if (
+         resident !== undefined &&
+         options.contractLocation !== undefined &&
+         host.loadedContractLocationOf?.(resident) !== options.contractLocation
+      ) {
+         this.cache.evict(packageName, versionId);
+      }
+
       let version = existing;
       const newManifest =
          options.manifestLocation &&
@@ -1020,25 +1041,39 @@ export class VersionService<P = unknown> {
          }
          return loaded;
       });
-      if (options.description !== undefined) {
-         // Never creates the row, as after a commit.
-         await this.registry.setPackageDescription(
-            this.environmentId,
-            packageName,
-            options.description,
-         );
-      }
-      if (options.promotion === "on-publish") {
-         const moved = await this.registry.setLatestVersion(
-            this.environmentId,
-            packageName,
-            versionId,
-            (current) => current === null,
-         );
-         if (moved) {
-            this.latestSeen.set(packageName, versionId);
-            host.onVersionLoaded?.(packageName, loaded, true);
+      try {
+         if (options.description !== undefined) {
+            // Never creates the row, as after a commit.
+            await this.registry.setPackageDescription(
+               this.environmentId,
+               packageName,
+               options.description,
+            );
          }
+         if (options.promotion === "on-publish") {
+            const moved = await this.registry.setLatestVersion(
+               this.environmentId,
+               packageName,
+               versionId,
+               (current) => current === null,
+            );
+            if (moved) {
+               this.latestSeen.set(packageName, versionId);
+               host.onVersionLoaded?.(packageName, loaded, true);
+            }
+         }
+      } catch (error) {
+         // The placement failed, and its contract location is put back: a
+         // copy it loaded against that location leaves the cache, so the
+         // next load checks against the location restored.
+         if (
+            options.contractLocation !== undefined &&
+            loaded !== resident &&
+            this.cache.peek(packageName, versionId) === loaded
+         ) {
+            this.cache.evict(packageName, versionId);
+         }
+         throw error;
       }
       return {
          loaded,

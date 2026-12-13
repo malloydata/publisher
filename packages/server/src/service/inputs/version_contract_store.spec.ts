@@ -20,6 +20,7 @@ import {
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment";
+import * as locations from "./contract_location";
 import { parsePackageName, VersionRef } from "../identity";
 import { withSettings } from "../../test_helpers/settings_env";
 import type { Package } from "../package";
@@ -196,6 +197,48 @@ describe("a version's input contract, standalone", () => {
       expect(await store.getVersionContract(ENV_ID, PKG, "2.0.0")).toBeNull();
    });
 
+   it("forgets a capture when a location is recorded for other content, and keeps it for the same", async () => {
+      await versionRow("9.1.0", "content-a");
+      await store.putCapturedVersionContract(ENV_ID, PKG, "9.1.0", {
+         contract: "{}",
+         contractsMalloy: "m",
+         capturedAt: "2026-01-01T00:00:00.000Z",
+         contentHash: "content-a",
+      });
+      // A location for the same content keeps the capture.
+      await store.setVersionContractLocation(
+         ENV_ID,
+         PKG,
+         "9.1.0",
+         "/hosted/a.json",
+         "content-a",
+      );
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "9.1.0"))?.contract,
+      ).toBe("{}");
+      // The version published again as other content, and a location
+      // recorded for it: the old capture is not relabelled as its.
+      await db.run(
+         "UPDATE versions SET content_hash = 'content-b' WHERE environment_id = ? AND package_name = ? AND version_id = ?",
+         [ENV_ID, PKG, "9.1.0"],
+      );
+      await store.setVersionContractLocation(
+         ENV_ID,
+         PKG,
+         "9.1.0",
+         "/hosted/b.json",
+         "content-b",
+      );
+      const row = await store.getVersionContract(ENV_ID, PKG, "9.1.0");
+      expect(row).toMatchObject({
+         contentHash: "content-b",
+         contractLocation: "/hosted/b.json",
+         contract: null,
+         contractsMalloy: null,
+         capturedAt: null,
+      });
+   });
+
    it("forgets a recorded location when a capture is stored for other content", async () => {
       await versionRow("9.0.0", "content-a");
       await store.setVersionContractLocation(
@@ -333,6 +376,77 @@ describe("a version's input contract, behind a host", () => {
       expect(restarted.getInputContract()?.capturedAt).toBe(
          "2001-01-01T00:00:00.000Z",
       );
+   });
+
+   it("never commits a placement whose contract location could not be recorded", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const hosted = path.join(envPath, "hosted-unrecorded.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract!));
+      // The store cannot record a location now.
+      await db.run("DROP TABLE version_contracts");
+      await expect(
+         publish(await newEnvironment(), source("1.4.0"), hosted),
+      ).rejects.toThrow();
+      expect(await repo.getVersion(ENV_ID, PKG, "1.4.0")).toBeNull();
+   });
+
+   it("checks a repeat placement against the contract it names, not the copy served", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source("1.0.0"));
+      expect(first.capturedInputContract()).toBe(true);
+      const forms = first.inputsAnswer().contract!;
+      const hosted = path.join(envPath, "hosted-repeat.json");
+      fs.writeFileSync(
+         hosted,
+         JSON.stringify({
+            ...forms,
+            schema: {
+               ...forms.schema,
+               capturedAt: "2002-02-02T00:00:00.000Z",
+            },
+         }),
+      );
+      // The same content placed again, naming the host's contract.
+      const placed = await publish(env, source("1.0.0"), hosted);
+      expect(placed).not.toBe(first);
+      expect(placed.getLoadedContractLocation()).toBe(hosted);
+      expect(placed.getInputContract()?.capturedAt).toBe(
+         "2002-02-02T00:00:00.000Z",
+      );
+   });
+
+   it("drops a copy loaded against a placement's location when the placement then fails", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source("1.0.0"));
+      const forms = first.inputsAnswer().contract!;
+      const hosted = path.join(envPath, "hosted-failed.json");
+      fs.writeFileSync(hosted, JSON.stringify(forms));
+      const write = spyOn(repo, "setPackageDescription").mockRejectedValue(
+         new Error("description write failed"),
+      );
+      try {
+         const location = source("1.0.0");
+         await expect(
+            env.getVersionService()!.publish(
+               PKG,
+               async (stagingPath) => {
+                  await fs.promises.cp(location, stagingPath, {
+                     recursive: true,
+                  });
+               },
+               {
+                  sourceLocation: location,
+                  promotion: "on-publish",
+                  contractLocation: hosted,
+                  description: "new",
+               },
+            ),
+         ).rejects.toThrow(/description write failed/);
+      } finally {
+         write.mockRestore();
+      }
+      const cached = env.getVersionService()!.cache.peek(PKG, "1.0.0");
+      expect(cached?.getLoadedContractLocation()).not.toBe(hosted);
    });
 
    it("keeps its previous location when the manifest bind naming a new one fails", async () => {
@@ -542,6 +656,30 @@ describe("a version's input contract, behind a host", () => {
       );
    });
 
+   it("writes a cold standalone capture once, the load's own write standing", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      expect(first.capturedInputContract()).toBe(true);
+      // Its stored contract is gone: the version has none.
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const env = await newEnvironment();
+      const writes = spyOn(store, "putCapturedVersionContract");
+      try {
+         const answer = await env.captureVersionContract(PKG, {
+            versionId: "1.0.0",
+            contentHash: row.contentHash,
+            hostOwned: false,
+         });
+         expect(answer.contract).toBeDefined();
+         expect(writes).toHaveBeenCalledTimes(1);
+      } finally {
+         writes.mockRestore();
+      }
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contract,
+      ).toBeTruthy();
+   });
+
    it("stores a standalone version's capture once, and refuses a second, even two at once", async () => {
       // A version published before contracts: no stored contract, and not
       // loaded on this server yet.
@@ -679,11 +817,19 @@ describe("where a contractLocation may point", () => {
       fs.writeFileSync(inside, JSON.stringify(forms));
       const link = path.join(envPath, "kept-link.json");
       fs.symlinkSync(inside, link);
-      expect((await env.readContractLocationFor(link)).inputs.length).toBe(
-         forms.schema.inputs instanceof Array
-            ? (forms.schema.inputs as unknown[]).length
-            : 0,
-      );
+      const reads = spyOn(locations, "readContractLocation");
+      try {
+         expect((await env.readContractLocationFor(link)).inputs.length).toBe(
+            forms.schema.inputs instanceof Array
+               ? (forms.schema.inputs as unknown[]).length
+               : 0,
+         );
+         // The reader opens the target the check resolved, not the alias.
+         expect(reads).toHaveBeenCalledTimes(1);
+         expect(reads.mock.calls[0][0]).toBe(fs.realpathSync(inside));
+      } finally {
+         reads.mockRestore();
+      }
    });
 });
 
@@ -718,6 +864,10 @@ describe("what a version's binding check reports", () => {
       const status = env.inputFindingsForStatus();
       expect(status).toHaveLength(1);
       expect(status[0].versionId).toBe("1.0.0");
+      // The status projection carries the finding itself, not only an entry.
+      expect(status[0].findings.map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
       for (const f of status[0].findings) {
          expect(f.detail).toBeUndefined();
          expect(f.location).toBeUndefined();
