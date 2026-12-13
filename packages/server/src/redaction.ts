@@ -152,9 +152,10 @@ const PG_SCHEME_FIRST_AT: UserinfoPass = {
 // A special scheme (not inside a longer scheme name) opens an authority after any run of `/` and `\`, any other scheme after `://`; the search resumes at each match's end, so the pass stays linear.
 const URL_OPENER = /(?<![a-z0-9+.-])(?:https?|wss?|ftp):[/\\]*|:\/\//gi;
 
-// A connection digest's opener: a special scheme without `//` needs a URL start, so a path like `/data/ws:2024:q1@v2` keeps its text.
+// A connection digest's opener: a special scheme without `//` needs a URL start (the parser strips leading C0 controls and spaces), so a path like `/data/ws:2024:q1@v2` keeps its text.
 const DIGEST_URL_OPENER =
-   /(?<=^|[\s"'=(<[,;])(?:https?|wss?|ftp):[/\\]*|:\/\//gi;
+   // eslint-disable-next-line no-control-regex
+   /(?<=^|[\s\x00-\x20"'=(<[,;])(?:https?|wss?|ftp):[/\\]*|:\/\//gi;
 
 function runEnd(run: RegExp, s: string, from: number): number {
    run.lastIndex = from;

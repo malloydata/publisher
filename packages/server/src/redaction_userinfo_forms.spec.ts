@@ -17,6 +17,7 @@ const AUDIENCES = ["caller", "operator", "digest"] as const;
 describe("the userinfo pass hides a password after any run of slashes", () => {
    it.each([
       ["https:u:pw@h.test/x", "https:u:***@h.test/x"],
+      ["\u0001https:u:pw@h.test", "\u0001https:u:***@h.test"],
       ["https:/u:pw@h.test/x", "https:/u:***@h.test/x"],
       ["https:///u:pw@h.test/x", "https:///u:***@h.test/x"],
       ["https:\\\\u:pw@h.test/x", "https:\\\\u:***@h.test/x"],

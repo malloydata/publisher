@@ -289,7 +289,7 @@ describe("redactPgSecrets", () => {
    // from the characters each pass branches on, once per opener.
    const OPENERS: [string, string, RegExp | undefined][] = [
       ["output", String.raw`(?<![a-z0-9+.-])`, undefined],
-      ["digest", String.raw`(?<=^|[\s"'=(<[,;])`, DIGEST_URL_OPENER],
+      ["digest", String.raw`(?<=^|[\s\x00-\x20"'=(<[,;])`, DIGEST_URL_OPENER],
    ];
    it.each(OPENERS)(
       "matches the regular-expression form of each URI pass, for the %s opener",
@@ -324,6 +324,7 @@ describe("redactPgSecrets", () => {
             "wss:",
             "\\",
             '"',
+            "\u0001",
             "=",
             ",",
             "(",

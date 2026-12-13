@@ -357,6 +357,8 @@ describe("a digest's input masking is frozen", () => {
       ["C:\\data\\ws:2024:q1@v2.duckdb", "C:\\data\\ws:2024:q1@v2.duckdb"],
       ["/proxy/https:/u:pw@h", "/proxy/https:/u:pw@h"],
       ["server=https:u:pw@h", "server=https:u:***@h"],
+      ["\u0001https:u:pw@h", "\u0001https:u:***@h"],
+      ["\u001fhttps:///u:pw@h", "\u001fhttps:///u:***@h"],
       ['{"server":"https:///u:pw@h"}', '{"server":"https:///u:***@h"}'],
       ["jdbc:mysql://u:pw@h", "jdbc:mysql://u:***@h"],
       ["jdbc:trino:https://u:pw@h", "jdbc:trino:https://u:***@h"],
