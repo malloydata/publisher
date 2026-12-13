@@ -1688,3 +1688,10 @@ test('the Search page names the change that ended the search phase early, with i
     { candidate_id: 'c3', gates: 'judge_mixed,search_open', why: 'the city is in no table' }, { candidate_id: 'c4', gates: 'search_first', why: '' }]
   assert.deepEqual(searchEndedBy(cands).map((c) => c.candidate_id), ['c1', 'c3'])
 })
+
+test('a question is wrong only on its fails: a near match is neither, and said so', async () => {
+  const { wrongOfTries } = await import('./words.js')
+  assert.equal(wrongOfTries(1, 2, 3), '1 of 3 tries, 1 neither')
+  assert.equal(wrongOfTries(2, 2, 3), '2 of 3 tries')
+  assert.equal(wrongOfTries(0, 0, 1), '0 of 1 try')
+})

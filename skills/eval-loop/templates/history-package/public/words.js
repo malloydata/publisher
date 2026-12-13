@@ -328,6 +328,12 @@ export const hitUnmatched = (h) => !isTrue(h?.matched)
 
 // The gates R candidate went past (record.py's CANDIDATE_GATES), in words, as rules.json says them (record.py GATE_WORDS).
 export const GATE_WORDS = new Proxy({}, { get: (_, k) => RULES?.gates?.[k] })
+/** "1 of 3 tries, 1 neither": the tries a question was wrong, from a decision row's `fails` (wrong) and `failed` (every try
+ * that did not pass, a near match or an unsure judge included, which is neither right nor wrong). */
+export const wrongOfTries = (fails, failed, attempts) => {
+  const neither = Number(failed || 0) - Number(fails || 0)
+  return `${Number(fails || 0)} of ${plural(Number(attempts || 0), 'try', 'tries')}${neither > 0 ? `, ${neither} neither` : ''}`
+}
 /** The changes that ended the search phase early, with search findings open, and stored why (record.py's search_first and search_open gates). */
 export const searchEndedBy = (cands) => (cands || []).filter((c) => c.why && String(c.gates || '').split(',').some((g) => g === 'search_first' || g === 'search_open'))
 export const gateWords = (gates) => cap1(String(gates || '').split(',').filter(Boolean).map((g) => GATE_WORDS[g] || g).join('; ') || 'a gate')

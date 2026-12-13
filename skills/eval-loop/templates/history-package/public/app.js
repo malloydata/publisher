@@ -50,7 +50,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
-  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHead, unstableAtBaseWords, searchEndedByline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
+  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHead, unstableAtBaseWords, searchEndedBy, wrongOfTriesline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -865,9 +865,9 @@ function candidateLeadBlock(id) {
             // Why more tries here than the two full runs (readthrough T-14): the keep rule asks its targets again.
             targets[0].base_attempts > 2 || targets[0].candidate_attempts > 2 ? h('p', { class: 'lead2__say', text: `The keep rule asked each of them ${targets[0].base_attempts} times without the change and ${targets[0].candidate_attempts} times with it: the two full tries, and reruns of just these questions.` }) : null,
             plainTable(targets, [{ label: 'Question', cell: (e) => e.question || questionText(e.qid) },
-            { label: 'Wrong before', cell: (e) => `${e.base_failed} of ${plural(e.base_attempts, 'try', 'tries')}` }, { label: 'Wrong with it', cell: (e) => `${e.candidate_failed} of ${plural(e.candidate_attempts, 'try', 'tries')}` },
+            { label: 'Wrong before', cell: (e) => wrongOfTries(e.base_fails, e.base_failed, e.base_attempts) }, { label: 'Wrong with it', cell: (e) => wrongOfTries(e.candidate_fails, e.candidate_failed, e.candidate_attempts) },
             { label: 'In the score', cell: (e) => MOVED_WORDS[e.moved] || '' }], { open: (e) => ['question', e.qid] })) : null,
-          st.lost.length ? part(st.lost.length === 1 ? 'The question it lost' : `The ${st.lost.length} questions it lost`, h('ul', { class: 'story' }, st.lost.map((r) => h('li', {}, link('question', r.qid, r.question || questionText(r.qid)), `: wrong in ${r.base_failed} of ${r.base_attempts} tries before, ${r.candidate_failed} of ${r.candidate_attempts} with it.`)))) : null,
+          st.lost.length ? part(st.lost.length === 1 ? 'The question it lost' : `The ${st.lost.length} questions it lost`, h('ul', { class: 'story' }, st.lost.map((r) => h('li', {}, link('question', r.qid, r.question || questionText(r.qid)), `: wrong in ${wrongOfTries(r.base_fails, r.base_failed, r.base_attempts)} before, ${wrongOfTries(r.candidate_fails, r.candidate_failed, r.candidate_attempts)} with it.`)))) : null,
           editParts(c, mine, undone))
         return
       }
