@@ -140,6 +140,17 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
    );
 }
 
+/**
+ * Whether `pkg` plans any `#(extract)`. Throws `BuildPlanRefreshingError`
+ * while that plan is being made, so the caller retries rather than reading
+ * "no extracts".
+ */
+function extractsPlanned(pkg: {
+   getExtractPlan(): readonly unknown[];
+}): boolean {
+   return pkg.getExtractPlan().length > 0;
+}
+
 export class PackageController {
    private environmentStore: PackageAdmin;
    private retrieval: RetrievalService;
@@ -674,8 +685,15 @@ export class PackageController {
                   // verdicts, views checked, and the plan they come from.
                   const mz = pkg.materialization();
                   const serveVerdicts = await mz.previewServeVerdicts();
+                  // The served plan: the persist plan with the extracts
+                  // joined, also when extracts are all it stores.
+                  // A persist plan that could not be derived answers no
+                  // plan, never the extracts alone as if it were the whole.
                   const buildPlan =
-                     pkg.getBuildPlan() && pkg.getServedBuildPlan();
+                     (pkg.getBuildPlan() ||
+                        (!pkg.isBuildPlanUnavailable() &&
+                           extractsPlanned(pkg))) &&
+                     pkg.getServedBuildPlan();
                   // Each item as a publish would leave it, over the same
                   // verdicts: the staged copy binds nothing, so none reads
                   // as built or served from a table.
