@@ -532,8 +532,9 @@ export interface Version {
    revision: number;
    /**
     * The server's order of the package's versions: a publish takes the
-    * package's highest plus one. Null on a row the release before inserted,
-    * until a publish numbers past it.
+    * package's highest plus one. Null on a row the release before inserted
+    * after a rollback: that row keeps no number, and the next publish takes
+    * the highest the package has.
     */
    seq: number | null;
    /** What made the version (docs/publisher-v1.md, the versions table). */

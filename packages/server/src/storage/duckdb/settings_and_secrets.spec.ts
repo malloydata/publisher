@@ -204,6 +204,27 @@ describe("settings and secrets beside config", () => {
       expect(await secretCount()).toBe(0);
    });
 
+   it("leaves a secret of a kind it does not own alone, as one a later release adds", async () => {
+      const now = new Date().toISOString();
+      await db.run(
+         "INSERT INTO secrets (ref, ciphertext, key_id, created_at, updated_at) VALUES (?, ?, NULL, ?, ?)",
+         ["package_sources/p1", "{}", now, now],
+      );
+      // An underscore that LIKE would read as any character.
+      await db.run(
+         "INSERT INTO secrets (ref, ciphertext, key_id, created_at, updated_at) VALUES (?, ?, NULL, ?, ?)",
+         ["storageXdestinations/x", "{}", now, now],
+      );
+      await sweepOrphanSecrets(db);
+      expect(
+         (
+            await db.all<{ ref: string }>(
+               "SELECT ref FROM secrets ORDER BY ref",
+            )
+         ).map((r) => r.ref),
+      ).toEqual(["package_sources/p1", "storageXdestinations/x"]);
+   });
+
    it("writes settings and a secret for a list an environment request writes", async () => {
       await repo.applyEnvironmentChange(envId, {
          connections: [

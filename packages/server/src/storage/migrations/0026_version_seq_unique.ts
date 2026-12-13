@@ -14,6 +14,6 @@ export const versionSeqUnique: Migration = {
    name: "version_seq_unique",
    compatibleWithPrior: true,
    statements: [
-      "CREATE UNIQUE INDEX IF NOT EXISTS versions_package_seq ON versions (environment_id, package_name, seq)",
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_versions_package_seq ON versions (environment_id, package_name, seq)",
    ],
 };

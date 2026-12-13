@@ -71,7 +71,18 @@ function split(value: unknown): { kept: unknown; secret?: unknown } {
 
 /** The secret a row owns: derived from the row, so a delete can find it. */
 export function secretRef(table: SettingsTable, id: string): string {
-   return `${table}/${id}`;
+   return `${refPrefix(table)}${id}`;
+}
+
+/** The tables whose rows own secrets, each under its own ref prefix. */
+const SETTINGS_TABLES: readonly SettingsTable[] = [
+   "connections",
+   "storage_destinations",
+];
+
+/** The prefix of every secret ref a row of `table` owns. */
+function refPrefix(table: SettingsTable): string {
+   return `${table}/`;
 }
 
 /**
@@ -114,18 +125,21 @@ export async function writeSettings(
 }
 
 /**
- * Delete every secret whose row is gone. The release before, after a
- * rollback, deletes a connection's or destination's row without its secret;
+ * Delete every secret of a connection or destination whose row is gone. The
+ * release before, after a rollback, deletes such a row without its secret;
  * run at every open, this removes what such a delete left.
  */
 export async function sweepOrphanSecrets(q: CatalogQueries): Promise<void> {
-   await q.run(
-      `DELETE FROM secrets WHERE ref NOT IN (
-         SELECT 'connections/' || id FROM connections
-         UNION ALL
-         SELECT 'storage_destinations/' || id FROM storage_destinations
-      )`,
-   );
+   // Only refs under the prefixes this release owns: a secret of a kind a
+   // later release adds is left alone after a rollback to this one. `left`
+   // rather than LIKE, in which the `_` of a table name is a wildcard.
+   for (const table of SETTINGS_TABLES) {
+      const prefix = refPrefix(table);
+      await q.run(
+         `DELETE FROM secrets WHERE left(ref, ?) = ? AND ref NOT IN (SELECT ? || id FROM ${table})`,
+         [prefix.length, prefix, prefix],
+      );
+   }
 }
 
 /** Delete the secret of one row, on the transaction that deletes it. */
@@ -145,6 +159,6 @@ export async function deleteEnvironmentSecrets(
 ): Promise<void> {
    await q.run(
       `DELETE FROM secrets WHERE ref IN (SELECT ? || id FROM ${table} WHERE environment_id = ?)`,
-      [`${table}/`, environmentId],
+      [refPrefix(table), environmentId],
    );
 }

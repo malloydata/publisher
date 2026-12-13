@@ -56,9 +56,9 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0024_rows_without_api_json":
       "042132e0e3ca933f72402e7166fff1b383b8a0f1bd9f870f6f3c62771eeec011",
    "0025_version_lineage":
-      "c2b6c4443ffb9309944405ce96cd14f9b5928426f9caa0e03c95393df9c10213",
+      "12aab7841a047a64dc21089b6f4de8187e8eeaf4a5019ef25f8e067ea15edf34",
    "0026_version_seq_unique":
-      "ba93335ab1603f293483d14c91780d30ccaf4c2795c893a75f86234dc20fbf7f",
+      "c46b59a9458e7d9398509a36014f0a6f79f37c98a3d6a83b1b33d0faf36e1901",
    "0027_run_control_columns":
       "c879a31ee036b8b74761ffd8f83cb1cdd1e284427d4b1086173085103f23ac29",
    "0028_settings_and_secrets":

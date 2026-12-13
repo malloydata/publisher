@@ -8,8 +8,8 @@
 // for a publish), `pinned` whether retention keeps it. Existing versions are
 // numbered in the order they were made, after any number a package already
 // has, and are publishes. Nullable, so the release before still inserts a
-// version (its row reads as an unnumbered, unpinned publish until the next
-// publish numbers past it). The unique key on seq is migration 0026: DuckDB
+// version (its row reads as an unnumbered, unpinned publish; the next publish
+// takes the highest number the package has). The unique key on seq is migration 0026: DuckDB
 // cannot create an index in the transaction that backfilled the column.
 
 import type { Migration } from "./migration";

@@ -52,13 +52,6 @@ export class DuplicateActiveMaterializationError extends Error {
    }
 }
 
-/**
- * DuckDB-backed repository for package materializations.
- *
- * A Materialization tracks a single build run for an (environment, package)
- * pair through its lifecycle: PENDING -> MANIFEST_ROWS_READY ->
- * MANIFEST_FILE_READY, or -> FAILED | CANCELLED.
- */
 /** A run control field from its metadata, as its column holds it. */
 function controlField(
    metadata: Record<string, unknown> | null,
@@ -68,6 +61,13 @@ function controlField(
    return typeof value === "string" ? value : null;
 }
 
+/**
+ * DuckDB-backed repository for package materializations.
+ *
+ * A Materialization tracks a single build run for an (environment, package)
+ * pair through its lifecycle: PENDING -> MANIFEST_ROWS_READY ->
+ * MANIFEST_FILE_READY, or -> FAILED | CANCELLED.
+ */
 export class MaterializationRepository {
    constructor(
       private db: CatalogDriver,
