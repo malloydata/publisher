@@ -8,6 +8,10 @@ import { resetInstrumentsForTesting } from "../telemetry";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { logger } from "../logger";
 import { QuerySlots } from "../query_concurrency";
+import { raceStatementAbort } from "./statement_cancel";
+import { installSettings } from "../test_helpers/settings_env";
+import type { NextFunction, Request, Response } from "express";
+import { EventEmitter } from "events";
 import {
    inFlightProbe,
    type InFlightWork,
@@ -712,5 +716,62 @@ describe("inFlightProbe", () => {
             retrievalJobs: () => 1,
          })(),
       ).toBe(2);
+   });
+});
+
+describe("a held database call that never settles", () => {
+   it("stops counting at its bound, so the governor can still read the process as stuck", async () => {
+      const { restore } = installSettings({
+         env: {
+            PUBLISHER_QUERY_MAX_CONCURRENT: "2",
+            PUBLISHER_QUERY_TIMEOUT_MS: "20",
+         },
+      });
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         const slots = new QuerySlots();
+         const res = new EventEmitter() as unknown as Response;
+         res.end = (() => res) as unknown as Response["end"];
+         const req = { path: "/sqlSource" } as unknown as Request;
+         const controller = new AbortController();
+         let answered!: Promise<unknown>;
+         slots.middleware(req, res, (() => {
+            answered = Promise.resolve(
+               slots.guard(async (_req, response) => {
+                  try {
+                     // A describe on a dead connection: it never settles.
+                     await raceStatementAbort(
+                        controller.signal,
+                        () => new Promise(() => {}),
+                     );
+                  } finally {
+                     response.end();
+                  }
+               })(req, res, () => undefined),
+            );
+         }) as NextFunction);
+         controller.abort(new Error("query timeout"));
+         await answered;
+
+         const { state, gov, at } = stuckRig();
+         const probe = () => slots.running;
+         gov.setInFlightProbe(probe);
+         at(0);
+         at(11 * MINUTE);
+         // Still held: the governor sees work in flight.
+         expect(state.inFlight + slots.running).toBe(1);
+         expect(gov.isStuck()).toBe(false);
+
+         await Bun.sleep(100);
+         expect(slots.running).toBe(0);
+         at(0);
+         at(11 * MINUTE);
+         expect(gov.isStuck()).toBe(true);
+      } finally {
+         warn.mockRestore();
+         restore();
+      }
    });
 });

@@ -91,6 +91,8 @@ export function noteQueryDialect(dialect: () => Promise<string | undefined>) {
 export async function raceStatementAbort<T>(
    signal: AbortSignal,
    call: () => Promise<T>,
+   /** The connection's dialect, for the warning a slot released at its bound logs. */
+   dialect?: string,
 ): Promise<T> {
    let onAbort: (() => void) | undefined;
    const aborted = new Promise<never>((_resolve, reject) => {
@@ -100,7 +102,7 @@ export async function raceStatementAbort<T>(
    });
    try {
       const work = withStatementAbort(signal, call);
-      holdQuerySlotUntil(work);
+      holdQuerySlotUntil(work, dialect);
       return await Promise.race([work, aborted]);
    } finally {
       if (onAbort) signal.removeEventListener("abort", onAbort);

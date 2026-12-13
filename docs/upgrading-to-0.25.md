@@ -184,9 +184,9 @@ the parent by delta only when it defines the watermark as the parent does.
   driver finished late, which 0.24.x answered `200` (#2493).
 - **A statement the driver cannot stop keeps its slot.** A `sqlSource` or `sqlTemporaryTable`
   answered at the timeout or a disconnect while its statement runs on (any driver but DuckDB's)
-  now holds its `PUBLISHER_MAX_CONCURRENT_QUERIES` slot until the statement settles, where 0.24.x
-  released it at the answer. At the cap, a request may be refused `503` until that statement ends
-  (#2504).
+  now holds its `PUBLISHER_QUERY_MAX_CONCURRENT` slot until the statement settles, or for at most
+  twice `PUBLISHER_QUERY_TIMEOUT_MS`, where 0.24.x released it at the answer. At the cap, a request
+  may be refused `503` until that statement ends (#2504).
 
 ### The admin listener
 

@@ -16,7 +16,8 @@ import {
    withTimeout,
 } from "async-mutex";
 
-import { getMaxConcurrentQueries } from "./config";
+import { getMaxConcurrentQueries, getQueryTimeoutMs } from "./config";
+import { DEFAULT_QUERY_TIMEOUT_MS } from "./constants";
 import { ServiceUnavailableError } from "./errors";
 import { logger } from "./logger";
 
@@ -108,26 +109,63 @@ export interface QuerySlotHandle {
 }
 
 /**
+ * How long a held driver call may keep its request's slot past the answer:
+ * twice `query.timeoutMs` (twice the default with the timeout off), from
+ * when the call started. A call still unsettled then (a dead TCP
+ * connection, a database with no statement timeout) is let go, so it cannot
+ * pin the pod at the cap or keep the memory governor from ever reading the
+ * process as idle.
+ */
+export function slotHoldBoundMs(): number {
+   const timeoutMs = getQueryTimeoutMs();
+   return 2 * (timeoutMs > 0 ? timeoutMs : DEFAULT_QUERY_TIMEOUT_MS);
+}
+
+/**
  * A gated request's hold on its slot and running count past its answer. A
  * driver call that cannot be cancelled (a `sqlSource` describe on most
  * warehouses, `manifestTemporaryTable`) is answered at the deadline or the
  * disconnect while the database keeps working; {@link holdQuerySlotUntil}
  * keeps the request's slot, and its count in {@link QuerySlots.running},
- * until that work settles, so the cap and the memory governor see it.
+ * until that work settles or {@link slotHoldBoundMs} passes, so the cap and
+ * the memory governor see it.
  */
 class SlotLease {
    #pending = 0;
    readonly #deferred = new Set<() => void>();
 
-   hold(work: Promise<unknown>): void {
+   constructor(private readonly route: string) {}
+
+   hold(work: Promise<unknown>, dialect?: string): void {
       this.#pending += 1;
+      const startedAt = performance.now();
+      let done = false;
       const settled = () => {
+         if (done) return;
+         done = true;
+         clearTimeout(backstop);
          this.#pending -= 1;
          if (this.#pending > 0) return;
          const releases = [...this.#deferred];
          this.#deferred.clear();
          for (const release of releases) release();
       };
+      const boundMs = slotHoldBoundMs();
+      const backstop = setTimeout(() => {
+         if (done) return;
+         logger.warn(
+            "Releasing a query slot whose database call has not settled: the statement may still be running in the database",
+            {
+               route: this.route,
+               dialect: dialect ?? "unknown",
+               elapsedMs: Math.round(performance.now() - startedAt),
+               boundMs,
+            },
+         );
+         settled();
+      }, boundMs);
+      // Never hold up graceful shutdown for the backstop alone.
+      backstop.unref?.();
       work.then(settled, settled);
    }
 
@@ -147,12 +185,17 @@ const slotLeases = new AsyncLocalStorage<SlotLease>();
 /**
  * Keep the current gated request's query slot and running count held until
  * `work` settles, even once the request is answered (504 or 499) or its
- * client is gone. Called with the driver call itself as soon as it starts,
- * so a disconnect that releases the slot first still waits for it. Outside a
- * request behind {@link QuerySlots.middleware}, it does nothing.
+ * client is gone, for at most {@link slotHoldBoundMs}. Called with the
+ * driver call itself as soon as it starts, so a disconnect that releases the
+ * slot first still waits for it. Outside a request behind
+ * {@link QuerySlots.middleware}, it does nothing. `dialect` names the
+ * connection in the warning a release at the bound logs.
  */
-export function holdQuerySlotUntil(work: Promise<unknown>): void {
-   slotLeases.getStore()?.hold(work);
+export function holdQuerySlotUntil(
+   work: Promise<unknown>,
+   dialect?: string,
+): void {
+   slotLeases.getStore()?.hold(work, dialect);
 }
 
 /** Marks the middleware a QuerySlots hands out, so a route table can tell a gated route. */
@@ -353,7 +396,7 @@ export class QuerySlots {
          }
          // Every release below waits for database work the handler started
          // and could not cancel (holdQuerySlotUntil).
-         const lease = new SlotLease();
+         const lease = new SlotLease(req.route?.path ?? req.path);
          const handle = lease.wrap(acquired.slot);
          const run = lease.wrap(acquired.run);
          // `close` fires on client disconnect (and sometimes after `finish`);

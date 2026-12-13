@@ -1338,18 +1338,21 @@ export class ConnectionController {
          // the disconnect while its describe runs on.
          const schema = await runWithQueryTimeout(
             (signal) =>
-               raceStatementAbort(signal, () =>
-                  (
-                     malloyConnection as Connection & {
-                        fetchSelectSchema: (params: {
-                           connection: string;
-                           selectStr: string;
-                        }) => Promise<unknown>;
-                     }
-                  ).fetchSelectSchema({
-                     connection: connectionName,
-                     selectStr: sqlStatement,
-                  }),
+               raceStatementAbort(
+                  signal,
+                  () =>
+                     (
+                        malloyConnection as Connection & {
+                           fetchSelectSchema: (params: {
+                              connection: string;
+                              selectStr: string;
+                           }) => Promise<unknown>;
+                        }
+                     ).fetchSelectSchema({
+                        connection: connectionName,
+                        selectStr: sqlStatement,
+                     }),
+                  malloyConnection.dialectName,
                ),
             getQueryTimeoutMs(),
             clientSignal,
@@ -2258,10 +2261,13 @@ export class ConnectionController {
       return await runWithQueryTimeout(
          async (signal) => {
             try {
-               const tableName = await raceStatementAbort(signal, () =>
-                  (
-                     malloyConnection as PersistSQLResults
-                  ).manifestTemporaryTable(sqlStatement),
+               const tableName = await raceStatementAbort(
+                  signal,
+                  () =>
+                     (
+                        malloyConnection as PersistSQLResults
+                     ).manifestTemporaryTable(sqlStatement),
+                  malloyConnection.dialectName,
                );
                return { table: JSON.stringify(tableName) };
             } catch (error) {

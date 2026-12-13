@@ -28,8 +28,9 @@ export type CancelSurface = "model" | "connection_sql" | "mcp";
  * Dialects whose Malloy driver cancels its running statement when the
  * `abortSignal` it was given aborts. Labelling one `cancelled_at_driver=true`
  * says the cancel was asked for, not that it took effect: no driver reports
- * that, and an exact count needs a per-driver hook in `@malloydata/db-*`. DuckDB is not listed: Publisher
- * interrupts it itself (duckdb_statement_gate.ts) and says so per query.
+ * that, and an exact count needs a per-driver hook in `@malloydata/db-*`.
+ * DuckDB is not listed: Publisher interrupts it itself
+ * (duckdb_statement_gate.ts) and says so per query.
  * Postgres, MySQL and Trino ignore the signal today; Postgres gains a cancel
  * with the session broker (#2461), the others need it upstream.
  */

@@ -1095,9 +1095,13 @@ This covers the model query route, MCP `execute_query` and the report panel, and
 `sqlQuery`, `sqlSource` and `sqlTemporaryTable`. `sqlSource` and `sqlTemporaryTable` run a driver call
 that takes no abort, so only DuckDB stops their statement; elsewhere Publisher stops waiting and
 answers at the deadline or the disconnect while the database finishes. That request keeps its
-concurrency slot (`PUBLISHER_MAX_CONCURRENT_QUERIES`), and counts as in flight for the memory
+concurrency slot (`PUBLISHER_QUERY_MAX_CONCURRENT`), and counts as in flight for the memory
 governor, until the database call settles, so work still running in the database is never
-invisible to either. Where the statement runs to its end, a `504` does not
+invisible to either. The hold is bounded: a call still unsettled twice `PUBLISHER_QUERY_TIMEOUT_MS`
+after it started (twice the 5-minute default when the timeout is `0`), such as one on a dead
+connection, is let go with a warning naming the route, dialect and elapsed time, so a hung call
+cannot pin the pod at the cap or keep the memory governor from reading the process as idle. The
+statement may still be running in the database then. Where the statement runs to its end, a `504` does not
 mean it was undone: a raw write may have been applied. `publisher_query_cancelled_total` counts each
 one, with `cancelled_at_driver` saying whether the driver was asked to cancel the statement (not
 whether the cancel took effect).

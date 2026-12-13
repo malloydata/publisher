@@ -1,16 +1,18 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { EventEmitter } from "events";
 import type { NextFunction, Request, Response } from "express";
 
 import { ServiceUnavailableError } from "./errors";
+import { logger } from "./logger";
 import {
    LoadSlots,
    meterQuerySlots,
    QuerySlots,
    resetQueryConcurrencyTelemetryForTesting,
+   slotHoldBoundMs,
 } from "./query_concurrency";
 import {
    startMetricsHarness,
@@ -218,6 +220,54 @@ describe("QuerySlots.middleware", () => {
          settle(true);
          await answered;
          expect([slots.active, slots.running]).toEqual([0, 0]);
+      });
+
+      it("lets a call that never settles go at twice the query timeout, and warns", async () => {
+         restoreCap();
+         restoreSettings = installSettings({
+            env: {
+               PUBLISHER_QUERY_MAX_CONCURRENT: "1",
+               PUBLISHER_QUERY_TIMEOUT_MS: "20",
+            },
+         }).restore;
+         expect(slotHoldBoundMs()).toBe(40);
+         const warn = spyOn(logger, "warn");
+         try {
+            const res = makeRes();
+            const controller = new AbortController();
+            let answered!: Promise<unknown>;
+            slots.middleware(makeReq(), res, () => {
+               answered = Promise.resolve(
+                  slots.guard(async (_req, response) => {
+                     try {
+                        await raceStatementAbort(
+                           controller.signal,
+                           () => new Promise(() => {}),
+                           "postgres",
+                        );
+                     } finally {
+                        response.end();
+                     }
+                  })(makeReq(), res, () => undefined),
+               );
+            });
+            controller.abort(new Error("client gone"));
+            res.fireClose();
+            await answered;
+            expect([slots.active, slots.running]).toEqual([1, 1]);
+            await Bun.sleep(100);
+            expect([slots.active, slots.running]).toEqual([0, 0]);
+            const released = (warn.mock.calls as unknown as unknown[][]).find(
+               ([msg]) => String(msg).includes("has not settled"),
+            );
+            expect(released?.[1]).toMatchObject({
+               route: "/api/v0/test",
+               dialect: "postgres",
+               boundMs: 40,
+            });
+         } finally {
+            warn.mockRestore();
+         }
       });
 
       it("holds nothing outside a gated request", async () => {
