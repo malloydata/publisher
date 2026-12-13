@@ -388,19 +388,22 @@ describe("one freshness model for every mechanism, on a standalone server", () =
    });
 
    // Both declare: the model a window, the host its own facts on the
-   // manifest it binds (`manifestLocation`). The host's facts are bound as
-   // written, whichever way they disagree with the model's.
-   for (const [what, hostWindow, declared, expected] of [
+   // manifest it binds (`manifestLocation`). The host's window is bound as
+   // written, whichever way it disagrees with the model's, but the bound
+   // never passes twice the model's declared window: a host only tightens.
+   for (const [what, hostWindow, declared, ageMs, expected] of [
       [
          "the host's window has passed while the model's has not",
          3600,
          "1d",
+         7200_000,
          "live",
       ],
       [
          "the model's window has passed while the host's has not",
          86_400,
          "1h",
+         5400_000,
          "table",
       ],
    ] as const) {
@@ -436,7 +439,7 @@ source: daily is duckdb.sql("""
                entries: {
                   [entry.sourceEntityId]: {
                      ...entry,
-                     dataAsOf: new Date(Date.now() - 7200_000).toISOString(),
+                     dataAsOf: new Date(Date.now() - ageMs).toISOString(),
                      freshnessWindowSeconds: hostWindow,
                      freshnessFallback: "live",
                   },
