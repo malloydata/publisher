@@ -316,10 +316,9 @@ class SearchRetryOptimizeTest(SearchOptimizeBase):
         st = self.state()
         wf = st["workflow"]
         calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
-        # The third call came after the bar was reached, still in the search phase. After the answer check
-        # every working question was right on every try, so the conductor was not asked again.
-        self.assertEqual([r["phase"] for r in calls], ["search"] * 4)
-        self.assertIn(f"stop: {optimize.loop_rules.STOP_WORDS['all_right']}", self.err)
+        # The third call came after the bar was reached, still in the search phase. The fifth asks for an
+        # answer edit to stack on the edits kept at search; with none, their answer check runs alone.
+        self.assertEqual([r["phase"] for r in calls], ["search"] * 4 + ["answer"])
         self.assertEqual([len(r["show"]["phase"]["open"]) for r in calls[:4]], [2, 2, 1, 1])
         self.assertIn("gain reached", calls[2]["show"]["search"])
         self.assertEqual([st["candidates"][n]["search"]["result"] for n in "1234"],
