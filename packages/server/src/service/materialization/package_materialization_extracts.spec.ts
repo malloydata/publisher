@@ -34,6 +34,7 @@ function facade(
          plannedExtractGenerationBound(
             entries as readonly ExtractManifestEntry[],
             planned,
+            Date.now(),
          ),
    });
 }

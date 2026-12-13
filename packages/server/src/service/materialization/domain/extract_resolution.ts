@@ -151,7 +151,8 @@ export function generationOf(
    entries: readonly ExtractManifestEntry[],
    target: { declared: string; address: string },
    destination: string,
-   now: number = Date.now(),
+   /** The instant it is judged at, which the caller reads. */
+   now: number,
 ): ServedGeneration | { problem?: string } {
    const named = entries.filter(
       (e) =>
@@ -327,7 +328,8 @@ export function plannedExtractGenerationBound(
       freshnessWindowSeconds?: number;
       freshnessMaxSeconds?: number;
    },
-   now: number = Date.now(),
+   /** The instant it is judged at, which the caller reads. */
+   now: number,
 ): boolean {
    if (!planned.destination) return false;
    const found = generationOf(
@@ -409,6 +411,8 @@ export interface ExtractHandleInput<R extends ExtractRefusalLike> {
 
 /** What {@link resolveExtracts} reads besides the handles. */
 export interface ResolveExtractsContext<R extends ExtractRefusalLike> {
+   /** The instant each entry's `dataAsOf` is judged at, which the caller reads. */
+   now: number;
    /** The manifest entries the store binds: the pin's, or the bound ones. */
    entries: readonly ExtractManifestEntry[];
    /** The destination's name; undefined when none is configured. */
@@ -475,7 +479,7 @@ export async function resolveExtracts<R extends ExtractRefusalLike>(
          !handle.unaddressable &&
          ctx.outlasts(
             refusal,
-            !!d && "table" in generationOf(entries, handle, d),
+            !!d && "table" in generationOf(entries, handle, d, ctx.now),
          )
             ? refusal
             : undefined;
@@ -488,7 +492,7 @@ export async function resolveExtracts<R extends ExtractRefusalLike>(
          states.set(handle.address, { state: "awaiting_build" });
          continue;
       }
-      const found = generationOf(entries, handle, d);
+      const found = generationOf(entries, handle, d, ctx.now);
       if (!("table" in found)) {
          if (found.problem) ctx.problem(handle.address, found.problem);
          states.set(handle.address, {

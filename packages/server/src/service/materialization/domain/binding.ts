@@ -802,7 +802,8 @@ function relationMapOf(
          ...(h.refusing?.sourceIDs ?? []),
       ]);
       for (const id of ids) {
-         const key: RelationKey = `source:${id}`;
+         // A map key, not Malloy text: concatenated, never spliced.
+         const key = ("source:" + id) as RelationKey;
          const known = map.get(key);
          if (
             !known ||
@@ -955,19 +956,10 @@ function fileUnderCompilerKeys<M extends BuildManifest | undefined>(
 }
 
 /**
- * The manifest entries a run over {@link underCompilerKeys}`(manifest, keys)`
- * read, by address: a read of a key it filed is a read of the address that
- * filled it.
+ * The manifest entries a run over a manifest filed under `keys` (with
+ * `conflicts` left out) read, by address: a read of a key it filed is a
+ * read of the address that filled it.
  */
-export function readsUnderCompilerKeys(
-   read: ReadonlySet<string>,
-   manifest: BuildManifest | undefined,
-   keys: CompilerKeys | undefined,
-): ReadonlySet<string> {
-   return readsUnderKeys(read, manifest, keys, new Map());
-}
-
-/** {@link readsUnderCompilerKeys}, for a manifest filed with `conflicts` left out. */
 function readsUnderKeys(
    read: ReadonlySet<string>,
    manifest: BuildManifest | undefined,

@@ -922,6 +922,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          plannedExtractGenerationBound(
             entries as readonly ExtractManifestEntry[],
             planned,
+            Date.now(),
          ),
    });
    /**

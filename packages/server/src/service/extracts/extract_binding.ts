@@ -1268,7 +1268,12 @@ export class ExtractBoundConnection implements Connection {
             generationBound:
                !!this.args.destination &&
                "table" in
-                  generationOf(entries, target, this.args.destination.name),
+                  generationOf(
+                     entries,
+                     target,
+                     this.args.destination.name,
+                     Date.now(),
+                  ),
          };
       });
    }
@@ -2233,6 +2238,7 @@ export class ExtractBoundConnection implements Connection {
             };
          }),
          {
+            now: Date.now(),
             entries: d ? this.args.manifestEntries() : [],
             destination: d?.name,
             served: this.lastServed,
