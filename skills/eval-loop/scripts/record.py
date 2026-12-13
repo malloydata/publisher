@@ -1742,6 +1742,12 @@ def cmd_show(a) -> int:
         for q, by in sorted(rep["working"].items()):
             if any(o != "pass" for outs in by.values() for o in outs):
                 out.append(f"  {q}: " + "; ".join(f"{k} {' '.join(v)}" for k, v in by.items()))
+    base_ck = next((c for c in rep["checks"] if c["base"]), None)
+    if base_ck and not rep["clusters"]:
+        ck = st["checks"][str(base_ck["n"])]
+        out.append(f"failure clusters of the base check (check {base_ck['n']}): none stored; its runs were not "
+                   f"diagnosed through R (R exec -- EVAL diagnose --set <set> --run {(ck.get('a') or ['?'])[0]} "
+                   f"--compare-run {(ck.get('b') or ['?'])[0]} --both-arms)")
     if rep["clusters"]:
         out.append("failure clusters of the base check (diagnose):")
         for i in rep["clusters"]:
@@ -5880,11 +5886,14 @@ def cmd_decide(a) -> int:
     if not cck or cck["verdict"] != "VALID":
         raise Refused("the candidate's check is not VALID" + (f" ({cck['verdict']})" if cck else
                       ": it has none") + ".", "R measure, R measure, R check on the candidate, or R reject it")
-    if next_rerun(c):
+    # Reruns asked for earlier (an R decide --no-auto, or an auto run that stopped): R runs what is left
+    # itself when it can serve each model.
+    if next_rerun(c) and (getattr(a, "no_auto", False) or not fill_reruns(a, st, n, c)):
         side, i = next_rerun(c)
         raise Refused(f"round {c['plan']['round']} of reruns is not done ({side} {i} of "
                       f"{rerun_count(c['plan'], side)} is next).",
-                      "R measure --rerun")
+                      "R measure --rerun, serving the model it names" + ("" if getattr(a, "no_auto", False)
+                      else " (R cannot serve each model itself here)"))
     targets = a.targets or ",".join(c.get("targets") or [])
     if not targets:
         raise Refused("the candidate's targets are not known here (state was rebuilt).", "R decide --targets q1,q2")

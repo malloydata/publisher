@@ -1547,6 +1547,8 @@ class SearchFirstTest(Base):
         waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
         self.assertNotIn("confirm check", " ".join(waits))
         self.assertIn("R end", waits[0])
+        # Its runs were not diagnosed: R show says so, and how, instead of printing no cluster line at all.
+        self.assertIn("failure clusters of the base check (check 3): none stored", self.R("show")[1])
         self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
 
     def test_a_candidate_search_cannot_test_waits_for_the_search_findings_or_a_reason(self):
@@ -6866,6 +6868,27 @@ class MeasurementRecordTest(Base):
 
     def measurements(self):
         return {r["run_id"]: r for r in self.rows("opt_measurement__")}
+
+    def test_r_decide_runs_the_reruns_itself_after_an_earlier_no_auto(self):
+        """The paid run: R decide --no-auto asked for reruns, and a later R decide refused
+        'round 1 of reruns is not done' instead of running them."""
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rc = 4
+        self.fake.accept_rerun = {"baseline": [], "candidate": ["q1"]}
+        self.R("decide", "--no-auto")
+        self.assertIn("Next: R measure --rerun", self.err)
+        saved = record.serve_model, record.served_guards, record.wait_for_index
+        record.serve_model = lambda a, st, c, side: True
+        record.served_guards = lambda a, st, role: None
+        record.wait_for_index = lambda a, st: None
+        try:
+            self.fake.accept_rc = 0
+            self.assertEqual(self.R("decide")[0], 0)
+        finally:
+            record.serve_model, record.served_guards, record.wait_for_index = saved
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
 
     def test_only_a_complete_run_of_every_question_is_full(self):
         self.baseline()
