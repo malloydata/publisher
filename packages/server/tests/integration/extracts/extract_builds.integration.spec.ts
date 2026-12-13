@@ -1784,8 +1784,11 @@ describe.skipIf(!url)("extract builds", () => {
                      )?.type,
                   });
                   const answer = streamed.length === 1 ? rows : delta;
+                  // The staged read counts its own rows on every row.
                   return (async function* () {
-                     yield* answer;
+                     for (const row of answer) {
+                        yield { ...row, __publisher_total: answer.length };
+                     }
                   })();
                },
             ],
@@ -1801,18 +1804,22 @@ describe.skipIf(!url)("extract builds", () => {
          const g1 = await build(p, 1);
          expect(g1.failure).toBeUndefined();
          expect(sent).toEqual([`DESCRIBE QUERY ${p.sql}\n`]);
-         expect(streamed).toEqual([
-            {
-               sql: databricksExactSelect(
-                  p.sql,
-                  describeRows.map((r) => ({
-                     name: r.col_name,
-                     originType: r.data_type,
-                  })),
-               ),
-               config: "databricks",
-            },
-         ]);
+         // The exact read, inside the staged read's row count.
+         expect(streamed.map((x) => x.config)).toEqual(["databricks"]);
+         expect(
+            streamed[0].sql.startsWith(
+               "SELECT __publisher_read.*, COUNT(*) OVER () AS __publisher_total FROM (",
+            ),
+         ).toBe(true);
+         expect(streamed[0].sql).toContain(
+            databricksExactSelect(
+               p.sql,
+               describeRows.map((r) => ({
+                  name: r.col_name,
+                  originType: r.data_type,
+               })),
+            ),
+         );
          expect(g1.entry.schema).toEqual([
             { name: "id", type: "BIGINT" },
             { name: "updated_at", type: "TIMESTAMP" },
@@ -1849,7 +1856,7 @@ describe.skipIf(!url)("extract builds", () => {
          expect(g2.failure).toBeUndefined();
          const deltaSql = streamed[1].sql;
          expect(
-            deltaSql.startsWith("SELECT CAST(__o.`id` AS STRING) AS `id`"),
+            deltaSql.includes("SELECT CAST(__o.`id` AS STRING) AS `id`"),
          ).toBe(true);
          expect(deltaSql).toContain(
             "`updated_at` >= TIMESTAMP '2026-01-02 00:00:00.000000'",
