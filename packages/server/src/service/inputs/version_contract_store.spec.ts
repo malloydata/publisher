@@ -8,7 +8,11 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { BadRequestError, ConflictError } from "../../errors";
+import {
+   BadRequestError,
+   ConflictError,
+   PackageAdmissionRefusedError,
+} from "../../errors";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type {
    ResourceRepository,
@@ -1054,6 +1058,21 @@ describe("what a version's binding check reports", () => {
          release();
       }
       expect(pending.has(`${PKG}@1.0.0`)).toBe(false);
+   });
+
+   it("keeps the copy serving when memory pressure refuses a re-check", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      const before = await version(env, "1.0.0");
+      env.setMemoryGovernor({
+         isBackpressured: () => true,
+      } as unknown as Parameters<Environment["setMemoryGovernor"]>[0]);
+      const refused = await env
+         .recheckVersion(PKG, "1.0.0", "route")
+         .catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(PackageAdmissionRefusedError);
+      env.setMemoryGovernor(null);
+      expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(before);
    });
 
    it("keeps a version's last verdicts for its content only, and forgets them when it is deleted", async () => {

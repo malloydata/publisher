@@ -3853,6 +3853,13 @@ export class Environment {
          versions.withVersionLock(packageName, versionId, async () => {
             const resident = versions.cache.peek(packageName, versionId);
             if (resident) {
+               // Admitted before the copy is taken out of service, so memory
+               // pressure answers 503 with the copy still serving.
+               this.assertCanAdmitNewPackage(
+                  packageName,
+                  "re-check a version's inputs",
+                  false,
+               );
                this.recheckPrevious.set(key, resident.getInputVerdicts());
                // A build of the version may still be running on this copy:
                // its connections are released once the build settles.
