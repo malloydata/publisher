@@ -302,7 +302,13 @@ def candidates(run: Run, why_gate: list[str]) -> None:
             run.say(f"the search phase ended ({ph['why'] or ended}): the answer check of the kept edits")
             # The record still says search: the reason the conductor ended it goes past the gate and is stored.
             confirm(run, ended if ph["phase"] == "search" else "")
-            if (run.st().get("confirm") or {}).get("decided") == "dropped":
+            cf = run.st().get("confirm") or {}
+            if cf.get("decided") == "dropped":
+                if len(cf.get("cids") or []) > 1:
+                    # R said how to find the edit at fault (confirm them again in parts); this run does not.
+                    run.say(f"the answer check dropped {', '.join(cf['cids'])} together and nothing finds the one "
+                            f"at fault: they are left unconfirmed, and this run goes on from the base. A person can "
+                            f"confirm them again one at a time or in halves (R candidate --reopen, R's message above).")
                 restore_base(run, None, origin_tree)
             diagnose(run)
             continue

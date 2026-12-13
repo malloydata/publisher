@@ -110,6 +110,8 @@ class Phase(unittest.TestCase):
 
     def test_after_the_answer_check_of_the_kept_edits_the_answer_phase_follows(self):
         self.assertEqual(self.phase(open_loop=False, open_findings=5)[0], "answer")
+        # Unless the conductor reopened an edit that answer check dropped with others: its own check is next.
+        self.assertEqual(self.phase(open_loop=False, waiting=1)[0], "confirm")
 
 
 class GainSql(unittest.TestCase):

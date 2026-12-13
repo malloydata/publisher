@@ -326,6 +326,17 @@ class SearchRetryOptimizeTest(SearchOptimizeBase):
         self.assertNotIn("candidate not opened", self.err)
         self.assertEqual(st["confirmed"], [f"{wf}_c2", f"{wf}_c4"])
 
+    def test_a_confirm_check_that_loses_a_question_says_how_to_find_the_edit_at_fault(self):
+        self.fake.edit_verdicts = {"q5": "no_match"}  # the kept edits together lose q5, which the base passed
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        st = self.state()
+        wf = st["workflow"]
+        self.assertEqual((st["candidates"]["2"]["last"], st["candidates"]["4"]["last"]), ("dropped", "dropped"))
+        self.assertIn(f"Nothing finds which of {wf}_c2, {wf}_c4 lost q5. They are not confirmed: to find it, "
+                      f"confirm them again one at a time or in halves, each with its own answer check", self.err)
+        self.assertIn(f"the answer check dropped {wf}_c2, {wf}_c4 together and nothing finds the one at fault",
+                      self.err)
+
     def test_the_conductor_ends_the_search_phase_with_a_finding_open_and_its_reason_is_stored(self):
         self.edits = [("region", ["q1", "q2"], {})]
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)

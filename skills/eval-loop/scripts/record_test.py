@@ -1526,6 +1526,42 @@ class SearchFirstTest(Base):
         self.R("candidate", "--targets", "q3", "--title", "a definition")
         self.assertEqual(self.R("measure")[0], 0)
 
+    def test_an_edit_a_confirm_check_of_several_dropped_is_confirmed_again_on_its_own(self):
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("measure", "--search")
+        for title, targets, served in (("good", "q0,q1,q2", "good"), ("city", "q3", "best")):
+            self.R("candidate", "--targets", targets, "--title", title)
+            self.served = served
+            self.R("measure", "--search")
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "holdout held": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": ["q3"], "net": 1}
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        # c1 alone: back to kept at search, not confirmed, and its own confirm check is the next answer check.
+        self.assertIn("a reopen says why", self.refused("candidate", "--reopen", f"{wf}_c1", "--why", "split"))
+        self.served = "good"
+        self.R("candidate", "--reopen", f"{wf}_c1", "--why", "confirm the region edit without the city edit")
+        st = self.state()
+        self.assertEqual((st["candidates"]["1"]["last"], record.confirm_due(record.State.load(self.out))),
+                         ("kept", [f"{wf}_c1"]))
+        self.assertIn("answer check 1 of at most 3", self.err)
+        self.assertEqual(self.phase()["phase"], "confirm")
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": [], "net": 2}
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        st = self.state()
+        self.assertEqual((st["confirm"]["cids"], st["confirm"]["decided"]), ([f"{wf}_c1"], "kept"))
+        self.assertEqual((st["candidates"]["1"]["last"], st["candidates"]["2"]["last"]), ("kept", "dropped"))
+        self.assertEqual(record.answer_checks(record.State.load(self.out)), 1)  # that confirm check counts
+        # c2, the edit at fault, confirmed again on its own on top of c1, loses q3 again: dropped, and not again.
+        self.R("candidate", "--reopen", f"{wf}_c2", "--why", "confirm the city edit without the region edit")
+        self.assertIn("answer check 2 of at most 3", self.err)
+        self.fake.accept_score = {"rise": 0, "gained": [], "lost": ["q3"], "net": -1}
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        st = record.State.load(self.out)
+        self.assertEqual((st.cands()["1"]["last"], st.cands()["2"]["last"], record.answer_checks(st)), ("kept", "dropped", 2))
+        self.assertIn("already confirmed again", self.refused("candidate", "--reopen", f"{wf}_c2", "--why",
+                                                               "one more time, for the record of it"))
+
     def test_a_confirm_check_that_loses_a_question_drops_every_search_edit_and_the_app_says_so(self):
         self.baseline()
         wf = self.state()["workflow"]
@@ -1545,6 +1581,9 @@ class SearchFirstTest(Base):
         self.assertEqual(checks[f"s-{wf}-c1"]["state"], "answer_dropped")
         self.assertEqual(checks[f"s-{wf}-c1"]["answer_reason_words"],
                          record.decide_rules.REASON_WORDS["lost_at_confirm"])
+        self.assertIn(f"Nothing finds which of {wf}_c1, {wf}_c2 lost q3. They are not confirmed: to find it, confirm "
+                      f"them again one at a time or in halves, each with its own answer check (3 of the 3 answer "
+                      f"checks a run tries are left)", self.err)
         # The paid run's c7: an answer-phase edit kept on a check of every question is its own confirm
         # check, so nothing waits for another check of the same model.
         self.R("candidate", "--targets", "q3", "--title", "a definition")

@@ -5478,9 +5478,7 @@ def cmd_candidate(a) -> int:
         held = None if skip else search_refusal(ph)
         if held:
             raise Refused(*held)
-    # The limit counts the candidates that cost answer runs: one decided at
-    # the free search check does not (the search loop has its own limits).
-    paid = sum(1 for c in st.cands().values() if not c.get("search"))
+    paid = answer_checks(st)
     if paid >= a.max_tries:
         raise Refused(f"{paid} candidates that cost an answer check were already tried in this workflow run "
                       f"(at most {a.max_tries}; edits decided at the search check are not counted).", "R end, and report what the candidates showed; or, with a "
@@ -5611,6 +5609,55 @@ def repaired_since(a, c: dict, at: datetime.datetime) -> list[str]:
                    and (parse_at(g.get("at")) or at) > at} | set(c.get("repaired_after_decision") or []))
 
 
+def answer_checks(st: State, coming: bool = False) -> int:
+    """The answer checks the limit counts (`--max-tries`): each candidate that
+    cost one (one decided at the free search check does not: the search loop
+    has its own limits), and each confirm check of reopened edits, the one
+    still to come included (`coming`, or one already waiting)."""
+    waiting = coming or any(c.get("reconfirm") and c.get("last") == "kept" and c["id"] not in (st.get("confirmed") or [])
+                            for c in st.cands().values())
+    return (sum(1 for c in st.cands().values() if not c.get("search")) + len(st.get("reconfirms") or [])
+            + (1 if waiting else 0))
+
+
+def reopen_to_confirm(a, st: State, c: dict) -> int:
+    """Put back an edit a confirm check of several edits dropped
+    (c["confirm_dropped"]): kept at its search check and not confirmed, so the
+    next confirm check measures it alone, or with the others reopened (a
+    half). Nothing finds which edit lost the question: this is how the
+    conductor finds it, one answer check at a time, under the limit."""
+    cd = c["confirm_dropped"]
+    if c.get("reconfirm"):
+        raise Refused(f"{c['id']} was already confirmed again on its own, and dropped.",
+                      "open a new candidate if the edit is different")
+    if not cd.get("with"):
+        raise Refused(f"{c['id']} was the only edit its confirm check (check {cd['check']}) measured, so another "
+                      f"confirm check of it alone would measure the same thing.", "open a new candidate instead")
+    n = cand_n(c["id"]) or 0
+    later = [x["id"] for k, x in kept_quality(st) if k > n and x.get("selection") not in SCREENS]
+    if later:
+        raise Refused(f"{', '.join(later)} was kept since on its own answer check, so it is the base now and a "
+                      f"confirm check of {c['id']} would measure it too.", "open a new candidate with the edit instead")
+    paid = answer_checks(st, coming=True)
+    if paid > a.max_tries:
+        raise Refused(f"its confirm check would be answer check {paid} of this workflow run (at most "
+                      f"{a.max_tries}).", "R end, and report which edits are left unconfirmed; or, with a strong "
+                      f'reason, --max-tries {paid} --why "<the reason>"')
+    why = why_given(a)
+    c.update(last="kept", reconfirm=True)
+    st["confirmed"] = [x for x in st.get("confirmed") or [] if x != c["id"]]
+    if (st.get("confirm") or {}).get("decided"):
+        st["confirm"] = None
+    c.setdefault("reopened", []).append({"at": now(), "why": why, "changed": [f"confirm check {cd['check']}"]})
+    event(a, st, c["id"], "reopened", reason=clip("candidate_event", "reason", why))
+    notes(a, c["id"], f"Reopened to be confirmed again without {', '.join(cd['with'])}: {why}.")
+    st.save()
+    print(f"# {c['id']} reopened: kept at search, not confirmed. Put its edit in the model's files (alone, or "
+          f"with the others of its half reopened too) and reload, then its own answer check: R measure, R measure, "
+          f"R check, R decide (answer check {paid} of at most {a.max_tries}).", file=sys.stderr)
+    return 0
+
+
 def reopen_changes(a, st: State, c: dict) -> list[str]:
     """What changed since the keep rule dropped candidate c, in words: a new
     keep rule, or a golden its decision read repaired after it. Empty when
@@ -5664,6 +5711,8 @@ def reopen_candidate(a, st: State) -> int:
     if len(why) < 20:
         raise Refused("a reopen says why, in a sentence: what changed since the decision.",
                       '--why "<the rule or key that changed, and where>"')
+    if c.get("confirm_dropped") and c.get("last") == "dropped":
+        return reopen_to_confirm(a, st, c)
     at = decided_at(a, c)
     if at is None:
         raise Refused(f"{c['id']} has no keep-rule decision stored (one R reject closed is the conductor's "
@@ -6565,6 +6614,18 @@ def flip_cid(words: str | None) -> str:
     return m[1] if m else ""
 
 
+def confirm_split_words(st: State, ids: list[str], lost: list[str]) -> str:
+    """What to do after a confirm check of several edits lost a question:
+    nothing finds the edit at fault, so the conductor confirms them again in
+    parts, each part its own answer check under the limit."""
+    left = MAX_TRIES - answer_checks(st)
+    return (f"Nothing finds which of {', '.join(ids)} lost {', '.join(lost) or 'the question'}. They are not "
+            f"confirmed: to find it, confirm them again one at a time or in halves, each with its own answer check "
+            f"({max(left, 0)} of the {MAX_TRIES} answer checks a run tries are left): put one edit or half back in "
+            f"the model's files and reload, R candidate --reopen <candidate> --why \"<reason>\" for each edit in "
+            f"it, then R measure, R measure, R check, R decide.")
+
+
 def decide_confirm(a, st: State, cf: dict) -> int:
     """The confirm check of the kept edits, decided: the score and the
     holdout rule on every question, against the baseline check (concepts.md,
@@ -6603,16 +6664,23 @@ def decide_confirm(a, st: State, cf: dict) -> int:
     d = decide_rules.confirm_quality(rules_, sc, search_kept=bool(kept) and all(
         (c.get("search") or {}).get("result") == "kept" for c in kept))
     why = decide_rules.REASON_WORDS.get(d["reason"] or "", "")
+    if any(c.get("reconfirm") for c in kept):
+        st["reconfirms"] = sorted({*(st.get("reconfirms") or []), cf["check"]})
     if d["result"] == "dropped":
         # Their edits stack, and nothing here says which one lost: every one is dropped.
+        ids = [c["id"] for c in kept]
         for c in kept:
             event(a, st, c["id"], "dropped", reason=d["reason"])
             c["last"] = "dropped"
+            c["confirm_dropped"] = {"check": cf["check"], "with": [x for x in ids if x != c["id"]],
+                                    "lost": list(sc.get("lost") or [])}
             notes(a, c["id"], f"Dropped at the confirm check (check {cf['check']}): with every kept edit, "
                               f"measured on every question against the baseline check, {why} ({d['detail']}).")
         cf["decided"] = "dropped"
         print(f"# confirm check {cf['check']}: the kept edits together are dropped: {why} ({d['detail']}); "
               f"every kept candidate is dropped and there is nothing to put in a pull request.", file=sys.stderr)
+        if len(ids) > 1:
+            print(f"# {confirm_split_words(st, ids, list(sc.get('lost') or []))}", file=sys.stderr)
     else:
         cf["decided"] = "kept"
         for c in kept:

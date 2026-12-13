@@ -89,8 +89,12 @@ def search_phase(*, open_loop: bool, next_step: str, next_why: str, open_finding
       open_findings  search findings search can test that no kept edit was aimed at
       ended          why the conductor ended the search phase itself ("" when it did not)
       waiting        candidates kept at search that wait for their answer check
-    """
+
+    Once that answer check is decided, an edit it dropped with others and the
+    conductor reopened (R candidate --reopen) waits for its own: confirm."""
     if not open_loop:
+        if waiting:
+            return "confirm", "edits reopened after their answer check dropped them with others wait for their own"
         return "answer", "the answer check of the edits kept at search was decided"
     if next_step == "go_on" and open_findings and not ended:
         return "search", ""
