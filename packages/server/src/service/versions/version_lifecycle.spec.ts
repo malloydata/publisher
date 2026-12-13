@@ -1353,6 +1353,74 @@ describe("a same-version publish that binds a new manifest", () => {
    });
 });
 
+/**
+ * A service over the registry with nothing loaded, whose host records a
+ * contract location (put back by what it returns) and holds the first load
+ * until the test releases it, noting the location each load read.
+ */
+function coldServiceWithContract() {
+   const state = {
+      contract: "c0",
+      contractAtLoad: [] as string[],
+      releaseLoad: () => {},
+   };
+   const held = new Promise<void>((r) => (state.releaseLoad = r));
+   let started!: () => void;
+   const loadStarted = new Promise<void>((r) => (started = r));
+   const base = host();
+   let first = true;
+   const svc = new VersionService<Loaded>(
+      repo,
+      ENV_ID,
+      new VersionStore(envPath),
+      {
+         ...base,
+         loadVersion: async (pkg, dir, version) => {
+            state.contractAtLoad.push(state.contract);
+            if (first) {
+               first = false;
+               started();
+               await held;
+            }
+            return base.loadVersion(pkg, dir, version);
+         },
+         recordContractLocation: async (_pkg, _version, location) => {
+            const previous = state.contract;
+            state.contract = location;
+            return async () => {
+               state.contract = previous;
+            };
+         },
+      },
+   );
+   return { svc, state, loadStarted };
+}
+
+describe("a manifest bind that names a contract location and is cancelled", () => {
+   it("does not keep the shared load it started against the location it put back", async () => {
+      await publish(service(), "1.0.0");
+      const { svc, state, loadStarted } = coldServiceWithContract();
+      const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
+      const binding = withPackageLoadDeadline(
+         PKG,
+         () => svc.setManifest(PKG, "1.0.0", "gs://m/1.json", "c1"),
+         { disconnect: disconnect.signal, startedAt: performance.now() },
+      );
+      await loadStarted;
+      disconnect.abort(gone);
+      await expect(binding).rejects.toBe(gone);
+      expect(state.contract).toBe("c0");
+      // The shared load, read against c1, finishes after the put-back.
+      state.releaseLoad();
+      await new Promise((r) => setTimeout(r, 20));
+      // The next read loads the version again, against the restored c0.
+      const read = await svc.getLoaded(PKG, "1.0.0");
+      expect(read?.loaded.versionId).toBe("1.0.0");
+      expect(state.contractAtLoad).toEqual(["c1", "c0"]);
+   });
+});
+
 describe("a placement that names a contract location and is cancelled", () => {
    it("does not keep the shared load it started against the location it put back", async () => {
       await publish(service(), "1.0.0");

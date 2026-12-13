@@ -239,7 +239,11 @@ None of these commits anything. A request answers `504` with `reason: PACKAGE_LO
 the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
 worker`, `compiling`, and so on) and the setting. A boot or watch load reports the same message in
 `loadErrors`, with `codes: ["package-load-timeout"]`. A publish, a reload or an MCP `reload_package`
-whose client disconnects is cancelled the same way, logged as cancelled and answered nothing.
+whose client disconnects is cancelled the same way, logged as cancelled and answered nothing. A reload
+of a package not loaded yet loads it first as a load of its own: a disconnect during that first load
+only stops the request's wait, and the first load runs on. A report write whose reload runs out of
+time puts the previous text back and reloads it under a deadline of its own, so it can hold its client
+for up to about twice `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`.
 
 A package that needs longer, or a database that answers its schema reads slowly, needs a higher
 `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`; raise `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` too when the message

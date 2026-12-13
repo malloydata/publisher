@@ -92,20 +92,23 @@ export class SchemaRefetches<A> {
          // settles: a read that ignores its cancel (or a statement still
          // running) would otherwise hold this load to the owner's read.
          const owner = entry.signal;
+         let stopListening: (() => void) | undefined;
          const ownerStopped =
             owner !== undefined && owner !== signal
                ? new Promise<"stopped">((resolve) => {
-                    if (owner.aborted) resolve("stopped");
-                    else
-                       owner.addEventListener(
-                          "abort",
-                          () => resolve("stopped"),
-                          {
-                             once: true,
-                          },
-                       );
+                    if (owner.aborted) {
+                       resolve("stopped");
+                       return;
+                    }
+                    const onAbort = () => resolve("stopped");
+                    owner.addEventListener("abort", onAbort, { once: true });
+                    // Removed once the read settles, so a long-lived load's
+                    // signal does not collect a listener per shared read.
+                    stopListening = () =>
+                       owner.removeEventListener("abort", onAbort);
                  })
                : undefined;
+         void settled.then(() => stopListening?.());
          return (
             ownerStopped ? Promise.race([settled, ownerStopped]) : settled
          ).then((outcome) => {

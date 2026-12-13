@@ -2165,7 +2165,11 @@ paths:
             before (fetching from its location, waiting for the package's
             lock) reports nothing there. The message names the phase it was
             in. A client that disconnects from
-            a reload cancels it the same way, and is answered nothing. For a
+            a reload cancels it the same way, and is answered nothing, with
+            one exception: a package not loaded yet is first loaded as a load
+            of its own, and a disconnect during that first load only stops
+            this request's wait (the first load runs on, and serves if it
+            finishes); the reload after it is cancelled. For a
             published version not loaded yet, the 504 (or the disconnect)
             stops only this request's wait: the version's shared first load
             runs on under its own deadline, from its own start, and if it
@@ -2975,7 +2979,10 @@ paths:
             The package did not reload with the new text, its reload's
             recompile running out of time (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS)
             included, so the previous text was put back (a rolled-back
-            write), or another internal error.
+            write), or another internal error. The rollback reloads the
+            previous text under a deadline of its own, so a write whose
+            reload ran out of time can hold the client for up to about twice
+            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS before it answers.
           content:
             application/json:
               schema:

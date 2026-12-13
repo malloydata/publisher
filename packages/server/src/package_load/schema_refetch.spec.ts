@@ -241,3 +241,39 @@ describe("SchemaRefetches, a sharer of a read whose owner stopped", () => {
       expect(reads).toBe(2);
    });
 });
+
+describe("SchemaRefetches, a sharer of a read that settles", () => {
+   it("stops listening for the owner's cancel once the read settles", async () => {
+      const conn = connection();
+      const refetches = new SchemaRefetches<string>(60_000, clock().now);
+      const owner = new AbortController();
+      const added: unknown[] = [];
+      const removed: unknown[] = [];
+      const add = owner.signal.addEventListener.bind(owner.signal);
+      const remove = owner.signal.removeEventListener.bind(owner.signal);
+      owner.signal.addEventListener = ((
+         type: string,
+         fn: unknown,
+         o?: unknown,
+      ) => {
+         added.push(fn);
+         add(type, fn as EventListener, o as AddEventListenerOptions);
+      }) as typeof owner.signal.addEventListener;
+      owner.signal.removeEventListener = ((type: string, fn: unknown) => {
+         removed.push(fn);
+         remove(type, fn as EventListener);
+      }) as typeof owner.signal.removeEventListener;
+      const read = async () => new Map([["t", "fresh"]]);
+      const owning = withSessionScope({ signal: owner.signal }, () =>
+         refetches.fetch(conn, ["t"], 0, read),
+      );
+      const sharing = withSessionScope(
+         { signal: new AbortController().signal },
+         () => refetches.fetch(conn, ["t"], 0, read),
+      );
+      await Promise.all([owning, sharing]);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(added.length).toBeGreaterThan(0);
+      expect(removed).toEqual(added);
+   });
+});
