@@ -2,7 +2,10 @@
 
 Every string the app can show a reader is scanned: each string literal and
 template text in words.js, app.js and guide.js that reads as prose (two words,
-or one capitalised word), and every string in rules.json. A name between
+or one capitalised word), every string in rules.json, and each quoted string
+of the history model (the static .malloy files and the generated
+history.malloy) that reads as prose: its pick chains write words the app
+shows as columns. A name between
 backticks is shown as code, so it is not scanned. Each internal word below is
 either explained by the glossary (words.js GLOSSARY, a term or one of its
 matches) or must not appear at all, in the sense the pattern catches.
@@ -127,6 +130,30 @@ def rules_strings(x, where="rules.json"):
             yield from rules_strings(v, where)
 
 
+def model_strings(name: str, text: str) -> list[tuple[str, str]]:
+    """(where, text) for each single-quoted string of a Malloy file, outside
+    its comments and annotations ('' and a backslash escape a quote)."""
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        for m in re.finditer(r"'((?:[^'\\]|\\.|'')*)'|//.*|--.*", line):
+            if m.group(0).startswith(("//", "--")):
+                break
+            out.append((f"{name}:{n}", m.group(1)))
+    return out
+
+
+def model_shown() -> list[tuple[str, str]]:
+    """Every quoted string of the history model: the static files and the
+    generated history.malloy (history_model.model_text)."""
+    import history_model
+    out = model_strings("history.malloy", history_model.model_text("local"))
+    for f in sorted(PUBLIC.parent.glob("*.malloy*")):
+        out += model_strings(f.name, f.read_text())
+    return out
+
+
 def shown() -> list[tuple[str, str]]:
     """(where, text) for every string the app can show a reader, code spans taken out."""
     out = []
@@ -134,6 +161,7 @@ def shown() -> list[tuple[str, str]]:
         for line, s in js_strings((PUBLIC / name).read_text()):
             out.append((f"{name}:{line}", s))
     out += list(rules_strings(json.loads((PUBLIC / "rules.json").read_text())))
+    out += model_shown()
     prose = re.compile(r"[A-Za-z]\s+[A-Za-z]|^[A-Z][a-z]+$")
     return [(w, re.sub(r"`[^`]*`", "", s)) for w, s in out if prose.search(s)]
 
@@ -156,6 +184,11 @@ class PlainWords(unittest.TestCase):
         self.assertGreater(len(texts), 2000)
         self.assertTrue(any("What the words mean" in s for s in texts))
         self.assertTrue(any("left out of the rate" in s for s in texts))
+        # The model's pick chains are read too (history_model_test.WordsInTheModel holds them to their Python home).
+        from boxes.decide_rules import REASON_WORDS
+        model = [s for w, s in shown() if ".malloy" in w]
+        self.assertIn(REASON_WORDS["slower"], model)
+        self.assertGreater(len(model), 500)
 
     def test_no_internal_word_is_shown_unexplained(self):
         terms = glossary()
