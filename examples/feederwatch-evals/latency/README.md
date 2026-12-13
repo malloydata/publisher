@@ -164,8 +164,8 @@ mkdir -p $W/feederwatch-truth
 cp examples/feederwatch-truth/publisher.json examples/feederwatch-truth/truth.malloy $W/feederwatch-truth/
 ln -s "$(pwd)/examples/feederwatch-truth/data" $W/feederwatch-truth/data   # fetch.sh fills it
 cp -R examples/feederwatch-evals/latency/set $W/set
-# In $W/set/eval.toml: [model] repo = "<this repository>/examples/feederwatch-evals/latency/feederwatch-slow"
-# and [truth] package_dir = "../feederwatch-truth".
+# In $W/set/eval.toml: [model] repo = "<this repository>/examples/feederwatch-evals/latency/feederwatch-slow",
+# [truth] package_dir = "../feederwatch-truth", and under [paths], workdir = "../work".
 export R_SET=$W/set R_OUT=$W/opt
 cd skills/eval-loop/scripts
 python3 eval.py serve truth --set $R_SET --watch-env truth   # watched: the app built into it shows
@@ -174,6 +174,11 @@ python3 eval.py serve model --set $R_SET --watch-env local
 ./R measure --workload $R_SET/workloads/team.jsonl   # twice: the noise, then the base
 ./R measure --workload $R_SET/workloads/team.jsonl
 ```
+
+Everything the run writes then stays in `$W`: the replays, the simulations and the servers' roots
+in `$W/work` (`[paths] workdir`; left unset, it is `~/.malloy-eval/set-<hash>`), R's state in
+`$W/opt`, the stored rows in `$W/feederwatch-truth/rows`, and the history app in
+`$W/feederwatch-truth`.
 
 From there, follow `workflows/improve-latency.md`. At the end, `./R publish-recording --package
 $W/feederwatch-truth` builds the history app into the copy, which the truth server shows. Expect different times on another machine, and

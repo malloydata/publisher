@@ -120,6 +120,9 @@ server serves it. The copy is the history package: the rows go to
 `<copy>/rows`, and `R publish-recording` builds the app into the package that
 holds `[storage] dir`, or the one `--package` names. Pointing only
 `[storage] dir` at a copy builds the app where no server serves it.
+Copy the set beside it, and set `[paths] workdir` in the copy (`"../work"`
+puts it beside both): left unset, the runs, simulations and server roots go
+to `~/.malloy-eval/<set>-<hash>/`, away from the copy.
 
 Leave `[published]` out on a local run. Each measurement then prints "no
 [published] in eval.toml: the served model is not compared with the published

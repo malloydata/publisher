@@ -11,6 +11,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import config  # noqa: E402
 
 TOUR = config.CLONE / "examples" / "storefront-evals" / "storefront-tour"
+LATENCY = config.CLONE / "examples" / "feederwatch-evals" / "latency" / "set"
 
 
 def make_set(files: dict[str, str]) -> pathlib.Path:
@@ -232,6 +233,26 @@ class TourSet(unittest.TestCase):
         self.assertIsNone(cfg.get("storage", "dir"))
         readme = (TOUR / "README.md").read_text()
         self.assertIn(f"cp -R examples/{source.name} ~/.malloy-eval/storefront-tour/", readme)
+
+
+    @unittest.skipIf(config.tomllib is None, "reading eval.toml needs 3.11+")
+    @unittest.skipUnless(LATENCY.is_dir(), "the example set lives in a Publisher checkout, not in a copy of the skills")
+    def test_the_latency_readme_keeps_its_runs_beside_the_copy_of_the_set(self):
+        # FeederWatch latency run 3: the README's copy of the set left [paths] workdir unset, so the first
+        # `eval.py serve` wrote its server roots under ~/.malloy-eval, away from the copy.
+        readme = (LATENCY.parent / "README.md").read_text()
+        run_again = readme[readme.index("## Run it again"):]
+        line = 'workdir = "../work"'
+        self.assertIn(line, run_again)
+        w = pathlib.Path(tempfile.mkdtemp(prefix="latency-copy-")).resolve()
+        self.addCleanup(__import__("shutil").rmtree, w, ignore_errors=True)
+        (w / "set").mkdir()
+        text = (LATENCY / "eval.toml").read_text().replace("[paths]\n", f"[paths]\n{line}\n", 1)
+        (w / "set" / "eval.toml").write_text(text)
+        self.assertEqual(config.load(w / "set").workdir(), w / "work")
+        # It says what goes where.
+        for where in ("$W/work", "$W/opt", "$W/feederwatch-truth/rows"):
+            self.assertIn(where, run_again)
 
 
 
