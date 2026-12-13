@@ -85,7 +85,9 @@ Answer with ONE JSON object and nothing after it:
 ]}}
 
 - Name the answer's columns as the golden's value names them (alias them: `revenue is total_sales`).
-- Use only the sources, views and fields the model publishes. Never `.table(`, `.sql(` or `extend`.
+- Use only the sources, views and fields the model publishes. Never `.table(` or `.sql(`. Build a join or
+  a field inside the query (`extend`) only where the model lacks it, and then name what it lacks in
+  `missing`.
 - A question the model cannot answer as its authority asks: no route, and say in `missing` which
   definition the model lacks. Then search has nothing to find for it, and that is the finding.
 - State the authority and definitions you read off the question, the set and the model. Where they
@@ -182,7 +184,12 @@ def golden_sha(case: dict[str, Any]) -> str:
 
 # ---------------------------------------------------------------- one route
 
-REFUSED_IN_ROUTE = (".table(", ".sql(", " extend ")
+# A route reads only what the model publishes: never a table or SQL of its own.
+REFUSED_IN_ROUTE = (".table(", ".sql(")
+# A query-level `extend` (a join or a field the model does not declare) runs,
+# and is noted: the model does not publish that route, and the golden agent
+# says in `missing` what the model lacks.
+BUILT_IN_QUERY = " extend "
 
 
 def need_ids(shape: dict[str, Any] | None, entities: dict[str, set[str]]) -> list[str]:
@@ -216,6 +223,9 @@ def run_route(route: dict[str, Any], golden: dict[str, Any], server: Server,
     shape = measure_rules.query_shape(got.get("path"))
     state, note = golden_rules.route_state(golden_rules.reading_value(golden, reading),
                                            got.get("rows"), got.get("error"))
+    if BUILT_IN_QUERY in f" {q} ":
+        note = (note + "; " if note else "") + ("it builds a join or a field inside the query, which the model "
+                                                "does not publish")
     if state != "fails" and shape is None:
         note = (note + "; " if note else "") + "the server sent no report of what the query reads"
     return {**out, "source": (shape or {}).get("sourceName") or "", "view": (shape or {}).get("viewName") or "",

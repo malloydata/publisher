@@ -110,6 +110,14 @@ class Check(Base):
         self.assertIn("no route runs on this model", res["flagged"][0])
         self.assertIn(".table(", ledger.read_jsonl(self.set / "routes.jsonl")[0]["routes"][0]["note"])
 
+    def test_a_join_built_inside_the_query_runs_and_is_noted(self):
+        q = "run: order_items extend { join_one: c2 is customers on customer_id = c2.id } -> { aggregate: revenue is total_sales }"
+        self.answers[q] = answer([{"revenue": 10.0}], measures=["total_sales"])
+        gr.check(self.set, self.reply(rev=[q]), self.server)
+        r = ledger.read_jsonl(self.set / "routes.jsonl")[0]["routes"][0]
+        self.assertEqual(r["state"], "reproduces")
+        self.assertIn("which the model does not publish", r["note"])
+
     def test_an_authority_the_agent_reads_otherwise_is_reported_never_written(self):
         reply = {"questions": [{"qid": "rev", "authority": "data", "missing": [{"term": "x", "why": "y"}]}]}
         res = gr.check(self.set, reply, self.server)
