@@ -2836,9 +2836,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  [{i}/{len(cases)}] {c['qid']} "
                       f"{verdicts[c['qid']].get('verdict')}", flush=True)
 
+    # A run that stopped after judging and before it wrote its ledger has no old ledger: what each
+    # verdict cost is kept beside the judge's saved replies (score_answer.saved_judge_cost).
     for q in reused:
-        if q in verdicts and old_judge_cost.get(q) and not verdicts[q].get("judge_cost_usd"):
-            verdicts[q]["judge_cost_usd"] = old_judge_cost[q]
+        if q in verdicts and not verdicts[q].get("judge_cost_usd"):
+            paid = old_judge_cost.get(q) or score_answer.saved_judge_cost(art / q)
+            if paid:
+                verdicts[q]["judge_cost_usd"] = paid
 
     events: list[dict[str, Any]] = []
     vetoed: list[tuple[str, list[str]]] = []
@@ -3046,11 +3050,16 @@ def main(argv: list[str] | None = None) -> int:
     # again. Found by writing a report off a rebuilt run and having the cost
     # line disagree with the arm that produced the verdicts.
     judge_kept, judge_carried = carry_judge_cost(judge_cost, prior_judge)
+    # What the reused verdicts cost when they were judged: from the old ledger, else from beside the
+    # judge's saved replies (a run that stopped before it wrote its ledger).
+    carried = sum((verdicts[q].get("judge_cost_usd") or 0) for q in verdicts if q in reused)
     if rejudge_only is not None:
         # Narrowed: what the verdicts now standing cost. The named cases'
-        # new judging, plus what the old ledger says the others cost.
-        carried = sum((old_judge_cost.get(q) or 0) for q in verdicts if q in reused)
+        # new judging, plus what the others cost.
         judge_kept, judge_carried = judge_cost + carried, bool(carried)
+    elif not judge_kept and carried:
+        # A rebuild of a run whose run.json never recorded what judging cost.
+        judge_kept, judge_carried = carried, True
     # Where the answers came from, read off the attempts rather than taken from
     # a flag, so it describes what was actually scored. Written here and not
     # with the opening pins because it is not knowable until the transcripts

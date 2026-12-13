@@ -1706,6 +1706,56 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
         self.assertEqual(json.loads((self.out / "run.json").read_text())["judgeCostUsd"], 0.11)
 
 
+class ARebuildAfterACrashKeepsTheJudgesCost(unittest.TestCase):
+    """Paid run 6, item 1: a run crashed after every answer and verdict was paid for, before it wrote its
+    ledger. The rebuild from the saved transcripts and replies recorded `judgeCostUsd: 0`. What judging
+    each answer cost is now kept beside the judge's saved replies as each vote is paid for, and a rebuild
+    reads it from there. Driven through main() over a hand-written run, so no model is called."""
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.set = self.root / "set"
+        self.set.mkdir()
+        (self.set / "set.json").write_text('{"name": "s"}')
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"question {q}?", "split": "dev",
+             "golden": {"kind": "rubric", "rubric": "anything", "status": "verified"}}) + "\n" for q in "ab"))
+        self.out = self.root / "run"
+        for q, cost in (("a", 0.1), ("b", 0.2)):
+            d = self.out / "artifacts" / q
+            d.mkdir(parents=True)
+            (d / "answerer.jsonl").write_text(
+                json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}) + "\n"
+                + json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "5."}]}})
+                + "\n" + json.dumps({"type": "result", "subtype": "success", "result": "x", "num_turns": 3,
+                                      "total_cost_usd": cost}) + "\n")
+            (d / "answer.md").write_text("x")
+            (d / "judge.md").write_text('{"verdict": "match", "reason": "ok", "confidence": 9}')
+
+    def test_each_vote_keeps_what_it_cost_beside_its_reply(self):
+        d = self.out / "artifacts" / "a"
+        sa.keep_judge_cost(d, 0.04)
+        sa.keep_judge_cost(d, 0.05)  # a second vote
+        sa.keep_judge_cost(d, None)
+        self.assertEqual(sa.saved_judge_cost(d), 0.09)
+        self.assertIsNone(sa.saved_judge_cost(self.out / "artifacts" / "b"))
+
+    def test_the_rebuilt_run_records_the_cost_the_judging_was_paid(self):
+        # The crashed run left the replies and what each cost, and no events.jsonl.
+        sa.keep_judge_cost(self.out / "artifacts" / "a", 0.04)
+        sa.keep_judge_cost(self.out / "artifacts" / "b", 0.07)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage", "--environment", "e",
+                     "--package", "p", "--publisher", CLOSED, "--mcp-url", f"{CLOSED}/mcp", "--rebuild"])
+        run = json.loads((self.out / "run.json").read_text())
+        self.assertEqual((run["status"], run["judgeCostUsd"]), ("complete", 0.11))
+        scores = {e["qid"]: e.get("judge_cost_usd")
+                  for e in map(json.loads, (self.out / "events.jsonl").read_text().splitlines())
+                  if e["kind"] == "score"}
+        self.assertEqual(scores, {"a": 0.04, "b": 0.07})
+
+
 class EveryAnswerFailed(unittest.TestCase):
     """Three answers, each failed on the environment (the CLI errored). A
     failed answer is void like a truncated one (measure_rules.void_kind), so

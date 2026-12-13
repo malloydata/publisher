@@ -1201,11 +1201,13 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
                         text += c["text"]
         (art / case["qid"] / vote_file(n)).write_text(text)
         res = next((e for e in reversed(events) if e.get("type") == "result"), {})
+        keep_judge_cost(art / case["qid"], res.get("total_cost_usd"))
         return {**parse_verdict(text), "judge_cost_usd": res.get("total_cost_usd")}
 
     try:
         for stale in range(2, JUDGE_VOTES + 1):
             (art / case["qid"] / vote_file(stale)).unlink(missing_ok=True)
+        (art / case["qid"] / JUDGE_COST_FILE).unlink(missing_ok=True)
         first = one_vote(1)
         why = None if getattr(a, "judge_once", False) else wants_rejudge(
             first, (getattr(a, "previous_outcomes", None) or {}).get(case["qid"]))
@@ -1216,6 +1218,30 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return {**tally_votes(votes), "scorer": "llm", "rejudge_reason": why}
+
+
+# What judging one answer cost, kept beside the judge's saved replies as each
+# vote is paid for. The run's ledger holds it too, but only once the run wrote
+# its events: a run that stops after the judging and before that (a crash)
+# has the cost here, so a rebuild from the saved replies does not report $0
+# for verdicts that were paid for.
+JUDGE_COST_FILE = "judge_cost.json"
+
+
+def keep_judge_cost(case_dir: pathlib.Path, usd: Any) -> None:
+    """Add one vote's cost to what judging this answer cost."""
+    if not usd:
+        return
+    total = (saved_judge_cost(case_dir) or 0) + float(usd)
+    (case_dir / JUDGE_COST_FILE).write_text(json.dumps({"judge_cost_usd": round(total, 6)}))
+
+
+def saved_judge_cost(case_dir: pathlib.Path) -> float | None:
+    """What judging this answer cost, as kept beside its saved replies; None when none was kept."""
+    try:
+        return float(json.loads((case_dir / JUDGE_COST_FILE).read_text())["judge_cost_usd"]) or None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def vote_file(n: int) -> str:

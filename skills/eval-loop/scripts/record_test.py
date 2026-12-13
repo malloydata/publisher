@@ -4560,6 +4560,58 @@ class AbandonTest(Base):
         # The unfinished run's folder is kept, out of runs/.
         self.assertTrue((self.work / "set-aside" / f"q-{wf}-1a-1" / "run.json").is_file())
 
+    def test_a_run_that_crashed_after_its_answers_were_paid_for_is_sent_to_the_free_rebuild(self):
+        """Paid run 6, item 1: the run crashed writing its ledger, after every answer and verdict was paid
+        for. R said "R measure runs it again", which would have paid for all of it again."""
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        label = f"q-{wf}-1a"
+
+        def crashed():
+            d = self.work / "runs" / label
+            m = json.loads((d / "run.json").read_text())
+            (d / "run.json").write_text(json.dumps({k: v for k, v in m.items() if k != "status"}))
+            (d / "events.jsonl").unlink()
+        self.fake.after_run = crashed
+        self.fake.rc_for[label] = 1
+        self.assertEqual(self.R("measure")[0], 1)
+        self.assertIn(f"{label} stopped before it recorded how it ended, after 10 answer(s) and 10 verdict(s) "
+                      f"were paid for and saved", self.err)
+        self.assertIn("Do not run R measure yet. Fix: rebuild the run from what is saved: R exec -- EVAL run "
+                      f"--set {self.set} --label {label} --out {self.work / 'runs' / label} --rebuild "
+                      f"--skip-golden-check --no-coverage. It calls no model.", self.err)
+        self.assertNotIn("R measure runs it again", self.err)
+        # Measuring again is refused, pays for nothing and leaves the paid run where the rebuild reads it.
+        self.fake.after_run = None
+        calls = len(self.fake.calls)
+        msg = self.refused("measure")
+        self.assertIn("Measuring it again would pay for them again", msg)
+        self.assertIn("--rebuild --skip-golden-check --no-coverage", msg)
+        self.assertEqual(len(self.fake.calls), calls)
+        self.assertFalse((self.work / "set-aside").exists())
+        self.assertTrue((self.work / "runs" / label / "artifacts" / "q1" / "answerer.jsonl").is_file())
+        # Rebuilt (the fake writes a complete run in place), the same command records it and asks nothing.
+        self.fake(["EVAL", "run", "--set", str(self.set), "--label", label, "--out",
+                   str(self.work / "runs" / label), "--rebuild"], None)
+        calls = len(self.fake.calls)
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(len(self.fake.calls), calls)
+        self.assertEqual([r["status"] for r in self.state()["pending"]["a"]], ["complete"])
+
+    def test_a_crashed_run_with_no_verdict_saved_is_judged_again_not_answered_again(self):
+        d = self.work / "runs" / "q-x-1a"
+        (d / "artifacts" / "q1").mkdir(parents=True)
+        (d / "run.json").write_text("{}")
+        (d / "artifacts" / "q1" / "answerer.jsonl").write_text("{}")
+        a = argparse.Namespace(set_dir=self.set)
+        said, fix = record.stopped_after_paying(a, d, 1)
+        self.assertIn("after 1 answer(s) and 0 verdict(s) were paid for", said)
+        self.assertIn("--rejudge --skip-golden-check --no-coverage. It pays for the judging only", fix)
+        # Short of answers, or ended by its own account, it is run again as before.
+        self.assertIsNone(record.stopped_after_paying(a, d, 2))
+        (d / "run.json").write_text('{"status": "incomplete"}')
+        self.assertIsNone(record.stopped_after_paying(a, d, 1))
+
     def test_nothing_to_abandon(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertIn("no check is open", self.refused("check", "--abandon"))

@@ -1643,13 +1643,53 @@ def eval_run(a, label: str) -> list[str]:
     return ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--out", str(run_dir(a, label))]
 
 
-def set_aside_unfinished(a, run: pathlib.Path) -> None:
+def paid_for(run: pathlib.Path) -> tuple[int, int]:
+    """(answers, verdicts) saved in a run's folder: an answer is a question's
+    transcript, a verdict the judge's saved reply or the code scorer's. They
+    are what `EVAL run --rebuild` reads, with no model call."""
+    art = run / "artifacts"
+    answers = [d for d in (art.iterdir() if art.is_dir() else [])
+               if d.is_dir() and (d / "answerer.jsonl").is_file()]
+    return len(answers), sum(1 for d in answers
+                             if (d / "judge.md").is_file() or (d / "code_score.json").is_file())
+
+
+def stopped_after_paying(a, run: pathlib.Path, asked: int) -> tuple[str, str] | None:
+    """(what happened, what to do) for a run that stopped before it recorded
+    how it ended, though every answer it was asked for is saved in its
+    folder: the answers, and the verdicts when there are any, were paid for.
+    Measuring again would pay for them again, so the fix is the rebuild from
+    what is saved, which calls no answerer; with no verdict saved it is
+    `--rejudge`, which pays for the judging only. None for a run that ended
+    by its own account (complete, incomplete, aborted) or that is short of
+    answers: that one is run again."""
+    try:
+        status = json.loads((run / "run.json").read_text()).get("status")
+    except (OSError, ValueError):
+        return None
+    answers, verdicts = paid_for(run)
+    if status is not None or not answers or answers < asked:
+        return None
+    how = "--rebuild" if verdicts else "--rejudge"
+    cost = ("It calls no model" if verdicts else "It pays for the judging only, not for the answers")
+    return (f"{run.name} stopped before it recorded how it ended, after {answers} answer(s) and {verdicts} "
+            f"verdict(s) were paid for and saved in {run}. Measuring it again would pay for them again.",
+            f"rebuild the run from what is saved: R exec -- EVAL run --set {shlex.quote(str(a.set_dir))} "
+            f"--label {run.name} --out {shlex.quote(str(run))} {how} --skip-golden-check --no-coverage. {cost}. "
+            f"Then the same R measure command again: it records the rebuilt run and asks nothing again. If the "
+            f"rebuild stops the same way, the fault is in the scripts: report it, and R check --abandon drops "
+            f"the check")
+
+
+def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
     """Move a run that ended incomplete or aborted out of runs/, so the next
     R measure runs it again under the same label instead of re-reading it.
     Its folder is kept, in <workdir>/set-aside/; the rerun writes the
     label's measurement rows again, with the new status. A rerun of a
     candidate's questions never reaches here with a recorded label:
-    rerun_label gives the next try a label of its own."""
+    rerun_label gives the next try a label of its own. A run that stopped
+    with every answer of its `asked` questions paid for is not set aside:
+    it is refused, with the free rebuild as the fix (stopped_after_paying)."""
     if not (run / "run.json").is_file():
         return
     try:
@@ -1658,6 +1698,9 @@ def set_aside_unfinished(a, run: pathlib.Path) -> None:
         status = "unreadable"
     if status == "complete":
         return
+    paid = stopped_after_paying(a, run, asked) if asked else None
+    if paid:
+        raise Refused(*paid)
     aside = workdir(a) / "set-aside"
     aside.mkdir(parents=True, exist_ok=True)
     k = 1
@@ -4451,7 +4494,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
                          *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra],
                      size)
     rc = 0
-    set_aside_unfinished(a, run)
+    set_aside_unfinished(a, run, size)
     if not (run / "run.json").is_file():
         task = st.task()
         seq = st.next_seq()
@@ -4478,8 +4521,10 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
                            link_role="confirm" if p.get("confirm") else None)
     if s["status"] != "complete":
         st.save()
+        paid = stopped_after_paying(a, run, size)
         print(f"# {label} is {s['status']!r}, not complete: it does not count toward the check. "
-              f"R measure runs it again, or R check --abandon drops the check.", file=sys.stderr)
+              + (f"{paid[0]} Do not run R measure yet. Fix: {paid[1]}." if paid else
+                 "R measure runs it again, or R check --abandon drops the check."), file=sys.stderr)
         return rc or 1
     p[side].append(s)
     if a.quick:
@@ -5494,7 +5539,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
                      len(qs))
     rc = 0
     task = st.task()
-    set_aside_unfinished(a, run)
+    set_aside_unfinished(a, run, len(qs))
     if not (run / "run.json").is_file():
         seq = st.next_seq()
         st.save()
@@ -5518,8 +5563,10 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
                            selection="rerun", params={"requested": "rerun", "members": len(qs)})
     if s["status"] != "complete":
         st.save()
-        print(f"# {label} is {s['status']!r}, not complete: it does not count. R measure --rerun runs it "
-              f"again, or R check --abandon drops the check.", file=sys.stderr)
+        paid = stopped_after_paying(a, run, len(qs))
+        print(f"# {label} is {s['status']!r}, not complete: it does not count. "
+              + (f"{paid[0]} Do not run R measure --rerun yet. Fix: {paid[1]}." if paid else
+                 "R measure --rerun runs it again, or R check --abandon drops the check."), file=sys.stderr)
         return rc or 1
     c.setdefault("reruns", {"baseline": [], "candidate": []})[side].append(label)
     plan["done"][side] += 1
