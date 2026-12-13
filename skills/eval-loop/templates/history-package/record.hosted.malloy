@@ -294,6 +294,7 @@ source: route is eval_data.table('opt.route') extend {
   primary_key: `key`
 }
 
-// Not a stored table, and the one exception to the rule above: two constant rows, because Malloy has
-// no union. measurement_splits (answers.malloy) counts an answer once in its own split and once in `all`.
-source: split_levels is eval_data.sql("""select 'split' as level union all select 'all' as level""")
+// Not a stored table, and the one exception to the rule above: eight constant rows, numbered 1 to 8,
+// because Malloy has no union. A source that lists rows of different kinds together joins each kind
+// to its own slot (`on slot = 1`, `on slot = 2`, ...), so each slot's rows come back once.
+source: slots is eval_data.sql("""select 1 as slot union all select 2 union all select 3 union all select 4 union all select 5 union all select 6 union all select 7 union all select 8""")

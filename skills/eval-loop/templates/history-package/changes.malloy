@@ -262,7 +262,7 @@ source: candidate_status is candidate_shown extend {
     #(doc) Its number in its workflow run, as text.
     n is stored_n::string
     #(doc) What the app calls it, with its own title: "Latency change 2: store checklists".
-    title is concat(nm.name, pick concat(': ', stored_title) when (stored_title ?? '') != '' else '')
+    title is nm.full_title
     #(doc) It has a title of its own.
     titled is (stored_title ?? '') != ''
     status_code is coalesce(

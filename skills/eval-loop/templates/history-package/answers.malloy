@@ -167,6 +167,12 @@ source: answers is answer extend {
   }
 }
 
+#(doc) Two constant rows, `split` and `all`: measurement_splits counts an answer once in its own split and once in `all`.
+source: split_levels is slots -> {
+  where: slot <= 2
+  select: level is pick 'split' when slot = 1 else 'all'
+}
+
 #(doc) One measurement's pass rate per split (`all` is every question it answered; `none` an answer with no split), with the 95% Wilson range (record.wilson).
 source: measurement_splits is split_levels extend {
   join_cross: a is answer

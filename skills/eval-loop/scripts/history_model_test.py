@@ -22,8 +22,16 @@ import history_server  # noqa: E402
 import record  # noqa: E402
 
 
-def run_sql(d: pathlib.Path, part: str, select: str, target: str = "t") -> str:
-    """`select` (with {x} for the part) over the rows record.py wrote in `d`, as CSV with no header."""
+def model_rows(d: pathlib.Path, query: str) -> list[dict]:
+    """`query` through the history model, as a real Publisher runs it, over the rows record.py wrote in `d`
+    (history_server.model_rows). Skipped when Publisher is not built."""
+    write_confirms(d)
+    return history_server.model_rows(d, query)
+
+
+def run_sql(d: pathlib.Path, part: str, select: str) -> str:
+    """`select` (with {x} for the part) over the rows record.py wrote in `d`, as CSV with no header: the
+    sources history_model.py still writes as SQL (the search tables, the answer verdict's columns)."""
     write_confirms(d)
     parts = history_server.stored(d)
     if not shutil.which("duckdb"):
@@ -241,8 +249,6 @@ def latency_run(d: pathlib.Path) -> None:
 
 class CandidateStatus(unittest.TestCase):
     def test_a_reopened_candidates_last_activity_is_its_reopening(self):
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         cid, wf = "t_2612040721_c1", "t_2612040721"
@@ -253,14 +259,10 @@ class CandidateStatus(unittest.TestCase):
                 record.write(d, "candidate_event", f"{cid}_{i}", [{
                     "candidate_id": cid, "workflow_run_id": wf, "target": "t",
                     "at": f"2026-12-{day}T09:00:00+00:00", "event": ev, "reason": ""}])
-        parts = history_server.stored(d)
-        body = history_model.sources(parts)["candidate_status"]
-        r = subprocess.run(["duckdb", "-csv", "-noheader", "-c",
-                            f"select status, strftime(last_event_at::timestamptz at time zone 'UTC', '%d') "
-                            f"from ({body})"], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        (row,) = model_rows(d, "run: candidate_status -> { select: status, last_event_at }")
         # It reads as open again, and was last active when it was reopened.
-        self.assertEqual(r.stdout.strip(), "open,03")
+        self.assertEqual(row["status"], "open")
+        self.assertTrue(str(row["last_event_at"]).startswith("2026-12-03"), row)
 
 
 class ModelInUse(unittest.TestCase):
@@ -268,87 +270,74 @@ class ModelInUse(unittest.TestCase):
     model people use is the kept candidate's own check, not the baseline
     before it; a candidate that was not kept is never a point."""
 
-    def setUp(self):
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        self.d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.d)
-        three_checks(self.d)
-
     def test_recently_asked_reads_the_model_in_use(self):
         """plan C4: recently-asked dropped every candidate's check, kept ones too. history_malloy_test checks
         stability the same way."""
-        out = run_sql(self.d, "recently_asked", "select check_n, in_use from {x} order by check_n")
-        self.assertEqual(out.splitlines(), ["1,true", "2,true", "3,false"])
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        three_checks(d)
+        got = model_rows(d, "run: recently_asked -> { select: check_n, in_use, n, window_asks; order_by: check_n }")
+        self.assertEqual([(r["check_n"], r["in_use"]) for r in got], [(1, True), (2, True), (3, False)])
+        # With no asks in the logs there is no headline, and no window of the logs.
+        self.assertEqual({(r["n"], r["window_asks"]) for r in got}, {(0, None)})
+
 
 class Voided(unittest.TestCase):
     """plan B5: a voided measurement counts in no number, and a voided step says so with its reason."""
 
-    def setUp(self):
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        self.d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.d)
-
     def test_a_voided_measurement_is_left_out_of_every_number_but_its_own_page(self):
-        three_checks(self.d)
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        three_checks(d)
         wf = "t_2612100000"
-        write(self.d, "measurement_void", [{"run_id": f"q-{wf}-2b", "workflow_run_id": wf, "by": "a person",
-                                            "at": "2026-12-10T05:00:00+00:00", "why": "ran on the wrong model"}])
-        write(self.d, "case", [{"qid": q, "revision": 1, "question": q} for q in ("q1", "q2", "q3", "q4")])
-        write(self.d, "check_run", [{"workflow_run_id": wf, "check_n": n, "side": sd, "position": 0,
-                                     "run_id": f"q-{wf}-{n}{sd}"} for n in (1, 2, 3) for sd in "ab"])
+        write(d, "measurement_void", [{"run_id": f"q-{wf}-2b", "workflow_run_id": wf, "by": "a person",
+                                       "at": "2026-12-10T05:00:00+00:00", "why": "ran on the wrong model"}])
+        write(d, "case", [{"qid": q, "revision": 1, "question": q} for q in ("q1", "q2", "q3", "q4")])
+        write(d, "check_run", [{"workflow_run_id": wf, "check_n": n, "side": sd, "position": 0,
+                                "run_id": f"q-{wf}-{n}{sd}"} for n in (1, 2, 3) for sd in "ab"])
+        wf_step = {"workflow_run_id": wf, "seq": 3, "task": "measure-quality", "command": True}
+        write(d, "step", [{**wf_step, "event": e, "status": st, "why": why, "at": f"2026-12-10T0{i}:00:00+00:00"}
+                          for i, (e, st, why) in enumerate((("started", "", ""), ("ended", "done", ""),
+                                                            ("voided", "", "redone under a new label")))])
         # 6 tries of 4 questions, less the voided try's 4. The fixture's old near
         # matches are wrong now (convert_record.py), so every answer is scored.
-        self.assertEqual(run_sql(self.d, "question_status", "select sum(answers_scored) from {x}"), "20")
-        self.assertEqual(run_sql(self.d, "measurement_totals", f"select label, voided, void_why from {{x}} "
-                                                               f"where run_id = 'q-{wf}-2b'"),
-                         '"with Quality change 1 · try 2 of 2 · voided",true,ran on the wrong model')
-
-    def test_a_voided_step_reads_voided_with_its_reason(self):
-        wf = "t_2612100000"
-        write(self.d, "step", [{"workflow_run_id": wf, "seq": 3, "event": e, "status": st, "why": why, "task": "measure-quality",
-                                "command": True, "at": f"2026-12-10T0{i}:00:00+00:00"}
-                               for i, (e, st, why) in enumerate((("started", "", ""), ("ended", "done", ""),
-                                                                 ("voided", "", "redone under a new label")))])
-        self.assertEqual(run_sql(self.d, "steps_labelled", "select status, status_label, reason_label from {x}"),
-                         "voided,\"voided, not counted\",redone under a new label")
-
-
+        (q,) = model_rows(d, "run: questions -> { aggregate: scored is answers_scored.sum() }")
+        self.assertEqual(q["scored"], 20)
+        (m,) = model_rows(d, f"run: measurement_totals -> {{ where: run_id = 'q-{wf}-2b'; select: label, voided, void_why }}")
+        self.assertEqual((m["label"], m["voided"], m["void_why"]),
+                         ("with Quality change 1 · try 2 of 2 · voided", True, "ran on the wrong model"))
+        # A voided step reads voided, with its reason.
+        (st,) = model_rows(d, "run: steps -> { select: status, status_label, reason_label }")
+        self.assertEqual((st["status"], st["status_label"], st["reason_label"]),
+                         ("voided", "voided, not counted", "redone under a new label"))
 
 
 class Timeline(unittest.TestCase):
     def test_a_keep_a_later_check_overturned_says_so(self):
         """readthrough T-2: a latency change confirmed, then refused as slower by a later check, read "kept" and
         then "not kept" with nothing between. Its status stays the latest outcome; the timeline says both."""
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         wf = "t_2612100000"
+        write(d, "workflow", [{"workflow_run_id": wf, "started_at": "2026-12-10T16:00:00+00:00"}])
         write(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "latency", "n": n,
                                 "title": f"edit {n}"} for n in (1, 2)])
         write(d, "candidate_event", [
             {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:00:54+00:00", "event": "kept"},
             {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T16:17:09+00:00", "event": "kept"},
             {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:23:29+00:00", "event": "dropped", "reason": "slower"}])
-        out = run_sql(d, "timeline", "select status, status_label from {x} where what = 'candidate' order by \"at\"")
-        self.assertEqual(out.splitlines(), ["kept,\"kept at first, then set aside\"",
-                                            "kept,kept",
-                                            "dropped,\"set aside, not kept\""])
-        out = run_sql(d, "timeline", "select label from {x} where status = 'kept' order by \"at\" limit 1")
+        got = model_rows(d, "run: timeline -> by_time + { where: what = 'candidate' }")
+        self.assertEqual([(r["status"], r["status_label"]) for r in got],
+                         [("kept", "kept at first, then set aside"), ("kept", "kept"), ("dropped", "set aside, not kept")])
         self.assertIn("kept at first; set aside at 16:23 when a later check said a call the change could touch was "
-                      "slower with its tables by more than the band", out)
-        self.assertEqual(run_sql(d, "candidate_status", f"select status from {{x}} where candidate_id = '{wf}_c1'"),
-                         "dropped")
-
+                      "slower with its tables by more than the band", got[0]["label"])
+        (c1,) = model_rows(d, f"run: candidate_status -> {{ where: candidate_id = '{wf}_c1'; select: status }}")
+        self.assertEqual(c1["status"], "dropped")
 
 
 class QuestionsOfTheSet(unittest.TestCase):
     def test_the_set_is_counted_from_its_members_with_the_members_split(self):
         """plan C3: 88 members with 53 case rows gave 53 questions, and each took the split of its newest case row."""
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
         import pull_set
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
@@ -364,12 +353,15 @@ class QuestionsOfTheSet(unittest.TestCase):
         write(d, "set_version", [{"set_sha": "s2", "at": "2026-12-10T02:00:00+00:00", "questions": 88}])
         write(d, "set_member", [{"set_sha": "s2", "qid": q, "split": "holdout" if i < 25 else "dev",
                                  "state": "selected", "case_sha": shas.get(q, "")} for i, q in enumerate(qids)])
-        out = run_sql(d, "question_status", "select count(*), count(*) filter (where split = 'dev'), "
-                                            "count(*) filter (where split = 'holdout'), count(question), "
-                                            "count(*) filter (where state = 'retired') from {x}")
-        self.assertEqual(out, "89,63,25,54,1")
-        self.assertEqual(run_sql(d, "question_status", "select question, split from {x} where qid in ('q00', 'q30', 'q60')"
-                                                       " order by qid"), "text q00,holdout\ntext q30,dev\nNULL,dev")
+        (n,) = model_rows(d, "run: questions -> { aggregate: n is count(), dev is count() { where: split = 'dev' }, "
+                             "holdout is count() { where: split = 'holdout' }, "
+                             "asked is count() { where: question is not null }, "
+                             "retired is count() { where: state = 'retired' } }")
+        self.assertEqual((n["n"], n["dev"], n["holdout"], n["asked"], n["retired"]), (89, 63, 25, 54, 1))
+        got = model_rows(d, "run: questions -> { where: qid = 'q00' | 'q30' | 'q60'; select: qid, question, split; "
+                            "order_by: qid }")
+        self.assertEqual([(r["question"], r["split"]) for r in got],
+                         [("text q00", "holdout"), ("text q30", "dev"), (None, "dev")])
 
 
 class IncompleteRecord(unittest.TestCase):
@@ -487,9 +479,15 @@ def other_instrument_rows(d: pathlib.Path) -> None:
         st.write_decision(decide.decide(c, rule, cand.aims, cand.id, at=at), c)
 
 
-# The parts that hold what the boxes wrote, or read it on purpose: every other part must not move. The
-# stored tool_call, search_target, search_hit and model_edit rows move; the parts the app reads do not.
-BOX_PARTS = {"workload", "workload_item", "subject", "subject_field", "measurement_item", "scorecard", "verdict", "search_need",
+# The numbers the app shows, through the model: none may move when the boxes write their rows.
+NUMBER_VIEWS = [f"run: {v} + {{ where: target = 't' }}" for v in (
+    "names -> every", "measurement_totals -> { select: run_id, label, passed, questions, p50_ms, total_ms; order_by: run_id }",
+    "candidates -> candidate_row", "quality_points -> trend", "workflows -> run_row", "timeline -> by_time",
+    "latency_history -> over_time", "quality_history -> over_time", "questions -> by_question")]
+# The SQL parts that hold what the boxes wrote, or read it on purpose: every other part must not move. The
+# stored tool_call, search_target, search_hit and model_edit rows move, and so do the stored measurement and
+# candidate tables; the parts the app reads do not.
+BOX_PARTS = {"measurement", "candidate", "workload", "workload_item", "subject", "subject_field", "measurement_item", "scorecard", "verdict", "search_need",
              "comparison", "comparison_item", "finding", "scorer", "decision",
              "candidate_target", "model_edit", "measurement_stored", "candidate_stored", "box_runs",
              "tool_call_stored", "search_target_stored", "search_hit_stored", "search_scorecards",
@@ -528,6 +526,8 @@ class SearchLoop(unittest.TestCase):
                 self.addCleanup(shutil.rmtree, d)
                 old_run(d)
                 before = every_part(d)
+                write_confirms(d)
+                numbers = history_server.model_views(d, NUMBER_VIEWS)
                 answers = int(run_sql(d, "verdict", "select count(*) from {x} where instrument = 'answer'"))
                 with contextlib.redirect_stdout(io.StringIO()):
                     search_loop_rows(d)
@@ -535,6 +535,10 @@ class SearchLoop(unittest.TestCase):
                 after = every_part(d)
                 moved = sorted(n for n in before if before[n] != after[n])
                 self.assertEqual([n for n in moved if n not in BOX_PARTS], [])
+                # Every number the app shows reads the same: the boxes' rows are none of them.
+                write_confirms(d)
+                for q, was, now in zip(NUMBER_VIEWS, numbers, history_server.model_views(d, NUMBER_VIEWS)):
+                    self.assertEqual(now, was, q)
                 # The boxes' own sources did see them.
                 for n in ("search_scorecards", "verdict", "tool_call_stored"):
                     self.assertIn(n, moved)
@@ -588,3 +592,18 @@ class WordsInTheModel(unittest.TestCase):
                 self.assertIn(f"pick {q(record.KIND_LABEL[prefix + kind])} when kind = {q(kind)}", text)
         from boxes.decide_rules import KEPT_REPLAYED_WORDS
         self.assertIn(q(KEPT_REPLAYED_WORDS), (history_model.PACKAGE_TEMPLATE / "changes.malloy").read_text())
+        # runs.malloy: a run's title, a kind's status and reason, a candidate event, and why a check failed
+        runs = (history_model.PACKAGE_TEMPLATE / "runs.malloy").read_text()
+        for col, words in (("task", record.TASK_LABEL), ("event", record.STATUS_LABEL),
+                           ("reason", record.STEP_REASON_LABEL), ("reason", REASON_WORDS),
+                           ("status", {k: record.STATUS_LABEL[k] for k in ("done", "stopped", "skipped", "running",
+                                                                            "lost")})):
+            for code, said in words.items():
+                self.assertIn(f"pick {q(said)} when {col} = {q(code)}", runs, f"runs.malloy: {col} {code}")
+        for code, said in record.TEST_LABEL.items():
+            self.assertIn(f"{q(code)}, {q(said)})", runs, f"runs.malloy: failed test {code}")
+        # boxes.malloy: the list prices a target with no price card is priced at (costmodel.LIST_PRICES)
+        import costmodel
+        boxes = (history_model.PACKAGE_TEMPLATE / "boxes.malloy").read_text()
+        for k, v in costmodel.LIST_PRICES.items():
+            self.assertIn(f"{k} is pick c.{k} when slot = 1 else {q(v) if isinstance(v, str) else repr(v)}\n", boxes, k)

@@ -25,12 +25,6 @@ and again only when `eval-loop` changes. With local files (`kind = "local"`)
 the copy is the local history package; no pull request
 (`../reference/optimizing-locally.md`).
 
-**Slow pages.** Add `--materialize` in step 2 to mark the stored tables'
-sources `#(materialize)`. Use it only with a `rebuild` command in
-`[storage]`, which `R push` runs after every load:
-
-    rebuild = "malloy-pub materialize --environment <env> --package optimization --force-refresh --wait"
-
 Inside another workflow, rebuild last: after its `R end` and after `R push`
 (or `R flush`) loaded every CSV. These steps are then not recorded.
 
@@ -50,10 +44,10 @@ Inside another workflow, rebuild last: after its `R end` and after `R push`
    source per stored table, in the form the set's `[storage]` kind reads
    (local: a Parquet file per table in `<copy>/rows/`; command or manual: a
    keyed table in the hosted database), and says which; `--record local` or
-   `--record hosted` chooses it instead. It writes `history.malloy`, copies the
-   template's static model files (`search.malloy`, `checks.malloy`,
-   `answers.malloy` and the files they import, which `history.malloy`
-   imports), the app in `public/` (with the data app kit from the
+   `--record hosted` chooses it instead. It copies the template's static model
+   files (`runs.malloy`, `questions.malloy`, `checks.malloy` and the rest),
+   writes `history.malloy`, which imports them all and holds the few sources
+   still written as SQL, and copies the app in `public/` (with the data app kit from the
    `malloy-html-data-apps` skill in `public/kit/`), names this run in
    `public/index.html`, and bumps the copy's version above its own and the
    highest published one (`--publisher` reads it, `--published-version` names

@@ -169,8 +169,6 @@ class Convert(unittest.TestCase):
         stored Check and the flip Findings, and the history model's views give
         the old rows back field for field. An old flip's owner (stored then) is
         read again from its cause."""
-        import subprocess
-        import history_model
         for t in ("check_run", "check_split", "flip"):
             self.assertFalse((self.rows / t).exists(), t)
         (k,) = rows(self.rows, "check")
@@ -185,28 +183,25 @@ class Convert(unittest.TestCase):
             self.assertTrue(old, old_table)
             self.assertEqual(sorted(tuple(r[c] for c in cols) for r in rows(self.rows, table)),
                              sorted(tuple(r[c] for c in cols) for r in old), table)
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        src = history_model.sources({t: f"'{record.store_file(self.rows, t)}'" for t in record.SCHEMA})
-        for table, view in (("check", "check_stored"), ("check_run", "check_run"), ("flip", "flip")):
+        views = {"check": "checks", "check_run": "check_runs", "flip": "flips"}
+        got = history_server.model_views(self.rows, [f"run: {v} -> {{ select: * }}" for v in views.values()])
+        for (table, view), rows_now in zip(views.items(), got):
             old = []
             for f in sorted((FIXTURE / "rows" / table).glob("*.csv")):
                 with f.open(newline="") as fh:
                     old += [{c: v for c, v in r.items() if c != "owner"} for r in csv.DictReader(fh)]
-            r = subprocess.run(["duckdb", "-csv", "-nullvalue", "", "-c", f"select * from ({src[view]}) x"],
-                               capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr[:500])
-            now = {x["key"]: x for x in csv.DictReader(io.StringIO(r.stdout))}
+            now = {x["key"]: x for x in rows_now}
             self.assertEqual(sorted(now), sorted(o["key"] for o in old), table)
             for o in old:
                 for c, v in o.items():
-                    got = now[o["key"]][c]
+                    got_v = now[o["key"]][c]
+                    got_v = "" if got_v is None else str(got_v).lower() if isinstance(got_v, bool) else str(got_v)
                     if c == "at":
-                        self.assertEqual(got[:16], v.replace("T", " ")[:16], c)
-                    elif v and got and v.replace(".", "").isdigit():
-                        self.assertEqual(float(got), float(v), f"{table}.{c}")
+                        self.assertEqual(got_v.replace("T", " ")[:16], v.replace("T", " ")[:16], c)
+                    elif v and got_v and v.replace(".", "").isdigit():
+                        self.assertEqual(float(got_v), float(v), f"{table}.{c}")
                     else:
-                        self.assertEqual(got, v, f"{table}.{c}")
+                        self.assertEqual(got_v, v, f"{table}.{c}")
 
     def test_a_golden_s_new_hash_is_followed_by_the_rows_that_name_it(self):
         (g,) = rows(self.rows, "golden")

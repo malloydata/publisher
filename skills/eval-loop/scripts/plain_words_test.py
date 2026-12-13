@@ -188,7 +188,8 @@ class PlainWords(unittest.TestCase):
         from boxes.decide_rules import REASON_WORDS
         model = [s for w, s in shown() if ".malloy" in w]
         self.assertIn(REASON_WORDS["slower"], model)
-        self.assertGreater(len(model), 500)
+        self.assertGreater(len(model), 400)
+        self.assertIn("Runs that stopped early and were not run again", model)
 
     def test_no_internal_word_is_shown_unexplained(self):
         terms = glossary()

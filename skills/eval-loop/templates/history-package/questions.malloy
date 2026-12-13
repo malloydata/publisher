@@ -1,0 +1,393 @@
+// The set as the app reads it: each question with its golden's status and how its answers did, each set version
+// and its measured noise, how many questions each run measured, what people asked in the week before each check,
+// and each read of the logs. Real Malloy over record.malloy, the same local and hosted.
+import "record.malloy"
+import "set.malloy"
+import "measurements.malloy"
+import "answers.malloy"
+import "checks.malloy"
+
+#(doc) The members of each target's newest set version, with the case each names: the row its `case_sha` names, else the question's newest case.
+source: newest_members is set_member extend {
+  join_one: v is set_newest on v.target = target and v.set_sha = set_sha
+  join_one: hc is case_every on hc.target = target and hc.qid = qid and hc.content_sha = case_sha
+  join_one: lc is case_now on lc.target = target and lc.qid = qid
+  where: v.set_sha is not null
+}
+
+#(doc) A question's newest case that no member of the newest set names, kept only when it is retired or its target has no set version (a record written before set versions were stored reads its case rows).
+source: loose_cases is case_now extend {
+  join_one: v is set_newest on v.target = target
+  join_one: m is newest_members on m.target = target and m.qid = qid
+  where: m.qid is null and (state = 'retired' or v.target is null)
+}
+
+#(doc) One row per question of the set: each member of the newest set version, with its split and state and the case and golden hashes it names, and each loose case. Malloy has no union: each kind is joined to its own slot.
+source: question_rows is slots extend {
+  join_many: m is newest_members on slot = 1
+  join_many: l is loose_cases on slot = 2
+} -> {
+  where: (slot = 1 and m.qid is not null) or (slot = 2 and l.qid is not null)
+  select:
+    target is pick m.target when slot = 1 else l.target
+    qid is pick m.qid when slot = 1 else l.qid
+    split is pick m.split when slot = 1 else l.split
+    state is pick m.state when slot = 1 else l.state
+    case_pick is pick m.hc.content_sha ?? m.lc.content_sha when slot = 1 else l.content_sha
+    member_golden_sha is pick m.golden_sha when slot = 1 else null
+}
+
+#(doc) Each question's answers over every measurement that was not voided: how many were right, and how many were scored (pass or fail).
+source: question_answers is answer extend {
+  join_one: void is measurement_void on void.run_id = run_id
+  where: void.run_id is null
+} -> {
+  group_by: target, qid
+  aggregate:
+    answers_right is count() { where: outcome_code = 'pass' }
+    answers_scored is count() { where: scored }
+}
+
+#(doc) How often people asked each question, over every read of the logs.
+source: question_asks is case_ask -> {
+  group_by: target, qid
+  aggregate: asks is sum(asks), users is max(users), first_seen is min(first_seen), last_seen is max(last_seen)
+}
+
+#(doc) Each question of the set the latest run measured (the target's newest set version, a row per member, its split and state the member's), with its golden's kind and status and never its value. A member whose hash names no stored row takes the question's newest row; a member with no case row at all is still a question (its text is empty). A case no member names is kept only when it is retired, or when its target has no set version. Status, defined once for the app (set_store.effective_status is the same rule for a run): a golden that needs review, or one an agent repaired, is verified by an `accept` review of that revision and invalid after a `reject`.
+source: questions_read is question_rows extend {
+  join_one: c is case_every on c.target = target and c.qid = qid and c.content_sha = case_pick
+  join_one: gh is golden_every on gh.target = target and gh.qid = qid and gh.content_sha = member_golden_sha
+  join_one: gl is goldens on gl.target = target and gl.qid = qid
+  join_one: g is golden_every on g.target = target and g.qid = qid and g.content_sha = (gh.content_sha ?? gl.content_sha)
+  join_one: r is golden_reviews on r.target = target and r.qid = qid and r.revision = g.revision
+    and ((r.golden_sha ?? '') = '' or (g.content_sha ?? '') = '' or r.golden_sha = g.content_sha)
+  join_one: a is question_answers on a.target = target and a.qid = qid
+  join_one: k is question_asks on k.target = target and k.qid = qid
+  dimension:
+    `key` is c.`key` ?? concat(target, '|', qid)
+    revision is c.revision
+    workflow_run_id is c.workflow_run_id
+    `at` is c.`at`
+    #(doc) The question as the set asks it; empty for a member whose case row is not stored.
+    question is c.question
+    question_sha is c.question_sha
+    `source` is c.`source`
+    family is c.family
+    patterns is c.patterns
+    tags is c.tags
+    extra_json is c.extra_json
+    content_sha is c.content_sha
+    #(doc) Its golden's kind (value, set, ...); null when it has none.
+    golden_kind is g.kind
+    golden_revision is g.revision
+    golden_agree is g.agree
+    golden_derived_at is g.derived_at
+    #(doc) Its golden's status after a person's review: verified or invalid for one that needed review or was repaired, else as stored.
+    golden_status is
+      pick 'verified' when (g.status = 'needs_review' | 'repaired') and r.decision = 'accept'
+      pick 'invalid' when (g.status = 'needs_review' | 'repaired') and r.decision = 'reject'
+      else g.status
+    #(doc) golden_status, with `no_golden` for a question with no golden.
+    effective_status is
+      pick 'no_golden' when g.qid is null
+      pick golden_status when (golden_status ?? '') != ''
+      else 'no_golden'
+    #(doc) effective_status in words.
+    effective_status_label is
+      pick 'Verified' when effective_status = 'verified'
+      pick 'Needs review' when effective_status = 'needs_review'
+      pick 'Provisional' when effective_status = 'provisional'
+      pick 'Repaired by an agent, scored, not reviewed yet' when effective_status = 'repaired'
+      pick 'Rejected in review' when effective_status = 'invalid'
+      pick 'No golden' when effective_status = 'no_golden'
+      else effective_status
+    #(doc) Its answers over every measurement not voided that were right.
+    answers_right is a.answers_right ?? 0
+    #(doc) Its answers over every measurement not voided that were scored (pass or fail).
+    answers_scored is a.answers_scored ?? 0
+    #(doc) How often people asked it, over every read of the logs.
+    asks is k.asks ?? 0
+    users is k.users
+    first_seen is k.first_seen
+    last_seen is k.last_seen
+}
+
+#(doc) One row per question of the set the latest run measured: its case (`question` and the stored case columns), its split and state, its golden's kind and status (never its value), how its answers did and how often people asked it. See questions_read for each rule. pull_set.py reads every column.
+source: questions is questions_read -> {
+  select: `key`, target, qid, revision, workflow_run_id, `at`, question, question_sha, split, state, `source`, family,
+    patterns, tags, extra_json, content_sha, golden_kind, golden_revision, golden_agree, golden_derived_at,
+    golden_status, effective_status, effective_status_label, answers_right, answers_scored, asks, users,
+    first_seen, last_seen
+} extend {
+  primary_key: `key`
+  measure: question_count is count()
+  #(doc) What the app calls each question: its text.
+  view: labels is {
+    select: qid, question
+    limit: 5000
+  }
+  #(doc) Every question, with its golden's status and never its value.
+  view: by_question is {
+    select: qid, question, split, state, `source`, golden_kind, golden_status, effective_status, effective_status_label,
+      golden_revision, golden_agree, golden_derived_at, answers_right, answers_scored, asks
+    order_by: qid
+    limit: 5000
+  }
+  #(doc) What people ask: the questions the logs hold asks for, the most asked first, with whether the set can score them and how they did.
+  view: most_asked is {
+    where: asks > 0
+    select: qid, question, split, state, asks, users, first_seen, last_seen, effective_status, effective_status_label,
+      answers_right, answers_scored
+    order_by: asks desc, users desc
+    limit: 200
+  }
+  #(doc) One question, filtered by qid.
+  view: one is {
+    select: qid, question, split, state, `source`, golden_kind, effective_status, effective_status_label,
+      golden_revision, golden_agree, golden_derived_at, answers_right, answers_scored, asks, users,
+      first_seen, last_seen
+  }
+  #(doc) Goldens a person must review: the two derivations disagreed on the truth model, or no truth model checked them (not scored until reviewed); or an agent repaired the golden during a run (scored, until a review rejects it).
+  view: review_queue is {
+    where: golden_status = 'needs_review' or golden_status = 'repaired'
+    group_by: qid, question, split, golden_kind, golden_revision, golden_agree, golden_derived_at
+    order_by: qid
+  }
+}
+
+#(doc) Each set version a quality run measured: when it was first and last measured, and by how many measurements that were not voided.
+source: set_version_measured is measurement_named -> {
+  where: (set_sha ?? '') != '' and not voided
+  group_by: target, set_sha
+  aggregate: first_measured is min(started_at), last_measured is max(started_at), measurements is count()
+}
+
+#(doc) Each version of the set a quality run measured, and its questions: a measurement's set_sha names the version it measured, so "did the score move or did the set move" is a join. Hashes and counts, never a golden.
+source: set_versions is set_version extend {
+  primary_key: `key`
+  join_one: m is set_version_measured on m.target = target and m.set_sha = set_sha
+  dimension:
+    first_measured is m.first_measured
+    last_measured is m.last_measured
+    measurements is m.measurements ?? 0
+  view: by_version is {
+    select: set_sha, questions, dev, holdout, test, first_measured, last_measured, measurements
+    order_by: first_measured desc
+    limit: 200
+  }
+}
+
+#(doc) The set and model each check's runs measured: the set_sha its measurements read, and its model (the content hash, else the version).
+source: check_measured is measurement_named extend {
+  join_many: cr is check_try_run on cr.run_id = run_id
+} -> {
+  where: cr.run_id is not null
+  group_by: workflow_run_id is cr.workflow_run_id, check_n is cr.check_n
+  aggregate:
+    set_sha is max(set_sha)
+    model_key is max(pick content_hash when (content_hash ?? '') != '' else base_version)
+}
+
+#(doc) The measured noise of each set: every VALID check of the model as it is (a baseline, or a plain measure, which stores its check with no role: the model against itself, an A/A check) that was not voided, with the set and model its runs measured.
+source: set_noise is checks extend {
+  join_one: cm is check_measured on cm.workflow_run_id = workflow_run_id and cm.check_n = check_n
+} -> {
+  where: ((role ?? '') = '' | 'baseline') and verdict = 'VALID' and not voided and cm.workflow_run_id is not null
+  select: target, workflow_run_id, check_n, `at`, compared, flips, flip_low, flip_high, set_sha is cm.set_sha,
+    model_key is cm.model_key
+} extend {
+  measure:
+    checks is count()
+    flips_total is flips.sum()
+    compared_total is compared.sum()
+  view: by_set is {
+    group_by: set_sha
+    aggregate: checks, flips_total, compared_total, last_check is max(`at`)
+    order_by: last_check desc
+  }
+}
+
+#(doc) How many questions each workflow run measured: the most any one of its checks compared, so a change in the score can be told from a change in the set.
+source: set_measured is checks -> {
+  group_by: workflow_run_id
+  aggregate:
+    target is max(target)
+    `at` is min(`at`)
+    questions is max(cases)
+    scorable is max(cases) - max(no_golden ?? 0)
+} extend {
+  primary_key: workflow_run_id
+  view: by_run is {
+    select: workflow_run_id, `at`, questions, scorable
+    order_by: `at` desc
+    limit: 2000
+  }
+}
+
+#(doc) Each question a check scored (pass or fail on some try): its split, and whether it passed (every try that scored it passed).
+source: check_question_results is check_try_run extend {
+  join_many: a is answer on a.run_id = run_id
+} -> {
+  where: a.scored
+  group_by: workflow_run_id, check_n, qid is a.qid
+  aggregate:
+    split is max(pick a.split when (a.split ?? '') != '' else 'none')
+    fails is count() { where: a.outcome_code != 'pass' }
+}
+
+#(doc) Each check that was not voided, with whether it measured the model people use.
+source: live_checks is checks -> {
+  where: not voided
+  select: workflow_run_id, target, check_n, role, candidate_id, verdict, `at`, in_use
+}
+
+#(doc) The stored questions people asked in the seven days before each check (history_model.RECENT_DAYS), with their asks and users.
+source: check_asked is live_checks extend {
+  join_many: ca is case_ask on ca.target = target and ca.last_seen >= `at` - 7 days and ca.first_seen <= `at`
+} -> {
+  where: ca.qid is not null
+  group_by: workflow_run_id, check_n, qid is ca.qid
+  aggregate: asks is ca.asks.sum(), users is ca.users.max()
+}
+
+#(doc) The asks each check's window of the logs held: every read of the logs for questions that overlaps the seven days before it.
+source: check_window_asks is live_checks extend {
+  join_many: ls is log_sample on ls.target = target and ls.log_kind = 'questions'
+    and ls.window_end >= `at` - 7 days and ls.window_start <= `at`
+} -> {
+  group_by: workflow_run_id, check_n
+  aggregate: window_asks is ls.asks.sum(), windows is ls.count()
+}
+
+#(doc) Each question asked in a check's window that the check scored.
+source: check_asked_scored is check_asked extend {
+  join_one: q is check_question_results on q.workflow_run_id = workflow_run_id and q.check_n = check_n and q.qid = qid
+  where: q.qid is not null
+}
+
+#(doc) Each check's counts over the questions asked in its window that it scored: over holdout and test, over every split, and over test alone.
+source: check_recent_counts is live_checks extend {
+  join_many: j is check_asked_scored on j.workflow_run_id = workflow_run_id and j.check_n = check_n
+} -> {
+  group_by: workflow_run_id, check_n
+  aggregate:
+    n is j.count() { where: j.q.split = 'holdout' | 'test' }
+    passed is j.count() { where: (j.q.split = 'holdout' | 'test') and j.q.fails = 0 }
+    all_n is j.count()
+    all_passed is j.count() { where: j.q.fails = 0 }
+    test_n is j.count() { where: j.q.split = 'test' }
+    test_passed is j.count() { where: j.q.split = 'test' and j.q.fails = 0 }
+    asks_covered is j.asks.sum() { where: j.q.split = 'holdout' | 'test' }
+    users_passed is j.users.sum() { where: (j.q.split = 'holdout' | 'test') and j.q.fails = 0 }
+    users_all is j.users.sum() { where: j.q.split = 'holdout' | 'test' }
+}
+
+// record.wilson's 95% range around passed / n: z = record.WILSON_Z, z2 = z * z. The row test holds it equal.
+#(doc) Each check on the questions people asked in the week before it (concepts.md, "Recently asked"): the stored questions with an ask in that window that the check scored, a question passed when every try of the check that scored it passed. The headline (`n`, `passed`, and its 95% Wilson range `low` to `high`) is over holdout and test only, the questions no edit was chosen from; beside it the same over every split and over test, the share of the window's asks the headline's questions hold, and a pass rate weighted by people (a point estimate, no range). Two windows hold different questions: compare two checks only by whether their ranges overlap.
+source: recently_asked is live_checks extend {
+  primary_key: recent_key
+  join_one: t is check_recent_counts on t.workflow_run_id = workflow_run_id and t.check_n = check_n
+  join_one: w is check_window_asks on w.workflow_run_id = workflow_run_id and w.check_n = check_n
+  dimension:
+    recent_key is concat(workflow_run_id, '|', check_n::string)
+    n is t.n ?? 0
+    passed is t.passed ?? 0
+    all_n is t.all_n ?? 0
+    all_passed is t.all_passed ?? 0
+    test_n is t.test_n ?? 0
+    test_passed is t.test_passed ?? 0
+    asks_covered is pick t.asks_covered when n > 0 else null
+    #(doc) A pass rate weighted by how many people asked each question: a point estimate, no range.
+    users_rate is t.users_passed / nullif(t.users_all, 0)
+    window_asks is pick w.window_asks when w.windows > 0 else null
+    #(doc) The share of the window's asks the headline's questions hold.
+    share_of_window_asks is asks_covered / nullif(window_asks, 0)
+    window_start is `at` - 7 days
+    window_end is `at`
+    window_days is 7
+    low is pick null when n = 0 pick 0.0 when passed = 0
+      else greatest(0.0, ((passed / n + 3.8414588206941254 / (2.0 * n)) / (1 + 3.8414588206941254 / n))
+        - 1.959963984540054 * sqrt(passed / n * (1 - passed / n) / n + 3.8414588206941254 / (4.0 * n * n))
+          / (1 + 3.8414588206941254 / n))
+    high is pick null when n = 0 pick 1.0 when passed = n
+      else least(1.0, ((passed / n + 3.8414588206941254 / (2.0 * n)) / (1 + 3.8414588206941254 / n))
+        + 1.959963984540054 * sqrt(passed / n * (1 - passed / n) / n + 3.8414588206941254 / (4.0 * n * n))
+          / (1 + 3.8414588206941254 / n))
+    all_low is pick null when all_n = 0 pick 0.0 when all_passed = 0
+      else greatest(0.0, ((all_passed / all_n + 3.8414588206941254 / (2.0 * all_n)) / (1 + 3.8414588206941254 / all_n))
+        - 1.959963984540054 * sqrt(all_passed / all_n * (1 - all_passed / all_n) / all_n
+          + 3.8414588206941254 / (4.0 * all_n * all_n)) / (1 + 3.8414588206941254 / all_n))
+    all_high is pick null when all_n = 0 pick 1.0 when all_passed = all_n
+      else least(1.0, ((all_passed / all_n + 3.8414588206941254 / (2.0 * all_n)) / (1 + 3.8414588206941254 / all_n))
+        + 1.959963984540054 * sqrt(all_passed / all_n * (1 - all_passed / all_n) / all_n
+          + 3.8414588206941254 / (4.0 * all_n * all_n)) / (1 + 3.8414588206941254 / all_n))
+    test_low is pick null when test_n = 0 pick 0.0 when test_passed = 0
+      else greatest(0.0, ((test_passed / test_n + 3.8414588206941254 / (2.0 * test_n)) / (1 + 3.8414588206941254 / test_n))
+        - 1.959963984540054 * sqrt(test_passed / test_n * (1 - test_passed / test_n) / test_n
+          + 3.8414588206941254 / (4.0 * test_n * test_n)) / (1 + 3.8414588206941254 / test_n))
+    test_high is pick null when test_n = 0 pick 1.0 when test_passed = test_n
+      else least(1.0, ((test_passed / test_n + 3.8414588206941254 / (2.0 * test_n)) / (1 + 3.8414588206941254 / test_n))
+        + 1.959963984540054 * sqrt(test_passed / test_n * (1 - test_passed / test_n) / test_n
+          + 3.8414588206941254 / (4.0 * test_n * test_n)) / (1 + 3.8414588206941254 / test_n))
+  view: by_check is {
+    select: workflow_run_id, check_n, role, candidate_id, verdict, `at`, in_use, window_start, window_end, window_days,
+      n, passed, low, high, all_n, all_passed, all_low, all_high, test_n, test_passed, test_low, test_high,
+      asks_covered, window_asks, share_of_window_asks, users_rate
+    order_by: `at`
+    limit: 5000
+  }
+}
+
+#(doc) Each read of the logs (R sample-logs): its window, what it read, and the stored questions and asks it holds.
+source: log_samples is log_sample extend {
+  primary_key: `key`
+  join_one: c is case_ask -> {
+    group_by: sample_id
+    aggregate: questions is count(qid), asks is sum(asks)
+  } on c.sample_id = sample_id
+  dimension:
+    #(doc) How many stored questions it holds asks for.
+    stored_questions_asked is c.questions ?? 0
+    #(doc) The asks of stored questions it holds.
+    stored_asks is c.asks ?? 0
+    # percent
+    share_covered_by_set is asks_covered_by_set / nullif(asks, 0)
+  measure: sample_count is count()
+  // Where the next sample for a target starts: the end of its last window.
+  view: last_window is {
+    group_by: target, log_kind
+    aggregate: window_end is window_end.max()
+  }
+  // Every read of the logs for questions, newest first: how many asks it read, how many questions the set already
+  // held, and the asks it stored for questions in the set.
+  view: by_window is {
+    where: log_kind = 'questions'
+    select: sample_id, workflow_run_id, window_start, window_end, texts_read, asks, question_groups,
+      asks_covered_by_set, share_covered_by_set, new_groups, sampled, stored_questions_asked, stored_asks
+    order_by: window_end desc
+    limit: 500
+  }
+  // One workflow run's log samples, filtered by workflow_run_id.
+  view: in_run is {
+    select: log_kind, question_source, window_start, window_end, texts_read, asks, question_groups,
+      share_covered_by_set, new_groups, sampled, sampled_asks
+    order_by: window_start
+    limit: 200
+  }
+}
+
+#(doc) A sample of one run's answers judged again, once per set version and judge (R judge-check): how often a verdict the judge was sure of came out differently. Counts only; no verdict text.
+source: judge_checks is judge_check extend {
+  primary_key: `key`
+  measure:
+    sampled_total is sum(sampled)
+    sure_total is sum(sure)
+    sure_changed_total is sum(sure_changed)
+  view: by_set_version is {
+    select: workflow_run_id, run_id, set_sha, judge_version, `at`, judge_model, `repeat`, sampled, sure,
+      sure_changed, changed, unstable
+    order_by: `at` desc
+    limit: 200
+  }
+}

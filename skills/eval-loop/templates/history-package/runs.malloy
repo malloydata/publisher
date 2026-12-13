@@ -1,0 +1,629 @@
+##! experimental.aggregate_order_by
+// Each workflow run as the app reads it: its title, its numbers (run_facts), the status of each kind of work it
+// did, its timeline of steps, checks and candidate moves, and what the app calls every run, measurement, question
+// and candidate (names). Real Malloy over record.malloy, the same local and hosted. The words for a code are
+// record.py's and decide_rules', copied as pick chains: history_model_test.WordsInTheModel holds each equal to its
+// Python home.
+import "record.malloy"
+import "set.malloy"
+import "steps.malloy"
+import "candidates.malloy"
+import "measurements.malloy"
+import "measured.malloy"
+import "checks.malloy"
+import "changes.malloy"
+import "latency.malloy"
+import "questions.malloy"
+
+#(doc) Each step with the place of its status among a kind's outcomes (5 stopped, 4 lost, 3 running, 2 skipped, 1 anything else), and its place among the kind's workflow steps, or its commands, newest first.
+source: kind_step_rows is steps -> {
+  group_by: workflow_run_id, target, kind, kind_label, seq, command, status, reason,
+    has_reason is (reason ?? '') != ''
+  calculate:
+    newest is row_number() { partition_by: workflow_run_id, kind, command; order_by: seq desc }
+    newest_reasoned is row_number() { partition_by: workflow_run_id, kind, command, has_reason; order_by: seq desc }
+} extend {
+  dimension: rank is
+    pick 5 when status = 'stopped' pick 4 when status = 'lost' pick 3 when status = 'running'
+    pick 2 when status = 'skipped' else 1
+}
+
+#(doc) One row per workflow run and kind of work. Its status is its last workflow step's (a run may stop a step, then begin the same task again and finish it); a kind with no workflow step takes its commands' worst: stopped, lost, running, skipped, done. A command that failed inside a workflow that went on is not the kind's status. Its reason is the last workflow step's, when that step stopped, was lost or was skipped; when it stored none and the kind stopped or was lost, the reason its last command failed with, if that command was not run again.
+source: kind_status is kind_step_rows -> {
+  group_by: workflow_run_id, kind, kind_label
+  aggregate:
+    target is max(target)
+    steps is count()
+    first_seq is min(seq)
+    workflow_rank is max(rank) { where: not command and newest = 1 }
+    worst_rank is max(rank)
+    workflow_reason is max(pick reason when (status = 'stopped' | 'lost' | 'skipped') and reason != '' else null) {
+      where: not command and newest = 1 }
+    last_command_status is max(status) { where: command and newest = 1 }
+    last_command_reason is max(reason) { where: command and reason != '' and newest_reasoned = 1 }
+} extend {
+  primary_key: kind_key
+  dimension:
+    #(doc) The row's key: its workflow run and kind.
+    kind_key is concat(workflow_run_id, '|', kind)
+    #(doc) stopped, lost, running, skipped or done.
+    status is pick 'stopped' when (workflow_rank ?? worst_rank) = 5 pick 'lost' when (workflow_rank ?? worst_rank) = 4
+      pick 'running' when (workflow_rank ?? worst_rank) = 3 pick 'skipped' when (workflow_rank ?? worst_rank) = 2
+      else 'done'
+    #(doc) Why it stopped, was lost or was skipped, as a code.
+    reason is workflow_reason ?? (
+      pick last_command_reason when (status = 'stopped' | 'lost') and last_command_status = 'stopped' else null)
+    #(doc) Its status in words (record.STATUS_LABEL).
+    status_label is
+      pick 'done' when status = 'done'
+      pick 'stopped' when status = 'stopped'
+      pick 'skipped' when status = 'skipped'
+      pick 'running' when status = 'running'
+      pick 'no end recorded' when status = 'lost'
+      else status
+    #(doc) Why it stopped, in words (record.STEP_REASON_LABEL), or a command's exit.
+    reason_label is
+      pick null when (reason ?? '') = ''
+      pick concat('its command failed (', reason, ')') when reason ~ 'exit %'
+      pick 'the logs could not be read' when reason = 'logs_unreadable'
+      pick 'there were no questions to work on' when reason = 'no_questions'
+      pick 'the budget was reached' when reason = 'budget_reached'
+      pick 'the turn limit was reached' when reason = 'turn_limit'
+      pick 'a command refused to run' when reason = 'refused'
+      pick 'the check came out invalid' when reason = 'check_invalid'
+      pick 'there was nothing to do' when reason = 'nothing_to_do'
+      pick 'it was blocked and needs a person' when reason = 'blocked'
+      pick 'incomplete: a question needs a person' when reason = 'needs_person'
+      pick 'an agent of the run read a held-out golden' when reason = 'golden_read'
+      pick 'no transcript to audit, so nobody checked the held-out goldens' when reason = 'golden_audit_skipped'
+      else replace(reason, '_', ' ')
+}
+
+#(doc) Each workflow step (not a command) with the task of the workflow step before it.
+source: run_task_rows is steps -> {
+  where: not command
+  group_by: workflow_run_id, seq, task
+  calculate: task_before is lag(task) { partition_by: workflow_run_id; order_by: seq }
+}
+
+#(doc) What each workflow run is called: the tasks it ran, in order, each once in a row ("Improve quality, then measure latency"), and when its last step ended (or started, when it recorded no end).
+source: run_title is run_task_rows -> {
+  where: (task_before ?? '~') != (task ?? '~')
+  group_by: workflow_run_id, seq, task, first is task_before is null
+} extend {
+  dimension: task_label is
+      pick 'Measure quality' when task = 'measure-quality'
+      pick 'Sample questions from the logs' when task = 'sample-logs'
+      pick 'Improve quality' when task = 'improve-quality'
+      pick 'Measure latency' when task = 'measure-latency'
+      pick 'Improve latency' when task = 'improve-latency'
+      pick 'Rebuild the history app' when task = 'build-history-app'
+      pick 'Review the set' when task = 'review-set'
+      else task
+} -> {
+  group_by: workflow_run_id
+  aggregate: title is string_agg(pick task_label when first else lower(task_label), ', then ') { order_by: seq }
+}
+
+#(doc) When each workflow run's last step ended, or started when it recorded no end.
+source: run_ended is steps -> {
+  group_by: workflow_run_id
+  aggregate: ended_at is max(ended_at ?? started_at)
+}
+
+#(doc) Each workflow run's checks that were not voided, counted: a quality number counts only from a VALID check of every question (a focus check answered fewer); the baseline check of an improve run is carried whatever its verdict, to be shown marked.
+source: run_checks is checks -> {
+  where: not voided
+  group_by: workflow_run_id
+  aggregate:
+    quality_low is min(passed_low) { where: verdict = 'VALID' and selection = 'all' }
+    quality_high is max(passed_high) { where: verdict = 'VALID' and selection = 'all' }
+    quality_out_of is max(cases) { where: verdict = 'VALID' and selection = 'all' }
+    checks_valid is count() { where: verdict = 'VALID' }
+    checks_invalid is count() { where: verdict = 'INVALID' }
+    checks_unverified is count() { where: verdict = 'unverified' }
+    checks_total is count()
+    baseline_low is min(passed_low) { where: role = 'baseline' }
+    baseline_high is max(passed_high) { where: role = 'baseline' }
+    baseline_out_of is max(cases) { where: role = 'baseline' }
+    baseline_valid is count() { where: role = 'baseline' and verdict = 'VALID' }
+    baseline_checks is count() { where: role = 'baseline' }
+}
+
+#(doc) Each workflow run's usable replays (measured something: complete, timed, not voided), newest first.
+source: run_replay_rank is measurement_counted -> {
+  where: usable_replay
+  group_by: workflow_run_id, run_id, started_at, total_ms, queries, p50_ms, p95_ms
+  calculate: newest is row_number() { partition_by: workflow_run_id; order_by: started_at desc }
+}
+
+#(doc) Each workflow run's measurements that were not voided, counted, and where they ran (from the rows that say: one run may replay here and on a host). Its latency is its latest replay that measured something.
+source: run_measured is measurement_counted -> {
+  group_by: workflow_run_id
+  aggregate:
+    measurements_taken is count()
+    measured_hosts is string_agg_distinct(host, '|') { where: host != ''; order_by: host }
+} extend {
+  join_one: r is run_replay_rank -> { where: newest = 1; select: * } on r.workflow_run_id = workflow_run_id
+}
+
+#(doc) Each workflow run's steps counted: workflow steps that stopped or recorded no end (a command that failed inside a workflow that went on is not one), steps running, and workflow steps that ended done.
+source: run_step_counts is steps -> {
+  group_by: workflow_run_id
+  aggregate:
+    steps_stopped is count() { where: not command and (status = 'stopped' | 'lost') }
+    steps_running is count() { where: status = 'running' }
+    workflows_done is count() { where: not command and status = 'done' }
+}
+
+#(doc) Every number the runs table shows for one workflow run, computed once. With no check, replay, candidate, log sample or simulated option beside its done workflow steps, a run did nothing.
+source: run_facts is workflow extend {
+  primary_key: workflow_run_id
+  join_one: k is run_checks on k.workflow_run_id = workflow_run_id
+  join_one: m is run_measured on m.workflow_run_id = workflow_run_id
+  join_one: f is flips -> { group_by: workflow_run_id; aggregate: flip_total is count() } on f.workflow_run_id = workflow_run_id
+  join_one: s is run_step_counts on s.workflow_run_id = workflow_run_id
+  join_one: ls is log_sample -> {
+    group_by: workflow_run_id
+    aggregate: samples is count(), sampled is sum(sampled)
+  } on ls.workflow_run_id = workflow_run_id
+  join_one: o is option -> {
+    where: `option` != 'baseline'
+    group_by: workflow_run_id
+    aggregate:
+      options_scored is count()
+      options_faster is count() { where: faster_queries > 0 }
+      options_over_budget is count() { where: build_ms_per_day > max_build_ms_per_day }
+  } on o.workflow_run_id = workflow_run_id
+  dimension:
+    quality_low is k.quality_low
+    quality_high is k.quality_high
+    quality_out_of is k.quality_out_of
+    checks_valid is k.checks_valid ?? 0
+    checks_invalid is k.checks_invalid ?? 0
+    checks_unverified is k.checks_unverified ?? 0
+    checks_total is k.checks_total ?? 0
+    baseline_low is k.baseline_low
+    baseline_high is k.baseline_high
+    baseline_out_of is k.baseline_out_of
+    baseline_valid is k.baseline_valid ?? 0
+    baseline_checks is k.baseline_checks ?? 0
+    latency_total_ms is m.r.total_ms
+    latency_queries is m.r.queries
+    latency_p50_ms is m.r.p50_ms
+    latency_p95_ms is m.r.p95_ms
+    latency_run_id is m.r.run_id
+    measured_hosts is pick m.measured_hosts when m.measured_hosts != '' else null
+    measurements_taken is m.measurements_taken ?? 0
+    flip_total is f.flip_total ?? 0
+    steps_stopped is s.steps_stopped ?? 0
+    steps_running is s.steps_running ?? 0
+    workflows_done is s.workflows_done ?? 0
+    samples is ls.samples ?? 0
+    questions_sampled is ls.sampled ?? 0
+    options_scored is o.options_scored ?? 0
+    options_faster is o.options_faster ?? 0
+    options_over_budget is o.options_over_budget ?? 0
+}
+
+// ---- One workflow run as a timeline: each step, each check as it was compared and each move of a candidate ----
+
+#(doc) Each step, and whether it is the one that took its measurement: the first of the steps naming that measurement that ended done, else the first.
+source: timeline_step_rows is steps -> {
+  group_by: workflow_run_id, seq, started_at, ended_at, command, label, run_id, task, status, status_label,
+    reason_label, done_first is pick 0 when status = 'done' else 1
+  calculate: nth is row_number() { partition_by: workflow_run_id, run_id; order_by: done_first, seq }
+} extend {
+  dimension: measures is (run_id ?? '') != '' and nth = 1
+}
+
+#(doc) A step as a timeline row: the step that took a measurement takes the measurement's label (so the storage words in the label R stored for it do not show); a try of it that failed first says so; any other command on the same measurement (a diagnosis) keeps its own label. A step with no label of its own says its task, or that the run stored no name for the command.
+source: timeline_steps is timeline_step_rows extend {
+  join_one: m is measurement_totals on m.run_id = run_id
+  dimension: task_label is
+      pick 'Measure quality' when task = 'measure-quality'
+      pick 'Sample questions from the logs' when task = 'sample-logs'
+      pick 'Improve quality' when task = 'improve-quality'
+      pick 'Measure latency' when task = 'measure-latency'
+      pick 'Improve latency' when task = 'improve-latency'
+      pick 'Rebuild the history app' when task = 'build-history-app'
+      pick 'Review the set' when task = 'review-set'
+      else task
+} -> {
+  select:
+    workflow_run_id, `at` is started_at, ended_at, what is pick 'step' when command else 'stage', row_id is seq::string,
+    seq,
+    label is
+      pick concat('Measured ', m.label) when m.run_id is not null and measures
+      pick concat('First attempt to measure ', m.label) when m.run_id is not null and status = 'retried'
+      else label ?? (pick task_label when not command else 'A command (this run did not store which)')
+    detail is pick concat(m.passed::string, ' of ', m.questions::string, ' right',
+        pick concat(' (part ', m.part::string, ' of ', m.parts::string, ' of the set)') when m.parts > 1 else '')
+      when measures and m.kind = 'quality' and m.questions is not null else null
+    p50_ms is pick m.p50_ms when measures else null
+    p95_ms is pick m.p95_ms when measures else null
+    queries is pick m.queries when measures else null
+    failed is pick m.failed when measures else null
+    status, status_label, reason is reason_label
+    opens is pick 'measurement' when m.run_id is not null else null
+    opens_id is m.run_id
+    // a command the run did not name: the app folds these away
+    unnamed is command and label is null and not measures and status != 'retried'
+    check_n is pick m.check_n when measures else null
+    side is pick m.side when measures else null
+    part is pick m.part when measures else null
+    parts is pick m.parts when measures else null
+    try_passed is pick m.try_passed when measures else null
+    try_questions is pick m.try_questions when measures else null
+    measurement_label is pick m.label when measures else null
+}
+
+#(doc) A check as a timeline row: the two tries compared, how many each got right and how many flipped, and why it is not a valid number when it is not. Its first run is a confirm run when the check measured every kept change.
+source: timeline_checks is check extend {
+  join_one: r is check_run_lists on r.workflow_run_id = workflow_run_id and r.check_n = check_n
+} -> {
+  select: workflow_run_id, `at`, check_n, role, candidate_id, passed_a, passed_b, cases, flips, failed_test is reasons,
+    verdict is pick 'VALID' when result = 'valid' pick 'INVALID' when result = 'invalid' else result, first_run is r.first_run,
+    // the tests it failed in words (record.TEST_LABEL), worked out in a stage of their own: Malloy repeats an
+    // expression inside concat, and these nested replaces made the query take seconds
+    test_words is replace(replace(replace(replace(replace(replace(replace(replace(replace(reasons, 'unclassified_flips', 'its flips were not classified'), 'doubted_goldens', 'the judge doubted too many goldens'), 'triage_skipped', 'its flips were not classified (skipped)'), 'run_failed', 'a flip came from a failed run'), 'abandoned', 'it was abandoned'), 'unscored', 'too many answers had no verdict'), 'voided', 'an answer had no verdict because its run failed, ran out of turns or was contaminated'), 'quick', 'it is one measurement, not two'), ',', '; ')
+} extend {
+  join_one: kcn is candidate_named on kcn.candidate_id = candidate_id
+  join_one: cf is candidate_run -> { where: role = 'confirm'; group_by: run_id } on cf.run_id = first_run
+} -> {
+  select:
+    workflow_run_id, `at`, check_n,
+    label is concat('Compared the two tries on ',
+      pick 'every question, with the kept changes' when cf.run_id is not null
+      pick 'the model before the change' when role = 'baseline'
+      pick kcn.name ?? 'the change' when role = 'candidate'
+      pick 'the published version' when role = 'confirm'
+      else 'the model')
+    detail is concat(passed_a::string ?? '?', ' and ', passed_b::string ?? '?', ' of ', cases::string ?? '?', ' right',
+      pick concat(', ', flips::string, ' flipped') when (flips ?? 0) > 0 else '',
+      pick concat('; not a valid number: ', test_words) when (failed_test ?? '') != '' else '')
+    verdict, first_run
+}
+
+#(doc) Each candidate event in its outcome's order: a candidate may be decided more than once (record.py EVENTS), and the latest outcome is its status, so an earlier outcome a later one overturned says so.
+source: candidate_event_order is candidate_event -> {
+  group_by: candidate_id, workflow_run_id, `at`, event, reason, pr_url, version, `key`,
+    is_outcome is event = 'kept' | 'dropped' | 'undecided'
+  calculate:
+    next_outcome is lead(event) { partition_by: candidate_id, is_outcome; order_by: `at` }
+    next_at is lead(`at`) { partition_by: candidate_id, is_outcome; order_by: `at` }
+    next_key is lead(`key`) { partition_by: candidate_id, is_outcome; order_by: `at` }
+    prev_outcome is lag(event) { partition_by: candidate_id, is_outcome; order_by: `at` }
+}
+
+#(doc) Each candidate event with its reason in words (decide_rules.REASON_WORDS).
+source: candidate_event_words is candidate_event extend {
+  dimension: reason_words is
+      pick null when (reason ?? '') = ''
+      pick 'the working questions did not pass more often with it: net was 0 or less' when reason = 'score_rises'
+      pick 'a held-out question that passed every try before failed with it' when reason = 'no_held_out_question_broke'
+      pick 'fewer than two runs of the candidate' when reason = 'twice'
+      pick 'the runs did not answer both working and holdout questions' when reason = 'both_splits'
+      pick 'something besides the model changed between the runs' when reason = 'one_change'
+      pick 'the replay returned different rows' when reason = 'rows_held'
+      pick 'the agent running the loop judged that it only traded which questions pass' when reason = 'trade'
+      pick 'kept at search but its answer check lost a question that passed before' when reason = 'lost_at_confirm'
+      pick 'kept at search for what search gained and its answer check lost no question' when reason = 'search_gain_held'
+      pick 'its answer check also measured edits kept at search and lost a question that passed before: nothing tells which edit lost it' when reason = 'lost_with_search_edits'
+      pick 'more tries are needed before the keep rule can say' when reason = 'more_runs'
+      pick 'its targets had too few tries' when reason = 'targets_tried'
+      pick 'nothing it aimed at could be compared: each was set aside or held for repair and no other rule failed' when reason = 'aimed_not_compared'
+      pick 'an aimed-at question could not be measured: it had no verdict on any try with the edit so more runs were not asked and an agent reads why each was void' when reason = 'aimed_unmeasured'
+      pick 'a question that passed every try before was not measured enough to tell' when reason = 'regressions'
+      pick 'the judge doubted the golden of a question the decision hinges on: a person must check that golden before the candidate can be decided' when reason = 'doubted_golden'
+      pick 'a trigger asked for a written reason and nobody was there to write it' when reason = 'needs_reason'
+      pick 'a measurement it was decided on was not valid' when reason = 'check_invalid'
+      pick 'the acceptance check could not read its runs' when reason = 'cannot_check'
+      pick 'not measured: an agent of the run read a held-out golden' when reason = 'golden_read'
+      pick 'nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml' when reason = 'reruns_not_served'
+      pick 'search could not judge a question on both sides' when reason = 'every_item_judged'
+      pick 'search did not get better for the questions it was aimed at' when reason = 'aimed_items_improve'
+      pick 'a question search found before was missed with it' when reason = 'no_found_item_lost'
+      pick 'search returned fewer of the fields the questions need under their own names' when reason = 'exact_recall_holds'
+      pick 'the search check could not decide it' when reason = 'search_undecided'
+      pick 'a call returned other rows with its tables' when reason = 'rows_changed'
+      pick 'a call that answered before failed with its tables' when reason = 'query_failed'
+      pick 'a call the change could touch was slower with its tables by more than the band and the floor and its own measured noise' when reason = 'slower'
+      pick 'no table serves the calls' when reason = 'no_table_serves'
+      pick 'the replay was slower than predicted' when reason = 'worse_than_predicted'
+      pick 'it stores a table where the [performance] serving setting does not allow' when reason = 'serving_rule'
+      pick 'it broke a constraint' when reason = 'constraint'
+      pick 'an answer could not be checked: a call was missing or cut off or hashed at another precision or answered by a stored table and never compared' when reason = 'answers_unchecked'
+      pick 'no call ran in both replays with the same text' when reason = 'nothing_compared'
+      pick 'the data under a call it was aimed at moved since the baseline' when reason = 'data_moved'
+      pick 'most calls of its After replay failed' when reason = 'aborted'
+      pick 'no stored table answered the calls it was aimed at' when reason = 'none_from_storage'
+      pick 'the server did not say what answered the calls it was aimed at' when reason = 'answerer_unknown'
+      pick 'its After replay ran under simulated materialization which builds no table' when reason = 'simulated'
+      pick 'there was no comparison with its baseline replay to read' when reason = 'compare_unreadable'
+      pick 'a stored table answered the calls it was aimed at and every answer held and no call the change could touch got slower beyond the band and the floor and its own measured noise' when reason = 'latency_rule_held'
+      pick 'another reason (see the pull request or notes)' when reason = 'other'
+      else reason
+}
+
+#(doc) A candidate's event as a timeline row, in plain words: "Quality change 1 kept by the keep rule", "kept at first; set aside at 16:23 when a later check said ...".
+source: timeline_candidates is candidate_event_order extend {
+  join_one: c is candidate on c.candidate_id = candidate_id
+  join_one: cn is candidate_named on cn.candidate_id = candidate_id
+  join_one: own is candidate_event_words on own.`key` = `key`
+  join_one: nx is candidate_event_words on nx.`key` = next_key
+  dimension:
+    overturned is is_outcome and next_outcome is not null and next_outcome != 'kept'
+    next_hhmm is concat(pick '0' when hour(next_at) < 10 else '', hour(next_at)::string, ':',
+      pick '0' when minute(next_at) < 10 else '', minute(next_at)::string)
+    event_label is
+        pick 'done' when event = 'done'
+        pick 'stopped' when event = 'stopped'
+        pick 'skipped' when event = 'skipped'
+        pick 'running' when event = 'running'
+        pick 'failed once, then passed when it was run again' when event = 'retried'
+        pick 'no end recorded' when event = 'lost'
+        pick 'open' when event = 'open'
+        pick 'reopened' when event = 'reopened'
+        pick 'proposed, with its prediction' when event = 'predicted'
+        pick 'PR open' when event = 'pr_opened'
+        pick 'merged' when event = 'merged'
+        pick 'published' when event = 'published'
+        pick 'kept' when event = 'kept'
+        pick 'tried, not kept' when event = 'dropped'
+        pick 'undecided' when event = 'undecided'
+        else event
+} -> {
+  select:
+    workflow_run_id, `at`, candidate_id, event,
+    label is concat(cn.name ?? 'A change', ' ',
+      pick 'opened' when event = 'open'
+      pick 'predicted' when event = 'predicted'
+      pick 'in a pull request' when event = 'pr_opened'
+      pick 'merged' when event = 'merged'
+      pick 'published' when event = 'published'
+      pick concat('kept at first; set aside at ', next_hhmm, ' when a later check said ', nx.reason_words ?? 'not kept')
+        when event = 'kept' and overturned
+      pick 'kept, built and checked by a replay' when event = 'kept' and c.kind = 'latency'
+      pick 'kept by the keep rule' when event = 'kept'
+      pick concat(pick 'set aside, not kept' when prev_outcome = 'kept' else 'tried, not kept',
+          pick concat(': ', own.reason_words) when own.reason_words is not null else '')
+        when event = 'dropped'
+      pick concat('undecided: ', own.reason_words ?? 'it settled nothing') when event = 'undecided'
+      pick 'reopened: what it was decided on changed' when event = 'reopened'
+      else event)
+    detail is
+      pick c.title when event = 'open'
+      pick reason when event = 'reopened'
+      pick pr_url when event = 'pr_opened'
+      pick (pick version when version != '' else null) when event = 'published'
+      else null
+    status_label is
+      pick 'kept at first, then set aside' when event = 'kept' and overturned
+      pick 'set aside, not kept' when prev_outcome = 'kept' and event = 'dropped'
+      else event_label
+}
+
+#(doc) One workflow run as a timeline, oldest first: each step, each check as it was compared and each move of a candidate, in plain words, and the page a row opens. Malloy has no union: each kind of row is joined to its own slot.
+source: timeline_rows is slots extend {
+  join_many: s is timeline_steps on slot = 1
+  join_many: k is timeline_checks on slot = 2
+  join_many: e is timeline_candidates on slot = 3
+} -> {
+  where: (slot = 1 and s.workflow_run_id is not null) or (slot = 2 and k.workflow_run_id is not null)
+    or (slot = 3 and e.workflow_run_id is not null)
+  select:
+    workflow_run_id is pick s.workflow_run_id when slot = 1 pick k.workflow_run_id when slot = 2 else e.workflow_run_id
+    `at` is pick s.`at` when slot = 1 pick k.`at` when slot = 2 else e.`at`
+    ended_at is pick s.ended_at when slot = 1 else null
+    what is pick s.what when slot = 1 pick 'check' when slot = 2 else 'candidate'
+    row_id is pick s.row_id when slot = 1 pick k.check_n::string when slot = 2 else concat(e.candidate_id, ' ', e.event)
+    seq is pick s.seq when slot = 1 else null
+    label is pick s.label when slot = 1 pick k.label when slot = 2 else e.label
+    detail is pick s.detail when slot = 1 pick k.detail when slot = 2 else e.detail
+    p50_ms is pick s.p50_ms when slot = 1 else null
+    p95_ms is pick s.p95_ms when slot = 1 else null
+    queries is pick s.queries when slot = 1 else null
+    failed is pick s.failed when slot = 1 else null
+    status is pick s.status when slot = 1 pick k.verdict when slot = 2 else e.event
+    status_label is pick s.status_label when slot = 1 pick k.verdict when slot = 2 else e.status_label
+    reason is pick s.reason when slot = 1 else null
+    opens is pick s.opens when slot = 1 pick 'measurement' when slot = 2 else 'candidate'
+    opens_id is pick s.opens_id when slot = 1 pick k.first_run when slot = 2 else e.candidate_id
+    unnamed is pick s.unnamed when slot = 1 else false
+    check_n is pick s.check_n when slot = 1 else null
+    side is pick s.side when slot = 1 else null
+    part is pick s.part when slot = 1 else null
+    parts is pick s.parts when slot = 1 else null
+    try_passed is pick s.try_passed when slot = 1 else null
+    try_questions is pick s.try_questions when slot = 1 else null
+    measurement_label is pick s.measurement_label when slot = 1 else null
+}
+
+#(doc) One workflow run as a timeline, oldest first: each step, each check as it was compared and each move of a candidate, in plain words, with the page a row opens.
+source: timeline is timeline_rows extend {
+  primary_key: timeline_key
+  join_one: w is workflow on w.workflow_run_id = workflow_run_id
+  dimension:
+    timeline_key is concat(workflow_run_id, '|', what, '|', row_id)
+    target is w.target
+  // Filtered by workflow_run_id.
+  view: by_time is {
+    select: `at`, ended_at, what, seq, label, detail, p50_ms, p95_ms, queries, failed, status, status_label,
+      reason, opens, opens_id, unnamed, check_n, side, part, parts, try_passed, try_questions,
+      measurement_label
+    order_by: `at`, seq
+    limit: 2000
+  }
+}
+
+// ---- What the app calls each run, measurement, question and candidate ----
+
+#(doc) What the app calls each run, measurement, question and candidate: one row a thing, in one answer, so the app asks once before it draws anything. Malloy has no union: each kind is joined to its own slot.
+source: name_rows is slots extend {
+  join_many: w is workflow on slot = 1
+  join_many: t is run_title on slot = 1 and t.workflow_run_id = w.workflow_run_id
+  join_many: m is measurement_labelled on slot = 2
+  join_many: q is case_now on slot = 3
+  join_many: c is candidate_named on slot = 4
+} -> {
+  where: (slot = 1 and w.workflow_run_id is not null) or (slot = 2 and m.run_id is not null)
+    or (slot = 3 and q.qid is not null) or (slot = 4 and c.candidate_id is not null)
+  select:
+    what is pick 'run' when slot = 1 pick 'measurement' when slot = 2 pick 'question' when slot = 3 else 'candidate'
+    id is pick w.workflow_run_id when slot = 1 pick m.run_id when slot = 2 pick q.qid when slot = 3 else c.candidate_id
+    label is pick t.title ?? 'Run' when slot = 1 pick m.label when slot = 2 pick q.question when slot = 3
+      else c.full_title
+    workflow_run_id is pick m.workflow_run_id when slot = 2 pick c.workflow_run_id when slot = 4 else null
+    kind is pick m.kind when slot = 2 pick c.kind when slot = 4 else null
+    `at` is pick w.started_at when slot = 1 pick m.started_at when slot = 2 else null
+    target is pick w.target when slot = 1 pick m.target when slot = 2 pick q.target when slot = 3 else c.target
+}
+
+#(doc) What the app calls each run (its title), measurement (its label), question (its text) and candidate ("Quality change 2: its title"), in one answer.
+source: names is name_rows extend {
+  primary_key: name_key
+  dimension: name_key is concat(what, '|', target, '|', id)
+  view: every is {
+    select: what, id, label, workflow_run_id, kind, `at`, target
+    limit: 50000
+  }
+}
+
+// ---- The runs table ----
+
+#(doc) Each workflow run, with its title (the workflows it ran, in order) and when it ended. Its numbers are run_facts, joined as `facts`, which only the runs table reads.
+source: workflows is workflow extend {
+  primary_key: workflow_run_id
+  join_one: t is run_title on t.workflow_run_id = workflow_run_id
+  join_one: e is run_ended on e.workflow_run_id = workflow_run_id
+  join_one: facts is run_facts on facts.workflow_run_id = workflow_run_id
+  join_many: steps on steps.workflow_run_id = workflow_run_id
+  join_many: kind_status on kind_status.workflow_run_id = workflow_run_id
+  join_many: measurements on measurements.workflow_run_id = workflow_run_id
+  join_many: checks on checks.workflow_run_id = workflow_run_id
+  join_many: check_splits on check_splits.workflow_run_id = workflow_run_id
+  join_many: candidates on candidates.workflow_run_id = workflow_run_id
+  join_many: flips on flips.workflow_run_id = workflow_run_id
+  join_many: log_samples on log_samples.workflow_run_id = workflow_run_id
+  dimension:
+    #(doc) What it ran, in order: "Improve quality, then measure latency".
+    title is t.title ?? 'Run'
+    #(doc) When its last step ended (or started, when it recorded no end).
+    ended_at is e.ended_at
+  measure:
+    workflow_count is count()
+  // What the app calls each workflow run: what it ran, and when.
+  view: run_labels is {
+    select: workflow_run_id, title, started_at, target
+    limit: 5000
+  }
+  // Workflow runs started in the last 30 days, counted by kind of work.
+  view: work_by_kind is {
+    where: started_at > now - 30 days
+    group_by: kind_status.kind, kind_status.kind_label
+    aggregate: runs is count()
+    order_by: runs desc
+  }
+  // The runs table: one row per workflow run, with its numbers (run_facts) and one status per step kind.
+  view: run_row is {
+    group_by: workflow_run_id, title, target, origin, started_at, ended_at, base_version, request, agents_version,
+      caveat, facts.quality_low, facts.quality_high, facts.quality_out_of, facts.checks_valid, facts.checks_invalid,
+      facts.checks_unverified, facts.checks_total,
+      facts.baseline_low, facts.baseline_high, facts.baseline_out_of, facts.baseline_valid, facts.baseline_checks,
+      facts.latency_total_ms, facts.latency_queries, facts.latency_p50_ms, facts.latency_p95_ms,
+      facts.latency_run_id, facts.measured_hosts,
+      facts.measurements_taken, facts.flip_total, facts.steps_stopped, facts.steps_running,
+      facts.workflows_done, facts.samples, facts.questions_sampled, facts.options_scored,
+      facts.options_faster, facts.options_over_budget
+    nest: kinds is {
+      group_by: kind_status.kind, kind_status.kind_label, kind_status.status, kind_status.status_label,
+        kind_status.reason, kind_status.reason_label
+    }
+    nest: candidates is {
+      group_by: candidates.candidate_id, candidates.kind, candidates.status, candidates.option_id,
+        candidates.target_qids, candidates.base_candidate_id, candidates.summary,
+        candidates.candidate_status.title, candidates.candidate_status.titled, candidates.candidate_status.n,
+        candidates.candidate_status.undecided, candidates.candidate_status.stop_reason_label,
+        candidates.candidate_status.base_a, candidates.candidate_status.base_b,
+        candidates.candidate_status.cand_a, candidates.candidate_status.cand_b,
+        candidates.candidate_status.out_of, candidates.candidate_status.screened_on_focus,
+        candidates.candidate_status.status_label, candidates.candidate_status.kind_label,
+        candidates.candidate_status.pr_number, candidates.candidate_status.pr_url,
+        candidates.candidate_status.version, candidates.candidate_status.reason,
+        candidates.candidate_status.reason_words,
+        candidates.candidate_status.effect_kind, candidates.candidate_status.effect_from,
+        candidates.candidate_status.effect_unit, candidates.candidate_status.effect_before,
+        candidates.candidate_status.effect_before_of, candidates.candidate_status.effect_after,
+        candidates.candidate_status.effect_after_of, candidates.candidate_status.predicted_metric,
+        candidates.candidate_status.baseline_p50_ms, candidates.candidate_status.baseline_p95_ms,
+        candidates.candidate_status.confirm_p50_ms, candidates.candidate_status.confirm_p95_ms,
+        candidates.candidate_status.confirm_test_package_words,
+        candidates.candidate_status.confirm_run_id, candidates.candidate_status.side_baseline_run_id,
+        candidates.candidate_status.baseline_basis,
+        candidates.candidate_status.baseline_tokens_per_answer,
+        candidates.candidate_status.candidate_tokens_per_answer,
+        candidates.candidate_status.token_change, candidates.candidate_status.token_rise_large
+      order_by: candidate_id
+    }
+    order_by: started_at desc
+    // The newest runs: the app says how many of `run_total` it lists.
+    limit: 500
+  }
+  // How many workflow runs there are, beside run_row's newest 500.
+  view: run_total is {
+    aggregate: runs is workflow_count
+  }
+  // One workflow run in full, in one answer. It joins every table of the run at once, so it is slow on a run with
+  // many measurements and flips: the app's run page asks for each part on its own instead (run_row, and the in_run
+  // view of measurements, checks, check_splits, flips and log_samples).
+  view: run_detail is {
+    nest: run is run_row
+    nest: steps is {
+      group_by: steps.seq, steps.task, steps.kind, steps.kind_label, steps.status, steps.status_label,
+        steps.reason, steps.reason_label, steps.run_id, steps.started_at, steps.ended_at, steps.label,
+        steps.command
+      order_by: seq
+    }
+    nest: measurements is {
+      group_by: measurements.run_id, measurements.label, measurements.seq, measurements.kind,
+        measurements.kind_label,
+        measurements.role, measurements.candidate_id, measurements.check_n, measurements.side,
+        measurements.slice, measurements.part, measurements.parts, measurements.draft, measurements.base_version,
+        measurements.content_hash, measurements.started_at, measurements.status, measurements.rerun,
+        measurements.selection, measurements.selection_reason, measurements.passed, measurements.decided,
+        measurements.questions, measurements.total_ms, measurements.queries, measurements.failed,
+        measurements.p50_ms, measurements.p95_ms, measurements.`seconds`
+      order_by: seq, started_at
+    }
+    nest: checks is {
+      group_by: checks.check_n, checks.role, checks.candidate_id, checks.run_a, checks.run_b,
+        checks.verdict, checks.failed_test, checks.cases, checks.unscored, checks.no_golden, checks.doubted,
+        checks.compared, checks.flips, checks.flip_low, checks.flip_high, checks.run_failed_flips, checks.passed_a,
+        checks.passed_b
+      order_by: check_n
+    }
+    nest: check_splits is {
+      group_by: check_splits.check_n, check_splits.side, check_splits.split, check_splits.passed,
+        check_splits.scored, check_splits.low, check_splits.high
+      order_by: check_n, side, split
+    }
+    nest: samples is {
+      group_by: log_samples.log_kind, log_samples.question_source, log_samples.window_start,
+        log_samples.window_end, log_samples.texts_read, log_samples.asks, log_samples.question_groups,
+        log_samples.share_covered_by_set, log_samples.new_groups, log_samples.sampled,
+        log_samples.sampled_asks,
+        log_samples.no_text, log_samples.label, log_samples.instruction, log_samples.discovery,
+        log_samples.follow_up
+    }
+    nest: flip_classes is {
+      group_by: flips.check_n, flips.cause, flips.owner
+      aggregate: flips is flips.flip_count
+      order_by: check_n, flips desc
+    }
+    nest: flips is {
+      group_by: flips.check_n, flips.run_a, flips.run_b, flips.qid, flips.split, flips.verdict_a,
+        flips.verdict_b, flips.cause, flips.dimension, flips.owner
+    }
+  }
+}
