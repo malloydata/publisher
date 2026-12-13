@@ -177,7 +177,6 @@ describe("upgrading a store a released server wrote", () => {
 
          const after = await readAll(store);
          expectCleared(after);
-         expectCleared(after);
          for (const [table, rows] of before) {
             if (DROPPED.has(table)) {
                expect([table, after.has(table)]).toEqual([table, false]);

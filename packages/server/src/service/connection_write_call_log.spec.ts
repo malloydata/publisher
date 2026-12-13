@@ -128,6 +128,39 @@ describe("a connection write touches only its own row", () => {
       expect(methods()).toEqual([]);
    });
 
+   it("POST of a name only the store holds answers that it already exists, from the row's unique key", async () => {
+      const duplicate = new Error("duplicate key");
+      const store = new ConnectionService(
+         fakeOf<ConnectionAdmin>({
+            finishedInitialization: Promise.resolve(),
+            publisherConfigIsFrozen: false,
+            getEnvironment: async () => environment,
+            storageManager: {
+               getRepository: () =>
+                  ({
+                     createConnection: async () => {
+                        throw duplicate;
+                     },
+                  }) as unknown as ResourceRepository,
+               getCatalogDriver: () => ({
+                  isUniqueViolation: (err: unknown) => err === duplicate,
+               }),
+            },
+         }),
+      );
+      await expect(
+         store.addConnection(
+            "analytics",
+            "events",
+            postgres("events", "new.example.com"),
+         ),
+      ).rejects.toThrow('Connection "events" already exists');
+      // The environment kept its list: the candidate was not adopted.
+      expect(environment.listApiConnections().map((c) => c.name)).toEqual([
+         "warehouse",
+      ]);
+   });
+
    it("PATCH reads and writes its own row only", async () => {
       await service.updateConnection("analytics", "warehouse", {
          postgresConnection: { host: "new.example.com" },

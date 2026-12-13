@@ -3646,11 +3646,6 @@ export class Environment {
    }
 
    /**
-    * Give this environment its version rules, backed by the registry rows of
-    * `environmentId`. Idempotent per id. `hooks` are what only the store
-    * knows: how to fetch a location, and how to write the package's row.
-    */
-   /**
     * The id of this environment's catalog row, once it is bound (every
     * served environment is): what a write of one of its resources keys its
     * row by, without reading the environment's row.
@@ -3659,6 +3654,11 @@ export class Environment {
       return this.boundEnvironmentId;
    }
 
+   /**
+    * Give this environment its version rules, backed by the registry rows of
+    * `environmentId`. Idempotent per id. `hooks` are what only the store
+    * knows: how to fetch a location, and how to write the package's row.
+    */
    public bindVersions(
       registry: VersionRegistry,
       environmentId: string,

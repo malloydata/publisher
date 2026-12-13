@@ -76,16 +76,13 @@ describe("a package write reads one row and loads one package", () => {
    }
 
    function storeOver(env: Environment, repository: unknown) {
-      const proto = EnvironmentStore.prototype as unknown as Record<
-         string,
-         unknown
-      >;
       return {
+         // The store's own lookup of an environment's row id.
+         catalogIdOf: (
+            EnvironmentStore.prototype as unknown as { catalogIdOf: unknown }
+         ).catalogIdOf,
          getEnvironment: async () => env,
          storageManager: { getRepository: () => repository },
-         isVersionedPackage: proto.isVersionedPackage,
-         addPackage: proto.addPackage,
-         updatePackage: proto.updatePackage,
       };
    }
 

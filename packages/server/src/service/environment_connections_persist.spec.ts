@@ -99,10 +99,10 @@ async function connectionNames(current: EnvironmentStore) {
       .sort();
 }
 
-/** Every repository method `run` calls on `store`'s real repository, in order. */
-// The arguments of each call repositoryCalls recorded, in order.
+/** The arguments of each call repositoryCalls recorded, in order. */
 let changes: unknown[][] = [];
 
+/** Every repository method `run` calls on `store`'s real repository, in order. */
 async function repositoryCalls(
    store: EnvironmentStore,
    run: () => Promise<unknown>,
@@ -161,6 +161,22 @@ describe("an environment PATCH writes what it carried, and nothing else", () => 
       );
       expect(calls).toEqual(["applyEnvironmentChange"]);
       expect(Object.keys(changes[0][1] as object)).toEqual(["connections"]);
+   });
+
+   it("a reload of an unchanged environment leaves its row's revision where it was", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+         readme: "same",
+      } as never);
+      const repository = first.storageManager.getRepository();
+      const before = (await repository.getEnvironmentByName(ENV))!.revision;
+      await first.getEnvironment(parseEnvironmentName(ENV), true);
+      await first.getEnvironment(parseEnvironmentName(ENV), true);
+      expect((await repository.getEnvironmentByName(ENV))!.revision).toBe(
+         before,
+      );
    });
 
    it("a change that does not save leaves README.md and memory as they were", async () => {
