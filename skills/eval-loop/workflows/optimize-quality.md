@@ -38,5 +38,4 @@ numbers, each with its label, and never one in place of the other:
   and say so.
 - **Improve result** (what the kept edits did): the confirm check's test
   split against the baseline check's, with both ranges; or, with no confirm
-  check, the last kept candidate's check. A set with no test split gives the
-  score on every question instead, and says so. None when nothing was kept.
+  check, the last kept candidate's check. None when nothing was kept.

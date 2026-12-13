@@ -6759,8 +6759,8 @@ def decide_confirm(a, st: State, cf: dict) -> int:
                 event(a, st, c["id"], "kept", reason=d["reason"])
                 notes(a, c["id"], f"Kept at the confirm check (check {cf['check']}): {why}.")
         report = ("Report its test split as the improve result." if "test" in case_splits(a.set_dir).values()
-                  else "The set has no test split: report this check's score against the baseline check's as the "
-                       "improve result, and say the set has no test split.")
+                  else "The set has no test group: report this check's working number, labelled, as "
+                       "improve-quality.md says after step 6.")
         print(f"# confirm check {cf['check']}: the kept edits together are kept on every question against the "
               f"baseline check{': ' + why if why else ''} (gained {len(sc.get('gained') or [])}, lost "
               f"{len(sc.get('lost') or [])}, net {sc.get('net', 0):+d}). {report}", file=sys.stderr)

@@ -277,7 +277,7 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
         self.assertIn("the search phase ended (search finds every working item; the gain reached the bar", self.err)
         self.assertIn("confirm check 2: the kept edits together are kept on every question", self.err)
         # Its closing line is true for this set, which has no test split.
-        self.assertIn("The set has no test split: report this check's score against the baseline check's", self.err)
+        self.assertIn("The set has no test group: report this check's working number, labelled", self.err)
         self.assertNotIn("Report its test split", self.err)
         self.assertEqual((c2["last"], st["confirmed"]), ("kept", [f"{wf}_c2"]))
         # Diagnose ran again, on the answer check's runs, before the answer phase.
