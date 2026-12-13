@@ -13,6 +13,13 @@ import {
    TrinoDialect,
 } from "@malloydata/malloy";
 import { registeredDialect } from "./materialization/domain/dialect";
+import {
+   BACKSLASH_LINE_BREAKS,
+   QUOTE_DOUBLED,
+   QUOTE_DOUBLED_BACKSLASH,
+   type StringLiteralRule,
+   stringLiteral,
+} from "./materialization/domain/sql_literal";
 
 /**
  * The segment after the last dot of a table path (`s.t` -> `t`). Not a rename
@@ -149,20 +156,11 @@ export function sqlString(value: string, dialect: string): string {
          "quoting.sqlString does not write this dialect's literal; use warehouse_sql.sqlString",
       );
    }
-   if (known === TRINO_SQL || known === PRESTO_SQL || known === SQLSERVER_SQL) {
-      return getDialect(known).sqlLiteralString(value);
-   }
-   if (known === BIGQUERY_SQL) {
-      return `'${value
-         .replace(/\\/g, "\\\\")
-         .replace(/'/g, "\\'")
-         .replace(/\n/g, "\\n")
-         .replace(/\r/g, "\\r")}'`;
-   }
-   if (known === SNOWFLAKE_SQL || known === DATABRICKS_SQL) {
-      return doubledQuoteString(value.replace(/\\/g, "\\\\"));
-   }
-   return doubledQuoteString(value);
+   if (known === undefined) return stringLiteral(value, QUOTE_DOUBLED);
+   const rule = SQL_STRING_RULES[known] ?? QUOTE_DOUBLED;
+   return rule === "malloy"
+      ? getDialect(known).sqlLiteralString(value)
+      : stringLiteral(value, rule);
 }
 
 /** Malloy's own dialects, for SQL that only ever runs on one of them. */
@@ -175,6 +173,21 @@ const MYSQL_SQL = new MySQLDialect().name;
 const TRINO_SQL = new TrinoDialect().name;
 const PRESTO_SQL = getDialect("presto").name;
 const SQLSERVER_SQL = getDialect("sqlserver").name;
+
+/**
+ * {@link sqlString}'s rule for each registered dialect that does not take
+ * the quote-doubled default: "malloy" for Malloy's own literal.
+ */
+const SQL_STRING_RULES: Readonly<
+   Partial<Record<string, StringLiteralRule | "malloy">>
+> = {
+   [TRINO_SQL]: "malloy",
+   [PRESTO_SQL]: "malloy",
+   [SQLSERVER_SQL]: "malloy",
+   [BIGQUERY_SQL]: BACKSLASH_LINE_BREAKS,
+   [SNOWFLAKE_SQL]: QUOTE_DOUBLED_BACKSLASH,
+   [DATABRICKS_SQL]: QUOTE_DOUBLED_BACKSLASH,
+};
 
 /**
  * {@link sqlString} and {@link quoteIdentifier} for SQL that only ever runs on
@@ -207,7 +220,7 @@ export function sqlStringConstant(value: string, dialect: string): string {
  * dialect: main's form where a statement wrote that for every dialect.
  */
 export function doubledQuoteString(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
+   return stringLiteral(value, QUOTE_DOUBLED);
 }
 
 /**

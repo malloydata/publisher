@@ -22,6 +22,7 @@ import {
    TOO_MANY_FIELD_PATHS,
 } from "../../../dialects/types";
 import { quoteIdentifier, TablePath } from "../../../quoting";
+import { BACKSLASH, stringLiteral } from "../../domain/sql_literal";
 import {
    BINARY_COLLATION,
    type BigQueryBuildUnread,
@@ -95,10 +96,7 @@ async function bigqueryCollatedDatasets(
 }
 
 /** A string literal for BigQuery SQL. */
-function bqString(s: string): string {
-   // MALLOY-GAP(unfiled): Dialect.sqlLiteralString in a form Publisher's bounded statement reader reads the same way
-   return `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-}
+const bqString = (s: string): string => stringLiteral(s, BACKSLASH);
 
 /**
  * The type (`BASE TABLE`, `VIEW`, …) of each of `tables` (dataset, name) that
