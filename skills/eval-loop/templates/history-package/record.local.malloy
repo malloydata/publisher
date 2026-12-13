@@ -274,6 +274,11 @@ source: subject_field is duckdb.table('rows/subject_field.parquet') extend {
   primary_key: `key`
 }
 
+#(doc) Every stored route row: one per routes_id, qid and seq.
+source: route is duckdb.table('rows/route.parquet') extend {
+  primary_key: `key`
+}
+
 // Not a stored table, and the one exception to the rule above: two constant rows, because Malloy has
 // no union. measurement_splits (answers.malloy) counts an answer once in its own split and once in `all`.
 source: split_levels is duckdb.sql("""select 'split' as level union all select 'all' as level""")

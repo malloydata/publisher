@@ -114,6 +114,32 @@ class Golden(Value):
 
 
 @dataclasses.dataclass(frozen=True)
+class Routes(Value):
+    """The routes and needs of a workload's questions on one model version
+    (Golden; golden_routes.py, golden_rules "Routes"). Per item: `qid`,
+    `golden_sha` (the fixed part the routes were checked against), `routes`
+    (each its `query`, `reading`, `source`, `view`, `joins`, `fields`, `needs`
+    and `state`), `missing` (the definitions the model lacks, so search has
+    nothing to find for them) and `state` (the best route's, or
+    `nothing_to_find`, or `none`).
+
+    Its parents are the Workload, whose `shas` hold each item's golden_sha,
+    and the Subject, whose content hash is the model version. Not the Golden
+    value: that holds the needs the search check reads today
+    (`expectedEntities`), which these routes are to replace, and a value
+    cannot be a parent of its own source. Pin builds it from the set's
+    routes files for the content hash it pins (pin.routes)."""
+    PREFIX: ClassVar[str] = "rt"
+    workload_id: str
+    subject_id: str
+    content_hash: str
+    items: list[dict[str, Any]]
+
+    def parents(self) -> list[str]:
+        return [self.workload_id, self.subject_id]
+
+
+@dataclasses.dataclass(frozen=True)
 class Subject(Value):
     """What it is measured on: the served model's content hash, the server,
     and how that server searches (`semantic` or `lexical`).

@@ -255,10 +255,9 @@ def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
     for case in cases:
         qid = case.get("qid")
         sent = next((t for ev in events for t in [sent_targets(ev, qid)] if t), [])
-        item, part, key = pin.item_of(case), pin.key_part(case), dict(keys.get(qid) or {"qid": qid})
+        item, part, key = pin.item_of(case), pin.fixed_part_of(set_dir, case), dict(keys.get(qid) or {"qid": qid})
         if sent:
             item["searchTargets"] = [{f: t[f] for f in values.TARGET_FIELDS if f in t} for t in sent]
-            part = {**part, "searchTargets": [{} for _ in sent]}
             key["targets"] = [None for _ in sent]
             where[qid] = FROM_RUN
         else:

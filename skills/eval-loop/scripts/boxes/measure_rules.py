@@ -8,7 +8,10 @@ runner and every reader asks here instead of keeping a copy:
   a follow-up, the cost cap);
 - how a query is timed (how many repeats, the typical time);
 - when one item's result is void, and which kind of void it is;
-- whether a measurement finished (`run_status`).
+- whether a measurement finished (`run_status`);
+- what a query that ran reads: its source, view, join paths and fields, from
+  the served model's own report of it (`query_shape`, `query_fields`). Golden
+  reads a route's needs with it, and the latency replay a query's shape.
 
 It never reads a golden and never says right or wrong.
 """
@@ -304,3 +307,39 @@ def run_status(*, stopped: bool, moved: Any, items: int, void: int,
     if moved or unretried or too_void(void, items):
         return "incomplete"
     return "complete"
+
+
+# ---------------------------------------------------------------- what a query reads
+# The served model reports, with each query's result, what the query reads:
+# its `path.query`, which the compiler fills in (`sourceName`, `viewName`,
+# `groupedBy`, `filteredBy`, `measures`). A field defined inside the query is
+# reported as the model fields it reads, and a field read through a join by
+# its dotted path. This is the one reader of it.
+
+def query_shape(path: Any) -> dict[str, Any] | None:
+    """A query's shape from its path report (`path.query`), or None when the
+    server sent none."""
+    q = (path or {}).get("query") if isinstance(path, dict) else None
+    return q if isinstance(q, dict) else None
+
+
+def query_fields(shape: dict[str, Any] | None) -> list[str]:
+    """Every field a query reads, as its shape names them: grouped, filtered
+    and aggregated, dotted when read through a join. In that order, each once."""
+    s = shape or {}
+    out: list[str] = []
+    for f in [*(s.get("groupedBy") or []), *(s.get("filteredBy") or []), *(s.get("measures") or [])]:
+        if f not in out:
+            out.append(f)
+    return out
+
+
+def join_paths(shape: dict[str, Any] | None) -> list[str]:
+    """The joins a query reads through: each dotted field's path less its last
+    part (`customers.state` reads through `customers`)."""
+    out: list[str] = []
+    for f in query_fields(shape):
+        head = f.rsplit(".", 1)[0] if "." in f else ""
+        if head and head not in out:
+            out.append(head)
+    return out

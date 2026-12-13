@@ -113,7 +113,7 @@
  },
  "keys": {
   "needs_review_because": {
-   "disagreed": "the two derivations disagreed on the truth model",
+   "disagreed": "the model's route and the raw derivation give different values, or the two raw derivations do; both values are kept, and whoever settles it states which is right and why",
    "held": "the repair agent could not settle it during a run",
    "unchecked": "no truth model checked it"
   },

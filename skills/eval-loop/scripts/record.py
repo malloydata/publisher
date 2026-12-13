@@ -889,6 +889,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("target", "varchar", V), ("qid", "varchar", V), ("revision", "integer", V),
         ("workflow_run_id", "varchar", V), ("at", "timestamp", V),
         ("kind", "varchar", V), ("status", "varchar", GOLDEN_STATUSES),
+        # Who has the authority over the answer (golden_rules.AUTHORITY_OF_NAME); empty for a golden
+        # that states none.
+        ("authority", "varchar", (*golden_rules.AUTHORITY_OF_NAME, "")),
         ("value_json", "varchar", V), ("canonical_query", "varchar", V), ("verify_query", "varchar", V),
         # Whether the two derivations returned the same rows on the truth model.
         ("agree", "boolean", V), ("agreement_note", "varchar", V),
@@ -1119,6 +1122,21 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("subject_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("model_path", "varchar", V), ("source", "varchar", V), ("name", "varchar", V), ("kind", "varchar", V),
         ("described", "boolean", V), ("indexed", "boolean", V)]),
+    # A golden's routes on one model version (boxes/values.Routes, golden_routes.py): one row per
+    # route, and one row with no query for a question with no route. Its parents are the Workload
+    # and the Subject; `golden_sha` is the fixed part the routes were checked against.
+    "route": (("routes_id", "qid", "seq"), [
+        ("routes_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("workload_id", "varchar", V), ("subject_id", "varchar", V), ("content_hash", "varchar", V),
+        ("qid", "varchar", V), ("golden_sha", "varchar", V), ("seq", "integer", V),
+        # The question's best route state, or nothing_to_find (it rests on a definition the model
+        # lacks) or none.
+        ("question_state", "varchar", (*golden_rules.ROUTE_STATES, "nothing_to_find", "none", "")),
+        ("query", "varchar", V), ("reading", "integer", V), ("source", "varchar", V), ("view", "varchar", V),
+        ("joins", "varchar", V), ("fields_json", "varchar", V), ("needs_json", "varchar", V),
+        ("state", "varchar", (*golden_rules.ROUTE_STATES, "")), ("why_state", "varchar", V),
+        # The definitions the model lacks, as `term: why` lines, on every row of the question.
+        ("missing_json", "varchar", V), ("at", "timestamp", V)]),
 }
 
 # The package that holds every target's history in an environment (the history

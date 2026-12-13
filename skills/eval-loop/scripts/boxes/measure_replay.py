@@ -23,7 +23,7 @@ import statistics
 import urllib.parse
 from typing import Any, Callable
 
-from boxes import values
+from boxes import measure_rules, values
 
 import ledger  # noqa: E402
 import publisher_rest  # noqa: E402
@@ -143,10 +143,9 @@ def skipped(path: Any) -> list[dict[str, Any]]:
 
 
 def shape(path: Any) -> dict[str, Any] | None:
-    """The query's shape from its path report: `sourceName`, `groupedBy`,
-    `filteredBy`, `measures`. What a table must hold to answer it."""
-    q = (path or {}).get("query") if isinstance(path, dict) else None
-    return q if isinstance(q, dict) else None
+    """The query's shape from its path report (measure_rules.query_shape):
+    what a table must hold to answer it."""
+    return measure_rules.query_shape(path)
 
 
 # --------------------------------------------------------------------------- timing

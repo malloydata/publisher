@@ -116,5 +116,153 @@ class SignOff(unittest.TestCase):
         self.assertFalse(k.may_sign("someone", "repair"))
 
 
+class SignOffSetting(unittest.TestCase):
+    """GO8: [signoff] in eval.toml. Anything it cannot use is a person."""
+
+    def test_none_is_a_person_silently(self):
+        self.assertEqual(k.signoff(None), ({"by": "person", "turnedOnBy": ""}, None))
+
+    def test_the_review_agent_needs_the_person_who_turned_it_on(self):
+        self.assertEqual(k.signoff({"by": "review_agent", "turned_on_by": "Ana"}),
+                         ({"by": "review_agent", "turnedOnBy": "Ana"}, None))
+        got, note = k.signoff({"by": "review_agent"})
+        self.assertEqual(got["by"], "person")
+        self.assertIn("names nobody in turned_on_by", note)
+
+    def test_an_unknown_signer_is_a_person_and_says_so(self):
+        got, note = k.signoff({"by": "robot", "turned_on_by": "Ana"})
+        self.assertEqual((got["by"], "'robot'" in note), ("person", True))
+
+
+class FixedPart(unittest.TestCase):
+    """GO4: a golden's hash covers its fixed part and nothing else."""
+
+    CASE = {"qid": "q", "question": "x", "split": "dev", "expectedEntities": {"required": ["measure:o:n"]},
+            "searchTargets": [{"target_type": "measure", "search_text": "n"}],
+            "golden": {"authority": "data", "kind": "scalar", "value": {"n": 1}, "status": "verified",
+                       "canonicalQuery": "run: t -> n", "verifiedBy": "verify_goldens.py --promote",
+                       "rubric": {"notes": "n"}, "mustState": "1"}}
+
+    def test_the_needs_the_status_and_the_derivation_are_outside_it(self):
+        self.assertEqual(k.fixed_part(self.CASE), {"authority": "data", "kind": "scalar", "value": {"n": 1},
+                                                   "rubric": {"notes": "n"}, "mustState": "1"})
+
+    def test_judge_evidence_on_the_context_is_inside_it_and_earlier_questions_are_not(self):
+        c = {**self.CASE, "context": {"priorQuestions": ["a"], "nextMessage": "b"}}
+        self.assertEqual(k.fixed_part(c)["context"], {"nextMessage": "b"})
+
+
+class Rubric(unittest.TestCase):
+    GOLDEN = {"value": {"revenue": 464861.08}, "unclearPolicy": "ask", "rubric": {
+        "notes": "Revenue counts every line unless the answer says otherwise.",
+        "readings": [{"reading": "every line", "value": {"revenue": 464861.08}},
+                     {"reading": "without cancelled and returned lines", "value": {"revenue": 422372.54},
+                      "mustSay": "that those lines were left out"}],
+        "tolerance": {"absolute": 850}, "traps": [{"name": "Footwear", "why": "second, not first"}]}}
+
+    def test_the_judge_reads_every_part(self):
+        self.assertEqual(k.rubric_text(self.GOLDEN).splitlines(), [
+            "Revenue counts every line unless the answer says otherwise.", "Right readings:",
+            "- every line: revenue 464,861.08",
+            "- without cancelled and returned lines: revenue 422,372.54 (it must say that those lines were left out)",
+            "A figure is right within 850 of the value.", "Wrong answers to watch for:",
+            "- Footwear: second, not first",
+            "This question's policy for an unclear question: Do not answer, and ask."])
+        self.assertEqual(k.rubric_findings(self.GOLDEN), [])
+
+    def test_a_prose_rubric_is_read_as_it_is_and_reported(self):
+        self.assertEqual(k.rubric_text({"rubric": "Correct if 1."}), "Correct if 1.")
+        self.assertIn("prose, not parts", k.rubric_findings({"rubric": "Correct if 1."})[0])
+
+
+class VerifiedByAuthority(unittest.TestCase):
+    """GO1: what verified takes depends on who has the authority."""
+
+    def blocker(self, authority, **over):
+        ev = {"rederived": True, "derivations_agree": True, "route": None, "attestation": None,
+              "definition_problems": []}
+        ev.update(over)
+        return k.verified_blocker({"authority": authority, "value": {"n": 1}} if authority else {"value": 1}, **ev)
+
+    def test_the_data_needs_two_agreeing_raw_derivations(self):
+        self.assertIsNone(self.blocker("data"))
+        self.assertIn("no second derivation", self.blocker("data", derivations_agree=False))
+
+    def test_the_models_definition_needs_a_route_that_reproduces_and_no_second_raw_derivation(self):
+        self.assertIsNone(self.blocker("model_definition", derivations_agree=False, route="reproduces"))
+        self.assertIn("no stored route", self.blocker("model_definition", route=None))
+        self.assertIn("needs review (disagreed)", self.blocker("model_definition", route="differs"))
+        self.assertIn("did not give its value", self.blocker("model_definition", rederived=False,
+                                                              route="reproduces"))
+
+    def test_a_business_definition_needs_its_definitions_attested_and_two_derivations(self):
+        self.assertIsNone(self.blocker("business_definition"))
+        self.assertIn("not settled", self.blocker("business_definition", definition_problems=["no source"]))
+
+    def test_an_attested_value_needs_a_person_and_nothing_else(self):
+        self.assertIsNone(self.blocker("attested_value", rederived=False, derivations_agree=False,
+                                       attestation="Ana, 2026-12-13"))
+        self.assertIn("--attest", self.blocker("attested_value"))
+
+    def test_nobody_and_no_authority_never_promote_a_value(self):
+        self.assertIn("criteria", self.blocker("nobody"))
+        self.assertEqual(self.blocker(None), k.NO_AUTHORITY)
+
+
+class Routes(unittest.TestCase):
+    def test_a_scalar_route_reproduces_under_the_goldens_column_name(self):
+        self.assertEqual(k.route_state({"n": 943}, [{"n": 943}], None), ("reproduces", ""))
+        state, why = k.route_state({"n": 943}, [{"count": 943}], None)
+        self.assertEqual(state, "differs")
+        self.assertIn("alias the answer's column", why)
+        self.assertEqual(k.route_state({"n": 943}, [{"n": 974}], None)[0], "differs")
+        self.assertEqual(k.route_state({"n": 943}, [], "HTTP 400: 'x' is not defined")[0], "fails")
+
+    def test_a_route_may_answer_another_reading(self):
+        g = Rubric.GOLDEN
+        self.assertEqual(k.reading_value(g, 1), {"revenue": 422372.54})
+        self.assertEqual(k.reading_value(g, None), g["value"])
+
+    def test_after_a_change_by_authority(self):
+        """GO7, and the owner's words on Q4: a rename never waits for a person;
+        an attested value never changes without one."""
+        self.assertEqual(k.after_change("attested_value", ["reproduces", "fails"]), "carry")
+        self.assertEqual(k.after_change("attested_value", ["fails"]), "rewrite")
+        self.assertEqual(k.after_change("data", []), "rewrite")
+        self.assertEqual(k.after_change("data", ["differs"]), "flag_edit")
+        self.assertEqual(k.after_change("model_definition", ["differs"], "person"), "rederive_and_report")
+        self.assertEqual(k.after_change("model_definition", ["differs"], "loop"), "needs_source")
+        for a in ("business_definition", "attested_value", "nobody"):
+            self.assertEqual(k.after_change(a, ["differs"]), "wait_for_person")
+
+
+class Disagreement(unittest.TestCase):
+    """GO2: model and raw disagree; both values kept; settled with a reason."""
+
+    def test_marked_then_resolved_with_a_reason(self):
+        g = k.mark_disagreed({"value": {"n": 943}, "status": "verified"}, {"query": "run: o -> n"}, [{"n": 974}], "t0")
+        self.assertEqual((g["status"], g["needsReviewBecause"]), ("needs_review", "disagreed"))
+        self.assertEqual((g["disagreement"]["rawValue"], g["disagreement"]["modelValue"]), ({"n": 943}, [{"n": 974}]))
+        self.assertFalse(k.scorable(g["status"]))
+        with self.assertRaises(ValueError):
+            k.resolve_disagreement(g, "raw", "Ana", "raw", "t1")
+        done = k.resolve_disagreement(g, "raw", "Ana", "the model counts customers with no delivered order", "t1")
+        self.assertEqual((done["status"], done["value"]), ("verified", {"n": 943}))
+        self.assertEqual(done["disagreement"]["resolved"]["by"], "Ana")
+        self.assertNotIn("needsReviewBecause", done)
+
+
+class Conventions(unittest.TestCase):
+    """GO3: each convention says who attested it, and its questions are the goldens'."""
+
+    def test_the_questions_come_from_the_goldens(self):
+        cases = [{"qid": "a", "golden": {"definitions": [{"term": "s", "source": "attested", "convention": "s"}]}},
+                 {"qid": "b", "golden": {"definitions": [{"term": "r", "source": "model", "field": "measure:o:r"}]}}]
+        self.assertEqual(k.convention_questions(cases), {"s": ["a"]})
+        conv = [{"id": "s", "means": "m", "source": {"by": "Ana", "when": "2026"}, "questions": ["a"]}]
+        self.assertEqual(k.convention_findings(conv, cases), [])
+        self.assertIn("Fix: import_cases.py --stamp", k.convention_findings([{**conv[0], "questions": []}], cases)[0])
+
+
 if __name__ == "__main__":
     unittest.main()

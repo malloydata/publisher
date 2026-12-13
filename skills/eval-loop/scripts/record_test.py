@@ -265,7 +265,8 @@ class FakeEval:
                  "golden": {"kind": "scalar", "value": {"n": 7}, "status": "provisional",
                             "canonicalQuery": "run: t -> { aggregate: n is count() }"}},
                 {"qid": q2, "question": "how many in 2030?", "split": "test", "state": "selected",
-                 "golden": {"kind": "unanswerable", "status": "provisional", "rubric": "r"}},
+                 "golden": {"kind": "unanswerable", "status": "provisional", "authority": "data",
+                            "rubric": {"notes": "r"}}},
                 {"qid": q3, "question": "which is best?", "split": "dev", "state": "selected"},
                 {"qid": "q1", "question": "dup"})))
             return 0, ""
@@ -5584,7 +5585,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name(t, "xx-0123456789abcdef") for t in (
             "workload", "workload_item", "subject", "measurement_item", "scorecard", "verdict",
             "comparison", "comparison_item", "search_need", "finding", "finding_item", "subject_field", "scorer",
-            "agreement", "agreement_item")]
+            "agreement", "agreement_item", "route")]
         for n in names:
             self.assertLessEqual(len(n), 63, n)
         self.assertEqual({n.split("__")[0][4:] for n in names}, set(record.SCHEMA))

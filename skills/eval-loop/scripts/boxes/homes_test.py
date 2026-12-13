@@ -22,7 +22,14 @@ HOMES = {
                   "REPAIR_DERIVATIONS_MANUAL", "REPAIR_DERIVATIONS_AUTOMATIC",
                   "AUTHORITIES", "CONSTRUCTIONS", "UNCLEAR_POLICIES", "DEFAULT_UNCLEAR_POLICY",
                   "DEFAULT_POLICY_NOTE", "unclear_policy", "SIGNERS", "DEFAULT_SIGNER", "REVIEW_AGENT_MAY",
-                  "REVIEW_AGENT_MAY_NOT", "may_sign"],
+                  "REVIEW_AGENT_MAY_NOT", "may_sign", "AUTHORITY_OF_NAME", "FIXED_PART", "fixed_part",
+                  "authority_of", "DEFINITION_SOURCES", "CONVENTION_FIELDS", "CONVENTION_SOURCE_FIELDS",
+                  "convention_questions", "convention_findings", "definition_findings", "RUBRIC_PARTS",
+                  "TOLERANCE_KINDS", "tolerance_words", "rubric_text", "rubric_findings", "VERIFIED_BY_AUTHORITY",
+                  "VERIFIED_BY_ROUTE", "NO_AUTHORITY", "verified_blocker", "ROUTE_STATES", "ROUTE_STATE_ORDER",
+                  "best_route_state", "reading_value", "route_state", "CHANGE_ACTIONS", "after_change",
+                  "DISAGREEMENT_SIDES", "mark_disagreed", "resolve_disagreement", "signoff", "TO_SUPPLY",
+                  "shape_gaps", "shape_findings"],
     "pin_rules": ["CONFIRMATIONS", "STALL_WINDOW_S", "PROBE_PAUSE_S", "index_reading", "stale_refusal",
                   "unscorable_reason", "PIN_KEYS", "served_pins", "write_pins", "set_audit"],
     "measure_rules": ["MAX_TURNS", "ANSWER_TIMEOUT_S", "ABORT_AFTER_IN_A_ROW", "CAP_FLOOR_USD", "cost_cap", "calls_cap", "paid_calls",
@@ -30,7 +37,8 @@ HOMES = {
                       "SEARCH_TIMEOUT_S", "QUERY_TIMEOUT_S", "ROWS_KEPT", "repeats", "weighted_percentile",
                       "typical_ms", "VOID_KINDS", "TURN_CAP_ERROR", "void_kind", "void_kind_of_score",
                       "voided_in_run", "VOID_SHARE_LIMIT", "too_void", "run_status", "JUDGE_CHECK_USD",
-                      "JUDGE_CHECK_REPEAT", "judge_check_sample", "DIAGNOSE_CALL_ANSWERS", "diagnose_cost"],
+                      "JUDGE_CHECK_REPEAT", "judge_check_sample", "DIAGNOSE_CALL_ANSWERS", "diagnose_cost",
+                      "query_shape", "query_fields", "join_paths"],
     "score_rules": ["JUDGE_VERDICTS", "NEITHER", "WRONG_KEY", "judge_doubt", "golden_doubted", "row_outcome", "pass_rate",
                     "JUDGE_VOTES", "LOW_CONFIDENCE", "UNSURE_CONFIDENCE", "CODE_SCORE_MAX_VALUES", "states_value",
                     "rejudge_reason", "MAX_UNSCORED_SHARE", "MAX_DOUBTED", "JUDGE_MIXED_MAX", "check_failures",
@@ -75,6 +83,7 @@ ADAPTERS = {
     ("eval-loop/scripts/improve_mode.py", "run_status"): "reads the status a run stored; decides nothing",
     ("eval-loop/scripts/query_replay.py", "stale_refusal"): "names this script's override flag",
     ("eval-loop/scripts/accept.py", "tally"): "reads accept's run rows",
+    ("eval-loop/scripts/extracts.py", "query_fields"): "reads a measured row's shape",
 }
 
 

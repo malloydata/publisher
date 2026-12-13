@@ -44,6 +44,7 @@ PARENT_COLUMNS = {
     "check": ("check_id", ("comparison_id",), ()),
     "finding": ("finding_id", ("scorecard_id", "measurement_id"), ()),
     "agreement": ("agreement_id", ("a_scorecard_id", "b_scorecard_id"), ()),
+    "route": ("routes_id", ("workload_id", "subject_id"), ()),
 }
 
 
@@ -183,6 +184,48 @@ class Store:
         """The fields Pin stored for a Subject, or None when it stored none."""
         return [{k: r[k] for k in ("model_path", "source", "name", "kind", "described", "indexed")}
                 for r in self.rows("subject_field", subject_id=subject_id)] or None
+
+    def write_routes(self, r: values.Routes) -> str:
+        """A Routes value as `route` rows: one per route, and one with no query
+        for a question with no route."""
+        rows: list[dict[str, Any]] = []
+        for it in r.items:
+            base = {"routes_id": r.id, "target": self.target, "workload_id": r.workload_id,
+                    "subject_id": r.subject_id, "content_hash": r.content_hash, "qid": it["qid"],
+                    "golden_sha": it.get("golden_sha") or "", "question_state": it.get("state") or "",
+                    "missing_json": j(it.get("missing") or []), "at": record.now()}
+            routes = it.get("routes") or []
+            if not routes:
+                rows.append({**base, "seq": 0, "query": "", "reading": None, "source": "", "view": "",
+                             "joins": "", "fields_json": "[]", "needs_json": "[]", "state": "", "why_state": ""})
+            for n, x in enumerate(routes, 1):
+                rows.append({**base, "seq": n, "query": x.get("query") or "", "reading": x.get("reading"),
+                             "source": x.get("source") or "", "view": x.get("view") or "",
+                             "joins": ",".join(x.get("joins") or []), "fields_json": j(x.get("fields") or []),
+                             "needs_json": j(x.get("needs") or []), "state": x.get("state") or "",
+                             "why_state": x.get("note") or ""})
+        self.put("route", r.id, rows)
+        return r.id
+
+    def routes(self, rid: str) -> values.Routes:
+        got = self.rows("route", routes_id=rid)
+        if not got:
+            self.one("route", "routes", routes_id=rid)
+        items: dict[str, dict[str, Any]] = {}
+        for x in sorted(got, key=lambda x: (x["qid"], x.get("seq") or 0)):
+            it = items.setdefault(x["qid"], {"qid": x["qid"], "golden_sha": x["golden_sha"],
+                                             "state": x["question_state"], "routes": [],
+                                             "missing": json.loads(x["missing_json"] or "[]")})
+            if x.get("query"):
+                it["routes"].append({"query": x["query"], "reading": x["reading"], "source": x["source"],
+                                     "view": x["view"], "joins": [y for y in (x["joins"] or "").split(",") if y],
+                                     "fields": json.loads(x["fields_json"] or "[]"),
+                                     "needs": json.loads(x["needs_json"] or "[]"), "state": x["state"],
+                                     "note": x["why_state"]})
+        r0 = got[0]
+        order = [it["qid"] for it in items.values()]
+        return values.Routes(workload_id=r0["workload_id"], subject_id=r0["subject_id"],
+                             content_hash=r0["content_hash"], items=[items[q] for q in order])
 
     def write_measurement(self, m: values.Measurement, s: values.Subject, w: values.Workload,
                           run_id: str = "", bookkeeping: dict[str, Any] | None = None,

@@ -112,10 +112,16 @@ def cmd_pin(a: argparse.Namespace) -> int:
     fields, warning = pin.fields(server)
     if fields:
         st.write_subject_fields(s.id, fields)
+    # Golden's routes and needs for this model version, as the set's routes files hold them.
+    r = pin.routes(a.set, w, s)
+    if r.items:
+        st.write_routes(r)
     print(f"pinned workload {w.id} (version {short(w.version)}, {len(w.items)} items) and subject {s.id} "
           f"(content {short(s.content_hash)}, search {s.search_mode}{model_words(s)}); "
           + (f"{len(fields)} fields of the served model" if fields else "the model's fields were not read")
-          + (f" ({warning})" if warning else ""))
+          + (f" ({warning})" if warning else "")
+          + (f"; routes {r.id} for {len(r.items)} question(s)" if r.items else
+             "; no routes checked on this model version (golden_routes.py rerun)"))
     return 0
 
 

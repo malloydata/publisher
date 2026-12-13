@@ -17,7 +17,7 @@ import pathlib
 import subprocess
 from typing import Any
 
-from boxes import pin_rules, values
+from boxes import golden_rules, pin_rules, values
 
 import check_findable  # noqa: E402
 import config  # noqa: E402
@@ -49,23 +49,42 @@ def item_of(case: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
-def key_part(case: dict[str, Any]) -> dict[str, Any]:
-    """Everything on a case that `item_of` leaves out: what only Score reads."""
-    out = {k: v for k, v in case.items() if k not in values.ITEM_FIELDS and k != "searchTargets"}
-    context = case.get("context") if isinstance(case.get("context"), dict) else {}
-    rest = {k: v for k, v in context.items() if k not in values.CONTEXT_FIELDS}
-    if rest:
-        out["context"] = rest
-    if isinstance(case.get("searchTargets"), list):
-        out["searchTargets"] = [{k: v for k, v in t.items() if k not in values.TARGET_FIELDS}
-                                if isinstance(t, dict) else t for t in case["searchTargets"]]
-    return out
+def fixed_part_of(set_dir: pathlib.Path, case: dict[str, Any]) -> dict[str, Any]:
+    """What a case's golden_sha covers: its golden's fixed part
+    (golden_rules.fixed_part). A held-out golden is sealed in the working
+    file; it is read back for the hash alone (ledger.read_cases), which says
+    nothing of it."""
+    if case.get("keySealed"):
+        sealed = ledger.sealed_keys(set_dir)
+        case = ledger.unseal(case, sealed)
+    return golden_rules.fixed_part(case)
 
 
 def shas_of(items: list[dict[str, Any]], keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Each item's `item_sha` and `golden_sha` (values.Workload)."""
+    """Each item's `item_sha` and `golden_sha` (values.Workload). `keys` are
+    the goldens' fixed parts (golden_rules.fixed_part): a new route, new needs
+    or a promotion never change a golden_sha."""
     return [{"qid": it.get("qid"), "item_sha": values.sha(it), "golden_sha": values.sha(k) if k else ""}
             for it, k in zip(items, keys)]
+
+
+# A route as a Routes value keeps it (values.Routes).
+ROUTE_KEYS = ("query", "reading", "source", "view", "joins", "fields", "needs", "state", "note")
+
+
+def routes(set_dir: pathlib.Path, w: values.Workload, s: values.Subject) -> values.Routes:
+    """The routes and needs Golden keeps for this model version: each
+    workload item's line in the set's routes files for the Subject's content
+    hash (golden_routes.py). An item with none has no entry; Pin changes
+    nothing, so a model version nobody checked has an empty Routes."""
+    import golden_routes  # noqa: E402
+    lines = golden_routes.routes_for(set_dir, s.content_hash)
+    shas = {x["qid"]: x.get("golden_sha") or "" for x in w.shas}
+    items = [{"qid": q, "golden_sha": shas.get(q, ""), "state": lines[q].get("state") or "",
+              "routes": [{k: r.get(k) for k in ROUTE_KEYS} for r in lines[q].get("routes") or []],
+              "missing": lines[q].get("missing") or []}
+             for q in sorted(lines) if q in shas]
+    return values.Routes(workload_id=w.id, subject_id=s.id, content_hash=s.content_hash, items=items)
 
 
 def workload(set_dir: pathlib.Path) -> values.Workload:
@@ -86,7 +105,7 @@ def workload(set_dir: pathlib.Path) -> values.Workload:
                          "correct the cases, then pin again.")
     version = ledger.dataset_sha(set_dir)
     meta = json.loads((set_dir / "set.json").read_text()) if (set_dir / "set.json").is_file() else {}
-    shas = shas_of(items, [key_part(c) for c in cases])
+    shas = shas_of(items, [fixed_part_of(set_dir, c) for c in cases])
     items_version, goldens_version = values.versions(shas)
     return values.Workload(set_name=meta.get("name") or set_dir.name, version=version, items=items,
                            set_dir=str(set_dir), items_version=items_version, goldens_version=goldens_version,

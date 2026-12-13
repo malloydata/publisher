@@ -66,7 +66,8 @@ CASE_COLUMNS = {"qid": "qid", "question": "question", "questionSha": "question_s
 CASE_LISTS = {"patterns": "patterns", "tags": "tags"}
 # The golden's fields with a column of their own besides its value and queries:
 # why it needs a review (golden_rules.NEEDS_REVIEW_BECAUSE) and how it was verified.
-GOLDEN_COLUMNS = {"needsReviewBecause": "needs_review_because", "verifiedBy": "verified_by"}
+GOLDEN_COLUMNS = {"needsReviewBecause": "needs_review_because", "verifiedBy": "verified_by",
+                  "authority": "authority"}
 # Never stored on the case: the golden has its own table, and the revisions
 # are columns.
 CASE_SKIP = {"golden", "goldenRevision", "caseRevision", "goldenSha", "caseSha"}
@@ -184,6 +185,7 @@ def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
             # A golden derived from live data is true as of the moment it was derived.
             "data_as_of": rec.get("dataAsOf") or rec.get("derivedAt") or "", "truth_package": rec.get("truthPackage") or "",
             "needs_review_because": because or "", "verified_by": g.get("verifiedBy") or "",
+            "authority": g.get("authority") or "",
             "golden_json": dumps(rest) if rest else "", "record_json": dumps(rows) if record else ""}
 
 

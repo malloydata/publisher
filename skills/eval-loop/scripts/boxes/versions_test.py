@@ -10,11 +10,15 @@ from boxes import compare, decide, fixtures, measure_search, pin, score_search
 from boxes.store import Store
 
 
-def repair_key(set_dir: pathlib.Path, qid: str, required: list[str]) -> None:
+def repair_key(set_dir: pathlib.Path, qid: str, required: list[str], golden: bool = True) -> None:
+    """New needs for one question's first target, and, with `golden`, a change
+    to its golden's fixed part (golden_rules.FIXED_PART) as well."""
     cases = [json.loads(x) for x in (set_dir / "cases.jsonl").read_text().splitlines()]
     for c in cases:
         if c["qid"] == qid:
             c["searchTargets"][0]["expectedEntities"] = {"required": required}
+            if golden:
+                c["golden"] = {**(c.get("golden") or {}), "mustState": "a figure, stated"}
     (set_dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
 
 
@@ -38,6 +42,14 @@ class KeyRepair(unittest.TestCase):
         st.write_workload(now)
         self.assertEqual(st.workload(self.w.id, self.w.goldens_version), self.w)
         self.assertEqual(st.workload(self.w.id, now.goldens_version), now)
+
+    def test_new_needs_alone_are_not_a_golden_change(self):
+        """GO4: the needs sit outside the golden's fixed part, so an edit that
+        changes them never sets its own question aside."""
+        repair_key(self.set, "missed", [fixtures.SALES], golden=False)
+        now = pin.workload(self.set)
+        self.assertEqual((now.id, now.goldens_version), (self.w.id, self.w.goldens_version))
+        self.assertEqual(pin.moved(self.w, now), {"items": [], "keys": []})
 
     def test_compare_sets_aside_the_repaired_item_and_decides_on_the_rest(self):
         before = score_search.score(self.m, score_search.goldens(self.set, self.w.id), self.w)
