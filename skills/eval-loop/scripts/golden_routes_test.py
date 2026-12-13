@@ -159,6 +159,42 @@ class Rerun(Base):
         self.assertEqual(res["ask"], ["held"])
 
 
+class AfterAnEditInTheLoop(Rerun):
+    """R measure --search on a candidate runs the stored routes on the edit
+    and keeps the edit's Routes value (record.golden_routes_after_edit)."""
+
+    def run_after(self, base_fields, fields, aims):
+        import argparse
+        import contextlib
+        import io
+        import record
+        st = store.Store(self.root / "record", "p")
+        mk = lambda h: values.Subject(content_hash=h, environment="e", package="p", model_path="m.malloy",  # noqa: E731
+                                      mcp_url="", publisher="http://model", search_mode="lexical")
+        base, edit = mk("hash-1"), mk("hash-2")
+        st.write_subject(base)
+        st.write_subject_fields(base.id, base_fields)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            res = record.golden_routes_after_edit(argparse.Namespace(set_dir=self.set), st, base, edit, fields, aims)
+        return res, st, edit, err.getvalue()
+
+    F = {"model_path": "m.malloy", "source": "order_items", "name": "total_sales", "kind": "measure",
+         "described": True, "indexed": False}
+
+    def test_an_edit_that_changes_no_field_asks_nobody_and_keeps_the_routes(self):
+        res, st, edit, err = self.run_after([self.F], [self.F], ["held"])
+        self.assertEqual((sorted(res["carried"]), res["ask"]), (["count", "rev"], []))
+        rid = st.rows("route", subject_id=edit.id)[0]["routes_id"]
+        self.assertEqual([i["qid"] for i in st.routes(rid).items], ["count", "rev"])
+        self.assertIn("golden routes on the edit: 2 carried over", err)
+
+    def test_an_edit_that_changes_fields_asks_for_the_questions_it_aims_at(self):
+        res, _, _, err = self.run_after([self.F], [{**self.F, "name": "revenue"}], ["held"])
+        self.assertEqual(res["ask"], ["held"])
+        self.assertIn("the edit changed the model's fields; ask the golden agent again for held", err)
+
+
 class Resolve(Base):
     def setUp(self):
         super().setUp()

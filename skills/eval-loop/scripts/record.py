@@ -4957,6 +4957,7 @@ def measure_search(a, st: State) -> int:
         print(f"# phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + f". Next: {phase_next(a, st, ph)}",
               file=sys.stderr)
         return 0
+    golden_routes_after_edit(a, store, store.subject(sr["subject"]), s, fields, oc[1].get("targets") or [])
     acc0 = search_account(a, st)
     current = store.scorecard(acc0["current_scorecard_id"])
     c = compare_box.compare(current, sc)
@@ -4995,6 +4996,36 @@ def measure_search(a, st: State) -> int:
           + ("undo the edit, then " if d.result != "kept" else "") + phase_next(a, st, ph)
           + ("" if d.result == "kept" else ". No answer run was started for it."), file=sys.stderr)
     return 0
+
+
+def golden_routes_after_edit(a, store, base, s, fields: list | None, aims: list[str]) -> dict | None:
+    """After an edit is served, run every stored route on it (golden_routes.py
+    rerun, GO7) and keep the Routes value of the edited model. The golden
+    agent is asked again, for the questions the edit aims at, only when the
+    edit changed the model's fields; a route that no longer runs, or a value
+    that moved, is a contradiction and is listed whatever the edit. It changes
+    no golden and no score: Score reads the routes from round F3 on. A route
+    check that cannot run says so and stops nothing."""
+    from boxes import pin
+    import golden_routes
+    key = lambda fs: {(f.get("source"), f.get("name"), f.get("kind")) for f in fs or []}  # noqa: E731
+    changed = key(store.subject_fields(base.id)) != key(fields)
+    try:
+        res = golden_routes.rerun(a.set_dir, golden_routes.Server(a.set_dir, s.publisher),
+                                  aims=aims if changed else None, changed_by="loop", from_model=base.content_hash)
+        r = pin.routes(a.set_dir, pin.workload(a.set_dir), s)
+    except (SystemExit, OSError, ValueError) as exc:
+        print(f"# the golden routes were not checked on the edit: {str(exc).splitlines()[0]}", file=sys.stderr)
+        return None
+    if r.items:
+        store.write_routes(r)
+    print(f"# golden routes on the edit: {len(res['carried'])} carried over"
+          + (f"; the edit changed the model's fields" if changed else "")
+          + (f"; ask the golden agent again for {', '.join(res['ask'])} "
+             f"(golden_routes.py ask --set <set> --qid <qid>)" if res["ask"] else ""), file=sys.stderr)
+    for f in res["flagged"]:
+        print(f"#   {f}", file=sys.stderr)
+    return res
 
 
 def say_selection(p: dict) -> None:

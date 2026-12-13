@@ -169,7 +169,7 @@ from agent_harness import (default_manifest,  # noqa: E402
                            manifest_skills,
                            package_skill_dirs, package_skills_sha,
                            skills_roots)
-from boxes import measure_rules, pin, pin_rules, score_rules  # noqa: E402
+from boxes import golden_rules, measure_rules, pin, pin_rules, score_rules  # noqa: E402
 from boxes.measure_answer import (RESOURCE, _strip_v, answer_all, parse_scope,  # noqa: E402
                                   recover_voided, recovery_marker, resource_json, result_text)
 from boxes import score_answer  # noqa: E402
@@ -2794,6 +2794,10 @@ def main(argv: list[str] | None = None) -> int:
         judgeSkills=a.judge_skills or [],
         mcpUrl=ledger.public_url(a.mcp_url), publisher=ledger.public_url(a.publisher),
         evalConfig=cfg.summary(),
+        # Who signs off a change to a golden's fixed part during this run
+        # (eval.toml [signoff], golden_rules.signoff): a person unless one
+        # turned the review agent on.
+        signoff=golden_rules.signoff(cfg.data.get("signoff"))[0],
         predictionsReExecuted=reexec,
         goldenCheck=golden_check,
         # The cases this run did not answer because their golden cannot be

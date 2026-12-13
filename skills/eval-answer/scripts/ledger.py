@@ -250,6 +250,9 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # The eval.toml the servers and names were read from, and what
                 # it said, so a run shows where its settings came from.
                 "evalConfig",
+                # Who signs off a change to a golden's fixed part: eval.toml
+                # [signoff] as eval-loop's golden_rules.signoff reads it.
+                "signoff",
                 "serverVersion", "improverModel",
                 # The cases judging failed on (a judge error or an unreadable
                 # reply): no verdict, counted with the voided cases.
