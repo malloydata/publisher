@@ -88,6 +88,23 @@ def paid_calls(calls: int, per_call_usd: float | None = None) -> tuple[float, fl
     return round(calls * per, 2), cost_cap(calls, per)
 
 
+# The judge check before the first paid candidate (R judge-check): by
+# default a sample of the base's answers that costs about JUDGE_CHECK_USD,
+# each judged JUDGE_CHECK_REPEAT times, the fewest that can disagree. Chosen
+# by judgement: paid run 3 judged 15 answers twice for $2.69, and found no
+# answer split.
+JUDGE_CHECK_USD = 1.0
+JUDGE_CHECK_REPEAT = 2
+
+
+def judge_check_sample(per_judgement_usd: float | None, repeat: int, answers: int) -> int:
+    """How many of `answers` the default judge check judges again: as many as
+    JUDGE_CHECK_USD buys at `per_judgement_usd` (DEFAULT_ANSWER_USD when no
+    run measured it), `repeat` judgements each; at least one."""
+    per = per_judgement_usd if per_judgement_usd and per_judgement_usd > 0 else DEFAULT_ANSWER_USD
+    return max(1, min(answers, int(round(JUDGE_CHECK_USD / (per * max(repeat, 1)), 9))))
+
+
 def over_cap(expected: float, cap: float, units: int, unit: str,
              sample_flag: str = "--sample") -> tuple[str, list[str]] | None:
     """Why paid work that is not an answer run must not start, and the flags

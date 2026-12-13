@@ -43,7 +43,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    test.
    Flips and doubted goldens do not stop you: start the repair agent for a
    doubted golden (`../reference/repair-agent.md`; with an agent set, `R
-   decide` starts it) and carry on. Then `R judge-check`; while `R
+   decide` starts it) and carry on. Then `R judge-check`: about $1, and
+   free when an earlier run of this set with the same judge and goldens has
+   one (`R show` names it). While `R
    candidate` refuses for mixed verdicts, start the repair agent for each
    named rubric and run `R judge-check --again`, or go ahead with `R
    candidate --why "..."`, which leaves those questions out of its targets

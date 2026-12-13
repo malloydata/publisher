@@ -23,8 +23,8 @@ an `improve-quality` run on this set must start in a fresh session
    table, or a draft that is not the published version; its Fix line says
    what to do. `R check --abandon` drops a check that cannot be finished.
 4. `R check` (classifies flips, tests validity: `concepts.md`, "When a
-   quality number counts"). Then `R judge-check`, once per set version
-   (`../reference/checking-the-judge.md`).
+   quality number counts"). Then `R judge-check`, once per set version and
+   judge (`../reference/checking-the-judge.md`).
 5. **Decide whether the number stands.** INVALID: clear what you can
    (`concepts.md`, "When something is stuck") and measure again once. Still
    INVALID: say which test failed and who fixes it. A doubted golden: start

@@ -40,7 +40,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     rule; dropped there, it gets no answer run
   R check [--skip-triage]
                     quality, after run b: classify flips, test validity
-  R judge-check [--run LABEL] [--sample N (default every answer)] [--repeat 3] [--again] [--max-cost-usd X]
+  R judge-check [--run LABEL] [--sample N (default about $1 of answers)] [--repeat 2] [--again] [--max-cost-usd X]
                     judge a sample of a quality run's answers again and store
                     how often a sure verdict changed; once per set version.
                     It prints what it expects to spend (each judgement at
@@ -206,6 +206,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 from boxes import diagnose_rules, golden_rules, propose_rules, score_rules  # noqa: E402
 from boxes import decide_rules  # noqa: E402  (the keep rules, their numbers and words)
+from boxes import measure_rules  # noqa: E402
 EVAL_PY = HERE / "eval.py"
 
 PREFIX = "opt_"
@@ -529,11 +530,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # (score_rules.answer_search_group), read over the verdict's.
         ("search_group", "varchar", V)]),
     # One sample of a run's answers judged again (check_judge.py --from-run),
-    # once per set version: how often a verdict the judge was sure of came out
+    # once per set version and judge: how often a verdict the judge was sure of came out
     # differently, which says whether its confidence can be trusted.
     "judge_check": (("workflow_run_id", "run_id"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
         ("set_sha", "varchar", V), ("at", "timestamp", V), ("judge_model", "varchar", V),
+        # The judge the check judged with (judge_version_of): a later run of the
+        # same set version and judge reuses the check.
+        ("judge_version", "varchar", V),
         ("repeat", "integer", V), ("sampled", "integer", V), ("sure", "integer", V),
         ("sure_changed", "integer", V), ("changed", "integer", V), ("unstable", "integer", V)]),
     # What each answer searched for and got back (search_rows.py has the
@@ -1748,8 +1752,10 @@ def show_report(a, st: State) -> dict:
     rep["search"] = search_show(a, st, splits)
     ph = loop_phase(a, st)
     rep["phase"] = {"phase": ph["phase"], "why": ph["why"], "next": phase_next(ph),
-                    "open": [f.id for f in ph["open"]], "waiting": ph["waiting"]}
+                    "open": [f.id for f in ph["open"]], "waiting": ph["waiting"], "reconfirm": ph["reconfirm"]}
     rep["waiting_for"] = waiting_for(st, ph["phase"])
+    jc = judge_checks(a, st) if base else []
+    rep["judge_check"] = judge_check_words(st, jc[-1]) if jc else ""
     return rep
 
 
@@ -1837,6 +1843,8 @@ def cmd_show(a) -> int:
     out = [f"workflow {rep['workflow']} on {rep['target']}; step: {rep['step'] or 'none open'}"]
     if rep["budget"]:
         out.append(f"budget: {rep['budget']}")
+    if rep["judge_check"]:
+        out.append(f"judge check: {rep['judge_check']}")
     for ck in rep["checks"]:
         who = ck["role"] + (f" c{ck['candidate']}" if ck["candidate"] else "")
         out.append(f"check {ck['n']} ({who}{', the base' if ck['base'] else ''}): {ck['verdict']}"
@@ -8367,17 +8375,19 @@ def cmd_backfill(a) -> int:
 
 
 def cmd_judge_check(a) -> int:
-    """Judge every answer of one quality run again, 3 times each
-    (`check_judge.py --from-run`), and store how often a verdict changed as a
-    `judge_check` row. Once per set version, before the first quality
-    candidate: `R candidate` refuses without it, and while more than
-    JUDGE_MIXED_MAX of the answers got mixed verdicts, unless --why says why
-    to go ahead, since a failure the
-    judge cannot agree on is the rubric's before it is the answerer's. After
-    fixing those rubrics, --again judges the same run under them. The run is
-    the last quality run this workflow run measured, unless --run names
-    another. It prints the questions with mixed verdicts; the table holds
-    counts only."""
+    """Judge a sample of one quality run's answers again (`check_judge.py
+    --from-run`), each JUDGE_CHECK_REPEAT times, and store how often a
+    verdict changed as a `judge_check` row. Its result depends on the judge
+    and the set version, not on the run: once per set version and judge,
+    before the first quality candidate. A later run of the same set with the
+    same judge reuses it (judge_checks). `R candidate` refuses without it,
+    and while more than JUDGE_MIXED_MAX of the answers got mixed verdicts,
+    unless --why says why to go ahead, since a failure the judge cannot agree
+    on is the rubric's before it is the answerer's. After fixing those
+    rubrics, --again judges the same run under them. The run is the last
+    quality run this workflow run measured, unless --run names another. The
+    default sample costs about measure_rules.JUDGE_CHECK_USD. It prints the
+    questions with mixed verdicts; the table holds counts only."""
     st = State.load(a.out)
     st.wf
     label = a.run or st.get("last_quality_run")
@@ -8388,16 +8398,17 @@ def cmd_judge_check(a) -> int:
         raise Refused(f"no run folder at {run}.", "R judge-check --run <a label this machine still has>")
     meta = json.loads((run / "run.json").read_text())
     sha = meta.get("datasetSha")
-    done = [r for r in stored_rows(a, "judge_check")
-            if r.get("target") == st.get("target") and (r.get("set_sha") or "") == (sha or "")]
+    done = judge_check_rows(a, st, sha, judge_version_of(meta))
     if done and not a.again:
-        print(f"# set version {str(sha)[:12]} already has a judge check ({done[0].get('run_id')}); "
-              f"--again to run another.", file=sys.stderr)
+        print(f"# set version {str(sha)[:12]} with this judge already has a judge check: "
+              f"{judge_check_words(st, done[-1])}; --again to run another.", file=sys.stderr)
         return 0
     import check_judge
-    from boxes import measure_rules
-    answers = len(check_judge.sample_answers(run, a.sample or EVERY_ANSWER))
-    expected, default_cap = check_judge.estimate(run, answers, a.repeat)
+    repeat = a.repeat or measure_rules.JUDGE_CHECK_REPEAT
+    available = len(check_judge.sample_answers(run, EVERY_ANSWER))
+    sample = a.sample or measure_rules.judge_check_sample(check_judge.judge_cost_per_answer(run), repeat, available)
+    answers = len(check_judge.sample_answers(run, sample))
+    expected, default_cap = check_judge.estimate(run, answers, repeat)
     too_much = measure_rules.over_cap(expected, a.max_cost_usd if a.max_cost_usd is not None else default_cap,
                                       answers, "answer")
     if too_much:
@@ -8405,9 +8416,12 @@ def cmd_judge_check(a) -> int:
         raise Refused(f"the judge check {too_much[0]}.",
                       " or ".join(f"R judge-check {again}{f}" for f in too_much[1]))
     budget_refusal(a, st, expected, "the judge check")
+    print(f"# the judge check: {answers} of {available} answers, each judged {repeat} times: about ${expected:.2f} "
+          f"(cap ${a.max_cost_usd if a.max_cost_usd is not None else default_cap:g}). A later run of this set with "
+          f"the same judge and goldens reuses it.", file=sys.stderr)
     report = run / "judge_check.json"
     rc, _ = call(["SCRIPT", "check_judge.py", "--set", str(a.set_dir), "--from-run", str(run),
-                  "--sample", str(a.sample or EVERY_ANSWER), "--repeat", str(a.repeat), "--out", str(report),
+                  "--sample", str(sample), "--repeat", str(repeat), "--out", str(report),
                   *(["--max-cost-usd", f"{a.max_cost_usd:g}"] if a.max_cost_usd is not None else [])],
                  a.env_file)
     capped = json.loads(report.read_text()) if rc != 0 and report.is_file() else {}
@@ -8425,7 +8439,7 @@ def cmd_judge_check(a) -> int:
                       "read its output above, fix, run again")
     r = json.loads(report.read_text())
     write(a.out, "judge_check", label, [{
-        **base_row(st), "run_id": label, "set_sha": sha, "at": now(),
+        **base_row(st), "run_id": label, "set_sha": sha, "judge_version": judge_version_of(meta), "at": now(),
         "judge_model": r.get("judgeModel"), "repeat": r.get("repeat"), "sampled": r.get("sampled"),
         "sure": r.get("sure"), "sure_changed": r.get("sureChanged"), "changed": r.get("changed"),
         "unstable": r.get("unstable")}])
@@ -8455,8 +8469,36 @@ def cmd_judge_check(a) -> int:
     return 0
 
 
+def judge_version_of(meta: dict) -> str:
+    """The judge a run's verdicts came from, as one value: its model, the
+    judge's version and its prompt. A judge check of one judge says nothing
+    about another."""
+    return (f"{meta.get('judgeModel') or '-'}/{meta.get('judgeVersion') or '-'}/"
+            f"{str(meta.get('judgePromptSha') or '-')[:12]}")
+
+
+def judge_check_rows(a, st: State, sha: str | None, judge: str) -> list[dict]:
+    """The stored judge checks of one set version and judge, from any
+    workflow run, oldest first."""
+    rows = [r for r in stored_rows(a, "judge_check")
+            if r.get("target") == st.get("target") and (r.get("set_sha") or "") == (sha or "")
+            and (r.get("judge_version") or "") == judge]
+    # By time, then by the order the rows were stored.
+    return [r for _, r in sorted(enumerate(rows), key=lambda x: (str(x[1].get("at") or ""), x[0]))]
+
+
+def judge_check_words(st: State, r: dict) -> str:
+    """Which judge check is relied on, in words: this workflow run's, or the
+    one an earlier run of the same set and judge stored."""
+    who = ("this workflow run's" if r.get("workflow_run_id") == st.wf
+           else f"the one workflow run {r.get('workflow_run_id')} stored")
+    return (f"relied on {who} ({r.get('run_id')}, {str(r.get('at') or '')[:10]}): {r.get('unstable') or 0} of "
+            f"{r.get('sampled') or 0} answers split")
+
+
 # The judge check before a quality candidate (concepts.md, "The keep rule"):
-# every answer of a baseline run judged JUDGE_REPEAT times. More than
+# a sample of a baseline run's answers judged again (measure_rules,
+# JUDGE_CHECK_USD and JUDGE_CHECK_REPEAT). More than
 # JUDGE_MIXED_MAX (score_rules) of them with mixed outcomes means rubrics to
 # fix first.
 EVERY_ANSWER = 1_000_000
@@ -8469,16 +8511,14 @@ def judge_mixed_share(r: dict) -> float:
 
 
 def judge_checks(a, st: State) -> list[dict]:
-    """The judge check rows of the baseline's set version, oldest first."""
+    """The judge check rows of the baseline's set version and judge, from
+    any workflow run, oldest first."""
     bck = st["checks"].get(str(st.get("baseline_check") or "")) or {}
     try:
-        sha = json.loads((run_dir(a, (bck.get("a") or [""])[0]) / "run.json").read_text()).get("datasetSha")
+        meta = json.loads((run_dir(a, (bck.get("a") or [""])[0]) / "run.json").read_text())
     except (OSError, ValueError):
-        sha = None
-    rows = [r for r in stored_rows(a, "judge_check")
-            if r.get("target") == st.get("target") and (r.get("set_sha") or "") == (sha or "")]
-    # By time, then by the order the rows were stored.
-    return [r for _, r in sorted(enumerate(rows), key=lambda x: (str(x[1].get("at") or ""), x[0]))]
+        meta = {}
+    return judge_check_rows(a, st, meta.get("datasetSha"), judge_version_of(meta))
 
 
 def judge_mixed_qids(a, st: State) -> list[str]:
@@ -8506,8 +8546,9 @@ def judge_check_refusal(a, st: State) -> tuple[str, str, str] | None:
     verdicts. None when it may. The conductor may go past it with --why."""
     rows = judge_checks(a, st)
     if not rows:
-        return ("no_judge_check", "this set version has no judge check: before blaming the answerer, judge "
-                "every baseline answer 3 times.", "R judge-check")
+        return ("no_judge_check", "this set version has no judge check with this judge: before blaming the "
+                "answerer, judge a sample of the baseline's answers again (about "
+                f"${measure_rules.JUDGE_CHECK_USD:.0f}).", "R judge-check")
     last = rows[-1]
     if judge_mixed_share(last) > JUDGE_MIXED_MAX:
         mixed = judge_mixed_qids(a, st)
@@ -9864,10 +9905,13 @@ def parser() -> argparse.ArgumentParser:
                     help="a changed rubric: run labels whose answer was wrong for another reason, which it "
                          "must still fail; or none")
 
-    jc = P("judge-check", "judge a quality run's answers again; once per set version, before any candidate")
+    jc = P("judge-check", "judge a sample of a quality run's answers again; once per set version and judge, before "
+                          "any candidate")
     jc.add_argument("--run", default=None, help="the run's label; default the last quality run measured")
-    jc.add_argument("--sample", type=int, default=0, help="how many answers to judge again; default every one")
-    jc.add_argument("--repeat", type=int, default=3, help="how many times each")
+    jc.add_argument("--sample", type=int, default=0,
+                    help="how many answers to judge again; default as many as about $1 buys")
+    jc.add_argument("--repeat", type=int, default=0,
+                    help=f"how many times each; default {measure_rules.JUDGE_CHECK_REPEAT}")
     jc.add_argument("--again", action="store_true", help="even when this set version has a check")
     jc.add_argument("--max-cost-usd", type=float, default=None,
                     help="stop judging new answers once the judge has cost this much; nothing is stored "

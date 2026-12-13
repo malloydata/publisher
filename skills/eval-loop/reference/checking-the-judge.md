@@ -52,17 +52,23 @@ settle it again and record why. Do not delete it.
 
 ## Judging a run's answers again (the judge check)
 
-`check_judge.py --from-run <run>` (what `R judge-check` calls, once per set
-version, before the first quality candidate) judges a run's answers again,
-`--repeat` times each (3 by default), with the run's own judge.
+`check_judge.py --from-run <run>` (what `R judge-check` calls before the
+first quality candidate) judges a run's answers again, `--repeat` times each,
+with the run's own judge.
 
-- **What it samples.** Every answer a judge decided, `needs_human` ones
+- **Once per set version and judge.** Its result depends on the judge (its
+  model, version and prompt) and the set version, not on the run. The row
+  stores both, and a later run of the same set with the same judge reuses
+  it: the gate holds, `R judge-check` spends nothing, and `R show` says which
+  run's check it relies on. A new judge or a changed golden needs a new one.
+- **What it samples.** Answers a judge decided, `needs_human` ones
   included. Not an answer the script scored by code, nor one the `mustNotUse`
-  veto decided. `--sample N` caps how many; `R judge-check` passes every
-  answer.
-- **What it costs.** Every answer judged `--repeat` times costs about
-  `--repeat` times what the run's judge spent, more than an answer run.
-  It prints that estimate and its cost cap before it spends
+  veto decided. `R judge-check` judges as many as about $1 buys
+  (`measure_rules.JUDGE_CHECK_USD`), each twice (`JUDGE_CHECK_REPEAT`), the
+  fewest judgements that can disagree; `--sample N` and `--repeat N` change
+  both.
+- **What it costs.** Each judgement costs about what the run's judge spent
+  on one answer. It prints that estimate and its cost cap before it spends
   (`measure_rules.paid_calls`), and refuses when the estimate passes the
   cost cap or the run's budget, naming a `--sample` that fits the cap or a
   higher `--max-cost-usd`. `eval.py diagnose` prints its own the same way.

@@ -2332,7 +2332,7 @@ source: needs is {db}.sql(\"\"\"{entity_needs}\"\"\") extend {{
 }}
 
 
-// A sample of one run's answers judged again, once per set version
+// A sample of one run's answers judged again, once per set version and judge
 // (R judge-check): how often a verdict the judge was sure of came out
 // differently. Counts only; no verdict text.
 source: judge_checks is {db}.sql(\"\"\"{judge_check}\"\"\") extend {{
@@ -2342,7 +2342,7 @@ source: judge_checks is {db}.sql(\"\"\"{judge_check}\"\"\") extend {{
     sure_total is sum(sure)
     sure_changed_total is sum(sure_changed)
   view: by_set_version is {{
-    select: workflow_run_id, run_id, set_sha, `at`, judge_model, `repeat`, sampled, sure,
+    select: workflow_run_id, run_id, set_sha, judge_version, `at`, judge_model, `repeat`, sampled, sure,
       sure_changed, changed, unstable
     order_by: `at` desc
     limit: 200

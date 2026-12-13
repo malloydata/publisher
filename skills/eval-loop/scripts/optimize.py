@@ -128,6 +128,14 @@ class Run:
             raise Stop(EXIT_BUDGET, "budget_reached",
                        f"{what} would cost about ${need:.2f}; ${max(left, 0):.2f} of ${self.a.budget_usd:.2f} left")
 
+    def afford_usd(self, usd: float, what: str) -> None:
+        """Stop before a step whose estimate in dollars passes the budget left."""
+        need = usd * 1.3
+        left = self.a.budget_usd - record.spent_usd(self.ns, self.st())
+        if need > left:
+            raise Stop(EXIT_BUDGET, "budget_reached",
+                       f"{what} would cost about ${need:.2f}; ${max(left, 0):.2f} of ${self.a.budget_usd:.2f} left")
+
     def conductor(self, task: str, request: dict, name: str) -> dict:
         got = record.agent_call(self.ns, self.st(), "conductor", {"task": task, **request}, name)
         return got or {}
@@ -183,11 +191,11 @@ def repair_doubted(run: Run, labels: list[str], why: str) -> None:
 
 
 def judge_check(run: Run) -> list[str]:
-    """Run the judge check when the set version has none. Returns the --why
+    """Run the judge check when the set version and judge have none. Returns the --why
     a candidate needs to go past a gate it still finds."""
     gate = record.judge_check_refusal(run.ns, run.st())
     if gate and gate[0] == "no_judge_check":
-        run.afford(set_size(run.a), 3, "the judge check")
+        run.afford_usd(record.measure_rules.JUDGE_CHECK_USD, "the judge check")
         run.R("judge-check")
         gate = record.judge_check_refusal(run.ns, run.st())
     if gate:

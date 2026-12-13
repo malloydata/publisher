@@ -416,8 +416,14 @@ class Base(unittest.TestCase):
                 {"rows": [{"qid": q, "mixed": True} for q in mixed]}))
         record.write(self.out, "judge_check", f"jc{n}", [{
             "workflow_run_id": "w", "target": TARGET, "run_id": f"jc{n}", "set_sha": self.set_sha(),
+            "judge_version": self.judge_version(),
             "at": record.now(), "judge_model": "sonnet", "repeat": 3, "sampled": sampled, "sure": sampled,
             "sure_changed": 0, "changed": unstable, "unstable": unstable}])
+
+    def judge_version(self):
+        st = self.state()
+        ck = st["checks"][str(st["baseline_check"])]
+        return record.judge_version_of(json.loads((self.work / "runs" / ck["a"][0] / "run.json").read_text()))
 
     def set_sha(self):
         st = self.state()
@@ -6776,6 +6782,71 @@ class JudgeCheckTest(Base):
         self.assertIn("the judge check expects about $4.01 for 15 answer(s), past its cost cap $2", msg)
         self.assertIn("Fix: R judge-check --sample 7 or R judge-check --max-cost-usd 7", msg)
         self.assertEqual([w for w in seen if w[:2] == ["SCRIPT", "check_judge.py"]], [])
+
+    def earlier_check(self, store: pathlib.Path, judge_version: str, unstable: int = 0) -> None:
+        """A judge check an earlier workflow run of this set stored in local storage."""
+        src = self.tmp / f"earlier-{judge_version.replace('/', '-')}"
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(src, "judge_check", "earlier", [{
+                "workflow_run_id": "261201000000_aaaaaa", "target": TARGET, "run_id": "q-261201000000_aaaaaa-1a",
+                "set_sha": self.set_sha(), "judge_version": judge_version, "at": "2026-12-01T00:00:00+00:00",
+                "judge_model": "opus", "repeat": 2, "sampled": 5, "sure": 5, "sure_changed": 0, "changed": 0,
+                "unstable": unstable}])
+        record.local_load(store, src / "opt_judge_check__earlier.csv")
+
+    def test_a_later_run_of_the_set_with_the_same_judge_and_goldens_reuses_the_judge_check(self):
+        record.judge_check_refusal = self._jcr
+        store = self.tmp / "store"
+        (self.set / "eval.toml").write_text(f'[storage]\nkind = "local"\ndir = "{store}"\n')
+        # With an eval.toml R checks the servers it names: none runs here.
+        for name, fn in (("watch_guard", lambda a: None), ("served_guards", lambda a, st, role: None),
+                         ("wait_for_index", lambda a, st: None)):
+            patcher = mock.patch.object(record, name, fn)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.baseline()
+        # Another judge's check does not count for this one.
+        self.earlier_check(store, "sonnet/9/caf2e62eecca")
+        self.assertIn("no judge check", self.refused("candidate", "--targets", "q1", "--title", "t"))
+        # The same judge and the same goldens: the earlier run's check holds, and R show says whose it is.
+        self.earlier_check(store, self.judge_version())
+        rc, _ = self.R("candidate", "--targets", "q1", "--title", "t")
+        self.assertEqual(rc, 0, self.err)
+        shown = self.R("show")[1]
+        self.assertIn("judge check: relied on the one workflow run 261201000000_aaaaaa stored "
+                      "(q-261201000000_aaaaaa-1a, 2026-12-01): 0 of 5 answers split", shown)
+        # R judge-check itself says so and spends nothing.
+        self.checked = []
+        record.call = self.fake_check
+        self.R("judge-check")
+        self.assertEqual(self.checked, [])
+        self.assertIn("261201000000_aaaaaa", self.err)
+
+    def test_the_default_judge_check_is_a_sample_of_about_a_dollar_and_says_its_estimate(self):
+        self.checked = []
+        seen = []
+
+        def recorded(words, env_file, capture=False):
+            seen.append(words)
+            return self.fake_check(words, env_file, capture)
+        record.call = recorded
+        import check_judge
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        with mock.patch.object(check_judge, "sample_answers", lambda run, n: [{}] * min(n, 10)):
+            self.R("judge-check")
+        words = next(w for w in seen if w[:2] == ["SCRIPT", "check_judge.py"])
+        # No judge cost recorded: each judgement priced as one answer, $0.25; two judgements an answer.
+        sample = record.measure_rules.judge_check_sample(None, 2, 10)
+        self.assertEqual((words[words.index("--sample") + 1], words[words.index("--repeat") + 1]),
+                         (str(sample), "2"))
+        self.assertEqual(sample, 2)
+        self.assertIn("# the judge check: 2 of 10 answers, each judged 2 times: about $1.00", self.err)
+        self.assertEqual(self.rows("opt_judge_check__")[0]["judge_version"], self.judge_version_of_last())
+
+    def judge_version_of_last(self):
+        label = self.state()["last_quality_run"]
+        return record.judge_version_of(json.loads((self.work / "runs" / label / "run.json").read_text()))
 
     def test_going_past_a_missing_judge_check_is_asked_once(self):
         record.judge_check_refusal = self._jcr

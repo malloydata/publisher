@@ -72,7 +72,7 @@ in `record.py` lists every placeholder.
     back). Ranks are positions: search sends no score.
   - Per answer, its transcript (`message`, `scripts/message_rows.py`): one row
     per block, a long block in pieces of 32,000 characters. Nothing is cut.
-  - Per set version: one `judge_check` row from `R judge-check`, counts only.
+  - Per set version and judge: one `judge_check` row from `R judge-check`, counts only.
   - Per measurement: the answerer and judge models, the turn limit and when
     it ended. Its cost is the sum of its answers' `cost_usd`.
   - Per replayed query: its error, its text, its fastest and slowest repeat,
