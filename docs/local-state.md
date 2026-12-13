@@ -161,11 +161,12 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
 - **The role** needs to create tables in its default schema. At each boot the shape check also creates and drops a
   scratch schema (`publisher_shape_<pid>_<time>`) to build the declared shape in.
 - **One process per catalog,** as with the file: two servers on one Postgres catalog is not supported.
-- **The catalog and the server root are one state.** The records name the versions whose files are under
-  `publisher_data/`, and startup removes a version folder no record names. So point a server root at one catalog for
-  its life: switching `store.backend` to `postgres` on a root that has run on `publisher.db`, or back on one that has
-  run on Postgres, opens records that do not describe its files. A URL set alone switches nothing: under the default
-  `store.backend=duckdb` it is ignored, with a `store_postgres_url_ignored` warning at boot. Moving an existing `publisher.db` into Postgres is not
+- **Switching `store.backend` switches the state of record.** Package files stay under `publisher_data/` for both
+  backends. The store a boot opens is the state of record: its environments, packages and versions are what the
+  server serves, and startup removes a version folder that store does not name, so the other backend's version folders
+  under the root are cleaned up. To start the store you switch to from the config, boot once with
+  `--initialize-storage`. A URL set alone switches nothing: under the default `store.backend=duckdb` it is ignored,
+  with a `store_postgres_url_ignored` warning at boot. Moving an existing `publisher.db` into Postgres is not
   supported yet.
 - **Readiness follows the database.** A boot that cannot reach Postgres waits, not ready and alive, retrying with
   backoff until it answers; a refused password or a store too new fails the boot as before. While serving, a lost
