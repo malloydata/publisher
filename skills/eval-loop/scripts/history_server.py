@@ -1,10 +1,10 @@
 """The history package served by a real Publisher, for the tests that check the
 history model through Malloy. Stdlib only. Not used outside the tests.
 
-The oracle for the model is Malloy as Publisher runs it: a test builds the
-package with history_model.py over a record the real writers wrote, starts
-the built server (packages/server/dist/server.mjs) on it, and reads rows over
-REST, as the app does.
+The oracle for the model is Malloy as Publisher runs it: a test stores a
+record the real writers wrote, the server serves the package history_model.py
+lays down over it, and the test reads rows over REST, as the app does. One
+server serves one package; the fixtures take turns as its rows (Served).
 
 HISTORY_SERVER names the server to run (default: this repository's built
 one). HISTORY_SERVER_REQUIRED=1 makes a missing server a failure instead of
@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shutil
 import socket
 import subprocess
 import time
@@ -44,22 +45,26 @@ def need_server(case: type[unittest.TestCase] | unittest.TestCase) -> None:
 
 
 class Served:
-    """One Publisher serving `packages` ({name: folder}) in environment `default`, in watch mode, so it reads
-    each folder in place."""
+    """One Publisher serving one history package (`history`), in watch mode, so it reads the folder in place.
+    The fixtures share it: each is a rows/ folder of its own (record.local_load), and rows(name, ...) moves that
+    folder into the package before it queries. Every fixture's model files are the same (the template's, over the
+    local record); only its stored rows differ, and the record is read from its Parquet files on every query, so
+    no reload is needed. One package keeps the server small however many fixtures there are: each package it
+    serves compiles the whole history model."""
 
-    def __init__(self, root: pathlib.Path, packages: dict[str, pathlib.Path]):
+    def __init__(self, root: pathlib.Path, fixtures: dict[str, pathlib.Path] | None = None):
         ports = os.environ.get("HISTORY_PORTS")
         self.port, self.mcp = (int(p) for p in ports.split(",")) if ports else (free_port(), free_port())
         root.mkdir(parents=True, exist_ok=True)
+        self.package = build_package(root / "history")
+        self.fixtures = dict(fixtures or {})
+        self.current: str | None = None
         (root / "publisher.config.json").write_text(json.dumps({"frozenConfig": False, "environments": [{
             "name": "default", "connections": [],
-            "packages": [{"name": n, "location": str(p)} for n, p in packages.items()]}]}))
+            "packages": [{"name": "history", "location": str(self.package)}]}]}))
         self.log = root / "server.log"
         self._out = self.log.open("w")
-        # Every fixture is a package of its own, each compiling the whole history model: past about twenty, the
-        # server outgrows node's default heap.
-        env = {**os.environ, "EMBEDDING_API_KEY": "",
-               "NODE_OPTIONS": os.environ.get("NODE_OPTIONS") or "--max-old-space-size=8192"}
+        env = {**os.environ, "EMBEDDING_API_KEY": "", "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY": ""}
         self.proc = subprocess.Popen(
             ["node", str(SERVER), "--port", str(self.port), "--mcp-port", str(self.mcp), "--host", "127.0.0.1",
              "--root", str(root), "--config", str(root / "publisher.config.json"), "--watch-env", "default",
@@ -68,7 +73,7 @@ class Served:
         self.wait()
 
     def wait(self, seconds: float = 300) -> None:
-        """Until the server serves every package. A CI runner is slow to start it, so the wait is long and
+        """Until the server serves the package. A CI runner is slow to start it, so the wait is long and
         the failure says what the server last answered."""
         end = time.time() + seconds
         last = "no answer yet"
@@ -88,10 +93,27 @@ class Served:
         raise AssertionError(f"Publisher did not reach serving in {seconds:g}s (last: {last}): "
                              f"{self.log.read_text()[-2000:]}")
 
-    def rows(self, package: str, query: str, model: str = "history.malloy") -> list[dict[str, Any]]:
+    def rows_dir(self, name: str) -> pathlib.Path:
+        """Where fixture `name`'s stored rows are now: in the package while it is the one served."""
+        return self.package / "rows" if name == self.current else self.fixtures[name]
+
+    def use(self, name: str) -> None:
+        """Make fixture `name`'s rows the package's."""
+        if name == self.current:
+            return
+        served = self.package / "rows"
+        if self.current is not None:
+            served.rename(self.fixtures[self.current])
+        else:
+            shutil.rmtree(served, ignore_errors=True)
+        self.fixtures[name].rename(served)
+        self.current = name
+
+    def rows(self, name: str, query: str, model: str = "history.malloy") -> list[dict[str, Any]]:
+        self.use(name)
         body = json.dumps({"query": query, "compactJson": True}).encode()
         req = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/api/v0/environments/default/packages/{package}/models/{model}/query",
+            f"http://127.0.0.1:{self.port}/api/v0/environments/default/packages/history/models/{model}/query",
             data=body, headers={"content-type": "application/json"})
         try:
             return json.loads(json.load(urllib.request.urlopen(req, timeout=120))["result"])
@@ -107,14 +129,66 @@ class Served:
         self._out.close()
 
 
+def build_package(home: pathlib.Path) -> pathlib.Path:
+    """The history package history_model.py lays down, over an empty local record."""
+    import contextlib
+    import io
+    import history_model
+    import record
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "publisher.json").write_text('{"name": "optimization", "version": "0.1.0", "description": "test"}')
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        record.local_load(home / "rows", [])
+        history_model.main(["--record", "local", "--package", str(home), "--new-package"])
+    return home
+
+
+def store(out: pathlib.Path, rows: pathlib.Path) -> pathlib.Path:
+    """R's batches in `out` stored by the real local writer (record.local_load) in `rows`, as R push stores
+    them; or, when `out` is a local store already (its tables' Parquet files), a copy of it. Needs DuckDB (the `duckdb` command, or uv): skipped with neither."""
+    import record
+    if not (shutil.which("duckdb") or shutil.which("uv")):
+        raise unittest.SkipTest("neither the DuckDB CLI nor uv: the stored record is Parquet")
+    shutil.rmtree(rows, ignore_errors=True)
+    if any(out.glob("*.parquet")) and not any(out.glob(f"{record.PREFIX}*__*.csv")):
+        shutil.copytree(out, rows)  # a local store already: its tables as they are
+    record.local_load(rows, sorted(out.glob(f"{record.PREFIX}*__*.csv"), key=record.name_order))
+    return rows
+
+
+_SHARED: dict[str, Any] = {}
+
+
+def model_rows(out: pathlib.Path, query: str, model: str = "history.malloy") -> list[dict[str, Any]]:
+    """`query` through the history model over what R stored in `out` (model_views)."""
+    return model_views(out, [query], model)[0]
+
+
+def model_views(out: pathlib.Path, queries: list[str], model: str = "history.malloy") -> list[list[dict[str, Any]]]:
+    """Each query through the history model over what R stored in `out`: one Publisher for the whole test run,
+    started on first use and stopped when the run ends, serving one package whose rows are `out`'s. For the
+    tests beside the writers (record_test, history_model_test); history_malloy_test serves its own fixtures."""
+    need_server(unittest.TestCase)
+    if "server" not in _SHARED:
+        import atexit
+        import tempfile
+        root = pathlib.Path(tempfile.mkdtemp())
+        _SHARED["root"], _SHARED["n"] = root, 0
+        _SHARED["server"] = Served(root / "server")
+        atexit.register(lambda: (_SHARED["server"].stop(), shutil.rmtree(root, ignore_errors=True)))
+    server: Served = _SHARED["server"]
+    _SHARED["n"] += 1
+    name = f"r{_SHARED['n']}"
+    server.fixtures[name] = store(out, _SHARED["root"] / name)
+    return [server.rows(name, q, model) for q in queries]
+
+
 def check(config: pathlib.Path, root: pathlib.Path, env: dict[str, str] | None = None) -> tuple[int, str]:
     """The server's check mode over a config: every package compiled, nothing served. (exit code, output)."""
     r = subprocess.run(["node", str(SERVER), "--check", "--config", str(config)], cwd=root,
                        capture_output=True, text=True, env={**os.environ, "EMBEDDING_API_KEY": "", **(env or {})},
                        timeout=300)
     return r.returncode, r.stdout + r.stderr
-
-
 def stored(out: pathlib.Path) -> dict[str, str]:
     """R's batches in `out` stored by the real local writer (record.local_load)
     in a fresh store beside it, and each stored table as history_model.sources

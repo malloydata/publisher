@@ -107,15 +107,10 @@ class _ConfirmLost(record_test.SearchFirstTest):
         return wf
 
 
-def package(rows: pathlib.Path, home: pathlib.Path, target: str = TARGET) -> pathlib.Path:
-    """The history package over R's out folder: its batches stored in the package's rows/ by the real local
-    writer (record.local_load), as R push stores them, and the package built over the local record."""
-    home.mkdir(parents=True)
-    record.local_load(home / "rows", sorted(rows.glob(f"{record.PREFIX}*__*.csv"), key=record.name_order))
-    (home / "publisher.json").write_text('{"name": "optimization", "version": "0.1.0", "description": "test"}')
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        history_model.main(["--record", "local", "--target", target, "--package", str(home), "--new-package"])
-    return home
+def package(rows: pathlib.Path, home: pathlib.Path) -> pathlib.Path:
+    """A fixture's stored rows: R's batches in `rows` stored in <home>/rows by the real local writer
+    (record.local_load), as R push stores them. The server serves them in the history package in turn."""
+    return history_server.store(rows, home / "rows")
 
 
 def fixture(name: str, *writers) -> pathlib.Path:
@@ -178,14 +173,14 @@ def setUpModule():
         two.make(TMP / "out-two")
     finally:
         two.tearDown()
-    packages = {"wait": package(TMP / "out-wait", TMP / "wait"), "done": package(TMP / "out-done", TMP / "done"),
+    fixtures = {"wait": package(TMP / "out-wait", TMP / "wait"), "done": package(TMP / "out-done", TMP / "done"),
                 "two": package(TMP / "out-two", TMP / "two"), "lost": package(TMP / "out-lost", TMP / "lost"),
                 "decided": package(TMP / "out-decided", TMP / "decided"),
                 "repaired": package(TMP / "out-repaired", TMP / "repaired")}
     for name, writers in FIXTURES.items():
-        packages[name] = package(fixture(name, *writers), TMP / name, FIXTURE_TARGETS.get(name, "t"))
-    packages["types"] = package(fixture("types", typed_rows), TMP / "types", "t")
-    SERVER = history_server.Served(TMP / "server", packages)
+        fixtures[name] = package(fixture(name, *writers), TMP / name)
+    fixtures["types"] = package(fixture("types", typed_rows), TMP / "types")
+    SERVER = history_server.Served(TMP / "server", fixtures)
 
 
 def tearDownModule():
@@ -589,8 +584,6 @@ FIXTURES = {"decisions": (decisions,), "edits": (edits,), "later_runs": (later_r
             "pairs_band": (pairs_noise_band,), "beside": (confirms_beside,), "bytes": (replay_bytes,),
             "two_targets": (record_test.two_target_rows,), "noise_first": (latency_noise_first,),
             "two_sims": (two_simulations,)}
-# The fixtures whose rows are another target's than `t`.
-FIXTURE_TARGETS = {"split": TARGET}
 
 
 class Served(unittest.TestCase):
@@ -1092,13 +1085,13 @@ class StoredRecord(Served):
                 {"workflow_run_id": "w_typed", "target": "t", "seq": 3, "event": "ended", "task": "measure-quality",
                  "kind": "measure_quality", "command": False, "at": "2026-12-12T11:00:00+00:00", "status": "done"}])
         try:
-            record.local_load(TMP / "types" / "rows", [src / f"{record.PREFIX}step__again.csv"])
+            record.local_load(SERVER.rows_dir("types"), [src / f"{record.PREFIX}step__again.csv"])
             got = [(r["event"], r["command"]) for r in self.steps()]
             self.assertEqual(got, [("ended", False), ("started", False)])
         finally:
             # Put the first row back for the other test, whatever the order the tests run in.
-            shutil.rmtree(TMP / "types" / "rows")
-            record.local_load(TMP / "types" / "rows", [TMP / "rows-types" / f"{record.PREFIX}step__typed.csv"])
+            shutil.rmtree(SERVER.rows_dir("types"))
+            record.local_load(SERVER.rows_dir("types"), [TMP / "rows-types" / f"{record.PREFIX}step__typed.csv"])
 
 
 def hosted_tables_sql() -> str:
@@ -1121,7 +1114,7 @@ class Compiles(unittest.TestCase):
         record.SCHEMA, stands in for it."""
         tmp = TMP / "check-hosted"
         pkg = tmp / "optimization"
-        shutil.copytree(TMP / "done", pkg, ignore=shutil.ignore_patterns("rows"))
+        shutil.copytree(SERVER.package, pkg, ignore=shutil.ignore_patterns("rows"))
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             history_model.main(["--record", "hosted", "--out", str(pkg / "history.malloy")])
         self.assertEqual((pkg / "record.malloy").read_text(), record.RECORD_FILES["hosted"].read_text())
@@ -1140,7 +1133,7 @@ class Compiles(unittest.TestCase):
         config = tmp / "publisher.config.json"
         (tmp / "root").mkdir(parents=True)
         config.write_text('{"frozenConfig": false, "environments": [{"name": "default", "connections": [], '
-                          f'"packages": [{{"name": "optimization", "location": "{TMP / "done"}"}}]}}]}}')
+                          f'"packages": [{{"name": "optimization", "location": "{SERVER.package}"}}]}}]}}')
         code, out = history_server.check(config, tmp / "root")
         self.assertEqual(code, 0, out[-3000:])
         self.assertIn("PUBLISHER_CHECK_OK", out)
