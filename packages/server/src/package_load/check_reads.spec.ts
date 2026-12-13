@@ -11,6 +11,7 @@ import {
    beforeDeadline,
    declaredFindings,
    LATE,
+   thrownCheckProblems,
    unreadForNow,
 } from "./check_reads";
 
@@ -154,5 +155,32 @@ describe("a check read the database turned away", () => {
             ["s"],
          ).map((f) => f.code),
       ).toEqual(["load-type-field-mismatch"]);
+   });
+});
+
+describe("a declared check file's compile that throws", () => {
+   it("has no problems of its own when it threw none, so its inputs are incomplete", () => {
+      expect(thrownCheckProblems(new Error("worker lost"))).toBeUndefined();
+      expect(
+         thrownCheckProblems({
+            problems: [{ severity: "warn", message: "w" }],
+         }),
+      ).toBeUndefined();
+   });
+
+   it("keeps the error problems it threw, with their lines", () => {
+      expect(
+         thrownCheckProblems({
+            problems: [
+               {
+                  severity: "error",
+                  code: "user-type-field-missing",
+                  message: "m",
+                  at: { range: { start: { line: 3 } } },
+               },
+               { severity: "warn", message: "w" },
+            ],
+         }),
+      ).toEqual([{ code: "user-type-field-missing", message: "m", line: 3 }]);
    });
 });

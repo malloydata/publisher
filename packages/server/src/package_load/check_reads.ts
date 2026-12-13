@@ -142,3 +142,30 @@ export function declaredFindings(
    }
    return declaredDrafts(input, affirmative, sources);
 }
+
+/**
+ * The error problems a declared check file's compile threw with, each with
+ * its 0-based line; undefined when it threw none of its own (a failure that
+ * is not a compile's), which says nothing of any table.
+ */
+export function thrownCheckProblems(
+   error: unknown,
+): { code?: string; message: string; line?: number }[] | undefined {
+   const problems = (error as { problems?: unknown } | null)?.problems;
+   if (!Array.isArray(problems)) return undefined;
+   const errors = (
+      problems as {
+         code?: string;
+         message: string;
+         at?: { range: { start: { line: number } } };
+         severity?: string;
+      }[]
+   )
+      .filter((p) => p.severity !== "warn")
+      .map((p) => ({
+         code: p.code,
+         message: p.message,
+         line: p.at?.range.start.line,
+      }));
+   return errors.length > 0 ? errors : undefined;
+}

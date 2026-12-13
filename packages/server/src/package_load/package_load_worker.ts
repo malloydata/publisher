@@ -209,6 +209,7 @@ import {
    beforeDeadline,
    declaredFindings,
    LATE,
+   thrownCheckProblems,
    unreadForNow,
 } from "./check_reads";
 // Not the barrel, which would load package_materialization and with it
@@ -2587,22 +2588,16 @@ async function checkDeclared(
             line: p.at?.range.start.line,
          }));
    } catch (error) {
-      problems = (
-         (error as { problems?: unknown[] }).problems as
-            | {
-                 code?: string;
-                 message: string;
-                 at?: { range: { start: { line: number } } };
-                 severity?: string;
-              }[]
-            | undefined
-      )
-         ?.filter((p) => p.severity !== "warn")
-         .map((p) => ({
-            code: p.code,
-            message: p.message,
-            line: p.at?.range.start.line,
-         })) ?? [{ message: errMessage(error) }];
+      const thrown = thrownCheckProblems(error);
+      // A compile that threw with no problem of its own says nothing of any
+      // table: every declared input it would have checked is incomplete, as
+      // when the whole check fails.
+      if (!thrown) {
+         return [...sourceLine.values()].flatMap((input) =>
+            checkIncomplete(input, ["structure"], sourcesOf(input)),
+         );
+      }
+      problems = thrown;
    }
    const byInput = new Map<
       InputContract,
