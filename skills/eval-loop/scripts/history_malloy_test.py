@@ -194,7 +194,20 @@ class _TwoMeasures(record_test.Base):
         shutil.copytree(self.out, dest)
 
 
-FIXTURES = {"later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
+def edits(d: pathlib.Path) -> None:
+    """A flaw planted for a demo, a change that undoes it, and a box candidate's edit with no full measurement."""
+    w = history_model_test.write
+    w(d, "candidate", [{"candidate_id": "w1_c2", "workflow_run_id": "w1", "kind": "quality", "n": 2},
+                       {"candidate_id": "w1_c3", "workflow_run_id": "w1", "kind": "quality", "n": 3,
+                        "base_subject_id": "sj-1"}])
+    w(d, "model_edit", [{"edit_id": "w1_planted", "workflow_run_id": "w1", "kind": "planted", "at": "2026-12-01T00:00:00"},
+                        {"edit_id": "w1_c2", "candidate_id": "w1_c2", "workflow_run_id": "w1", "kind": "candidate",
+                         "undoes": "w1_planted", "at": "2026-12-01T01:00:00"},
+                        {"edit_id": "w1_c3", "candidate_id": "w1_c3", "workflow_run_id": "w1", "kind": "candidate",
+                         "at": "2026-12-01T02:00:00"}])
+
+
+FIXTURES = {"edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
             "split": (record_test.retrieval_split,)}
 # The fixtures whose rows are another target's than `t`.
@@ -261,7 +274,7 @@ class SearchFamily(Served):
         self.assertGreaterEqual(len(calls), 6)
         answer = f"q-{self.wf}-2a-k|q0|0"
         ids = {"workflow_run_id": self.wf, "candidate_id": f"{self.wf}_c2", "qid": "q0", "run_id": f"q-{self.wf}-2a-k",
-               "key": answer, "answer_key": answer}
+               "key": answer, "answer_key": answer, "undone_by": f"{self.wf}_c2"}
         for source, view, field in calls:
             where = f"{field} = '{ids[field]}'" if field else ""
             got = self.run_view("done", source, view, where)
@@ -412,6 +425,22 @@ class StabilityFamily(Served):
         self.assertEqual(got["q1"], (2, "always_pass"))
 
 
+class ChangeFamily(Served):
+    """model_edits, decisions and candidate_events, as the app reads them."""
+
+    def test_each_edit_names_the_change_that_undoes_it(self):
+        got = {r["edit_id"]: r["undone_by"] for r in self.run_view("edits", "model_edits", "every", "", "t")}
+        # A box candidate's edit waits until the history shows its candidate.
+        self.assertEqual(got, {"w1_planted": "w1_c2", "w1_c2": None})
+
+    def test_a_decision_and_a_candidate_s_life_read_as_stored(self):
+        wf = WF
+        rounds = self.run_view("done", "decisions", "by_round", f"candidate_id = '{wf}_c2'")
+        self.assertEqual([r["result"] for r in rounds], ["kept"])
+        life = [r["event"] for r in self.run_view("done", "candidate_events", "life", f"candidate_id = '{wf}_c2'")]
+        self.assertIn("kept", life)
+
+
 class Compiles(unittest.TestCase):
     """The whole history package compiles, in the server's check mode."""
 
@@ -429,7 +458,7 @@ class Compiles(unittest.TestCase):
 def load_tests(loader, tests, pattern):
     """Only this module's own tests: not the record_test methods _Loop inherits."""
     suite = unittest.TestSuite()
-    for case in (SearchFamily, CheckFamily, AnswerFamily, StabilityFamily, Compiles):
+    for case in (SearchFamily, CheckFamily, AnswerFamily, StabilityFamily, ChangeFamily, Compiles):
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite
 

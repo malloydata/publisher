@@ -672,7 +672,7 @@ def other_instrument_rows(d: pathlib.Path) -> None:
 # The parts that hold what the boxes wrote, or read it on purpose: every other part must not move. The
 # stored tool_call, search_target, search_hit and model_edit rows move; the parts the app reads do not.
 BOX_PARTS = {"workload", "workload_item", "subject", "subject_field", "measurement_item", "scorecard", "verdict", "search_need",
-             "comparison", "comparison_item", "finding", "scorer", "decision", "rule_decision",
+             "comparison", "comparison_item", "finding", "scorer", "decision",
              "candidate_target", "model_edit", "measurement_stored", "candidate_stored", "box_runs",
              "tool_call_stored", "search_target_stored", "search_hit_stored", "search_scorecards",
              "search_comparisons", "finding_item"}

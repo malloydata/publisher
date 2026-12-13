@@ -60,3 +60,49 @@ source: first_change is candidate_named -> {
   where: k = 1
   select: workflow_run_id, kind, first_change is name
 }
+
+#(doc) Each event of a candidate's life (record.py EVENTS): its outcome's reason code (rules.json reasons has its words), a prediction's numbers, its pull request and version.
+source: candidate_events is candidate_event extend {
+  primary_key: `key`
+  #(doc) One candidate's life, oldest first, filtered by candidate_id.
+  view: life is {
+    select: event, `at`, reason, metric, `before`, `after`, basis, pr_number, pr_url, version
+    order_by: `at`
+  }
+}
+
+#(doc) Each time the keep rule read a quality candidate's runs (`R decide`), or the search check decided on one: its result, reason, the statistic it decided on, the failures on each side, the questions gained and lost, and the conductor's explanation. A latency confirm's decisions are read through its Comparison (query_pairs). The app reads these, never working the rule out again.
+source: decisions is decision extend {
+  where: instrument = 'answer' | 'search'
+  primary_key: `key`
+  #(doc) One candidate's rounds, filtered by candidate_id.
+  view: by_round is {
+    select: `round`, `at`, result, statistic, failed_rules, base_failed, base_attempts, candidate_failed,
+      candidate_attempts, gained, lost, net, regressions, explain_triggers, explanation
+    order_by: `round`
+  }
+}
+
+#(doc) The edit that undoes each earlier edit: the first candidate whose edit names it in `undoes`.
+source: edit_undone_by is model_edit -> {
+  where: undoes is not null
+  group_by: undoes, target
+  aggregate: undone_by is min(candidate_id)
+}
+
+#(doc) Each change to the model's files (record.py model_edit): a candidate's edit, or a change the run did not make (a flaw planted for a demo), with the candidate whose change undoes it (`undone_by`). A box candidate's edit is left out until the history shows that candidate (candidate_shown).
+source: model_edits is model_edit extend {
+  primary_key: edit_id
+  join_one: u is edit_undone_by on u.undoes = edit_id and u.target = target
+  join_one: stored is candidate on stored.candidate_id = candidate_id
+  join_one: shown is candidate_shown on shown.candidate_id = candidate_id
+  where: stored.candidate_id is null or shown.candidate_id is not null
+  dimension: undone_by is u.undone_by
+  #(doc) Filtered by candidate_id (with undone_by, the change it undoes), or by workflow_run_id. One row a candidate: small enough to read whole.
+  view: every is {
+    select: edit_id, candidate_id, workflow_run_id, kind, `at`, base_commit, `commit`, branch, pr_url, undoes,
+      undone_by, caveat, files, added, removed, diff, diff_bytes, truncated
+    order_by: `at`
+    limit: 2000
+  }
+}

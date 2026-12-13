@@ -73,7 +73,8 @@ views and lays out what they return:
                                     each candidate, the keep rule's evidence, its life and
                                     its measurements
   model_edits -> every              what each change did to the model's files: its diff,
-                                    commits, branch and pull request
+                                    commits, branch and pull request. Real Malloy in the template's
+                                    candidates.malloy, with candidate_events and decisions
   quality_points -> trend           the quality number over time. Real Malloy in the template's
                                     checks.malloy, with checks, check_splits, check_runs and flips
   recently_asked -> by_check        each check on the questions people asked in the week before it
@@ -1297,15 +1298,6 @@ BUILT_TABLES = """select b.*, q.queries_answered, q.query_ids
                  and (t.table_id = b.table_id or starts_with(t.table_id, regexp_replace(b.table_id, '^[a-z]+-', '')))) q
       on true"""
 
-# A change a box candidate made is left out until it is a candidate here
-# (CANDIDATE_WITH_TARGETS): every edit row whose candidate is a stored one the
-# `candidate` part does not show.
-MODEL_EDITS = """select e.*, u.candidate_id as undone_by
-    from ({model_edit}) e
-    left join (select undoes, target, min(candidate_id) as candidate_id from ({model_edit})
-               where undoes is not null group by all) u on u.undoes = e.edit_id and u.target = e.target
-    where coalesce(e.candidate_id, '') not in (
-      select candidate_id from ({candidate_stored}) where candidate_id not in (select candidate_id from ({candidate})))"""
 
 LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked, coalesce(c.asks, 0) as stored_asks
     from ({log_sample}) ls
@@ -1926,6 +1918,7 @@ MALLOY = """
 import "search.malloy"
 import "checks.malloy"
 import "answers.malloy"
+import "candidates.malloy"
 
 // The eval set. Only modelers can read this package: `goldens` holds every
 // golden, and pull_set.py reads it to build a run's set. No column here
@@ -2529,16 +2522,6 @@ source: candidate_runs is {db}.sql(\"\"\"{candidate_runs_all}\"\"\") extend {{
   }}
 }}
 
-source: candidate_events is {db}.sql(\"\"\"{candidate_event}\"\"\") extend {{
-  primary_key: `key`
-  // Why it was dropped or left undecided, in words (decide_rules.REASONS).
-  dimension: reason_words is {reason_words}
-  // One candidate's life, oldest first, filtered by candidate_id.
-  view: life is {{
-    select: event, `at`, reason, reason_words, metric, `before`, `after`, basis, pr_number, pr_url, version
-    order_by: `at`
-  }}
-}}
 
 source: candidate_status is {db}.sql(\"\"\"{candidate_status}\"\"\") extend {{
   primary_key: candidate_id
@@ -2592,35 +2575,7 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
   }}
 }}
 
-// Each time the keep rule read a candidate's runs, in order: a `more_runs`
-// round asked for reruns, and the last round is the decision.
-// What each change did to the model's files: a candidate's edit, or a change
-// the run did not make and a reader must know about (a flaw planted for a
-// demo, with the run's caveat). The diff is the model's files only, cut at
-// record.DIFF_CAP bytes (`truncated`); files, added and removed count it whole.
-source: model_edits is {db}.sql(\"\"\"{model_edits}\"\"\") extend {{
-  primary_key: edit_id
-  // Filtered by candidate_id (with undone_by, the change it undoes), or by workflow_run_id.
-  view: every is {{
-    select: edit_id, candidate_id, workflow_run_id, kind, `at`, base_commit, `commit`, branch, pr_url, undoes,
-      undone_by, caveat, files, added, removed, diff, diff_bytes, truncated
-    order_by: `at`
-    // One row a candidate: small enough to read whole.
-    limit: 2000
-  }}
-}}
 
-// The answer rule's and the search check's decisions: a latency confirm's
-// are read through its Comparison (query_pairs).
-source: decisions is {db}.sql(\"\"\"{rule_decision}\"\"\") extend {{
-  primary_key: `key`
-  // One candidate's rounds, filtered by candidate_id.
-  view: by_round is {{
-    select: `round`, `at`, result, statistic, failed_rules, base_failed, base_attempts, candidate_failed,
-      candidate_attempts, gained, lost, net, regressions, explain_triggers, explanation
-    order_by: `round`
-  }}
-}}
 
 source: candidate_targets is {db}.sql(\"\"\"{candidate_target}\"\"\") extend {{
   primary_key: `key`
@@ -3222,7 +3177,7 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
 # pages slow down as the history grows. A built table is as old as its last
 # build: rebuild after every load (record.py's [storage] rebuild).
 MATERIALIZED = ("goldens", "golden_reviews", "set_meta", "case_asks", "set_members", "judge_checks",
-                "candidate_events", "decisions", "candidate_targets", "measurements")
+                "candidate_targets", "measurements")
 
 
 def build(batches: dict[str, list[str]], db: str, target: str | None = None, materialize: bool = False) -> str:
@@ -3232,8 +3187,7 @@ def build(batches: dict[str, list[str]], db: str, target: str | None = None, mat
             "// Do not edit: write it again." + (f" Target: {target}." if target else "")
             + " Batches read: " + ", ".join(f"{t} {len(batches.get(t, []))}" for t in SCHEMA) + ".",
             "// Tables read: " + hashlib.sha256("\n".join(names).encode()).hexdigest()[:16] + "."]
-    reason_words = "reason ? " + " ".join(f"pick '{v}' when '{k}'" for k, v in REASON_WORDS.items()) + " else null"
-    body = MALLOY.format(db=db, reason_words=reason_words, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
+    body = MALLOY.format(db=db, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
     if materialize:
         for name in MATERIALIZED:
             decl = f"\nsource: {name} is {db}.sql("
@@ -3385,11 +3339,9 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          days=str(RECENT_DAYS), low=wilson_sql("passed", "n")[0], high=wilson_sql("passed", "n")[1],
          all_low=all_low, all_high=all_high, test_low=test_low, test_high=test_high)
     part("log_samples", LOG_SAMPLES, "log_sample case_ask")
-    part("model_edits", MODEL_EDITS, "model_edit candidate_stored candidate")
     part("built_tables", BUILT_TABLES, "build timing")
     part("candidate_runs_all", CANDIDATE_RUNS_ALL, "candidate_run measurement")
     part("decision_question", DECISION_QUESTION_FROM_VALUES, "decision comparison_item")
-    part("rule_decision", "select * from ({decision}) where instrument in ('answer', 'search')", "decision")
     part("candidate_evidence", CANDIDATE_EVIDENCE, "decision_question decision candidate_run answer case",
          stable_tries=REGRESSION_ATTEMPTS)
     part("workflow_named", WORKFLOW_NAMED, "workflow steps", task_label=label("task", TASK_LABEL))
