@@ -179,6 +179,12 @@ export interface VersionHost<P> {
    ): Promise<void>;
    /** The contract location `loaded` compiled against, if it read one. */
    loadedContractLocationOf?(loaded: P): string | undefined;
+   /**
+    * Take `location` as the one `loaded` compiled against: a copy whose
+    * contract equals the one there serves on, with no load
+    * ({@link RecordedContractLocation.sameContract}).
+    */
+   adoptContractLocation?(loaded: P, location: string | undefined): void;
    /** Forget the contract a publish refused after its load recorded. */
    discardVersionContract?(
       packageName: string,
@@ -219,13 +225,14 @@ export interface VersionHost<P> {
     * Record where a host keeps a version's contract, named on a placement of
     * a version already published or on a manifest bind; read first, so a
     * location holding no contract is refused and records nothing. Returns
-    * what restores the version's previous location.
+    * what restores the version's previous location, and whether a copy
+    * compiled against the contract just read.
     */
    recordContractLocation?(
       packageName: string,
       version: Version,
       location: string,
-   ): Promise<() => Promise<void>>;
+   ): Promise<RecordedContractLocation<P>>;
    /**
     * A publish is about to create a version's row: reclaim now what a
     * deleted version of the same id still owes (its own `scope: version`
@@ -254,6 +261,18 @@ export interface VersionHost<P> {
       packageName: string,
       tx: TransactionQueries,
    ): Promise<void>;
+}
+
+/** What {@link VersionHost.recordContractLocation} recorded. */
+export interface RecordedContractLocation<P> {
+   /** Put the version's previous location back. */
+   restore(): Promise<void>;
+   /**
+    * Whether `loaded` compiled against a contract equal to the one at the
+    * location (its inputs; docs/inputs.md, §2), so it may adopt the location
+    * in place rather than load again. False for a copy with no contract.
+    */
+   sameContract(loaded: P): boolean;
 }
 
 export interface PublishOptions<P> {
@@ -326,6 +345,15 @@ export function requestedVersionId(raw: unknown): string | undefined {
    return raw;
 }
 
+/**
+ * A copy that adopted a contract location a placement named, with the one
+ * it had, so a placement that then fails puts it back.
+ */
+interface Adoption<P> {
+   copy?: P;
+   previous?: string;
+}
+
 /** {@link VersionService.withCopyEvictedOnFailure}: evict nothing. */
 const NO_RESIDENT = Symbol("no resident");
 
@@ -381,28 +409,35 @@ export class VersionService<P = unknown> {
             this.requireHost().releaseVersion(packageName, versionId, loaded),
          // After the cache has kept it: a load an evict overtook is released
          // instead, and must not report itself served.
-         loaded: (packageName, versionId, loaded) => {
-            void this.latestOf(packageName).then(
-               (latest) => {
-                  // Still the one served: an archive or a delete may have
-                  // unloaded it while `latest` was read, and a version no
-                  // longer served must not report itself serving.
-                  if (this.cache.peek(packageName, versionId) !== loaded)
-                     return;
-                  this.host?.onVersionLoaded?.(
-                     packageName,
-                     loaded,
-                     latest === versionId,
-                  );
-               },
-               (error) =>
-                  logger.warn("Could not read latest after a version loaded", {
-                     packageName,
-                     error,
-                  }),
+         loaded: (packageName, versionId, loaded) =>
+            this.reportLoaded(packageName, versionId, loaded),
+      });
+   }
+
+   /** A copy of a version was cached: report it served ({@link VersionHost.onVersionLoaded}). */
+   private reportLoaded(
+      packageName: string,
+      versionId: string,
+      loaded: P,
+   ): void {
+      void this.latestOf(packageName).then(
+         (latest) => {
+            // Still the one served: an archive or a delete may have
+            // unloaded it while `latest` was read, and a version no
+            // longer served must not report itself serving.
+            if (this.cache.peek(packageName, versionId) !== loaded) return;
+            this.host?.onVersionLoaded?.(
+               packageName,
+               loaded,
+               latest === versionId,
             );
          },
-      });
+         (error) =>
+            logger.warn("Could not read latest after a version loaded", {
+               packageName,
+               error,
+            }),
+      );
    }
 
    /** The loaded `latest` of a package, without loading or reading anything. */
@@ -992,13 +1027,14 @@ export class VersionService<P = unknown> {
       // keeps its contract, read at its next load (docs/inputs.md, §2):
       // checked and recorded before anything else, so a location that is
       // refused changes nothing, and put back when the placement fails.
-      const restoreContractLocation = options.contractLocation
+      const recorded = options.contractLocation
          ? await host.recordContractLocation?.(
               packageName,
               existing,
               options.contractLocation,
            )
          : undefined;
+      const adoption: Adoption<P> = {};
       try {
          return await this.placeExistingLocked(
             packageName,
@@ -1006,20 +1042,30 @@ export class VersionService<P = unknown> {
             staged,
             existing,
             options,
+            recorded,
+            adoption,
          );
       } catch (error) {
-         await restoreContractLocation?.().catch((restoreError) =>
-            logger.error(
-               "Could not restore a version's contract location after its placement failed",
-               { packageName, versionId, error: restoreError },
-            ),
-         );
+         await recorded
+            ?.restore()
+            .catch((restoreError) =>
+               logger.error(
+                  "Could not restore a version's contract location after its placement failed",
+                  { packageName, versionId, error: restoreError },
+               ),
+            );
          // A read while the placement ran may have loaded the version
          // against the location it named: that copy, or such a load still
          // in flight, leaves the cache, so the next load reads the location
          // restored.
+         //
+         // A copy that adopted the location (its contract is the one there)
+         // compiled against the one restored as well: it takes its previous
+         // location back and serves on.
          const now = this.cache.peek(packageName, versionId);
-         if (
+         if (adoption.copy !== undefined && now === adoption.copy) {
+            host.adoptContractLocation?.(now, adoption.previous);
+         } else if (
             options.contractLocation !== undefined &&
             (now === undefined ||
                host.loadedContractLocationOf?.(now) ===
@@ -1038,6 +1084,8 @@ export class VersionService<P = unknown> {
       staged: StagedVersion,
       existing: Version,
       options: PublishOptions<P>,
+      recorded: RecordedContractLocation<P> | undefined,
+      adoption: Adoption<P>,
    ): Promise<PublishResult<P>> {
       const host = this.requireHost();
       const store = this.requireStore();
@@ -1052,7 +1100,9 @@ export class VersionService<P = unknown> {
       // cache, and the load below checks the version against that contract
       // (docs/inputs.md, §2), as a cold replica's would. With no copy served,
       // a load in flight may have read the location before this one: it is
-      // overtaken, so the load below never joins it.
+      // overtaken, so the load below never joins it. A copy whose contract
+      // equals the one at that location is already checked against it: it
+      // adopts the location and serves on, with no load.
       const resident = this.cache.peek(packageName, versionId);
       if (
          options.contractLocation !== undefined &&
@@ -1060,7 +1110,17 @@ export class VersionService<P = unknown> {
             host.loadedContractLocationOf?.(resident) !==
                options.contractLocation)
       ) {
-         this.cache.evict(packageName, versionId);
+         if (
+            resident !== undefined &&
+            host.adoptContractLocation &&
+            recorded?.sameContract(resident)
+         ) {
+            adoption.copy = resident;
+            adoption.previous = host.loadedContractLocationOf?.(resident);
+            host.adoptContractLocation(resident, options.contractLocation);
+         } else {
+            this.cache.evict(packageName, versionId);
+         }
       }
 
       let version = existing;
@@ -1721,7 +1781,7 @@ export class VersionService<P = unknown> {
       // contract is refused and binds nothing, and the bind's load (a
       // version not loaded yet) reads the new location, not the old. A bind
       // that then fails puts the previous location back with the manifest.
-      const restoreContractLocation =
+      const recorded =
          contractLocation && host.recordContractLocation
             ? await host.recordContractLocation(
                  packageName,
@@ -1729,8 +1789,25 @@ export class VersionService<P = unknown> {
                  contractLocation,
               )
             : undefined;
+      const restoreContractLocation = recorded?.restore;
       const resident = this.cache.peek(packageName, versionId);
+      // A copy loaded already compiled against the contract location it
+      // loaded with. Naming another, it adopts that one in place when the
+      // contract there equals its own; otherwise it must load again, which
+      // this bind does below, so the version is never left unloaded.
+      const otherLocation =
+         resident !== undefined &&
+         contractLocation !== undefined &&
+         host.loadedContractLocationOf?.(resident) !== contractLocation;
+      const adopt =
+         otherLocation &&
+         host.adoptContractLocation !== undefined &&
+         recorded !== undefined &&
+         recorded.sameContract(resident);
+      const reload = otherLocation && !adopt;
       let loaded = resident;
+      // The copy this bind loads in place of `resident`, until it is served.
+      let fresh: P | undefined;
       // Whether the manifest row has been written: a failure before it
       // (the binding record's check) leaves the copy loaded under the
       // manifest the version serves now as it is.
@@ -1767,6 +1844,14 @@ export class VersionService<P = unknown> {
          // the previous manifest, so it is brought up to the row after; one
          // that may have read the contract location before this bind's was
          // overtaken above, so this load reads the new one.
+         //
+         // One that must load again loads off the cache, reading the row and
+         // the location just written, while the copy loaded serves on until
+         // the new one takes its place.
+         if (reload) {
+            fresh = await this.loadFromRegistry(packageName, versionId);
+            loaded = fresh;
+         }
          loaded ??= await this.loadOrRefuse(packageName, versionId);
          // The bind's binding record (docs/inputs.md, §3, I16), applied
          // before the manifest binds: one naming a handle the version does
@@ -1781,7 +1866,7 @@ export class VersionService<P = unknown> {
             );
          }
          if (
-            resident !== undefined ||
+            (resident !== undefined && fresh === undefined) ||
             !host.boundManifestOf ||
             host.boundManifestOf(loaded) !== manifestLocation
          ) {
@@ -1790,18 +1875,19 @@ export class VersionService<P = unknown> {
                refuseOnFailure: true,
             });
          }
-         // A copy already loaded compiled against the contract location it
-         // loaded with; one this bind names in its place reaches it only by
-         // a load, so the copy leaves the cache and the next read loads it.
-         if (
-            resident !== undefined &&
-            contractLocation !== undefined &&
-            host.loadedContractLocationOf?.(resident) !== contractLocation
-         ) {
-            this.cache.evict(packageName, versionId);
+         if (fresh !== undefined) {
+            this.replaceCopy(packageName, versionId, fresh);
+            fresh = undefined;
+         } else if (adopt && resident !== undefined) {
+            host.adoptContractLocation?.(resident, contractLocation);
          }
          return loaded;
       } catch (error) {
+         // A copy this bind loaded that never served is released; the copy
+         // loaded before serves on, as it was.
+         if (fresh !== undefined) {
+            host.releaseVersion(packageName, versionId, fresh);
+         }
          // Nothing was bound: the row goes back, so it never names a
          // binding the version does not serve.
          await this.registry
@@ -1854,6 +1940,21 @@ export class VersionService<P = unknown> {
          }
          throw error;
       }
+   }
+
+   /**
+    * Serve `fresh`, loaded off the cache, in place of the copy cached now,
+    * which is released (its connections drain as an eviction's do). A load
+    * in flight for the version is overtaken, as by an evict. A copy that
+    * left the cache meanwhile (a memory unload) was released as it left.
+    */
+   private replaceCopy(packageName: string, versionId: string, fresh: P): void {
+      const detached = this.cache.detach(packageName, versionId);
+      this.cache.put(packageName, versionId, fresh);
+      if (detached !== undefined) {
+         this.requireHost().releaseVersion(packageName, versionId, detached);
+      }
+      this.reportLoaded(packageName, versionId, fresh);
    }
 
    /** Run `fn` with one fetch per build manifest (VersionHost.shareManifestFetches). */

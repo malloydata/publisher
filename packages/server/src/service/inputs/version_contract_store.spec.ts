@@ -28,6 +28,7 @@ import * as locations from "./contract_location";
 import { parsePackageName, VersionRef } from "../identity";
 import { withSettings } from "../../test_helpers/settings_env";
 import type { Package } from "../package";
+import type { VersionContract } from "./contract";
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -550,6 +551,11 @@ describe("a version's input contract, behind a host", () => {
       expect(first.capturedInputContract()).toBe(true);
       const forms = first.inputsAnswer().contract!;
       const hosted = path.join(envPath, "hosted-repeat.json");
+      // Its inputs differ from the copy's: an equal contract is adopted in
+      // place (bind_adopts_contract.spec.ts).
+      const [input, ...inputs] = (forms.schema as unknown as VersionContract)
+         .inputs;
+      const [column, ...columns] = input.columns;
       fs.writeFileSync(
          hosted,
          JSON.stringify({
@@ -557,6 +563,16 @@ describe("a version's input contract, behind a host", () => {
             schema: {
                ...forms.schema,
                capturedAt: "2002-02-02T00:00:00.000Z",
+               inputs: [
+                  {
+                     ...input,
+                     columns: [
+                        { ...column, nativeType: "SMALLINT" },
+                        ...columns,
+                     ],
+                  },
+                  ...inputs,
+               ],
             },
          }),
       );

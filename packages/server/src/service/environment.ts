@@ -16,6 +16,7 @@ import {
    assertContractLocationAllowed,
    readContractLocation,
 } from "./inputs/contract_location";
+import { sameContractInputs } from "./inputs/contract";
 import {
    inputCheckMode,
    statusFinding,
@@ -3754,12 +3755,28 @@ export class Environment {
                this.checkBindingRecord(packageName, versionId, record, loaded),
             discardBindingRecord: (packageName, versionId) =>
                this.forgetBindingRecord(packageName, versionId),
-            recordContractLocation: (packageName, version, location) =>
-               this.recordVersionContractLocation(
+            // Read once, here: the contract a copy loaded already is
+            // compared with (VersionHost.recordContractLocation).
+            recordContractLocation: async (packageName, version, location) => {
+               const contract = await this.readContractLocationFor(location);
+               const restore = await this.recordVersionContractLocation(
                   packageName,
                   version,
                   location,
-               ),
+                  true,
+               );
+               return {
+                  restore,
+                  sameContract: (loaded) => {
+                     const own = loaded.getInputContract();
+                     return (
+                        own !== undefined && sameContractInputs(own, contract)
+                     );
+                  },
+               };
+            },
+            adoptContractLocation: (loaded, location) =>
+               loaded.setLoadedContractLocation(location),
             packageRemoved: (packageName, purgeAttempted) => {
                for (const key of this.hostOwnedVersionKeys) {
                   if (key.startsWith(`${packageName}@`)) {

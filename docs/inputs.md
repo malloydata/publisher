@@ -170,6 +170,16 @@ return the contracts as `inferredContracts` (handle, columns, types, kinds), nev
   replica compiles every environment-bound handle against the runtime default until the binding
   push (I13) reaches it; I16 ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) adds the
   version's environment-binding targets beside `contractLocation`.
+
+  A bind or a placement naming a `contractLocation` other than the one the served copy loaded with
+  never leaves the version unloaded. When the contract there equals the copy's own, compared on its
+  `inputs` alone (`capturedAt` and `formatVersion` do not count, as the host compares them), the
+  copy adopts the location in place and serves on, with no load: the usual case, a host naming the
+  contract the copy itself captured. Otherwise (the inputs differ, or the copy has none: a host's
+  version loaded live, or one whose contract could not be read) the version loads against the new
+  contract within the request. A bind loads the new copy beside the old, which serves until the new
+  one takes its place; a load that fails keeps the old copy serving and answers the load's error,
+  with nothing bound.
 - **Standalone,** with no host, Publisher keeps the contract in its own `publisher.db`, per version.
 
 **A contract changes only on republish, and per draft checkpoint.** Refreshing a contract is a
