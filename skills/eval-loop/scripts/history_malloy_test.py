@@ -12,6 +12,7 @@ loop keeps two changes at search, and their answer check loses a question.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -738,38 +739,72 @@ LATER_RUBRIC = {"notes": "The sales calendar defines summer.",
                 "traps": [{"name": "June to August", "value": 213939.34, "why": "the meteorological summer"}]}
 
 
+# Why the second change's overfit note reads "not checked" (compare_rules.overfit_reason writes such a sentence).
+LATER_OVERFIT_WHY = "no question asked at the final check rests on what it changed (the field is_summer_season)"
+
+
 def page_later(d: pathlib.Path) -> None:
-    """page_more, as paid run 7 left its record: a second change kept after the first and measured on the same
-    model version, whose answer run's Scorecard names a Routes value the record never stored; and a newer
-    revision of q3's golden with a structured rubric, both ways said to agree and no second query stored."""
-    from boxes import fixtures, values
+    """page_more, as paid run 7 and its replay left their records: a second change kept after the first and
+    measured on the same model version, whose answer run's Scorecard names a Routes value the record never
+    stored; a newer revision of q3's golden with a structured rubric, both ways said to agree and no second
+    query stored. The second change is a define edit with two attested sources, the routes of q2 written again
+    for it, an overfit note with its reason, and a search check made before its answer check (no comparison, no
+    decision). A third change, still open, has such a check too. One answer has no route to check."""
+    from boxes import fixtures, measure_search, score_search, values
     from boxes.store import Store
     page_more(d)
     w, s, st = history_model_test.write, fixtures.SUBJECT, Store(d, "t")
-    w(d, "candidate", [{"candidate_id": "w1_c2", "workflow_run_id": "w1", "kind": "quality", "n": 2,
-                        "edit_kind": "describe", "title": "Lead a question about summer to the season field"}])
+    w(d, "candidate", [
+        {"candidate_id": "w1_c2", "workflow_run_id": "w1", "kind": "quality", "n": 2, "edit_kind": "define",
+         "title": "Define the summer season", "gates": "search_unreached", "why": "the guide names the field",
+         "attested_source": "the set's convention summer: questions.md, 2026-09-21; the finance handbook, s3",
+         "overfit": "not_checked", "overfit_why": LATER_OVERFIT_WHY, "routes_written": "q2"},
+        {"candidate_id": "w1_c3", "workflow_run_id": "w1", "kind": "quality", "n": 3, "edit_kind": "describe",
+         "title": "Say what a label is"}])
+    w(d, "candidate_target", [{"candidate_id": c, "workflow_run_id": "w1", "qid": "q2"} for c in ("w1_c2", "w1_c3")])
     w(d, "candidate_event", [
         {"candidate_id": "w1_c2", "workflow_run_id": "w1", "at": "2026-12-11T06:00:00+00:00", "event": "open"},
         {"candidate_id": "w1_c2", "workflow_run_id": "w1", "at": "2026-12-11T08:00:00+00:00", "event": "kept",
-         "reason": "keep_rule_held"}])
-    work = values.Workload(set_name="q", version="v1", items=[{"qid": "q2", "question": "question q2"}])
+         "reason": "keep_rule_held"},
+        {"candidate_id": "w1_c3", "workflow_run_id": "w1", "at": "2026-12-11T09:00:00+00:00", "event": "open"}])
+    work = values.Workload(set_name="q", version="v1", items=[{"qid": q, "question": f"question {q}"}
+                                                              for q in ("q2", "q3")])
+    verdict = {"status": "pass", "score": 1.0, "verdict": "match", "outcome": "pass", "counts": True, "split": "dev",
+               "judge_doubt": None, "doubted": False, "try_outcome": "right", "wrong_tag": None}
     m = values.Measurement(instrument="answer", workload_id=work.id, subject_id=s.id, search_mode=s.search_mode,
                            started_at="2026-12-11T07:00:00+00:00", ended_at="2026-12-11T07:10:00+00:00", finished=True,
-                           items=[{"qid": "q2", "request": {"question": "question q2", "settings": {}},
-                                   "latency_s": 1.0, "error": None, "event": {"qid": "q2", "answer_text": "an answer"}}])
+                           items=[{"qid": q, "request": {"question": f"question {q}", "settings": {}},
+                                   "latency_s": 1.0, "error": None, "event": {"qid": q, "answer_text": "an answer"}}
+                                  for q in ("q2", "q3")])
     sc = values.Scorecard(instrument="answer", measurement_id=m.id, golden_id="ky-1", workload_id=work.id,
                           workload_version=work.version, subject_id=s.id, search_mode=s.search_mode,
-                          statuses=["pass", "unsure", "fail"], totals={"items": 1}, at="2026-12-11T07:10:00+00:00",
-                          items=[{"qid": "q2", "status": "pass", "score": 1.0, "verdict": "match", "outcome": "pass",
-                                  "counts": True, "split": "dev", "judge_doubt": None, "doubted": False,
-                                  "try_outcome": "right", "wrong_tag": None, "route": {"check": "expected"},
-                                  "search": {"retrieval": "complete", "stale_routes": False}}],
+                          statuses=["pass", "unsure", "fail"], totals={"items": 2}, at="2026-12-11T07:10:00+00:00",
+                          items=[{**verdict, "qid": "q2", "route": {"check": "expected"},
+                                  "search": {"retrieval": "complete", "stale_routes": False}},
+                                 # The model lacks the term q3 rests on, so there is no route to check (score_rules).
+                                 {**verdict, "qid": "q3", "route": {"check": "no_route"},
+                                  "search": {"retrieval": "nothing_to_find", "stale_routes": False}}],
                           routes_id="rt-never-stored")
     st.write_workload(work)
     st.write_measurement(m, s, work, run_id="r_d", bookkeeping={
         "workflow_run_id": "w1", "check_n": 3, "side": "a", "role": "candidate", "candidate_id": "w1_c2",
         "base_version": "0.1.0"})
     st.write_scorecard(sc)
+    # Each change's search check before its answer check: Measure and Score as the search check runs them, stored
+    # under the change with no Comparison and no Decision. The search returns the other source's field for q2.
+    asked = values.Workload(set_name="q", version="v1", items=[
+        {"qid": "q2", "question": "question q2",
+         "searchTargets": [{"target_type": "measure", "search_text": "customer count"}]}])
+    st.write_workload(asked)
+    for n, cid in ((2, "w1_c2"), (3, "w1_c3")):
+        sm = measure_search.measure(asked.items, s, asked.id, lambda args: fixtures.response(
+            "measure:customers:customer_count", text="customer count"))
+        sm = dataclasses.replace(sm, started_at=f"2026-12-11T0{n + 4}:30:00+00:00", ended_at=f"2026-12-11T0{n + 4}:31:00+00:00")
+        ssc = score_search.score(sm, values.Golden(workload_id=asked.id, items=[{"qid": "q2"}]), asked,
+                                 routes=st.routes_of(None, s.id))
+        st.write_measurement(sm, s, asked, run_id=f"s_c{n}", bookkeeping={
+            "workflow_run_id": "w1", "candidate_id": cid, "role": "", "base_version": "0.1.0"})
+        st.write_scorecard(ssc)
     w(d, "golden", [{"qid": "q3", "revision": 3, "workflow_run_id": "w1", "at": "2026-12-13T00:00:00+00:00",
                      "kind": "scalar", "status": "verified", "authority": "business_definition",
                      "value_json": json.dumps({"summer_sales": 267422.53}), "agree": True,
@@ -1132,6 +1167,49 @@ class PageMore(Served):
         # A question with no route on the model version still has none.
         self.assertEqual(self.run_view("page_later", "answer_routes", "of_answer", "answer_key = 'r_c|q6|0'", "t"), [])
 
+    def test_a_search_check_made_before_a_change_s_answer_check_decides_nothing_and_is_in_use_once_the_change_is_kept(self):
+        # The replay of paid run 7: an answer candidate's search check has no comparison and no decision. It read
+        # as "undecided" and never as a check of the model in use, so the Search page kept the older check.
+        rows = {r["run_id"]: r for r in self.run_view("page_later", "search_checks", "over_time", "", "t")}
+        self.assertEqual({k: (r["state"], r["in_use"], r["is_current"], r["last_event"]) for k, r in rows.items()},
+                         {"s_c2": ("before_answers", True, True, "kept"),
+                          # A change still open: its check is not one of the model in use.
+                          "s_c3": ("before_answers", False, False, "open")})
+        self.assertEqual((rows["s_c2"]["result"], rows["s_c2"]["base_scorecard_id"], rows["s_c2"]["working_found"]),
+                         (None, None, 0))
+        # The Search page reads each question from the kept change's check.
+        self.assertEqual([(r["qid"], r["status"], r["candidate_id"])
+                          for r in self.run_view("page_later", "search_items", "current", "", "t")],
+                         [("q2", "miss", "w1_c2")])
+        # A change's page reads the questions of its own check, whatever became of the change.
+        (mine,) = self.run_view("page_later", "search_items", "of_change", "candidate_id = 'w1_c3'", "t")
+        self.assertEqual((mine["qid"], mine["status"], mine["run_id"], mine["first_hits"]),
+                         ("q2", "miss", "s_c3", "measure:customers:customer_count"))
+        # Neither is a change dropped at search, or one waiting for its answer check.
+        (run,) = self.run_view("page_later", "search_checks", "by_run", "workflow_run_id = 'w1'", "t")
+        self.assertEqual((run["checks"], run["dropped_free"], run["waiting"]), (2, 0, 0))
+
+    def test_a_change_carries_the_routes_written_for_it_and_why_its_overfit_note_reads_so(self):
+        rows = self.run_view("page_later", "candidate_routes", "of_candidate", "candidate_id = 'w1_c2'", "t")
+        # The routes of the question its row names, on the model version the change itself was measured on.
+        self.assertEqual([(r["qid"], r["seq"], r["route_source"], json.loads(r["fields_json"]), r["state"]) for r in rows],
+                         [("q2", 1, "order_items", ["customer_count"], "reproduces"),
+                          ("q2", 2, "customers", ["customer_count"], "differs")])
+        # A change whose edit had no route written again has none.
+        for cid in ("w1_c1", "w1_c3"):
+            self.assertEqual(self.run_view("page_later", "candidate_routes", "of_candidate", f"candidate_id = '{cid}'", "t"), [])
+        (c,) = self.run_view("page_later", "candidates", "candidate_row", "candidate_id = 'w1_c2'", "t")
+        self.assertEqual((c["overfit"], c["overfit_why"], c["routes_written"], c["gates"]),
+                         ("not_checked", LATER_OVERFIT_WHY, "q2", "search_unreached"))
+        self.assertEqual(c["attested_source"].split("; ")[1], "the finance handbook, s3")
+
+    def test_an_answer_to_a_question_the_model_lacks_a_definition_for_has_no_route_to_check(self):
+        (a,) = self.run_view("page_later", "answers", "one", "`key` = 'r_d|q3|0'", "t")
+        self.assertEqual((a["route_check"], a["try_outcome"], a["retrieval_state"]), ("no_route", "right", "nothing_to_find"))
+        # Its routes name the term and hold no query: the page says the model does not define it.
+        (none,) = self.run_view("page_later", "answer_routes", "of_answer", "answer_key = 'r_d|q3|0'", "t")
+        self.assertEqual((none["query"], json.loads(none["missing_json"])[0]["term"]), (None, "summer"))
+
     def test_a_need_read_off_a_query_takes_its_kind_from_the_model_s_fields(self):
         got = {r["entity"]: (r["kind"], r["kind_label"], r["source_name"], r["field"])
                for r in self.run_view("page_more", "needs", "by_entity", "", "t")}
@@ -1270,6 +1348,28 @@ class EveryPage(Served):
         # The answer whose Routes value was never stored shows its model version's routes.
         self.assertNotIn("No route is written", pages["answer/r_d|q2|0"]["text"])
         self.assertIn("Starting from order_items", pages["answer/r_d|q2|0"]["text"])
+        # An answer with no route to check names the term the model lacks, and never says a route is missing.
+        lacks = pages["answer/r_d|q3|0"]["text"]
+        self.assertIn(f"{record.score_rules.ROUTE_CHECKS['no_route'].capitalize()}: summer.", lacks)
+        self.assertNotIn("No route is written", lacks)
+        # A change's page, outside any folded section: its kind and each source, the routes written for it, its
+        # overfit note with the reason, and a search check that decided nothing.
+        self.assertIn("candidate/w1_c3", pages)
+        kept = pages["candidate/w1_c2"]["text"]
+        self.assertIn("Kind of edit: define. Its sources: the set's convention summer: questions.md, 2026-09-21; "
+                      "the finance handbook, s3.", kept)
+        self.assertIn("The route written for it", kept)
+        self.assertIn("Starting from order_items, it reads customer_count.", kept)
+        self.assertIn(f"Overfit note: {record.compare_rules.OVERFIT_WORDS['not_checked']}: {LATER_OVERFIT_WHY}.", kept)
+        self.assertIn("It decides nothing", kept)
+        self.assertIn("The answer check kept the change, so this is a search check of the model in use.", kept)
+        self.assertIn("The question it aimed at, at this check", kept)
+        self.assertIn("Its answer check decides whether the change is kept.", pages["candidate/w1_c3"]["text"])
+        # The Search page reads the kept change's check, and lists both checks with what became of each change.
+        search = pages["quality-search"]["text"]
+        self.assertIn("Decides nothing; the change was kept at its answer check", search)
+        self.assertIn("Decides nothing; the answer check is still to come", search)
+        self.assertNotIn("Undecided", search)
 
 
 class StabilityFamily(Served):
