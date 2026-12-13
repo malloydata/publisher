@@ -59,7 +59,9 @@ views and lays out what they return:
   measurements -> labels, one, latency_trend; measurement_splits -> by_split
                                     one measurement, and its pass rate per split with a 95% range
   answers -> by_question, by_run, one
-                                    a measurement's answers, a question's answers, one answer in full
+                                    a measurement's answers, a question's answers, one answer in full.
+                                    Real Malloy in the template's answers.malloy, with
+                                    measurement_splits, retrieval_points, retrieval_needs and issues
   questions -> labels, by_question, one; golden_history -> revisions
                                     every question and its golden's status; each revision of a golden,
                                     with its value and both derivation queries, for the person
@@ -126,15 +128,12 @@ sys.dont_write_bytecode = True  # a package draft refuses binary files such as _
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from record import (EVENTS, OUTCOMES, RELEASE_EVENTS, KEYED_SCHEMA, KIND_LABEL, KINDS, KINDS_NO_COLUMN, PREFIX,  # noqa: E402
-                    FALLBACK_LABEL, FLIP_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
+                    FALLBACK_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
                     TEST_LABEL, WILSON_Z)
 from boxes.compare_rules import REGRESSION_TRIES as REGRESSION_ATTEMPTS  # noqa: E402
 from boxes import decide_rules  # noqa: E402
 from boxes.decide_rules import KEPT_REPLAYED_WORDS, REASON_WORDS  # noqa: E402
-from boxes.diagnose_rules import FLIP_OWNER as FLIP_OWNER_OF  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
-from boxes import score_rules  # noqa: E402
-from boxes.score_rules import NOT_CHECKABLE, NOT_SCORED, SEARCH_SPLIT as SPLIT  # noqa: E402
 from ledger import HELD_OUT_SPLITS  # noqa: E402
 import costmodel  # noqa: E402
 import rules  # noqa: E402
@@ -759,13 +758,6 @@ def answer_from_values() -> str:
     left join ({measurement_item}) i on i.run_id = s.named_run and i.qid = v.qid""")
 
 
-# Each need of an answer run's answers, read from its Scorecard's needs.
-RETRIEVAL_NEED_FROM_VALUES = """select s.named_run || '|' || n.qid || '|0|' || n.need as "key",
-      s.named_run as run_id, m.workflow_run_id, m.target, n.qid, 0 as attempt, n.need, n.kind, n.found, n.delivery,
-      n.miss_reason, n.unmeasured
-    from ({workflow_scorecards}) s
-    join ({search_need}) n on n.scorecard_id = s.scorecard_id
-    join ({measurement_stored}) m on m.run_id = s.named_run"""
 
 # A latency replay's queries, read from its values: each item of the
 # Measurement the workflow named (R's, whose run_id is the run's name), its
@@ -1084,105 +1076,10 @@ QUESTION_STABILITY = """with m as (
           from a group by target, qid) s
     left join ({case}) c on c.target = s.target and c.qid = s.qid"""
 
-# One row per answer, with what a page of it shows: the question's text, the
-# measurement it belongs to, and the class of its flip when the two runs of
-# its check disagreed on it.
-ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.question, m.label as measurement_label, m.started_at as measured_at,
-      m.role as measurement_role, m.rerun as measurement_rerun, m.candidate_id as measurement_candidate, m.check_n, m.base_version, m.draft,
-      f.cause as flip_cause, {flip_owner} as flip_owner, {cause_label} as flip_cause_label,
-      -- `unsure` (`needs_human`): neither right nor wrong. The judges disagreed, or were not sure
-      -- enough, and left it to a person. judge_agree says which; it is null for one vote, and then
-      -- neither is said.
-      case when a.outcome = 'unsure' then
-             case try_cast(a.judge_agree as boolean) when false then 'judges disagreed'
-                  when true then 'judges not sure' else 'left for a person' end
-           when a.outcome = 'pass' then 'right' when a.outcome = 'fail' then 'wrong'
-           when a.outcome = 'near' then 'near match'
-           when a.outcome = 'not_counted' then 'not counted: key judged wrong' else 'no verdict' end as outcome
-    from ({answer_retrieval}) a
-    left join ({case}) c on c.target = a.target and c.qid = a.qid
-    left join ({measurement_labelled}) m on m.run_id = a.run_id
-    left join (select qid, run_id, max(cause) as cause
-               from (select qid, unnest(string_split(run_a || ',' || run_b, ',')) as run_id, cause
-                     from ({flip}))
-               group by qid, run_id) f on f.qid = a.qid and f.run_id = a.run_id"""
-
-# Each answer's search split (score_rules.search_group): whether search found
-# everything its golden needs, and whether the answer was right, wrong or
-# neither. `retrieval_state` is what record.py stored (`complete`, `short`,
-# `not_checkable`), with `recall`, the share of the needed entities delivered
-# (credited), and `recall_exact` (the field itself only). A golden that names
-# no entity is `not_checkable`, never found. `retrieval_group` is the group
-# Score stored on the answer's verdict (score_rules.answer_search_group), or
-# the one a person's override stored with their outcome: one of the six, or
-# `not_checkable`, or `not_scored` (no verdict, or `not_counted`: outside the
-# split). `entities_needed` and `entities_found` count the same
-# needs as `recall` (a group of alternatives is one), for "k of n entities found".
-ANSWER_RETRIEVAL = """select x.*, x.search_group as retrieval_group
-    from (select a.*, coalesce(nullif(a.retrieval, ''), '{not_checkable}') as retrieval_state,
-            a.retrieval_recall as recall, a.retrieval_recall_exact as recall_exact,
-            a.retrieval_needed as entities_needed, a.retrieval_found as entities_found
-          from ({answer}) a) x"""
 
 
-# The search split over time: one row per try (a measurement, or every
-# part of a try measured in parts), with each group's count, `found` (the
-# three found groups), `checked` (all six), the mean recall over the checked
-# answers, and the pass rate over the same answers the history scores. An
-# answer in no group was not checked (`not_checkable`) or has no verdict
-# (`not_scored`). `near` and `unsure` count the answers that were neither,
-# checked or not.
-# `entity_share` is the headline: entities search found out of the entities
-# the checked answers needed, pooled (`entities_found` / `entities_needed`).
-# `in_use`: a try of a model people use, over the whole set (never the draft
-# of a candidate that was not kept, a rerun of chosen questions, focus
-# questions, or a run that did not complete); only
-# those make the trend. `is_latest`: a target's newest such try. `run_id` is its
-# first part, the page a link opens; `run_ids` is every part's, comma-joined,
-# for what was stored per part (its misses, its issues).
-RETRIEVAL_POINTS = """select p.*, p.found * 1.0 / nullif(p.checked, 0) as found_share,
-      p.entities_found * 1.0 / nullif(p.entities_needed, 0) as entity_share,
-      p.passed * 1.0 / nullif(p.scored, 0) as pass_rate,
-      p.in_use and row_number() over (partition by p.target, p.in_use order by p.started_at desc, p.point_key desc) = 1
-        as is_latest
-    from (select coalesce(m.workflow_run_id || '|' || m.check_n::varchar || '|' || nullif(m.side, ''), m.run_id) as point_key,
-            max(m.target) as target, max(m.workflow_run_id) as workflow_run_id, max(m.check_n) as check_n,
-            max(m.side) as side, min(m.run_id) as run_id, count(distinct m.run_id) as parts,
-            string_agg(distinct m.run_id, ',' order by m.run_id) as run_ids,
-            min(m.started_at) as started_at, min(m.label) as label, max(m.role) as role,
-            max(m.candidate_id) as candidate_id, max(m.base_version) as base_version,
-            bool_and({in_use_m} and m."full") as in_use,
-            bool_and(m.role = 'candidate' and m."full") as full_candidate,
-            count(*) as answers,
-            count(*) filter (where a.outcome = 'pass') as passed,
-            count(*) filter (where a.{scored}) as scored,
-            {group_counts},
-            count(*) filter (where a.retrieval_group = '{not_checkable}') as not_checkable,
-            count(*) filter (where a.outcome = 'near') as near,
-            count(*) filter (where a.outcome = 'unsure') as unsure,
-            count(*) filter (where a.retrieval_group = '{not_scored}') as not_scored,
-            count(*) filter (where a.retrieval_group in ({groups})) as checked,
-            count(*) filter (where a.retrieval_group like 'found_%') as found,
-            avg(a.recall) filter (where a.retrieval_group in ({groups})) as mean_recall,
-            coalesce(sum(a.entities_needed) filter (where a.retrieval_group in ({groups})), 0) as entities_needed,
-            coalesce(sum(a.entities_found) filter (where a.retrieval_group in ({groups})), 0) as entities_found
-          from ({measurement_labelled}) m
-          join ({answer_retrieval}) a on a.run_id = m.run_id
-          where m.kind = 'quality' and not m.voided
-          group by 1) p"""
 
-# One measurement's pass rate per split (`all` is every question it
-# answered), with the 95% Wilson range.
-MEASUREMENT_SPLITS = """select run_id, target, split, run_id || '|' || split as split_key, passed, scored, questions,
-      questions - scored as not_scored, {low} as low, {high} as high
-    from (select run_id, max(target) as target, coalesce(nullif(split, ''), 'none') as split,
-                 count(*) filter (where outcome = 'pass') as passed,
-                 count(*) filter (where {scored}) as scored, count(*) as questions
-          from ({answer}) group by all
-          union all
-          select run_id, max(target), 'all', count(*) filter (where outcome = 'pass'),
-                 count(*) filter (where {scored}), count(*)
-          from ({answer}) group by run_id)"""
+
 
 # ---- Before and after, defined once ----
 # "Before" is the first measurement in the record of the model people use,
@@ -2053,6 +1950,7 @@ SEARCH_COMPARISONS = """select c.comparison_id, c.target, c."at" as compared_at,
 MALLOY = """
 import "search.malloy"
 import "checks.malloy"
+import "answers.malloy"
 
 // The eval set. Only modelers can read this package: `goldens` holds every
 // golden, and pull_set.py reads it to build a run's set. No column here
@@ -2218,115 +2116,8 @@ source: set_measured is {db}.sql(\"\"\"{set_measured}\"\"\") extend {{
   }}
 }}
 
-source: answers is {db}.sql(\"\"\"{answer_detail}\"\"\") extend {{
-  primary_key: `key`
-  measure:
-    answer_count is count()
-    passed_count is count() {{ where: outcome_code = 'pass' }}
-    // Scored: pass or fail (score_rules.pass_rate); a near match and judges not sure are neither.
-    decided_count is count() {{ where: outcome_code ? 'pass' | 'fail' }}
-    # percent
-    pass_rate is count() {{ where: outcome_code = 'pass' }} / nullif(count() {{ where: outcome_code ? 'pass' | 'fail' }}, 0)
-  // One question across every measurement, newest first, filtered by qid. A rerun of chosen questions names its
-  // round (measurement_rerun), so a page can tell it from a measurement of every question.
-  view: by_run is {{
-    select: `key`, run_id, workflow_run_id, measurement_label, measured_at, measurement_role, measurement_rerun, measurement_candidate,
-      split, verdict, passed, outcome, no_golden, flip_cause, flip_cause_label, `seconds`, turns,
-      retrieval_group, entities_needed, entities_found
-    order_by: measured_at desc, run_id
-    limit: 2000
-  }}
-  // One measurement's answers, filtered by run_id.
-  view: by_question is {{
-    select: `key`, qid, question, split, verdict, passed, outcome, flip_cause, flip_cause_label, doubted, no_golden, `seconds`,
-      turns, tool_calls, input_tokens, output_tokens, retrieval_group, recall, entities_needed,
-      entities_found
-    order_by: split, qid
-    limit: 5000
-  }}
-  // One answer in full, filtered by key: what the answerer did and why the
-  // judge gave its verdict. The golden's value is not here.
-  view: one is {{
-    select: `key`, run_id, workflow_run_id, qid, attempt, question, split, verdict, passed, outcome,
-      golden_revision, doubted, no_golden, flip_cause, flip_cause_label, flip_owner, measurement_label, measured_at,
-      measurement_role, base_version, draft, final_query, answer_text, judge_reason, `seconds`, turns,
-      tool_calls, input_tokens, output_tokens, entities_required, entities_delivered, retrieval_state, recall,
-      entities_needed, entities_found, retrieval_group, scorer, judge_votes, judge_agree
-  }}
-  // One measurement's answers that were not right, filtered by run_id: each with the judge's reason, for
-  // the Quality page's "why not all of them".
-  view: misses is {{
-    where: outcome_code != 'pass'
-    select: `key`, qid, question, split, outcome, outcome_code, doubted, no_golden, flip_cause, flip_owner, judge_reason
-    order_by: split, qid
-    limit: 1000
-  }}
-  view: question_total is {{
-    aggregate: passed is passed_count, decided is decided_count
-  }}
-  view: by_split is {{
-    group_by: split
-    aggregate:
-      passed is passed_count
-      decided is decided_count
-      questions is count(qid)
-      not_scored is count(qid) - decided_count
-    order_by: split
-  }}
-}}
 
-// One measurement's pass rate per split (`all` is every question it
-// answered), with its 95% Wilson range.
-source: measurement_splits is {db}.sql(\"\"\"{measurement_splits}\"\"\") extend {{
-  primary_key: split_key
-  // Filtered by run_id.
-  view: by_split is {{
-    select: split, passed, scored, questions, not_scored, low, high
-    order_by: split
-  }}
-}}
 
-// Did search find what each answer needed (score_rules.SEARCH_SPLIT), per try:
-// how many answers it found everything for, and how many it missed something
-// for, each by right, wrong or neither. Counts only.
-source: retrieval_points is {db}.sql(\"\"\"{retrieval_points}\"\"\") extend {{
-  primary_key: point_key
-  // Every try of a model people use, oldest first: retrieval over time,
-  // beside the pass rate, so an edit's effect on each shows apart.
-  // A candidate's check of every question rides along (`full_candidate`), so the app can plot a kept edit's
-  // score after the baseline it beat; every other reader keeps to `in_use`.
-  view: trend is {{
-    where: in_use = true or full_candidate = true
-    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
-      base_version, in_use, full_candidate, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
-      missed_wrong, missed_neither,
-      not_checkable, near, unsure, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
-      entity_share, pass_rate
-    order_by: started_at
-    limit: 5000
-  }}
-  // Every try of one workflow run, filtered by workflow_run_id.
-  view: in_run is {{
-    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
-      base_version, in_use, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
-      missed_wrong, missed_neither,
-      not_checkable, near, unsure, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
-      entity_share, pass_rate
-    order_by: started_at
-    limit: 2000
-  }}
-  // Each target's newest try of a model people use.
-  view: by_target is {{
-    where: is_latest = true
-    select: point_key, target, workflow_run_id, check_n, side, run_id, run_ids, parts, started_at, label, role, candidate_id,
-      base_version, in_use, answers, passed, scored, found_right, found_wrong, found_neither, missed_right,
-      missed_wrong, missed_neither,
-      not_checkable, near, unsure, not_scored, checked, found, mean_recall, found_share, entities_needed, entities_found,
-      entity_share, pass_rate
-    order_by: target
-    limit: 5000
-  }}
-}}
 
 source: timings is {db}.sql(\"\"\"{timing_detail}\"\"\") extend {{
   primary_key: `key`
@@ -2469,32 +2260,6 @@ source: search_hits is {db}.sql(\"\"\"{search_hit}\"\"\") extend {{
   }}
 }}
 
-// Each need the golden names, delivered or not. A miss is `never_asked` (no
-// target of its kind was sent), `no_coverage` (search measurably does not
-// cover it) or `undecided` (one was sent, and it did not come back: the docs
-// or the wording, for a person to judge). Filter by run_id,
-// qid and attempt for one answer; unfiltered, the reasons across runs.
-source: retrieval_needs is {db}.sql(\"\"\"{retrieval_need}\"\"\") extend {{
-  primary_key: `key`
-  // The answer's own golden (answers.key), to open one answer's rows.
-  dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
-  measure:
-    need_count is count()
-    found_count is count() {{ where: found }}
-    never_asked_count is count() {{ where: miss_reason = 'never_asked' }}
-    no_coverage_count is count() {{ where: miss_reason = 'no_coverage' }}
-    undecided_count is count() {{ where: miss_reason = 'undecided' }}
-  view: of_answer is {{
-    select: need, kind, found, delivery, miss_reason, unmeasured
-    order_by: found, need
-    limit: 500
-  }}
-  view: by_reason is {{
-    group_by: miss_reason
-    aggregate: need_count
-    order_by: need_count desc
-  }}
-}}
 
 // One answer's transcript, as the answerer saw it (message_rows.py): each
 // block in order, a long one in pieces (`part` of `parts`) to join in order.
@@ -2615,25 +2380,6 @@ source: needs is {db}.sql(\"\"\"{entity_needs}\"\"\") extend {{
   }}
 }}
 
-source: issues is {db}.sql(\"\"\"{issue}\"\"\") extend {{
-  primary_key: `key`
-  measure:
-    issue_count is count(issue_id)
-    question_count is count(qid)
-  // One measurement's diagnosis, filtered by run_id: each issue and the
-  // questions it explains.
-  view: by_issue is {{
-    select: issue_id, qid, code, owner, component
-    order_by: issue_id, qid
-    limit: 2000
-  }}
-  // The issues that name one question, filtered by qid.
-  view: by_question is {{
-    select: run_id, issue_id, code, owner, component
-    order_by: run_id
-    limit: 500
-  }}
-}}
 
 // A sample of one run's answers judged again, once per set version
 // (R judge-check): how often a verdict the judge was sure of came out
@@ -3517,7 +3263,7 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
 # on almost every page. Every app query deduplicates these live otherwise, so
 # pages slow down as the history grows. A built table is as old as its last
 # build: rebuild after every load (record.py's [storage] rebuild).
-MATERIALIZED = ("goldens", "golden_reviews", "set_meta", "case_asks", "set_members", "issues", "judge_checks",
+MATERIALIZED = ("goldens", "golden_reviews", "set_meta", "case_asks", "set_members", "judge_checks",
                 "candidate_events", "decisions", "candidate_targets", "measurements")
 
 
@@ -3542,7 +3288,7 @@ def build(batches: dict[str, list[str]], db: str, target: str | None = None, mat
 # A stored table's source name where the table's own name is a Malloy word.
 RECORD_NAMES = {"case": "case_row"}
 # The model files the template ships as they are (the search check's family).
-STATIC_MODELS = ("search.malloy", "measurements.malloy", "candidates.malloy", "checks.malloy")
+STATIC_MODELS = ("search.malloy", "measurements.malloy", "candidates.malloy", "checks.malloy", "answers.malloy")
 
 
 def record_model(batches: dict[str, list[str]], db: str, target: str | None = None) -> str:
@@ -3556,6 +3302,10 @@ def record_model(batches: dict[str, list[str]], db: str, target: str | None = No
     for t in SCHEMA:
         out.append(f"source: {RECORD_NAMES.get(t, t)} is {db}.sql(\"\"\"\n    {raw_sql(t, batches.get(t, []), target)}\n  \"\"\") "
                    "extend {\n  primary_key: `key`\n}\n")
+    # Malloy has no union: a measurement's pass rate per split and for all of
+    # its questions (measurement_splits) reads each answer once per row here.
+    out.append(f"// Two rows: an answer is counted once in its own split, and once in `all`.\n"
+               f"source: split_levels is {db}.sql(\"\"\"select 'split' as level union all select 'all' as level\"\"\")\n")
     return "\n".join(out)
 
 
@@ -3624,7 +3374,6 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          full_instrument=FULL_INSTRUMENT_SQL)
     part("workflow_scorecards", WORKFLOW_SCORECARDS, "scorecard measurement_stored")
     part("answer_stored", answer_from_values(), "workflow_scorecards verdict measurement_stored measurement_item")
-    part("retrieval_need", RETRIEVAL_NEED_FROM_VALUES, "workflow_scorecards search_need measurement_stored")
     part("answer", ANSWER_WITH_OVERRIDE, "answer_stored answer_override")
     part("replay_items", REPLAY_ITEMS, "measurement_item measurement_stored")
     part("timing", timing_from_values(), "replay_items")
@@ -3662,17 +3411,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          kind_label=label("'improve_' || kind", KIND_LABEL), candidate_title=CANDIDATE_TITLE,
          kept_replayed=KEPT_REPLAYED_WORDS,
          token_rise=str(TOKEN_RISE))
-    low, high = wilson_sql("passed", "scored")
-    part("answer_retrieval", ANSWER_RETRIEVAL, "answer", not_checkable=NOT_CHECKABLE)
-    part("answer_detail", ANSWER_DETAIL, "answer_retrieval case flip measurement_labelled",
-         cause_label=label("f.cause", FLIP_LABEL), flip_owner=label("f.cause", FLIP_OWNER_OF))
-    part("retrieval_points", RETRIEVAL_POINTS, "measurement_labelled answer_retrieval candidate_status",
-         not_scored=NOT_SCORED, not_checkable=NOT_CHECKABLE, groups=", ".join(f"'{g}'" for g in SPLIT),
-         group_counts=",\n            ".join(f"count(*) filter (where a.retrieval_group = '{g}') as {g}" for g in SPLIT),
-         in_use_m=in_use("m"))
     part("check_labelled", CHECK_LABELLED, "check measurement_labelled",
          test_words=words_sql("k.failed_test", TEST_LABEL))
-    part("measurement_splits", MEASUREMENT_SPLITS, "answer", low=low, high=high)
     kept_words = ", ".join(f"'{k}'" for k in KEPT)
     part("kept_changes", KEPT_CHANGES, "candidate_event measurement_counted candidate candidate_status",
          kept=kept_words)

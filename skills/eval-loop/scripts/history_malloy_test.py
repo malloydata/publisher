@@ -108,7 +108,7 @@ def setUpModule():
         loop.tearDown()
     packages = {"wait": package(TMP / "out-wait", TMP / "wait"), "done": package(TMP / "out-done", TMP / "done")}
     for name, writers in FIXTURES.items():
-        packages[name] = package(fixture(name, *writers), TMP / name, "t")
+        packages[name] = package(fixture(name, *writers), TMP / name, FIXTURE_TARGETS.get(name, "t"))
     SERVER = history_server.Served(TMP / "server", packages)
 
 
@@ -126,7 +126,42 @@ def a_flip(d: pathlib.Path) -> None:
                                           "verdict_b": "no_match", "cause": "answerer_slip", "dimension": "population"}])
 
 
-FIXTURES = {"three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,)}
+def try_in_parts(d: pathlib.Path) -> None:
+    """One try measured in two parts, r_a1 and r_a2."""
+    base = {"target": "t", "workflow_run_id": "w1"}
+    record.write(d, "measurement", "m", [{**base, "run_id": rid, "kind": "quality", "role": "", "check_n": 1, "side": "a",
+                                          "started_at": "2026-12-01T00:00:00"} for rid in ("r_a2", "r_a1")])
+    history_model_test.write_answers(d, [{**base, "run_id": rid, "qid": q, "attempt": 0, "outcome": "fail"}
+                                         for rid, q in (("r_a1", "q1"), ("r_a1", "q2"), ("r_a2", "q3"))])
+
+
+# Each answer's outcome, what search delivered, and the entities it needed and found.
+GROUPED = (("q1", "pass", "complete", 2, 2), ("q2", "fail", "short", 2, 1), ("q3", "near", "short", 3, 2),
+           ("q4", "unsure", "complete", 1, 1), ("q5", "near", "not_checkable", None, None),
+           ("q6", "none", "complete", 2, 2), ("q7", "not_counted", "short", 2, 0))
+
+
+def search_groups(d: pathlib.Path) -> None:
+    """One measurement whose answers fall in every search group, a near match and an unsure one included."""
+    history_model_test.write(d, "measurement", [{"run_id": "r", "workflow_run_id": "w1", "kind": "quality", "role": "",
+                                                 "started_at": "2026-12-01T00:00:00"}])
+    history_model_test.write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "outcome": o, "retrieval": s,
+                                            "retrieval_needed": n, "retrieval_found": f} for q, o, s, n, f in GROUPED])
+
+
+def verdict_words(d: pathlib.Path) -> None:
+    """Answers the judges disagreed on, were not sure of, left with one vote, a near match, and one not counted."""
+    history_model_test.write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "verdict": v, "outcome": o,
+                                            "judge_agree": g} for q, v, o, g in (
+        ("q1", "needs_human", "unsure", "false"), ("q2", "near_match", "near", ""), ("q3", "needs_human", "unsure", "true"),
+        ("q4", "needs_human", "unsure", ""), ("q5", "match", "not_counted", "true"))])
+
+
+FIXTURES = {"three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
+            "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
+            "split": (record_test.retrieval_split,)}
+# The fixtures whose rows are another target's than `t`.
+FIXTURE_TARGETS = {"split": TARGET}
 
 
 class Served(unittest.TestCase):
@@ -187,7 +222,9 @@ class SearchFamily(Served):
         calls = [(s, v, None) for s, v in re.findall(r"\ball\('(\w+)', '(\w+)'\)", app) if s in ours]
         calls += [c for c in re.findall(r"\bone\('(\w+)', '(\w+)', '`?(\w+)`?'", app) if c[0] in ours]
         self.assertGreaterEqual(len(calls), 6)
-        ids = {"workflow_run_id": self.wf, "candidate_id": f"{self.wf}_c2", "qid": "q0", "run_id": f"q-{self.wf}-2a"}
+        answer = f"q-{self.wf}-2a-k|q0|0"
+        ids = {"workflow_run_id": self.wf, "candidate_id": f"{self.wf}_c2", "qid": "q0", "run_id": f"q-{self.wf}-2a-k",
+               "key": answer, "answer_key": answer}
         for source, view, field in calls:
             where = f"{field} = '{ids[field]}'" if field else ""
             got = self.run_view("done", source, view, where)
@@ -237,6 +274,87 @@ class CheckFamily(Served):
                          [("answerer_slip", 1)])
 
 
+class AnswerFamily(Served):
+    """answers, measurement_splits, retrieval_points and retrieval_needs, as the app reads them."""
+
+    def test_an_answer_says_its_verdict_in_words(self):
+        """A needs_human answer is no near match: the judges disagreed, were not sure, or one vote left it."""
+        got = [r["outcome"] for r in sorted(self.run_view("words", "answers", "by_question", "", "t"), key=lambda r: r["qid"])]
+        self.assertEqual(got, ["judges disagreed", "near match", "judges not sure", "left for a person",
+                               "not counted: key judged wrong"])
+
+    def test_search_counts_every_answer_with_a_verdict(self):
+        """Whether search delivered does not depend on the verdict: a near match and an unsure answer are in the
+        search totals, in groups of their own."""
+        (p,) = self.run_view("groups", "retrieval_points", "in_run", "workflow_run_id = 'w1'", "t")
+        self.assertEqual([p[c] for c in ("found_right", "found_wrong", "found_neither", "missed_right", "missed_wrong",
+                                          "missed_neither", "checked", "found", "not_checkable", "not_scored",
+                                          "entities_found", "entities_needed")], [1, 0, 1, 0, 1, 1, 4, 2, 1, 2, 6, 8])
+        got = {r["qid"]: r["retrieval_group"] for r in self.run_view("groups", "answers", "by_question", "", "t")}
+        self.assertEqual([got[q] for q, *_ in GROUPED], ["found_right", "missed_wrong", "missed_neither", "found_neither",
+                                                         "not_checkable", "not_scored", "not_scored"])
+
+    def test_each_answer_is_in_one_search_group(self):
+        got = {r["qid"]: (r["retrieval_group"], r["recall"])
+               for r in self.run_view("split", "answers", "by_question", "run_id = 'r_a'")}
+        self.assertEqual(got, {"q1": ("found_right", 1.0), "q2": ("found_wrong", 1.0), "q3": ("missed_right", 0.5),
+                               # A near match is neither right nor wrong; whether search delivered does not
+                               # depend on the verdict, so it is in the split, in a neither group.
+                               "q4": ("missed_neither", 0.0), "q5": ("not_checkable", None),
+                               "q6": ("not_scored", 1.0), "q7": ("missed_wrong", 0.5), "q8": ("found_right", 1.0),
+                               "q9": ("not_checkable", None), "q10": ("not_scored", 1.0)})
+
+    def test_each_try_counts_its_groups_and_only_the_model_in_use_trends(self):
+        rows = {r["run_id"]: r for r in self.run_view("split", "retrieval_points", "in_run", "workflow_run_id = 'w1'")}
+        p = rows["r_a"]
+        # q4's near match has a verdict, so search counts it (missed, neither), and it is not "not scored" (q6 and
+        # q10 have no verdict).
+        self.assertEqual([p[k] for k in ("found_right", "found_wrong", "found_neither", "missed_right", "missed_wrong",
+                                         "missed_neither", "not_checkable", "near", "unsure", "not_scored", "checked",
+                                         "found", "scored", "passed")],
+                         [2, 1, 0, 1, 1, 1, 2, 1, 0, 2, 6, 3, 7, 5])
+        self.assertAlmostEqual(p["mean_recall"], 4 / 6)
+        self.assertAlmostEqual(p["found_share"], 0.5)
+        # A candidate's draft is never the model in use, nor a run that did not complete; the newest that is, is latest.
+        self.assertEqual({r: rows[r]["in_use"] for r in rows}, {"r_a": True, "r_b": True, "r_c": False, "r_d": False})
+        self.assertEqual([r["run_id"] for r in self.run_view("split", "retrieval_points", "trend")], ["r_a", "r_b", "r_c"])
+        self.assertEqual([r["run_id"] for r in self.run_view("split", "retrieval_points", "by_target")], ["r_b"])
+
+    def test_a_try_measured_in_parts_names_every_part(self):
+        (p,) = self.run_view("parts", "retrieval_points", "in_run", "workflow_run_id = 'w1'", "t")
+        self.assertEqual((p["run_id"], p["parts"], p["run_ids"]), ("r_a1", 2, "r_a1,r_a2"))
+
+    def test_the_latest_retrieval_point_is_the_kept_candidates_try(self):
+        latest = [r["run_id"] for r in self.run_view("three_checks", "retrieval_points", "by_target", "", "t")]
+        self.assertEqual(latest, ["q-t_2612100000-2b"])
+
+    def test_a_measurement_s_pass_rate_per_split_and_for_all(self):
+        """Try 2a of the kept change: four questions, three working and one holdout, all right."""
+        got = {r["split"]: r for r in self.run_view("three_checks", "measurement_splits", "by_split",
+                                                     "run_id = 'q-t_2612100000-2a'", "t")}
+        self.assertEqual({k: (r["passed"], r["scored"], r["questions"]) for k, r in got.items()},
+                         {"all": (4, 4, 4), "dev": (3, 3, 3), "holdout": (1, 1, 1)})
+        for r in got.values():
+            for got_end, end in zip((r["low"], r["high"]), record.wilson(r["passed"], r["scored"])):
+                self.assertAlmostEqual(got_end, end, places=12)
+        # Try 1a of the baseline: two right, a near match (neither right nor wrong, so not scored) and one wrong.
+        (a,) = self.run_view("three_checks", "measurement_splits", "by_split", "run_id = 'q-t_2612100000-1a' and split = 'all'", "t")
+        self.assertEqual((a["passed"], a["scored"], a["questions"], a["not_scored"]), (2, 3, 4, 1))
+
+    def test_an_answer_names_its_measurement_and_its_search_needs(self):
+        wf = WF
+        rows = self.run_view("done", "answers", "by_question", f"run_id = 'q-{wf}-2a-k'")
+        self.assertEqual(len(rows), 10)
+        (one,) = self.run_view("done", "answers", "one", f"`key` = '{rows[0]['key']}'")
+        # The kept change's check is also the confirm check of the kept edits.
+        self.assertEqual(one["measurement_label"], "every kept change, on every question · try 1 of 2")
+        qid = one["qid"]
+        self.assertEqual((one["answer_text"], one["turns"], one["verdict"], one["outcome"]),
+                         (f"It is 7 for {qid}.", 3, "match", "right"))
+        needs = self.run_view("done", "retrieval_needs", "of_answer", f"answer_key = '{rows[0]['key']}'")
+        self.assertTrue(needs and all(n["need"] and n["miss_reason"] for n in needs if not n["found"]))
+
+
 class Compiles(unittest.TestCase):
     """The whole history package compiles, in the server's check mode."""
 
@@ -254,7 +372,7 @@ class Compiles(unittest.TestCase):
 def load_tests(loader, tests, pattern):
     """Only this module's own tests: not the record_test methods _Loop inherits."""
     suite = unittest.TestSuite()
-    for case in (SearchFamily, CheckFamily, Compiles):
+    for case in (SearchFamily, CheckFamily, AnswerFamily, Compiles):
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite
 

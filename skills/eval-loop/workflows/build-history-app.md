@@ -61,7 +61,7 @@ Inside another workflow, rebuild last: after its `R end` and after `R push`
    another schema's keyed tables. `--recording` marks a copy kept only to
    read (never a live install). It writes `history.malloy`, `record.malloy`
    (one source per stored table) beside it, copies the template's static
-   model files (`search.malloy`, `checks.malloy` and the files they import,
+   model files (`search.malloy`, `checks.malloy`, `answers.malloy` and the files they import,
    which `history.malloy` imports), the app in
    `public/` (with the data app kit from the `malloy-html-data-apps` skill in
    `public/kit/`), names this run in `public/index.html`, and bumps the

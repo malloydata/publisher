@@ -4773,39 +4773,45 @@ def two_target_rows(d: pathlib.Path) -> None:
                                           "quality": True, "latency": False, "removed": False}])
 
 
+def retrieval_split(d: pathlib.Path) -> None:
+    """Three checks' tries (the newest aborted) and their answers, each in one search group."""
+    base = {"target": TARGET, "workflow_run_id": "w1"}
+    m = lambda rid, role, at, side="a": {**base, "run_id": rid, "kind": "quality", "role": role,  # noqa: E731
+                                          "check_n": 1, "side": side, "started_at": at,
+                                          "content_hash": "h1", "set_sha": "s1", "status": "complete"}
+    a = lambda rid, q, outcome, state="", recall=None, req="", got="": {  # noqa: E731
+        **base, "run_id": rid, "qid": q, "attempt": 0, "outcome": outcome, "retrieval": state,
+        "retrieval_recall": recall, "entities_required": req, "entities_delivered": got}
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.write(d, "measurement", "m", [m("r_a", "", "2026-12-01T00:00:00"),
+                                                  m("r_b", "", "2026-12-02T00:00:00", "b"),
+                                                  {**m("r_c", "candidate", "2026-12-03T00:00:00"), "check_n": 2},
+                                                  # The newest try, aborted part way: it never trends.
+                                                  {**m("r_d", "", "2026-12-04T00:00:00"), "check_n": 3,
+                                                   "status": "aborted"}])
+        write_answers(d, [
+            a("r_a", "q1", "pass", "complete", 1.0), a("r_a", "q2", "fail", "complete", 1.0),
+            a("r_a", "q3", "pass", "short", 0.5), a("r_a", "q4", "near", "short", 0.0),
+            a("r_a", "q5", "pass", "not_checkable"), a("r_a", "q6", "none", "complete", 1.0),
+            a("r_a", "q7", "fail", "short", 0.5), a("r_a", "q8", "pass", "complete", 1.0),
+            a("r_a", "q9", "pass"),
+            # No verdict: not scored, as the pass rate reads it.
+            a("r_a", "q10", "none", "complete", 1.0),
+            a("r_b", "q1", "pass", "complete", 1.0), a("r_c", "q1", "fail", "short", 0.0),
+            a("r_d", "q1", "fail", "short", 0.0)])
+
+
 class RetrievalSplitTest(unittest.TestCase):
-    """Each answer's retrieval split and each try's counts, in DuckDB, on
-    rows written as R writes them."""
+    """A question's stability, in DuckDB, on rows written as R writes them.
+    history_malloy_test reads each answer's search split and each try's
+    counts from the same rows (retrieval_split)."""
 
     def setUp(self):
         if not shutil.which("duckdb"):
             self.skipTest("no DuckDB CLI")
         self.d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.d, True)
-        base = {"target": TARGET, "workflow_run_id": "w1"}
-        m = lambda rid, role, at, side="a": {**base, "run_id": rid, "kind": "quality", "role": role,  # noqa: E731
-                                              "check_n": 1, "side": side, "started_at": at,
-                                              "content_hash": "h1", "set_sha": "s1", "status": "complete"}
-        a = lambda rid, q, outcome, state="", recall=None, req="", got="": {  # noqa: E731
-            **base, "run_id": rid, "qid": q, "attempt": 0, "outcome": outcome, "retrieval": state,
-            "retrieval_recall": recall, "entities_required": req, "entities_delivered": got}
-        with contextlib.redirect_stdout(io.StringIO()):
-            record.write(self.d, "measurement", "m", [m("r_a", "", "2026-12-01T00:00:00"),
-                                                      m("r_b", "", "2026-12-02T00:00:00", "b"),
-                                                      {**m("r_c", "candidate", "2026-12-03T00:00:00"), "check_n": 2},
-                                                      # The newest try, aborted part way: it never trends.
-                                                      {**m("r_d", "", "2026-12-04T00:00:00"), "check_n": 3,
-                                                       "status": "aborted"}])
-            write_answers(self.d, [
-                a("r_a", "q1", "pass", "complete", 1.0), a("r_a", "q2", "fail", "complete", 1.0),
-                a("r_a", "q3", "pass", "short", 0.5), a("r_a", "q4", "near", "short", 0.0),
-                a("r_a", "q5", "pass", "not_checkable"), a("r_a", "q6", "none", "complete", 1.0),
-                a("r_a", "q7", "fail", "short", 0.5), a("r_a", "q8", "pass", "complete", 1.0),
-                a("r_a", "q9", "pass"),
-                # No verdict: not scored, as the pass rate reads it.
-                a("r_a", "q10", "none", "complete", 1.0),
-                a("r_b", "q1", "pass", "complete", 1.0), a("r_c", "q1", "fail", "short", 0.0),
-                a("r_d", "q1", "fail", "short", 0.0)])
+        retrieval_split(self.d)
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.d.glob(f"{record.PREFIX}{t}__*.csv"))]
                  for t in record.SCHEMA}
         self.src = history_model.sources(parts, TARGET)
@@ -4815,39 +4821,6 @@ class RetrievalSplitTest(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout or "[]")
-
-    def test_each_answer_is_in_one_group(self):
-        got = {r["qid"]: (r["retrieval_group"], r["recall"])
-               for r in self.sql("answer_detail", "qid, retrieval_group, recall", "where run_id = 'r_a'")}
-        self.assertEqual(got, {"q1": ("found_right", 1.0), "q2": ("found_wrong", 1.0), "q3": ("missed_right", 0.5),
-                               # A near match is neither right nor wrong; whether search delivered does not
-                               # depend on the verdict, so it is in the split, in a neither group.
-                               "q4": ("missed_neither", 0.0), "q5": ("not_checkable", None),
-                               "q6": ("not_scored", 1.0), "q7": ("missed_wrong", 0.5), "q8": ("found_right", 1.0),
-                               "q9": ("not_checkable", None), "q10": ("not_scored", 1.0)})
-        self.assertLessEqual({g for g, _ in got.values()}, set(history_model.SPLIT) | {"not_checkable", "not_scored"})
-
-    def test_each_try_counts_its_groups_and_only_the_model_in_use_trends(self):
-        rows = {r["run_id"]: r for r in self.sql("retrieval_points", "*")}
-        p = rows["r_a"]
-        # q4's near match has a verdict, so search counts it (missed, neither), and it is not "not scored" (q6 and
-        # q10 have no verdict).
-        self.assertEqual([p[k] for k in ("found_right", "found_wrong", "found_neither", "missed_right", "missed_wrong",
-                                         "missed_neither", "not_checkable", "near", "unsure", "not_scored", "checked",
-                                         "found", "scored", "passed")],
-                         [2, 1, 0, 1, 1, 1, 2, 1, 0, 2, 6, 3, 7, 5])
-        self.assertAlmostEqual(p["mean_recall"], 4 / 6)
-        self.assertAlmostEqual(p["found_share"], 0.5)
-        # The DuckDB CLI writes a boolean as text in JSON.
-        flags = lambda r: (r["in_use"], r["is_latest"])  # noqa: E731
-        self.assertEqual(flags(p), ("true", "false"))
-        self.assertEqual(flags(rows["r_b"]), ("true", "true"))
-        # A candidate's draft is never the model in use.
-        self.assertEqual(flags(rows["r_c"]), ("false", "false"))
-        # Nor is a run that did not complete, though its own page still shows it.
-        self.assertEqual(flags(rows["r_d"]), ("false", "false"))
-        self.assertEqual([r["run_id"] for r in self.sql("retrieval_points", "run_id", "where in_use order by started_at")],
-                         ["r_a", "r_b"])
 
     def test_an_aborted_run_does_not_make_a_question_unstable(self):
         # q1 passed in both complete runs and failed in the aborted one.
@@ -5482,7 +5455,6 @@ class OutcomeTest(Base):
             return r.stdout.strip()
         n = len(QIDS)
         self.assertEqual(one(f"select passed, decided, not_scored from ({src['measurement_totals']})"), f"{n - 3}|{n - 2}|2")
-        self.assertEqual(one(f"select passed, scored from ({src['measurement_splits']}) where split = 'all'"), f"{n - 3}|{n - 2}")
         self.assertEqual(one(f"select sum(answers_scored) from ({src['question_status']})"), str(n - 2))
 
     def test_the_check_says_what_it_left_out_of_the_rate(self):

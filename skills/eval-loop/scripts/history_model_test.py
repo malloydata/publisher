@@ -260,56 +260,6 @@ class CandidateStatus(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "open,03")
 
 
-class RetrievalPoints(unittest.TestCase):
-    def test_a_try_measured_in_parts_names_every_part(self):
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d)
-        base = {"target": "t", "workflow_run_id": "w1"}
-        with contextlib.redirect_stdout(io.StringIO()):
-            record.write(d, "measurement", "m", [
-                {**base, "run_id": rid, "kind": "quality", "role": "", "check_n": 1, "side": "a",
-                 "started_at": "2026-12-01T00:00:00"} for rid in ("r_a2", "r_a1")])
-            write_answers(d, [
-                {**base, "run_id": rid, "qid": q, "attempt": 0, "outcome": "fail"}
-                for rid, q in (("r_a1", "q1"), ("r_a1", "q2"), ("r_a2", "q3"))])
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
-                 for t in record.SCHEMA}
-        body = history_model.sources(parts, "t")["retrieval_points"]
-        r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select run_id, parts, run_ids from ({body})"],
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip(), 'r_a1,2,"r_a1,r_a2"')
-        # Every view the app reads a point from selects it.
-        text = history_model.build({}, "db", "t")
-        block = text[text.index("source: retrieval_points is"):text.index("source: timings is")]
-        selects = re.findall(r"view: (\w+) is \{.*?select:(.*?)order_by", block, re.S)
-        self.assertEqual(sorted(v for v, _ in selects), ["by_target", "in_run", "trend"])
-        for view, cols in selects:
-            self.assertIn("run_ids", [c.strip() for c in cols.split(",")], view)
-
-    def test_search_counts_every_answer_with_a_verdict(self):
-        """Whether search delivered does not depend on the verdict: a near match
-        and an unsure answer are in the search totals, in groups of their own."""
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d)
-        write(d, "measurement", [{"run_id": "r", "workflow_run_id": "w1", "kind": "quality", "role": "",
-                                  "started_at": "2026-12-01T00:00:00"}])
-        rows = (("q1", "pass", "complete", 2, 2), ("q2", "fail", "short", 2, 1), ("q3", "near", "short", 3, 2),
-                ("q4", "unsure", "complete", 1, 1), ("q5", "near", "not_checkable", None, None),
-                ("q6", "none", "complete", 2, 2), ("q7", "not_counted", "short", 2, 0))
-        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "outcome": o, "retrieval": s,
-                             "retrieval_needed": n, "retrieval_found": f} for q, o, s, n, f in rows])
-        out = run_sql(d, "retrieval_points", "select found_right, found_wrong, found_neither, missed_right, missed_wrong,"
-                      " missed_neither, checked, found, not_checkable, not_scored, entities_found, entities_needed from {x}")
-        self.assertEqual(out, "1,0,1,0,1,1,4,2,1,2,6,8")
-        out = run_sql(d, "answer_retrieval", "select string_agg(retrieval_group, ' ' order by qid) from {x}")
-        self.assertEqual(out, "found_right missed_wrong missed_neither found_neither not_checkable not_scored not_scored")
-
-
 class ModelInUse(unittest.TestCase):
     """audit N-6 and N-8: after a kept change, the latest measurement of the
     model people use is the kept candidate's own check, not the baseline
@@ -337,11 +287,6 @@ class ModelInUse(unittest.TestCase):
                                  for r, o in (("s1", "fail"), ("s2", "pass"), ("s3", "fail"))])
         out = run_sql(self.d, "question_stability", "select model_key, runs, stability from {x} where qid = 'q9'")
         self.assertEqual(out, "h1,1,always_pass")
-
-    def test_the_latest_retrieval_point_is_the_kept_candidates_try(self):
-        out = run_sql(self.d, "retrieval_points", "select run_id from {x} where is_latest")
-        self.assertEqual(out, "q-t_2612100000-2b")
-
 
 class Voided(unittest.TestCase):
     """plan B5: a voided measurement counts in no number, and a voided step says so with its reason."""
@@ -376,33 +321,6 @@ class Voided(unittest.TestCase):
                                                                  ("voided", "", "redone under a new label")))])
         self.assertEqual(run_sql(self.d, "steps_labelled", "select status, status_label, reason_label from {x}"),
                          "voided,\"voided, not counted\",redone under a new label")
-
-
-class AnswerWords(unittest.TestCase):
-    def test_an_answer_the_judges_disagreed_on_is_no_near_match(self):
-        """plan C5: needs_human was folded into "near match"."""
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d)
-        # q3: the votes agreed but were not sure, which is no disagreement; q4: one vote, so neither is said.
-        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "verdict": v, "outcome": o, "judge_agree": g}
-                            for q, v, o, g in (("q1", "needs_human", "unsure", "false"), ("q2", "near_match", "near", ""),
-                                               ("q3", "needs_human", "unsure", "true"),
-                                               ("q4", "needs_human", "unsure", ""))])
-        self.assertEqual(run_sql(d, "answer_detail", "select outcome from {x} order by qid").splitlines(),
-                         ["judges disagreed", "near match", "judges not sure", "left for a person"])
-
-    def test_the_outcomes_written_since_read_the_same(self):
-        """`unsure` is stored for needs_human now, and `not_counted` for a golden the judge says is wrong."""
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d)
-        write(d, "answer", [{"run_id": "r", "qid": q, "attempt": 0, "verdict": v, "outcome": o, "judge_agree": "true"}
-                            for q, v, o in (("q1", "needs_human", "unsure"), ("q2", "match", "not_counted"))])
-        self.assertEqual(run_sql(d, "answer_detail", "select outcome from {x} order by qid").splitlines(),
-                         ["judges not sure", "not counted: key judged wrong"])
 
 
 class OptionChosen(unittest.TestCase):
