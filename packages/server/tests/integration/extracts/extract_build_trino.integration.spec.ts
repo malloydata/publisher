@@ -123,6 +123,7 @@ describe.skipIf(!trinoUrl || !pgUrl)("extract builds from Trino", () => {
          sourceID: `${name}_extract@a.malloy`,
          target: `credible.${name}`,
          connection: "credible",
+         table: name,
          address,
          queryName: `${name}_extract`,
          modelPath: "a.malloy",
@@ -313,8 +314,12 @@ describe.skipIf(!trinoUrl || !pgUrl)("extract builds from Trino", () => {
       const g3 = await build(p, 3);
       expect(g3.entry).toBeUndefined();
       expect(g3.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
          retryable: false,
+         extractFinding: {
+            code: "extract-precision-lost",
+            fix: [{ note: "rounds to the microsecond at the origin" }],
+         },
       });
       expect(g3.failure?.reason).toContain(
          "orders_extract.ts9 holds 2026-01-06 00:00:00.000000001 on tr, a timestamp(9)",
