@@ -24,7 +24,7 @@ Each row cites the pull request that made the change. The release notes on the
 Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
-the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2461, #2482, #2485, #2486, #2492, #2493, #2494, #2495, #2498; and, since 0.24.0, #2472
+the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2461, #2482, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2505, #2506; and, since 0.24.0, #2472
 (released in 0.24.1).
 
 ## 1. Package authors (models)

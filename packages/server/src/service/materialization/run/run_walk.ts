@@ -24,7 +24,7 @@
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { ManifestEntry, SourceFailure } from "../domain/types";
 
-/** One table of the walk (name pending: Kyle). */
+/** One table of the walk. */
 export interface WalkNode {
    /**
     * What other nodes' `upstreams` call it, each prefixed by its mechanism's
@@ -38,7 +38,7 @@ export interface WalkNode {
    readonly upstreams: readonly string[];
 }
 
-/** The builder of one mechanism's nodes (name pending: Kyle). */
+/** The builder of one mechanism's nodes. */
 export interface MechanismBuilder<N extends WalkNode = WalkNode> {
    readonly mechanism: string;
    /** Its nodes, in its own order: the walk keeps it where the graph allows. */
