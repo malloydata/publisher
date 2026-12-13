@@ -16,6 +16,7 @@
  * that bind serves; nothing expires on a clock. This module keeps none.
  */
 
+import { StandardSQLDialect } from "@malloydata/malloy";
 import {
    type ForwardedCollations,
    RELAYED_COLUMNS_CUT,
@@ -512,7 +513,10 @@ export interface PlacedTable {
 
 /** A BigQuery path's dotted segments ({@link TablePath.segments}). */
 const bqPathSegments = (path: string): string[] =>
-   TablePath.segments(path, "standardsql");
+   TablePath.segments(path, BIGQUERY_DIALECT);
+
+/** Malloy's BigQuery dialect name, whose table-path rules a BigQuery path reads by. */
+const BIGQUERY_DIALECT = new StandardSQLDialect().name;
 
 /** `path` placed under the job's `projects`, or undefined when it cannot be. */
 export function placeTable(

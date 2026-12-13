@@ -342,13 +342,13 @@ interface TablePathRules {
 const QUALIFIED_RENAME_TARGET = { qualifiedRenameTarget: true } as const;
 
 const TABLE_PATH_RULES: Readonly<Record<string, TablePathRules>> = {
-   postgres: { foldUnquoted: "lower" },
-   snowflake: { foldUnquoted: "upper", ...QUALIFIED_RENAME_TARGET },
-   standardsql: { backslashQuoting: true, domainScopedProject: true },
-   mysql: QUALIFIED_RENAME_TARGET,
-   trino: QUALIFIED_RENAME_TARGET,
-   databricks: { catalogLowerCase: true },
-   sqlserver: { malloyStrictReading: true },
+   [POSTGRES_SQL]: { foldUnquoted: "lower" },
+   [SNOWFLAKE_SQL]: { foldUnquoted: "upper", ...QUALIFIED_RENAME_TARGET },
+   [BIGQUERY_SQL]: { backslashQuoting: true, domainScopedProject: true },
+   [MYSQL_SQL]: QUALIFIED_RENAME_TARGET,
+   [TRINO_SQL]: QUALIFIED_RENAME_TARGET,
+   [DATABRICKS_SQL]: { catalogLowerCase: true },
+   [SQLSERVER_SQL]: { malloyStrictReading: true },
 };
 
 /** `dialect`'s {@link TablePathRules}; none for a dialect with no row. */
