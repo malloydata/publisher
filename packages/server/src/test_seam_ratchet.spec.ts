@@ -1,0 +1,214 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Every test seam in production source is guarded, and nothing in production
+ * reaches one. A seam is an exported function, or a class method or getter,
+ * whose name ends in `ForTest`, `ForTests` or `ForTesting` (`_forTesting`
+ * too), or one named in ALSO_SEAMS. Each must open with
+ * `assertTestSeam("<its name>")` (test_seam.ts), which throws outside a test
+ * process, unless UNGUARDED names it with the reason it cannot. test_helpers/
+ * is test-only by construction (import_direction.spec.ts keeps production
+ * from importing it), so it is not scanned for seams.
+ *
+ * Both lists are exact: an entry whose seam is gone, or is now guarded, fails
+ * here (delete the entry).
+ */
+
+import { afterEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import * as ts from "typescript";
+import { assertTestSeam } from "./test_seam";
+
+const SRC_DIR = __dirname;
+
+const SEAM_NAME = /(For_?Tests?|ForTesting|_forTesting)$/;
+
+/** Seams whose name does not say so, "<file>#<name>". */
+const ALSO_SEAMS: Record<string, string> = {
+   "service/materialization/plan/addressing.ts#setTestAddressForTarget":
+      "pins a target's address so a spec can collide two",
+};
+
+/**
+ * Seams that cannot throw outside `bun test`, "<file>#<name>": who runs them
+ * without NODE_ENV=test. Each still has no production caller (checked below).
+ */
+const UNGUARDED: Record<string, string> = {
+   "package_load/package_load_pool.ts#__setPackageLoadPoolForTests":
+      "the standalone conformance CLI (scripts/v1-cutover-conformance.ts) and tests/perf/chain_depth_load_bench.ts swap the pool outside bun test",
+   "package_load/package_load_pool.ts#__setPackageLoadPoolFactoryForTests":
+      "the standalone conformance CLI sets the pool factory outside bun test",
+   "package_load/package_load_pool.ts#isShutDownForTests":
+      "a read-only getter the standalone conformance CLI reads",
+   "service/materialization/serve/scope_facts.ts#takeScopeFactWalksForTesting":
+      "a walk counter tests/perf/scope_facts_lookup_bench.ts reads outside bun test",
+};
+
+type Seam = {
+   key: string;
+   name: string;
+   guarded: boolean;
+   node: ts.Node;
+};
+
+function productionFiles(): string[] {
+   return fs
+      .readdirSync(SRC_DIR, { recursive: true, encoding: "utf8" })
+      .filter(
+         (f) =>
+            /\.tsx?$/.test(f) &&
+            !/\.spec\.tsx?$/.test(f) &&
+            !f.split(path.sep).includes("test_helpers") &&
+            !f.includes("node_modules"),
+      )
+      .map((f) => path.join(SRC_DIR, f));
+}
+
+const rel = (f: string) => path.relative(SRC_DIR, f).split(path.sep).join("/");
+
+function parse(file: string): ts.SourceFile {
+   return ts.createSourceFile(
+      file,
+      fs.readFileSync(file, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+   );
+}
+
+/** Whether `body` opens with `assertTestSeam("<name>")`. */
+function opensWithGuard(body: ts.Block | undefined, name: string): boolean {
+   const first = body?.statements[0];
+   if (!first || !ts.isExpressionStatement(first)) return false;
+   const call = first.expression;
+   return (
+      ts.isCallExpression(call) &&
+      ts.isIdentifier(call.expression) &&
+      call.expression.text === "assertTestSeam" &&
+      call.arguments.length === 1 &&
+      ts.isStringLiteral(call.arguments[0]) &&
+      call.arguments[0].text === name
+   );
+}
+
+function isSeamName(file: string, name: string): boolean {
+   return SEAM_NAME.test(name) || `${rel(file)}#${name}` in ALSO_SEAMS;
+}
+
+function seamsOf(file: string, sf: ts.SourceFile): Seam[] {
+   const seams: Seam[] = [];
+   const add = (name: string, body: ts.Block | undefined, node: ts.Node) => {
+      if (!isSeamName(file, name)) return;
+      seams.push({
+         key: `${rel(file)}#${name}`,
+         name,
+         guarded: opensWithGuard(body, name),
+         node,
+      });
+   };
+   const visit = (node: ts.Node) => {
+      if (
+         ts.isFunctionDeclaration(node) &&
+         node.name &&
+         node.parent === sf &&
+         node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+      ) {
+         add(node.name.text, node.body, node);
+      } else if (
+         (ts.isMethodDeclaration(node) ||
+            ts.isGetAccessorDeclaration(node) ||
+            ts.isSetAccessorDeclaration(node)) &&
+         ts.isClassLike(node.parent) &&
+         (ts.isIdentifier(node.name) || ts.isPrivateIdentifier(node.name))
+      ) {
+         add(node.name.text, node.body, node);
+      }
+      ts.forEachChild(node, visit);
+   };
+   visit(sf);
+   return seams;
+}
+
+function scan(): {
+   seams: Seam[];
+   productionUses: string[];
+} {
+   const parsed = productionFiles().map((f) => ({ file: f, sf: parse(f) }));
+   const seams = parsed.flatMap(({ file, sf }) => seamsOf(file, sf));
+   const names = new Set(seams.map((s) => s.name));
+   const seamNodes = new Set(seams.map((s) => s.node));
+   const productionUses: string[] = [];
+   for (const { file, sf } of parsed) {
+      const visit = (node: ts.Node) => {
+         // A seam's own body may reach another seam (a reset that resets the
+         // shared instruments), so do not look inside one.
+         if (seamNodes.has(node)) return;
+         if (ts.isImportDeclaration(node)) return;
+         if (
+            (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) &&
+            names.has(node.text)
+         ) {
+            const { line } = sf.getLineAndCharacterOfPosition(node.getStart());
+            productionUses.push(`${rel(file)}:${line + 1} ${node.text}`);
+         }
+         ts.forEachChild(node, visit);
+      };
+      visit(sf);
+   }
+   return { seams, productionUses };
+}
+
+describe("test seams", () => {
+   const { seams, productionUses } = scan();
+
+   it("finds the seams (the scan is not vacuous)", () => {
+      expect(seams.length).toBeGreaterThan(40);
+   });
+
+   it("guards every seam, except the listed ones", () => {
+      const unguarded = seams
+         .filter((s) => !s.guarded && !(s.key in UNGUARDED))
+         .map((s) => s.key);
+      // A new seam: open it with assertTestSeam("<its name>").
+      expect(unguarded).toEqual([]);
+   });
+
+   it("lists no seam that is gone or now guarded", () => {
+      const byKey = new Map(seams.map((s) => [s.key, s]));
+      const staleUnguarded = Object.keys(UNGUARDED).filter(
+         (k) => byKey.get(k)?.guarded !== false,
+      );
+      const staleAlso = Object.keys(ALSO_SEAMS).filter((k) => !byKey.has(k));
+      expect({ staleUnguarded, staleAlso }).toEqual({
+         staleUnguarded: [],
+         staleAlso: [],
+      });
+   });
+
+   it("has no production caller for any seam", () => {
+      expect(productionUses).toEqual([]);
+   });
+});
+
+describe("assertTestSeam", () => {
+   const nodeEnv = process.env.NODE_ENV;
+   afterEach(() => {
+      process.env.NODE_ENV = nodeEnv;
+   });
+
+   for (const value of ["production", "development", undefined]) {
+      it(`throws outside a test process (NODE_ENV=${value})`, () => {
+         if (value === undefined) delete process.env.NODE_ENV;
+         else process.env.NODE_ENV = value;
+         expect(() => assertTestSeam("someSeamForTests")).toThrow(
+            "someSeamForTests is a test seam: it runs only under NODE_ENV=test",
+         );
+      });
+   }
+
+   it("passes under NODE_ENV=test", () => {
+      process.env.NODE_ENV = "test";
+      expect(() => assertTestSeam("someSeamForTests")).not.toThrow();
+   });
+});

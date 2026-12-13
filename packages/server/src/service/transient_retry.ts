@@ -16,6 +16,8 @@
  * (a wrong port is `ECONNREFUSED`) stops being retried and is reported with
  * the attempts it took and its last error.
  */
+
+import { assertTestSeam } from "../test_seam";
 export interface TransientRetryPolicy {
    firstDelayMs: number;
    maxDelayMs: number;
@@ -49,6 +51,7 @@ export function transientRetryPolicy(): TransientRetryPolicy {
 export function setTransientRetryPolicyForTesting(
    policy: Partial<TransientRetryPolicy> | undefined,
 ): void {
+   assertTestSeam("setTransientRetryPolicyForTesting");
    override = policy;
 }
 
