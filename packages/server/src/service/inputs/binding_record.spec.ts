@@ -496,6 +496,85 @@ describe("a package delete", () => {
    });
 });
 
+describe("a later check of a copy that captured its contract", () => {
+   it("refuses an input the bind's check finds broken, rather than dropping every verdict", async () => {
+      const env = await newEnvironment();
+      const location = csvSource("1.0.0");
+      // The publish's own copy, which captured its contract.
+      const published = await publish(env, location);
+      expect(published.refusedInputCount()).toBe(0);
+      const versionDir = (
+         await env.getVersionService()!.getVersion(PKG, "1.0.0")
+      ).dirName;
+      fs.rmSync(path.join(envPath, PKG, versionDir, "data", "t.csv"));
+      const manifest = path.join(root, "manifest.json");
+      fs.writeFileSync(
+         manifest,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {
+               x: {
+                  sourceEntityId: "x",
+                  sourceName: "x",
+                  physicalTableName: "x_tbl",
+                  connectionName: "duckdb",
+                  dataAsOf: new Date().toISOString(),
+                  schema: [{ name: "a", type: "number" }],
+               },
+            },
+         }),
+      );
+      const bound = await env
+         .getVersionService()!
+         .setManifest(PKG, "1.0.0", manifest);
+      expect(bound.refusedInputCount()).toBe(1);
+   });
+});
+
+describe("a manifest bind's check of a version with a refused model file", () => {
+   it("keeps the file's load-model-refused finding beside the check's own", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const first = await newEnvironment();
+      const dir = (await first.getVersionService()!.getVersion(PKG, "1.0.0"))
+         .dirName;
+      // The accepted version gains a file that no longer compiles (a
+      // Malloy upgrade, say), then a restart loads it.
+      fs.writeFileSync(
+         path.join(envPath, PKG, dir, "broken.malloy"),
+         "source: bad is duckdb.table('data/t.csv') extend { dimension: x is no_such_field }\n",
+      );
+      const env = await newEnvironment();
+      const loaded = await version(env, "1.0.0");
+      const codes = () => loaded.getInputFindings().map((f) => f.code);
+      expect(codes()).toContain("load-model-refused");
+      const manifest = path.join(root, "manifest.json");
+      fs.writeFileSync(
+         manifest,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {
+               x: {
+                  sourceEntityId: "x",
+                  sourceName: "x",
+                  physicalTableName: "x_tbl",
+                  connectionName: "duckdb",
+                  dataAsOf: new Date().toISOString(),
+                  schema: [{ name: "a", type: "number" }],
+               },
+            },
+         }),
+      );
+      const bound = await env
+         .getVersionService()!
+         .setManifest(PKG, "1.0.0", manifest);
+      expect(bound.getInputFindings().map((f) => f.code)).toContain(
+         "load-model-refused",
+      );
+   });
+});
+
 describe("a push while a load finishes", () => {
    it("reaches the copy a load accepted before it is cached", async () => {
       const { env, loaded, connectionName, handle } = await served();

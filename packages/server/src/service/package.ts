@@ -2770,11 +2770,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private applyInputVerdicts(
       previous: ReadonlyMap<string, InputVerdict> | undefined,
       at: Date,
+      /**
+       * A check after this copy's load (a manifest bind's recompile): it
+       * checked the inputs against the contract, so its verdicts hold even
+       * on a copy whose load captured that contract.
+       */
+      laterCheck = false,
    ): void {
       const contract = this.inputs?.contract;
       if (
          !contract ||
-         this.capturedContract ||
+         (this.capturedContract && !laterCheck) ||
          inputCheckMode() !== "enforce"
       ) {
          this.inputVerdicts = undefined;
@@ -5573,22 +5579,31 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // finish keeps each verdict it had.
       if (outcome.inputs?.findings !== undefined) {
          const at = new Date();
-         this.inputFindings = outcome.inputs.findings.map((draft) =>
-            finishFinding(
-               draft,
-               {
-                  environment: this.environmentName,
-                  package: this.packageName,
-                  versionId: this.getVersionId(),
-               },
-               at,
+         // A model file still refused (kept by keepLastGoodModels) keeps
+         // its finding; the worker's check reports none for it.
+         const stillRefused = [...this.models.values()].flatMap((m) => {
+            const error = m.getCompilationError();
+            return error instanceof ModelRefusedError ? [error.finding] : [];
+         });
+         this.inputFindings = [
+            ...stillRefused,
+            ...outcome.inputs.findings.map((draft) =>
+               finishFinding(
+                  draft,
+                  {
+                     environment: this.environmentName,
+                     package: this.packageName,
+                     versionId: this.getVersionId(),
+                  },
+                  at,
+               ),
             ),
-         );
+         ];
          recordInputCheckIncomplete(
             this.inputFindings.filter((f) => f.code === "load-check-incomplete")
                .length,
          );
-         this.applyInputVerdicts(undefined, at);
+         this.applyInputVerdicts(undefined, at, true);
       }
       // A version's binding is serving state on its registry row, which a
       // reload keeps; its publisher.json is immutable content. Only a package
