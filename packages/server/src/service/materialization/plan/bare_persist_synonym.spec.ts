@@ -406,6 +406,23 @@ source: pb is raw2 -> { group_by: id, e }
          expect(sql).toContain("rt2_pb_table");
       });
 
+      it(`builds a rollup over a source joining two ${spelling} sources over the one table it reads`, async () => {
+         const { c } = await packages.plan({
+            "m.malloy": `${TWO(spelling)}source: r is pb extend {
+  join_one: pa on pa.id = id
+  #(rollup) grain=["e"]
+  measure: n is count()
+}
+`,
+         });
+         expect(downstreamOf(c, /^r__rollup__/)).toEqual({
+            planned: true,
+            upstreams: ["pb"],
+            edges: ["pb"],
+            refused: [],
+         });
+      });
+
       it(`builds a rollup over a ${spelling} base declared in another file over its table`, async () => {
          const { c } = await packages.plan({
             "a.malloy": `##! experimental { persistence }
