@@ -36,10 +36,14 @@ import {
    planSourceRefresh,
    type IncrementalRunContext,
 } from "./run/incremental_build";
-import { relationProbeSql } from "./run/warehouse_sql";
+import { sqlOf } from "../dialects/sql";
+
 import { ownedElsewhere } from "./run/table_ownership";
 import { persistStoredColumnsOf } from "./serve/bind";
 import { bigIntegerReadOf, liveKeepsBigIntegers } from "./stored_column_types";
+
+const relationProbeSql = (segments: string[], dialect: string) =>
+   sqlOf(dialect).relationProbe(segments, dialect);
 
 const DIALECTS = [
    "duckdb",
