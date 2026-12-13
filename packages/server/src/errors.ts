@@ -3920,6 +3920,14 @@ export interface ErrorMapping<E> {
    mcpSetup?: McpSetupScope;
 }
 
+/** What a SOURCE_REFUSED for a stored table of its own says, by finding code. */
+const STORED_TABLE_SUGGESTIONS: Readonly<Record<string, string>> = {
+   "load-table-expired": "a stored table it reads is past its freshness bound",
+   "load-table-unbuilt": "a stored table it reads has not been built yet",
+   "load-table-withdrawn":
+      "a stored table it reads was taken out of serving because it no longer matches its build",
+};
+
 const UNHANDLED_LOG: LogLine = {
    summary: "Unhandled internal error",
    level: "error",
@@ -4579,10 +4587,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "resource",
       mcp: {
          advice: "fixed",
-         suggestions: [
-            "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
-            "It answers again, with no reload, once the table is restored; or republish the package to adopt the change. The rest of the package still answers.",
-         ],
+         // By the finding's code: a stored table past its bound, never
+         // built, or withdrawn is a build's to fix, not an input's.
+         suggestions: (error) => {
+            const builtTable = STORED_TABLE_SUGGESTIONS[error.finding.code];
+            return builtTable
+               ? [
+                    `The query is fine. Do not rewrite it, and do not query another source in its place: ${builtTable}, and its freshness.fallback refuses a live answer.`,
+                    "It answers again once a build of the table is bound. The rest of the package still answers.",
+                 ]
+               : [
+                    "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
+                    "It answers again, with no reload, once the table is restored; or republish the package to adopt the change. The rest of the package still answers.",
+                 ];
+         },
       },
    },
    inputs_refused: {

@@ -612,10 +612,14 @@ Because row-data-dependent revocation is only as fresh as the artifact, a gated 
 source needs a declaration that says how long a stale access decision may be served. Two controls are
 on offer, and only one of them **bounds** that.
 
-**`materialization.freshness` — `{ "window": …, "fallback": "live" }` — is the bound.** The tables
-a package serves are fixed when its manifest binds, but each one's age is judged against its window
-at the start of every query, so once an artifact's data ages past the window it drops out of the
-serving set and the query recomputes live, correctly filtered — whether or not any rebuild ever lands.
+**`materialization.freshness` — `{ "window": …, "fallback": "live" }`, with `freshness.max` on the
+source — is the bound.** The tables a package serves are fixed when its manifest binds, but each
+one's age is judged at the start of every query. Past its window a table still serves, marked
+stale, until its bound: its source's `freshness.max`, else twice the window. Past the bound it drops
+out of the serving set and the query recomputes live, correctly filtered — whether or not any
+rebuild ever lands. So the revocation ceiling is the bound, not the window: with
+`freshness.window="1h"` and no max, a decision is served for up to 2h; declare
+`freshness.max="1h"` when 1h is the ceiling you mean.
 That is a ceiling no refresh cadence can offer: a build that fails, or a scheduler that is off, leaves
 a schedule-only source serving its old decisions indefinitely. The cost is that `freshness` is
 [mutually exclusive with `schedule`](#the-persistence-policy-the-publish-gate), which is why advice
@@ -666,12 +670,12 @@ A database table in either case whose freshness has no `freshness.window` that f
 refuses there) loads with the package warning
 `gate-field-through-join-no-freshness`,
 naming the source and the gate fields. It is a warning only: the package publishes, loads and builds
-as before. Declare the window on its materialization to clear it, so a table past the window is
-answered live:
+as before. Declare the window on its materialization to clear it, and a `freshness.max` for the
+ceiling you mean, so a table past its bound is answered live:
 
 ```malloy
 #(access_filter) carriers.region in $REGIONS
-#(materialize) inline=["carriers"] freshness.window="1h" freshness.fallback="live"
+#(materialize) inline=["carriers"] freshness.window="1h" freshness.max="1h" freshness.fallback="live"
 source: flights is flights_raw extend {
   join_one: carriers with carrier
 }
@@ -1390,12 +1394,13 @@ answer, so past its bound its readers are refused.
   with 422 `MANIFEST_UNAVAILABLE`. Any other value outside `live` and `refuse` fails the same way
   (see "One grammar, checked at load" below).
 - A table whose DuckLake catalog the worker cannot reach (a catalog missing from the worker's
-  DuckDB instance) answers live whatever the fallback says, and the path report names it
-  `READ_FAILED`. The worker logs it at error level with code `ducklake_catalog_unavailable` and
+  DuckDB instance) answers live unless its fallback is `refuse` (then the error is returned and
+  nothing is read from the warehouse), and the path report names it `READ_FAILED`. The worker logs it at error level with code `ducklake_catalog_unavailable` and
   reopens the connection, so the next query reads the table again.
 - A stored read that finds its table changed since the bind (a column, or the table, gone: renamed
-  or dropped after the build, say) answers live in that same query whatever the fallback says, on
-  every leg, with `servedFrom: live_fallback` and the table named `READ_FAILED`. The table is failed
+  or dropped after the build, say) answers live in that same query, on every leg, with
+  `servedFrom: live_fallback` and the table named `READ_FAILED`, unless its fallback is `refuse`:
+  then the error is returned and nothing is read from the warehouse. The table is failed
   closed at once (unread, so no later query reads it) and the package reads and binds its tables
   again in the background, where the bind's contract check judges it: `incompatible`, answered live
   until a rebuild, or served again if it reads as its contract recorded it.
