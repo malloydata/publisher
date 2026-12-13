@@ -327,7 +327,8 @@ CANDIDATE_GATES = ("no_judge_check", "judge_mixed", "max_tries", "doubted_target
                    "right_target",
                    # The checks an edit's kind adds that a reason may pass (propose_rules.edit_refusals),
                    # and a define edit that names no attested source: flagged, with the reason.
-                   "define_outside_model", "curate_workload", propose_rules.UNATTESTED_GATE,
+                   "define_outside_model", "curate_workload", "curate_reports", "curate_apps",
+                   propose_rules.UNATTESTED_GATE,
                    # An edit whose new route the searches already sent do not reach (propose_rules.unreached).
                    propose_rules.SEARCH_REACH_GATE)
 GATE_WORDS = {"no_judge_check": "no judge check of this set version",
@@ -343,6 +344,8 @@ GATE_WORDS = {"no_judge_check": "no judge check of this set version",
               "define_outside_model": "a define edit that changes no model file",
               propose_rules.UNATTESTED_GATE: "a define edit that names no attested source, flagged for a person",
               "curate_workload": "a curate edit not shown to leave the queries people ran working",
+              "curate_reports": "a curate edit not shown to leave every report of the package loading its tiles",
+              "curate_apps": "a curate edit not shown to leave what the package's data app queries queryable",
               propose_rules.SEARCH_REACH_GATE: "an edit whose new route the searches already sent do not reach",
               "search_open": "the answer check of the kept edits, while search findings were open",
               "max_repairs": f"more than {golden_rules.MAX_REPAIRS_PER_RUN} repairs in one workflow run",
@@ -8247,13 +8250,29 @@ def kind_refusals(a, kind: str, diff: str | None, has_repo: bool) -> tuple[list[
         found = {"at": now(), "compiles": errors == [] if errors is not None else None,
                  "queries": workload.get("queries"), "failed": len(workload.get("failed") or []),
                  "missing": workload.get("missing"), "file": workload.get("file")}
-    return propose_rules.edit_refusals(kind, diff=diff, compile_errors=errors, workload=workload), found
+        # What curation can break that a compile does not show, asked only of a package that compiles.
+        if errors == []:
+            reports, apps = on_server.surface(a.set_dir)
+            found.update(reports=reports.get("reports"), tiles=reports.get("tiles"),
+                         tiles_failed=len(reports.get("failed") or []), reports_missing=reports.get("missing"),
+                         app_models=list(apps.get("models") or []), apps_failed=len(apps.get("failed") or []),
+                         apps_missing=apps.get("missing"))
+    return propose_rules.edit_refusals(kind, diff=diff, compile_errors=errors, workload=workload,
+                                       reports=reports, apps=apps), found
 
 
 def curate_said(cid: str, found: dict | None) -> None:
     if found and found["compiles"] and not found["missing"] and not found["failed"]:
         print(f"# {cid} (curate): the package compiles, and all {found['queries']} queries of "
               f"{found['file']} compile on the edit", file=sys.stderr)
+    if found and found.get("tiles") is not None and not found.get("reports_missing") and not found.get("tiles_failed"):
+        print(f"# {cid} (curate): all {found['tiles']} tiles of the package's {found['reports']} report(s) load "
+              f"on the edit", file=sys.stderr)
+    if found and found.get("app_models") is not None and not found.get("apps_missing") \
+            and not found.get("apps_failed"):
+        print(f"# {cid} (curate): " + (f"every model file the data app queries is still queryable "
+                                        f"({', '.join(found['app_models'])})" if found["app_models"]
+                                        else "the package has no data app under public/"), file=sys.stderr)
 
 
 def edit_checks(a, st: State, c: dict, when: str) -> None:
@@ -8294,7 +8313,8 @@ def edit_checks(a, st: State, c: dict, when: str) -> None:
 
 # The refusal each check of a kind raises when it fails (propose_rules.edit_refusals), by the check's name.
 CHECK_REFUSAL = {"in_the_model": "define_outside_model", "package_compiles": "curate_compile",
-                 "workload_runs": "curate_workload", "search_reaches": propose_rules.SEARCH_REACH_GATE}
+                 "workload_runs": "curate_workload", "reports_load": "curate_reports", "apps_query": "curate_apps",
+                 "search_reaches": propose_rules.SEARCH_REACH_GATE}
 
 
 # When the checks of an edit's kind are said: R measure says them before the edit is measured, R decide at

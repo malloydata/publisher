@@ -65,7 +65,7 @@ WORKING_SPLITS = ("dev", None, "")
 CHECKS = ("not_working", "not_actionable", "leaked_golden", "repeated_edit", "golden_read")
 # The checks an edit's kind adds once the edit is made (edit_refusals).
 KIND_CHECKS = ("kind_unstated", "source_missing", "signoff_changed", "define_outside_model", "curate_compile",
-               "curate_workload", "search_unreached")
+               "curate_workload", "curate_reports", "curate_apps", "search_unreached")
 
 # The kinds of edit (K1 to K5), as the framework names them (eval-loop
 # reference/framework.md). When an agent goes around a definition, prefer
@@ -90,7 +90,8 @@ KINDS_OF_EDIT = {
            "does": "Removes a wrong route from reach: a private field, a source the package does not publish",
            "source": "Lightly: \"always wrong\" is a business claim",
            "checks": "The whole package still compiles, and the queries people really ran still work "
-                     "(the latency loop's workload)"},
+                     "(the latency loop's workload). Every report of the package still loads its tiles, and "
+                     "every model file a data app queries is still queryable"},
     "K5": {"name": "index", "words": "Index", "does": "Makes a field's values searchable",
            "source": "No", "checks": "The free search check"},
 }
@@ -104,7 +105,7 @@ UNATTESTED_GATE = "source_missing"
 UNATTESTED_WORDS = "No attested source: flagged for a person to confirm"
 # What a script checks once an agent made an edit of a kind, by name (EDIT_CHECK_WORDS).
 EDIT_CHECKS = {"structure": ("search_reaches",), "define": ("in_the_model", "search_reaches"),
-               "curate": ("package_compiles", "workload_runs")}
+               "curate": ("package_compiles", "workload_runs", "reports_load", "apps_query")}
 EDIT_CHECK_WORDS = {
     "in_the_model": "a definition or a default is stated in the model's files (a field's description), "
                     "not only in a package guide",
@@ -112,6 +113,10 @@ EDIT_CHECK_WORDS = {
                       "(free, before its answer run)",
     "package_compiles": "the whole package still compiles",
     "workload_runs": "the queries people really ran still compile on the edit",
+    # What curation can break that a compile does not show: the compile route is not held to the
+    # package's published surface, and a query over a source the edit took off it answers 404.
+    "reports_load": "every report of the package still loads its tiles",
+    "apps_query": "every model file a data app under public/ queries is still queryable",
     "signoff_unchanged": "the set's sign-off setting is as it was when the run began",
 }
 # The shortest text that can name a person or a document.
@@ -366,7 +371,8 @@ def signoff_changed(pinned: dict[str, Any] | None, now: dict[str, Any] | None) -
 
 def edit_refusals(kind: str | None, *, diff: str | None = None, compile_errors: list[str] | None = None,
                   workload: dict[str, Any] | None = None, signoff: str | None = None,
-                  reach: Iterable[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+                  reach: Iterable[dict[str, Any]] | None = None, reports: dict[str, Any] | None = None,
+                  apps: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """What a script found wrong with an edit an agent made, by its kind
     (EDIT_CHECKS), as `refusal`s; empty when it passes. It never changes the
     edit.
@@ -375,7 +381,11 @@ def edit_refusals(kind: str | None, *, diff: str | None = None, compile_errors: 
     whole-package compile on the edit (None: it was not run). `workload` is
     {"queries": how many of the queries people ran were compiled on the edit,
     "failed": [{"qid", "why"}], "missing": why there is no workload to check}
-    (None: not run). `signoff` is `signoff_changed`'s text. `reach` is what
+    (None: not run). `reports` is {"reports", "tiles", "failed": [{"report",
+    "tile", "why"}], "missing"}: each report's tiles run on the edit. `apps`
+    is {"models", "failed": [{"model", "why"}], "missing"}: each model file a
+    data app names, asked of the server (both edit_checks.py; None: not run).
+    `signoff` is `signoff_changed`'s text. `reach` is what
     the free search check of the served edit read for each aimed question
     whose routes were written again (`unreached`; None: not run). It is read
     whatever the stated kind: the fields are a fact, the kind is what the
@@ -383,9 +393,11 @@ def edit_refusals(kind: str | None, *, diff: str | None = None, compile_errors: 
 
     A changed sign-off setting and a package that does not compile cannot be
     passed. A workload query that stopped compiling, a curate edit with no
-    workload to check, and a define edit that touches no model file each ask
-    for a reason (`--why`): a person may know the query was always wrong, or
-    that the rule spans fields and belongs in a guide."""
+    workload to check, a report tile that no longer loads, a data app's model
+    file that is no longer queryable (or a data app the script cannot read),
+    and a define edit that touches no model file each ask for a reason
+    (`--why`): a person may know the query was always wrong, that the report
+    is retired, or that the rule spans fields and belongs in a guide."""
     out: list[dict[str, Any]] = []
     if signoff:
         out.append(refusal("signoff_changed", signoff + ", so no edit is measured or decided.",
@@ -422,6 +434,40 @@ def edit_refusals(kind: str | None, *, diff: str | None = None, compile_errors: 
                                f"{workload['missing']}.",
                                "name the workload (the latency loop's workload.jsonl) with --workload, or put "
                                "it in the set's folder; or say why hiding this breaks nobody's query",
+                               passable=True))
+    if "reports_load" in checks and reports is not None:
+        failed = reports.get("failed") or []
+        if failed:
+            f = failed[0]
+            out.append(refusal("curate_reports",
+                               f"{len(failed)} of {reports.get('tiles')} tiles of the package's reports no longer "
+                               f"load on the curate edit (first: {f.get('report')}, {f.get('tile') or 'its page'}: "
+                               f"{f.get('why')}).",
+                               "publish the source that tile reads (export it from index.malloy), or build the "
+                               "report's own source on a published one; or say why the report is retired",
+                               passable=True))
+        elif reports.get("missing"):
+            out.append(refusal("curate_reports",
+                               f"the curate edit was not checked against the package's reports: "
+                               f"{reports['missing']}.",
+                               "serve the edit and check again; or say why no report reads what the edit hides",
+                               passable=True))
+    if "apps_query" in checks and apps is not None:
+        failed = apps.get("failed") or []
+        if failed:
+            f = failed[0]
+            out.append(refusal("curate_apps",
+                               f"{len(failed)} of {len(apps.get('models') or [])} model files a data app under "
+                               f"public/ queries are no longer queryable on the curate edit (first: "
+                               f"{f.get('model')}: {f.get('why')}).",
+                               "export what the app queries from index.malloy and point the app at that file, or "
+                               "move its queries to a published source; or say why the app is retired",
+                               passable=True))
+        elif apps.get("missing"):
+            out.append(refusal("curate_apps",
+                               f"the curate edit was not checked against the package's data app: "
+                               f"{apps['missing']}.",
+                               "say which model files the app queries and that each still answers (--why)",
                                passable=True))
     if reach is not None:
         r = reach_refusal(reach)

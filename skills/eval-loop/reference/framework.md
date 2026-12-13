@@ -269,7 +269,7 @@ wrong, put a rule in the source, make values searchable) is in the malloy-model 
 | K1 | Describe | Says what exists, in more or better words | No | The free search check |
 | K2 | Structure | Builds from defined pieces: a measure over existing fields, a rule moved into a source | No, unless the rule itself is new | The package compiles. The searches already sent reach a field it added, checked free before its answer run |
 | K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none the edit states why it goes ahead, and is flagged to a person. | The source is recorded with the edit. The searches already sent reach a field it added, checked free before its answer run |
-| K4 | Curate | Removes a wrong route from reach: a private field, a source the package does not publish | Lightly: "always wrong" is a business claim | The whole package still compiles, and the queries people really ran still work (the latency loop's workload) |
+| K4 | Curate | Removes a wrong route from reach: a private field, a source the package does not publish | Lightly: "always wrong" is a business claim | The whole package still compiles, and the queries people really ran still work (the latency loop's workload). Every report of the package still loads its tiles, and every model file a data app queries is still queryable |
 | K5 | Index | Makes a field's values searchable | No | The free search check |
 <!-- end table -->
 
@@ -286,7 +286,7 @@ afterwards, before it is measured and again before it is decided (`propose_rules
 |---|---|
 | Structure | the searches answerers already sent return every field of a route written for it (free, before its answer run) |
 | Define | a definition or a default is stated in the model's files (a field's description), not only in a package guide; the searches answerers already sent return every field of a route written for it (free, before its answer run) |
-| Curate | the whole package still compiles; the queries people really ran still compile on the edit |
+| Curate | the whole package still compiles; the queries people really ran still compile on the edit; every report of the package still loads its tiles; every model file a data app under public/ queries is still queryable |
 | Every kind | the set's sign-off setting is as it was when the run began |
 <!-- end table -->
 

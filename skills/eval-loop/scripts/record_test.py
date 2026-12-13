@@ -1577,9 +1577,29 @@ class EditKindTest(ModelRepoBase):
                  mock.patch.object(edit_checks, "COMPILE", lambda base, env, pkg, model, text, **k: (
                      (None, self.query_errors[text]) if text in self.query_errors else ("select 1", None))))
         # No eval.toml: a set with one would have R ask its model server on the way.
-        server = types.SimpleNamespace(publisher="http://model", environment="e", package="p", model_path="m.malloy")
+        server = types.SimpleNamespace(publisher="http://model", environment="e", package="p", model_path="m.malloy",
+                                       repo=self.repo / "model")
         self.signoff = {"by": "person", "turnedOnBy": ""}
+        # The package's reports and the model files it serves, as the server answers: one report with two
+        # tiles, and a file per served model. `tile_errors` is why a tile's query fails, by its text.
+        self.reports = {"overview.malloy": ["s -> kpis", "s -> by_month"]}
+        self.served_models = {"m.malloy": {"sources": [{"name": "s"}]}}
+        self.tile_errors: dict[str, str] = {}
+
+        def get(base, path, timeout=30):
+            tail = path.split("/packages/p", 1)[1]
+            if tail == "/reports":
+                return [{"path": r} for r in self.reports]
+            if tail.startswith("/reports/"):
+                return {"tiles": [{"kind": "query", "query": q} for q in self.reports[tail[len("/reports/"):]]]
+                        + [{"kind": "text", "name": "intro"}]}
+            if tail[len("/models/"):] in self.served_models:
+                return self.served_models[tail[len("/models/"):]]
+            raise OSError("HTTP Error 404: Not Found")
         hooks += (mock.patch.object(edit_checks, "SERVER", lambda set_dir, publisher=None: server),
+                  mock.patch.object(edit_checks, "GET", get),
+                  mock.patch.object(edit_checks, "RUN", lambda base, env, pkg, model, text: (
+                      [], self.tile_errors.get(text))),
                   mock.patch.object(record, "signoff_now", lambda a: dict(self.signoff)))
         for h in hooks:
             h.start()
@@ -1720,6 +1740,57 @@ class EditKindTest(ModelRepoBase):
         (self.set / "workload.jsonl").unlink()
         self.state_set(lambda st: st["candidates"]["1"].pop("kind_gates"))
         self.assertIn("was not checked against the queries people ran", self.refused("measure"))
+
+    def test_a_curate_edit_that_stops_a_report_tile_loading_asks_for_a_reason(self):
+        """What curation can break that a compile does not show: a tile over a source the edit took off
+        the package's published surface answers 404 when it is run."""
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "publish only s", "--edit-kind", "curate",
+               "--skip-search", "checked here by hand")
+        self.edit("// an index.malloy now publishes only s")
+        self.R("measure")
+        self.assertIn("(curate): all 2 tiles of the package's 1 report(s) load on the edit", self.err)
+        self.assertIn("(curate): the package has no data app under public/", self.err)
+        self.assertIn("every report of the package still loads its tiles: pass; every model file a data app under "
+                      "public/ queries is still queryable: pass", self.err)
+        self.R("check", "--abandon")
+        self.tile_errors = {"run: s -> by_month": "HTTP 404: No published source named 'tiles' in index.malloy"}
+        msg = self.refused("measure")
+        self.assertIn("1 of 2 tiles of the package's reports no longer load on the curate edit (first: "
+                      "overview.malloy, s -> by_month: HTTP 404: No published source named 'tiles' in index.malloy)",
+                      msg)
+        self.assertIn("publish the source that tile reads (export it from index.malloy)", msg)
+        self.R("measure", "--why", "the by-month tile is retired with this change; the owner said so")
+        self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "curate_reports")
+
+    def test_a_curate_edit_that_hides_what_a_data_app_queries_asks_for_a_reason(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "publish only s", "--edit-kind", "curate",
+               "--skip-search", "checked here by hand")
+        self.edit("// an index.malloy now publishes only s")
+        app = self.repo / "model" / "public" / "app"
+        app.mkdir(parents=True)
+        (app / "app.js").write_text('// reads ../../other.malloy too\nconst MODEL = "m.malloy";\n')
+        (self.repo / "model" / "public" / "vendor").mkdir()
+        (self.repo / "model" / "public" / "vendor" / "lib.js").write_text('x = "vendored.malloy"\n')
+        self.R("measure")
+        self.assertIn("(curate): every model file the data app queries is still queryable (m.malloy)", self.err)
+        self.R("check", "--abandon")
+        # The file the app queries is no longer served: on a curated package it answers 404.
+        self.served_models = {}
+        msg = self.refused("measure")
+        self.assertIn("1 of 1 model files a data app under public/ queries are no longer queryable on the curate "
+                      "edit (first: m.malloy: the server does not serve it (HTTP Error 404: Not Found))", msg)
+        self.assertIn("export what the app queries from index.malloy and point the app at that file", msg)
+        # An app that names no model file of the package: the script cannot tell, says so, and asks.
+        self.served_models = {"m.malloy": {"sources": [{"name": "s"}]}}
+        (app / "app.js").write_text("const MODEL = window.MODEL_PATH;\n")
+        msg = self.refused("measure")
+        self.assertIn("the curate edit was not checked against the package's data app: the data app under public/ "
+                      "(1 file(s)) quotes no model file of the package, so the script cannot tell which model "
+                      "files it queries", msg)
+        self.R("measure", "--why", "the app reads index.malloy, which the edit adds; I opened the page and it loads")
+        self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "curate_apps")
 
     def test_an_edit_made_before_the_candidate_opens_is_checked_when_it_opens(self):
         # `eval.py optimize` edits first, then opens the candidate: a failure stops it before any measurement.

@@ -309,9 +309,35 @@ class EditChecks(unittest.TestCase):
         self.assertIn("search_reaches", pr.EDIT_CHECKS["define"])
         self.assertIn("search_reaches", pr.EDIT_CHECKS["structure"])
 
+    def test_a_curate_edit_is_checked_against_the_reports_and_the_data_app(self):
+        # What curation can break that a compile does not show (docs/discovery-and-access.md): a report tile
+        # over a source the edit took off the surface, and a data app's model file that answers 404.
+        ok = {"reports": {"reports": 3, "tiles": 13, "failed": [], "missing": None},
+              "apps": {"models": ["data_app.malloy"], "failed": [], "missing": None}}
+        self.assertEqual(pr.edit_refusals("curate", **ok), [])
+        tile = {"report": "overview.malloy", "tile": "Key figures", "why": "HTTP 404"}
+        r, = pr.edit_refusals("curate", reports={**ok["reports"], "failed": [tile]}, apps=ok["apps"])
+        self.assertEqual((r["check"], r["passable"]), ("curate_reports", True))
+        self.assertIn("1 of 13 tiles of the package's reports no longer load on the curate edit (first: "
+                      "overview.malloy, Key figures: HTTP 404)", r["said"])
+        r, = pr.edit_refusals("curate", reports=ok["reports"], apps={
+            "models": ["data_app.malloy"], "failed": [{"model": "data_app.malloy", "why": "404"}], "missing": None})
+        self.assertEqual((r["check"], r["passable"]), ("curate_apps", True))
+        # The script cannot tell which model files the app queries: it says so and asks for a reason.
+        r, = pr.edit_refusals("curate", reports=ok["reports"], apps={
+            "models": [], "failed": [], "missing": "the data app under public/ (3 file(s)) quotes no model file"})
+        self.assertEqual((r["check"], r["passable"]), ("curate_apps", True))
+        self.assertIn("was not checked against the package's data app", r["said"])
+        self.assertIn("--why", r["fix"])
+        # Only a curate edit is held to them.
+        self.assertEqual(pr.edit_refusals("describe", reports={**ok["reports"], "failed": [tile]}), [])
+        self.assertEqual(pr.EDIT_CHECKS["curate"], ("package_compiles", "workload_runs", "reports_load", "apps_query"))
+
     def test_every_check_of_a_kind_is_named(self):
         got = pr.edit_refusals("curate", compile_errors=["e"], signoff="s", workload={
-            "queries": 1, "failed": [{"qid": "q", "why": "w"}]}) + pr.edit_refusals("define", diff=DIFF_GUIDE)
+            "queries": 1, "failed": [{"qid": "q", "why": "w"}]}, reports={
+            "tiles": 1, "failed": [{"report": "r", "tile": "t", "why": "w"}]}, apps={
+            "models": ["m"], "failed": [{"model": "m", "why": "w"}]}) + pr.edit_refusals("define", diff=DIFF_GUIDE)
         got += pr.edit_refusals("define", reach=[{"qid": "q", "status": "miss", "missing": ["dimension:s:f"]}])
         got += pr.stated_edit("", "")[2] + pr.stated_edit("define", "")[2]
         self.assertEqual({r["check"] for r in got}, set(pr.KIND_CHECKS))

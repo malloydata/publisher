@@ -223,8 +223,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       on the model server, no answer written into the model. Reload the copy
       and check the served model changed. You make the edit; `R measure` and
       `R decide` then check it by its kind and change nothing (a `curate`
-      edit: the package compiles, and the queries people ran, `<set>/
-      workload.jsonl` or `--workload <file>`, still compile). `R measure` waits for the
+      edit: the package compiles, the queries people ran, `<set>/
+      workload.jsonl` or `--workload <file>`, still compile, every report
+      still loads its tiles, and what a data app queries is still
+      queryable). `R measure` waits for the
       retrieval index to be ready and refuses when it stops making progress
       (`../reference/pinning-a-run.md`).
    4. (person-run) **Measure:** in the search phase, `R measure --search`,

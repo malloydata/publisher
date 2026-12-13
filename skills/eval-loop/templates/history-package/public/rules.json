@@ -177,6 +177,8 @@
   }
  },
  "gates": {
+  "curate_apps": "a curate edit not shown to leave what the package's data app queries queryable",
+  "curate_reports": "a curate edit not shown to leave every report of the package loading its tiles",
   "curate_workload": "a curate edit not shown to leave the queries people ran working",
   "define_outside_model": "a define edit that changes no model file",
   "doubted_target": "a target whose golden the judge doubted in the baseline check",
