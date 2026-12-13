@@ -837,11 +837,16 @@ describe("the extracts contract", () => {
          docs.split("\n").find((l) => l.startsWith(`| \`${code}\``)) ?? "";
       // SQL on the bound connection is held to a scope, never refused for being there.
       expect(row("extract-raw-sql")).toBe("");
+      // K-5: model text reads another package's extract only when its
+      // publisher.json lists that package in `reads`; a listed read warns.
       expect(flat(docs)).toContain(
-         "A model may read another package's extract, or any table Publisher wrote, by its physical name, as any reader of the database may",
+         "**Another package's extract, when publisher.json lists that package in `reads`.**",
       );
       expect(flat(docs)).toContain(
-         "Its load warns `physical-table-read-by-name`",
+         "Its code is `extract-read-out-of-scope`",
+      );
+      expect(flat(docs)).toContain(
+         "A listed read still warns `physical-table-read-by-name`",
       );
       expect(row("extract-origin-unsupported")).toContain(
          "`<conn>.sql(…), a managed destination catalog`",
