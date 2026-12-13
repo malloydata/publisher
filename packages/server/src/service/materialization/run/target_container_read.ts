@@ -69,8 +69,12 @@ export async function readTargetContainers(args: {
       args.containers.map((c) => [targetContainerKey(c), c]),
    );
    let started = 0;
+   // Resolves as the last read starts: from then on no read needs a slot.
+   let lastStarted!: () => void;
+   const allStarted = new Promise<void>((r) => (lastStarted = r));
    const tasks = [...distinct].map(([key, target]) => async () => {
       started++;
+      if (started === tasks.length) lastStarted();
       const { reading, settled } = await readHolding(
          () => args.connection(target.connectionName),
          target,
@@ -80,8 +84,9 @@ export async function readTargetContainers(args: {
       // A read answered at its timeout may run on (a BigQuery getMetadata
       // takes no cancel): while reads are still to start, it keeps its slot
       // until it settles, so no more than CONTAINER_READ_CONCURRENCY run at
-      // once. The batch itself answers once every reading is known.
-      if (started < tasks.length) await settled();
+      // once. Once the last read has started, nothing waits for the slot,
+      // so the batch answers as soon as every reading is known.
+      await settled(allStarted);
    });
    await runBounded(tasks, CONTAINER_READ_CONCURRENCY);
    return out;
@@ -121,7 +126,8 @@ async function readHolding(
    options: ContainerReadOptions,
 ): Promise<{
    reading: TargetContainerReading;
-   settled: () => Promise<void>;
+   /** When the read settles, or `stop` resolves first. */
+   settled: (stop?: Promise<void>) => Promise<void>;
 }> {
    const timeoutMs = options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS;
    const startedAt = performance.now();
@@ -157,22 +163,29 @@ async function readHolding(
       );
       return {
          reading: { unread: true },
-         settled: () =>
-            settledWithin(read, startedAt, timeoutMs, target.connectionName),
+         settled: (stop) =>
+            settledWithin(
+               read,
+               startedAt,
+               timeoutMs,
+               target.connectionName,
+               stop,
+            ),
       };
    }
 }
 
 /**
- * When `read` settles, or, with a warning, twice `timeoutMs` after it
- * started if it has not: a read on a dead connection must not keep its slot
- * for good.
+ * When `read` settles, or `stop` resolves (nothing waits for the slot any
+ * more), or, with a warning, twice `timeoutMs` after it started if neither
+ * has: a read on a dead connection must not keep its slot for good.
  */
 function settledWithin(
    read: Promise<unknown> | undefined,
    startedAt: number,
    timeoutMs: number,
    connectionName: string,
+   stop?: Promise<void>,
 ): Promise<void> {
    if (read === undefined) return Promise.resolve();
    const boundMs = 2 * timeoutMs;
@@ -198,6 +211,7 @@ function settledWithin(
       // Never hold up graceful shutdown for the backstop alone.
       backstop.unref?.();
       read.then(done, done);
+      void stop?.then(done);
    });
 }
 

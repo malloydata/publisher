@@ -33,6 +33,8 @@ function bigQuery(opts: {
    fail?: Error;
    /** Each read takes this long (it takes no cancel); `Infinity` never settles. */
    delayMs?: number;
+   /** Per dataset id, over `delayMs`. */
+   delays?: Record<string, number>;
 }) {
    const inFlight = { now: 0, peak: 0 };
    const reads: { id: string; projectId?: string }[] = [];
@@ -51,13 +53,14 @@ function bigQuery(opts: {
             reads.push({ id, projectId: options?.projectId });
             return {
                async getMetadata() {
-                  if (opts.delayMs !== undefined) {
+                  const delayMs = opts.delays?.[id] ?? opts.delayMs;
+                  if (delayMs !== undefined) {
                      inFlight.now++;
                      inFlight.peak = Math.max(inFlight.peak, inFlight.now);
                      try {
                         await new Promise((r) =>
-                           Number.isFinite(opts.delayMs)
-                              ? setTimeout(r, opts.delayMs)
+                           Number.isFinite(delayMs)
+                              ? setTimeout(r, delayMs)
                               : undefined,
                         );
                      } finally {
@@ -299,6 +302,45 @@ describe("a container read answered at its timeout", () => {
                String(message).startsWith("Releasing a container read's slot"),
             ),
          ).toBe(true);
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("stops holding slots once the last read has started", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         // a settles past its timeout and frees the slot e takes; b, c and
+         // d never settle; e answers at once.
+         const { connection } = bigQuery({
+            datasets: {},
+            delays: { a: 220, b: Infinity, c: Infinity, d: Infinity, e: 0 },
+         });
+         const containers = ["a", "b", "c", "d", "e"].map((c) => ({
+            connectionName: "bq",
+            container: c,
+         }));
+         const readings = await readTargetContainers({
+            containers,
+            connection: async () => connection,
+            timeoutMs: 200,
+         });
+         for (const c of containers.slice(0, 4)) {
+            expect(readings[targetContainerKey(c)]).toEqual({ unread: true });
+         }
+         // e was read: the dataset does not exist.
+         expect(readings[targetContainerKey(containers[4])]).toMatchObject({
+            notFound: true,
+         });
+         const released = () =>
+            warn.mock.calls.filter(([message]) =>
+               String(message).startsWith("Releasing a container read's slot"),
+            ).length;
+         // Answered before b, c and d's bound, and none of them is let go
+         // with a warning afterwards: nothing waits for their slots.
+         expect(released()).toBe(0);
+         await new Promise((r) => setTimeout(r, 300));
+         expect(released()).toBe(0);
       } finally {
          warn.mockRestore();
       }
