@@ -158,15 +158,21 @@ SERIES_READINGS = {
 #   overfit      a sibling question failed at the final check
 #   held         every sibling asked at the final check was right
 #   not_checked  a define or structure edit with no sibling asked: nothing says it holds beyond its questions
-#   no_check     an edit of a kind that gets no overfit check (describe, index, curate)
+#   no_check     an edit of another kind kept for what search gained: it gets no overfit check
 OVERFIT_WORDS = {"overfit": "overfit: a sibling question failed at the final check",
                  "held": "a sibling question was right at the final check",
                  "not_checked": "not checked for overfit",
                  "no_check": "no overfit check: this kind of edit adds no definition and builds no field"}
 
-# The kinds of edit (propose_rules.KINDS_OF_EDIT, by name) the note covers:
-# a define or structure edit can fit only the question it was aimed at.
+# The kinds of edit (propose_rules.KINDS_OF_EDIT, by name) the note covers
+# whatever kept them: a define or structure edit can fit only the question it
+# was aimed at. An edit of another kind is covered too when it was aimed at a
+# question's answer and kept at an answer check (`KEPT_AT`): words written
+# beside the question they had just failed are the easiest edit to overfit
+# (paid run 7's third edit, a guide). Kept only for what search gained, it
+# gets no check: it adds no definition and builds no field.
 OVERFIT_KINDS = ("define", "structure")
+KEPT_AT = ("search", "answer")
 
 
 def edit_touched(added_fields: Iterable[tuple[str, str]], targets: Iterable[str],
@@ -240,20 +246,41 @@ def siblings_of(targets: Iterable[str], cases: Iterable[dict], touched: dict[str
 
 def overfit_note(kind: str | None, targets: Iterable[str], cases: Iterable[dict],
                  readings: dict[str, str | None], touched: dict[str, set],
-                 routes: dict[str, dict] | None = None) -> tuple[str, list[str]]:
+                 routes: dict[str, dict] | None = None, kept_at: str = "answer") -> tuple[str, list[str]]:
     """(an OVERFIT_WORDS key, the siblings it rests on) for a kept edit:
-    `readings` are the final check's series readings. An edit of a kind
-    outside OVERFIT_KINDS gets no check (`no_check`); one whose kind was never
-    stated is checked. A report line, never a rule: with no sibling that
-    rests on what the edit changed and was asked at the final check, the edit
-    is not checked for overfit."""
-    if kind and kind not in OVERFIT_KINDS:
+    `readings` are the final check's series readings. `kept_at` is KEPT_AT:
+    `search` for an edit the search rule kept, whose answer check only showed
+    it lost no question; `answer` for one aimed at a question's answer and
+    kept by the keep rule. An edit of a kind outside OVERFIT_KINDS kept at
+    search gets no check (`no_check`); every other edit is checked, one whose
+    kind was never stated too. A report line, never a rule: with no sibling
+    that rests on what the edit changed and was asked at the final check, the
+    edit is not checked for overfit, and `overfit_reason` says why."""
+    if kind and kind not in OVERFIT_KINDS and kept_at == "search":
         return "no_check", []
     asked = [q for q in siblings_of(targets, cases, touched, routes) if readings.get(q) is not None]
     if not asked:
         return "not_checked", []
     bad = [q for q in asked if SERIES_READINGS[readings[q]]["failure"]]
     return ("overfit", bad) if bad else ("held", asked)
+
+
+def overfit_reason(note: str, kind: str | None, kept_at: str, touched: Iterable[str]) -> str:
+    """Why an overfit note reads as it does, in a sentence kept with the note
+    (the candidate's `overfit_why`), so the change's page says more than "not
+    checked". `touched` is what the edit changed that a question can rest on,
+    in words. Only `not_checked` and `no_check` need one: the other two name
+    their sibling questions."""
+    if note == "no_check":
+        return "it was kept for what search gained, and adds no definition and builds no field"
+    if note != "not_checked":
+        return ""
+    what = ", ".join(touched) or "no field it added and no definition of the set"
+    why = f"no question asked at the final check rests on what it changed ({what})"
+    if kind and kind not in OVERFIT_KINDS and kept_at == "answer":
+        return (f"a {kind} edit aimed at a question's answer and kept at its answer check, which is the "
+                f"easiest edit to fit to one question; {why}")
+    return why
 
 
 def series_reading(outcomes: Iterable[str | None]) -> str | None:

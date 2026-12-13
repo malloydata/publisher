@@ -209,8 +209,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       Before an edit is scored, `R measure` runs each golden's routes on it.
       When the edit changed the model's fields, it also has the golden agent
       write again the routes of the questions the edit aims at, and keeps a
-      route only when it gives the golden's value: one agent call, about $1
-      (an estimate, inside the budget), which `R measure` prints. A question
+      route only when it gives the golden's value: one agent call, about
+      $0.25 (an estimate, inside the budget), which `R measure` prints. A question
       whose routes were not written reads "not checked", and `R show` gives
       the command that asks again. No golden changes, so no question is set
       aside. The routes are lines appended to the set's `routes.jsonl`

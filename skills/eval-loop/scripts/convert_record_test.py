@@ -385,7 +385,8 @@ class NearMatch(unittest.TestCase):
         self.assertFalse(c.get("edit_kind") or c.get("attested_source"))
         self.assertIn("edit_kind", record.columns("candidate"))
         # The overfit note of an old run was printed and never stored: both columns stay empty.
-        self.assertFalse(c.get("overfit") or c.get("overfit_siblings"))
+        self.assertFalse(c.get("overfit") or c.get("overfit_siblings") or c.get("overfit_why"))
+        self.assertIn("overfit_why", record.columns("candidate"))
         self.assertIn("overfit", record.columns("candidate"))
         self.assertIn("overfit_siblings", record.columns("candidate"))
 

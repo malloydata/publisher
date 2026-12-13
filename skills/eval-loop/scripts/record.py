@@ -690,7 +690,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The overfit note of a kept quality edit, written by `R end` (compare_rules.overfit_note): a key
         # of compare_rules.OVERFIT_WORDS, and the sibling questions it rests on (qids, comma-joined).
         # Empty until the run ends, and for an edit that was not kept.
-        ("overfit", "varchar", (*compare_rules.OVERFIT_WORDS, "")), ("overfit_siblings", "varchar", V)]),
+        ("overfit", "varchar", (*compare_rules.OVERFIT_WORDS, "")), ("overfit_siblings", "varchar", V),
+        # Why the note reads as it does, in a sentence (compare_rules.overfit_reason): what the edit
+        # changed that no asked question rests on, and that it was kept at an answer check.
+        ("overfit_why", "varchar", V)]),
     # `beside_confirm`: the baseline replayed beside a confirm replay on the
     # same host, which that confirm (`paired_with`) is compared with.
     "candidate_run": (("candidate_id", "run_id"), [
@@ -1256,6 +1259,7 @@ STORED_TEXT = {("candidate", "title"): 200, ("candidate", "summary"): 2000, ("st
                ("tool_call", "arguments"): 16000, ("tool_call", "error"): 4000,
                ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
                ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000, ("candidate", "attested_source"): 500,
+               ("candidate", "overfit_why"): 1000,
                ("workflow", "caveat"): 2000, ("set_audit", "skip_reason"): 2000,
                ("set_audit", "label"): 400, ("candidate_event", "reason"): 1000,
                ("step", "why"): 1000, ("measurement_void", "why"): 1000,
@@ -1871,7 +1875,9 @@ def show_report(a, st: State) -> dict:
     splits = case_splits(a.set_dir)
     rep: dict = {"workflow": st.get("workflow"), "target": st.get("target"),
                  "step": (st.get("step") or {}).get("task"), "checks": [], "working": {}, "clusters": [],
-                 "candidates": [], "waiting_for": [], "budget": budget_line(a, st)}
+                 "candidates": [], "waiting_for": [], "budget": budget_line(a, st),
+                 "spend": [{"step": label, "usd": usd} for label, usd in spend_by_step(a, st)],
+                 "spent": spend_words(a, st)}
     base = str(st.get("baseline_check") or "")
     for n, ck in sorted((st.get("checks") or {}).items(), key=lambda x: int(x[0])):
         lines, verdicts = check_lines(a, st, n, ck, splits, per_question=True)
@@ -1892,7 +1898,10 @@ def show_report(a, st: State) -> dict:
         rep["unstable"] = [unstable_row(f) for f in unstable_findings(a, st, labels_now)]
     issues: dict[str, dict] = {}
     rep["diagnose"] = base_check(st)[0] if base else None
-    rep["model_reading"] = model_reading(a, st) if base else None
+    # As soon as the reading is stored, before any check (paid run 7, item 13): improve-quality reads the
+    # model first.
+    rep["model_reading"] = model_reading(a, st) if base or (st.get("step") or {}).get("task") == "improve-quality" \
+        else None
     runs = set(base_check(st)[1]) if base else set()
     for r in stored_rows(a, "issue"):
         if r.get("workflow_run_id") != st.get("workflow") or (runs and r.get("run_id") not in runs):
@@ -2031,6 +2040,8 @@ def cmd_show(a) -> int:
     out = [f"workflow {rep['workflow']} on {rep['target']}; step: {rep['step'] or 'none open'}"]
     if rep["budget"]:
         out.append(f"budget: {rep['budget']}")
+    if rep.get("spent"):
+        out.append(f"spent: {rep['spent']}")
     if rep["judge_check"]:
         out.append(f"judge check: {rep['judge_check']}")
     for ck in rep["checks"]:
@@ -2068,7 +2079,7 @@ def cmd_show(a) -> int:
                            f"{x['right']} of {x['tries']} tries")
         if rep.get("questions"):
             out.append(f"each working question on check {sd['check']}: its reading, then each try (outcome and a "
-                       f"wrong answer's tag, route check, search):")
+                       f"wrong answer's tag, route check, search). {TRY_SEARCH_WORDS}:")
             out += [f"  {x}" for x in rep["questions"]]
     if rep["diagnose"] and not rep["clusters"] and undiagnosed_check(a, st):
         out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model: none "
@@ -2584,6 +2595,8 @@ def stored_answers(rows_dir: pathlib.Path, run_id: str) -> list[dict]:
              "outcome": v.get("outcome"), "try_outcome": v.get("try_outcome"), "wrong_tag": v.get("wrong_tag"),
              "route_check": (v.get("route") or {}).get("check"),
              "route_note": (v.get("route") or {}).get("note") or "",
+             "needed": (v.get("search") or {}).get("retrieval_needed"),
+             "found": (v.get("search") or {}).get("retrieval_found"),
              "search": (v.get("search") or {}).get("retrieval"),
              "passed": {"pass": True, "fail": False}.get(v.get("outcome")) if v.get("counts", True) else None,
              "doubted": score_rules.golden_doubted({**(v.get("judge") or {}), "judge_doubt": v.get("judge_doubt")}),
@@ -3262,13 +3275,18 @@ def overfit_notes(a, st: State) -> list[dict]:
         if c.get("subject") and c.get("stands_on"):
             added = key(store.subject_fields(c["subject"])) - key(store.subject_fields(c["stands_on"]))
         touched = compare_rules.edit_touched(added, c.get("targets") or [], cases)
+        # Kept at search: the search rule kept it, and its answer check only showed it lost no question.
+        # Kept at an answer check: aimed at a question's answer and kept by the keep rule.
+        kept_at = "search" if c.get("selection") == "search" or (c.get("search") or {}).get("result") == "kept" \
+            else "answer"
         note, qs = compare_rules.overfit_note(c.get("edit_kind") or "", c.get("targets") or [], cases, readings,
-                                              touched, by_q)
+                                              touched, by_q, kept_at=kept_at)
         # A field added to a source is added to every source built on it: named once.
         words = [*(f"the field {n}" for n in sorted({n for _, n in touched["fields"]})),
                  *(f"the definition {x}" for x in sorted(touched["conventions"]))]
         out.append({"id": c["id"], "kind": c.get("edit_kind") or "", "note": note, "siblings": qs,
-                    "touched": words})
+                    "touched": words, "kept_at": kept_at,
+                    "why": compare_rules.overfit_reason(note, c.get("edit_kind") or "", kept_at, words)})
     return out
 
 
@@ -3283,9 +3301,9 @@ def overfit_words(a, st: State) -> str:
         named = ", ".join([*work, *([f"{held} held out"] if held else [])])
         said = compare_rules.OVERFIT_WORDS[x["note"]]
         if x["note"] == "not_checked":
-            said += (": no question asked at the final check rests on what it changed ("
-                     + (", ".join(x["touched"]) or "no field it added and no definition of the set") + ")")
-        out.append(f"{x['id']}" + (f" ({x['kind']} edit)" if x["kind"] else "") + f": {said}"
+            said += f": {x['why']}"
+        out.append(f"{x['id']}" + (f" ({x['kind']} edit, kept at {'the search check' if x['kept_at'] == 'search' else 'an answer check'})"
+                                  if x["kind"] else "") + f": {said}"
                    + (f" ({named})" if named else ""))
     return " Overfit: " + "; ".join(out) + "." if out else ""
 
@@ -3294,7 +3312,8 @@ def store_overfit(a, st: State) -> None:
     """Keep each kept edit's overfit note on its candidate row (`overfit`, `overfit_siblings`), so the
     app's pages say what `R end` said."""
     for x in overfit_notes(a, st):
-        candidate_update(a, x["id"], overfit=x["note"], overfit_siblings=",".join(x["siblings"]))
+        candidate_update(a, x["id"], overfit=x["note"], overfit_siblings=",".join(x["siblings"]),
+                         overfit_why=clip("candidate", "overfit_why", x["why"], one_line=True) if x["why"] else "")
 
 
 def flagged_edits(st: State) -> list[str]:
@@ -3949,6 +3968,23 @@ def run_answers(a, label: str, rows_dir: str | None = None) -> list[dict]:
     return stored_answers(a.out, label) if pathlib.Path(a.out).is_dir() else []
 
 
+def record_search_line(a, label: str) -> str:
+    """One line on what search returned in an answer run as the record scores it, and why the run's own
+    "search" line reads another number (paid run 7, item 10). The record counts against each golden's
+    routes on the model version measured (Score, SC2), and a question with nothing to find or no routes
+    counts no needs. The run folder's line, printed by the run as it ends, counts against the needs each
+    case carries in the set. R show and the history app read the record's."""
+    rows = [r for r in run_answers(a, label) if r.get("needed")]
+    if not rows:
+        return ""
+    needed, found = sum(int(r["needed"]) for r in rows), sum(int(r.get("found") or 0) for r in rows)
+    return (f"search, as the record reads {label}: returned {found} of the {needed} things the answers to "
+            f"{len(rows)} question{'s' if len(rows) != 1 else ''} needed ({int(100 * found / needed + 0.5)}%), "
+            f"counted against each golden's routes on this model version. R show and the history app use this "
+            f"number; the run's own \"search\" line above counts against the needs the set's cases carry, so "
+            f"the two can differ")
+
+
 def with_summary(a, r: dict, rows_dir: str | None = None) -> dict:
     """A run entry of a check, with its numbers read again when state was
     rebuilt: from the run's stored verdicts (the record, or the rows of `R
@@ -4509,22 +4545,91 @@ def run_cap(a, questions: int) -> float:
     return cost_cap(questions, answer_cost(a))
 
 
-def spent_usd(a, st: State) -> float:
-    """What this workflow run has spent: every run of it, answers and judge,
-    plus the agent calls `eval.py optimize` made, the judge checks, the golden
-    agent's route rewrites and the model readings."""
+def diagnose_spent(run: pathlib.Path) -> float:
+    """What diagnosing a run cost: diagnose.py appends one `diagnoser` event,
+    with its spend, to the run's findings each time it is called."""
+    import ledger
+    try:
+        return sum(float(e.get("cost_usd") or 0) for e in ledger.read_findings(run) if e.get("kind") == "diagnoser")
+    except (OSError, ValueError):
+        return 0.0
+
+
+def spend_by_step(a, st: State) -> list[tuple[str, float]]:
+    """What this workflow run has spent, by step, in the order the steps come,
+    from what the scripts stored (paid run 7, item 11: the conductor kept the
+    tally by hand). The model reading (read_model.py's note); each check's
+    runs, answers and judge (the run folders' own events); the judge check;
+    diagnosing a check's runs (the `diagnoser` events in their findings); the
+    golden agent's routes on an edit; a candidate's reruns; the agent calls
+    `eval.py optimize` made; and any other run of this workflow (one judged
+    again for a repair, or abandoned). spent_usd is the sum, so the budget and
+    this list cannot disagree. A step that cost nothing is left out."""
     import read_model
-    total_ = float(st.get("agent_usd") or 0) + float(st.get("extra_usd") or 0)
-    # The model readings of this workflow run: read_model.py keeps each one's cost in its note.
-    total_ += sum(float(n.get("cost_usd") or 0) for n in read_model.read_in(a.out, st.get("workflow")))
+    out: list[tuple[str, float]] = []
+    add = lambda label, usd: out.append((label, round(float(usd), 4))) if usd and usd > 0 else None  # noqa: E731
+    add("the model reading", sum(float(n.get("cost_usd") or 0)
+                                 for n in read_model.read_in(a.out, st.get("workflow"))))
     runs = workdir(a) / "runs"
+    mine = {}
     if runs.is_dir() and st.get("workflow"):
-        for d in runs.iterdir():
-            m = RUN_LABEL.match(d.name)
-            if d.is_dir() and m and m["wf"] == st["workflow"]:
-                x, j, _ = run_costs(d)
-                total_ += x + j
-    return round(total_, 2)
+        mine = {d.name: d for d in runs.iterdir()
+                if d.is_dir() and (RUN_LABEL.match(d.name) or {"wf": ""})["wf"] == st["workflow"]}
+    seen: set[str] = set()
+
+    def cost(labels: list[str]) -> tuple[float, float, float]:
+        ans = judge = diag = 0.0
+        for lab in labels:
+            if lab in mine and lab not in seen:
+                seen.add(lab)
+                x, j, _ = run_costs(mine[lab])
+                ans, judge, diag = ans + x, judge + j, diag + diagnose_spent(mine[lab])
+        return ans, judge, diag
+    cands = {int(k): c for k, c in st.cands().items()}
+    routes = {n: float((c.get("routes") or {}).get("cost_usd") or 0) for n, c in cands.items()}
+    for n, ck in sorted((st.get("checks") or {}).items(), key=lambda x: int(x[0])):
+        who = f"c{ck['cand']}" if ck.get("cand") else "the base"
+        if ck.get("cand") and routes.get(int(ck["cand"])):
+            add(f"the golden agent's routes on c{ck['cand']}", routes.pop(int(ck["cand"])))
+        ans, judge, diag = cost([*(ck.get("a") or []), *(ck.get("b") or [])])
+        add(f"check {n} ({who}): answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
+        if int(n) == 1:
+            # The judge check comes after the base check: what no run and no candidate holds of extra_usd.
+            add("the judge check", float(st.get("extra_usd") or 0) - sum(
+                float((c.get("routes") or {}).get("cost_usd") or 0) for c in cands.values()))
+        add(f"diagnose of check {n}'s runs", diag)
+        c = cands.get(int(ck["cand"])) if ck.get("cand") else None
+        if c and c.get("reruns"):
+            ans, judge, diag = cost([*c["reruns"].get("baseline", []), *c["reruns"].get("candidate", [])])
+            add(f"reruns for c{ck['cand']}: answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
+            add(f"diagnose of c{ck['cand']}'s reruns", diag)
+    for n, usd in sorted(routes.items()):
+        add(f"the golden agent's routes on c{n}", usd)
+    if not st.get("checks"):
+        add("the judge check", float(st.get("extra_usd") or 0) - sum(
+            float((c.get("routes") or {}).get("cost_usd") or 0) for c in cands.values()))
+    p = st.get("pending") or {}
+    ans, judge, diag = cost([r["label"] for r in [*(p.get("a") or []), *(p.get("b") or [])]])
+    add(f"check {p.get('n')}, half measured: answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
+    ans, judge, diag = cost(sorted(mine))
+    add(f"other runs of this workflow (judged again, or abandoned): answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
+    add("diagnose of those runs", diag)
+    add("the agent calls of eval.py optimize", float(st.get("agent_usd") or 0))
+    return out
+
+
+def spend_words(a, st: State) -> str:
+    """'$23.65 so far: the model reading $0.48; check 1 (the base): ... $6.64; ...' (spend_by_step)."""
+    steps = spend_by_step(a, st)
+    if not steps:
+        return ""
+    return (f"${sum(u for _, u in steps):.2f} so far, by step, from what the scripts stored: "
+            + "; ".join(f"{label} ${usd:.2f}" for label, usd in steps))
+
+
+def spent_usd(a, st: State) -> float:
+    """What this workflow run has spent: the sum of spend_by_step, which names each part."""
+    return round(sum(usd for _, usd in spend_by_step(a, st)), 2)
 
 
 def budget_line(a, st: State) -> str:
@@ -4678,6 +4783,9 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
                  "R measure runs it again, or R check --abandon drops the check."), file=sys.stderr)
         return rc or 1
     p[side].append(s)
+    said = record_search_line(a, label)
+    if said:
+        print(f"# {said}.", file=sys.stderr)
     if a.quick:
         finish_check(a, st, p, "unverified", ["quick"], {})
     elif side == "b" and side_complete(p["b"], slices):
@@ -5431,7 +5539,7 @@ def measure_search(a, st: State) -> int:
         notes(a, cid, f"Undecided at the search check ({moved}): {d.reason}")
     st.save()
     acc = search_account(a, st)
-    print(f"# {cid}: {d.result} at the search check ({moved}): {d.reason}", file=sys.stderr)
+    print(f"# {cid}: {d.result} at the search check ({moved}): {d.reason}. {MOVES_WORDS}", file=sys.stderr)
     for line in search_loop.account_lines(acc):
         print(f"# {line}", file=sys.stderr)
     ph = loop_phase(a, st)
@@ -5466,6 +5574,12 @@ def search_of_answer_candidate(a, st: State, oc: tuple) -> int:
           + (f" R measure will stop on it: {r['fix']}; or R measure --why \"<the reason>\"." if r else
              " Next: its answer check (R measure, R measure, R check, R decide)."), file=sys.stderr)
     return 0
+
+
+# What the two words of a search decision count (paid run 7, part 7): the line names both.
+MOVES_WORDS = ("Gained and lost count a question search did not find before and finds now, or the reverse. "
+               "Improved, in the rule's reason, also counts an aimed question that is still missed with more "
+               "of its fields returned.")
 
 
 def search_moves_words(a, c) -> str:
@@ -7161,6 +7275,11 @@ def question_lines(a, st: State, labels: list[str]) -> list[str]:
         out.append(f"{len(plain)} more working question(s): steady right, by the expected route, search found, on "
                    f"every try: {', '.join(plain)}")
     return out
+
+
+# A try's "search" and the search check's status count different things (paid run 7, part 5).
+TRY_SEARCH_WORDS = ("A try's search is what that answerer's own searches and listings delivered; the search "
+                    "check's status, further down, is the stored searches sent again, against the routes")
 
 
 def candidate_runs(st: State, n: int, c: dict) -> tuple[int | None, list[str]]:

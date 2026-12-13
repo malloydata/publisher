@@ -69,7 +69,7 @@ HOMES = {
     "compare_rules": ["STABLE_BASE_TRIES", "REGRESSION_FAILS", "REGRESSION_TRIES", "stable_pass",
                       "passed_every_try", "regression", "went_neither", "set_aside", "SERIES_READINGS", "OVERFIT_WORDS",
                       "series_reading", "NO_READING_WORDS", "series_line", "right_every_try", "question_change",
-                      "OVERFIT_KINDS", "siblings_of", "overfit_note", "edit_touched", "rests_on_edit", "AWAITING_SIGNOFF",
+                      "OVERFIT_KINDS", "KEPT_AT", "overfit_reason", "siblings_of", "overfit_note", "edit_touched", "rests_on_edit", "AWAITING_SIGNOFF",
                       "changed_since_first_pin"],
     "decide_rules": ["LATENCY_BAND", "MIN_DELTA_MS", "MIN_TRIES", "MIN_TRIES_ONE_TARGET", "CHURN_LOST_PER_NET",
                      "FLIP_FAILS", "RERUNS", "MAX_RERUN_ROUNDS", "EXPLANATION_MIN_CHARS", "QUALITY_NUMBERS",

@@ -479,9 +479,10 @@ class AfterAnEditInTheLoop(Checked):
         import record
         with self.assertRaises(record.Refused) as e:
             self.run_after([self.F], [self.F, {**self.F, "name": "delivered_customer_count"}], ["count"],
-                           budget=0.5)
+                           budget=0.1)
+        # Paid run 7 measured the call at $0.22, where the estimate was $1.
         self.assertIn("the golden agent's rewrite of the routes of 1 question(s) on the edit would cost about "
-                      "$1.00", str(e.exception))
+                      "$0.25", str(e.exception))
         self.assertEqual(self.calls, [])
 
     def test_with_no_stored_fields_of_the_base_the_kind_of_edit_says_whether_fields_changed(self):

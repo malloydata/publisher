@@ -5,7 +5,7 @@ description: 'Decide whether ONE answer matches its golden, and say whether you 
 
 # The judge
 
-JUDGE_VERSION: 10
+JUDGE_VERSION: 11
 
 This skill is the judge's doctrine. One fresh judge is started per attempt,
 with this skill installed and the case in its prompt. The judge sees the
@@ -118,9 +118,12 @@ the filter agree with the golden, the verdict is `match`.
    contain the golden, and that no reading the rubric lists makes right, is
    `no_match`, and `wrong_tag` says how:
    - `another_definition`: it used another definition of the term (net for
-     gross, another measure).
-   - `another_population`: other rows (a filter added or left out, the
-     right field from the wrong source).
+     gross, another measure). A period the question names (a season, a
+     fiscal quarter) is a term: another window of dates for it is this tag,
+     never `another_population`, on every try.
+   - `another_population`: the term read as the golden reads it, over other
+     rows (a filter added or left out, the right field from the wrong
+     source).
    - `statement_left_out`: the figure is right, and a statement the rubric
      requires is missing.
    - `outside_tolerance`: the right definition and rows, and the figure

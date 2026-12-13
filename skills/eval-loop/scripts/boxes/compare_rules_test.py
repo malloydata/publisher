@@ -102,10 +102,24 @@ class Overfit(unittest.TestCase):
         self.assertEqual(note({"per-customer": "steady_right"}), ("not_checked", []))
         self.assertEqual(note(right, targets=("other",)), ("not_checked", []))
         self.assertEqual(cr.OVERFIT_WORDS["not_checked"], "not checked for overfit")
-        # A describe, index or curate edit gets no overfit check, and the note says so. One whose kind
-        # was never stated is checked.
+        # A describe, index or curate edit kept for what search gained gets no overfit check, and the note
+        # says so. One whose kind was never stated is checked.
         for kind in ("describe", "index", "curate"):
-            self.assertEqual(note(right, kind=kind), ("no_check", []))
+            self.assertEqual(cr.overfit_note(kind, ["count"], self.CASES, right, self.touched(), self.ROUTES,
+                                             kept_at="search"), ("no_check", []))
+            # Paid run 7, part 8: the same kind of edit, aimed at a question's answer and kept at an answer
+            # check (guide text written beside the question it had just failed), is checked like the others.
+            self.assertEqual(note(right, kind=kind), ("held", ["by-region", "repeat"]))
+            self.assertEqual(note({}, kind=kind), ("not_checked", []))
+        why = cr.overfit_reason("not_checked", "describe", "answer", ["the definition summer"])
+        self.assertEqual(why, "a describe edit aimed at a question's answer and kept at its answer check, which is "
+                              "the easiest edit to fit to one question; no question asked at the final check rests "
+                              "on what it changed (the definition summer)")
+        self.assertEqual(cr.overfit_reason("not_checked", "define", "answer", []),
+                         "no question asked at the final check rests on what it changed (no field it added and no "
+                         "definition of the set)")
+        self.assertIn("kept for what search gained", cr.overfit_reason("no_check", "describe", "search", []))
+        self.assertEqual(cr.overfit_reason("held", "define", "answer", ["x"]), "")
         self.assertEqual(note(right, kind="structure")[0], "held")
         self.assertEqual(note(right, kind="")[0], "held")
         self.assertIn("no overfit check", cr.OVERFIT_WORDS["no_check"])

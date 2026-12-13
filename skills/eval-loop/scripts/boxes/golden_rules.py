@@ -817,9 +817,10 @@ CHANGE_ACTIONS = {
 # stale "right by another route" or "nothing to find".
 AWAITING_REWRITE = "rewrite"
 # What one call of the golden agent to write routes again is expected to cost,
-# for the run's budget. An estimate (it reads the whole model, as the model
-# reader does); no paid run has measured it yet.
-ROUTES_REWRITE_USD = 1.0
+# for the run's budget. Paid run 7 measured one call for two questions on the
+# storefront model at $0.22 (11 turns); a larger model or more questions cost
+# more, so this is an estimate with a little room.
+ROUTES_REWRITE_USD = 0.25
 
 
 def after_change(authority: str | None, states: list[str], changed_by: str = "loop",

@@ -548,26 +548,49 @@ class ImproveQualityTest(Base):
         """CO3, paid run 6 item 7: a sibling counts only when it rests on what the edit changed."""
         row, said = self.overfit_run("define")
         self.assertEqual((row["overfit"], row["overfit_siblings"]), ("held", "q2"))
-        self.assertIn(f"Overfit: {row['candidate_id']} (define edit): a sibling question was right at the final "
-                      f"check (q2).", said)
+        self.assertIn(f"Overfit: {row['candidate_id']} (define edit, kept at an answer check): a sibling question "
+                      f"was right at the final check (q2).", said)
 
     def test_a_define_edit_with_no_sibling_that_rests_on_it_is_not_checked_for_overfit(self):
         # q2 and q3 share the target's pattern and rest on nothing the edit changed.
         row, said = self.overfit_run("define", sibling_rests=False)
         self.assertEqual((row["overfit"], row["overfit_siblings"] or ""), ("not_checked", ""))
-        self.assertIn(f"Overfit: {row['candidate_id']} (define edit): not checked for overfit: no question asked "
-                      f"at the final check rests on what it changed (the definition customer).", said)
+        self.assertIn(f"Overfit: {row['candidate_id']} (define edit, kept at an answer check): not checked for "
+                      f"overfit: no question asked at the final check rests on what it changed (the definition "
+                      f"customer).", said)
+        # The reason is kept with the note, so the change's page says more than "not checked".
+        self.assertEqual(row["overfit_why"], "no question asked at the final check rests on what it changed (the "
+                                             "definition customer)")
 
-    def test_a_describe_edit_gets_no_overfit_check_and_the_note_says_so(self):
+    def test_a_describe_edit_kept_at_an_answer_check_is_checked_for_overfit(self):
+        """Paid run 7, part 8: c3 was guide text written beside the question it had just failed, the easiest
+        edit to overfit, and its note read "no overfit check" because its kind was describe."""
+        row, said = self.overfit_run("describe", sibling_rests=False)
+        self.assertEqual((row["overfit"], row["overfit_siblings"] or ""), ("not_checked", ""))
+        self.assertIn(f"Overfit: {row['candidate_id']} (describe edit, kept at an answer check): not checked for "
+                      f"overfit: a describe edit aimed at a question's answer and kept at its answer check, which is "
+                      f"the easiest edit to fit to one question; no question asked at the final check rests on what "
+                      f"it changed (the definition customer).", said)
+        self.assertIn("a describe edit aimed at a question's answer", row["overfit_why"])
+
+    def test_a_describe_edit_with_a_sibling_asked_says_what_the_sibling_did(self):
         row, said = self.overfit_run("describe")
-        self.assertEqual((row["overfit"], row["overfit_siblings"] or ""), ("no_check", ""))
-        self.assertIn(f"Overfit: {row['candidate_id']} (describe edit): no overfit check: this kind of edit adds "
-                      f"no definition and builds no field.", said)
+        self.assertEqual((row["overfit"], row["overfit_siblings"], row["overfit_why"] or ""), ("held", "q2", ""))
 
     def test_r_show_asks_for_the_model_reading_until_an_edit_is_kept_and_never_after(self):
         """DI2, paid run 6 item 8: the model is read once per run, on the model it starts from. After a kept
         edit R show said "not read yet" of the new base and printed the command again."""
-        self.baseline()
+        # Paid run 7, item 13: the reading is shown as soon as it is stored, before any check exists.
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.assertIn("the model reader, once per run on the model it started from: not read yet", self.R("show")[1])
+        (self.out / "model-reader").mkdir(parents=True)
+        note = self.out / "model-reader" / "sb-9.json"
+        note.write_text(json.dumps({"subject": "sb-9", "workflow": wf, "cost_usd": 0.48}))
+        self.assertIn("the model reader, once per run on the model it started from (sb-9): 0 finding(s), $0.48",
+                      self.R("show")[1])
+        note.unlink()
+        self.R("measure"), self.R("measure"), self.R("check")
         shown = self.R("show")[1]
         self.assertIn("the model reader, once per run on the model it started from: not read yet (R exec -- "
                       "SCRIPT read_model.py ask", shown)
@@ -589,6 +612,29 @@ class ImproveQualityTest(Base):
         for side in ("a", "b"):
             self.assertIn(f"# run {side} without the 1 key(s) repaired and not reviewed (q1): passed 8 of 9",
                           self.err)
+
+    def test_r_show_prints_what_the_run_has_spent_by_step(self):
+        """Paid run 7, item 11: no command printed the run's spend, so the conductor kept the tally by hand.
+        Diagnose was in no total at all, so the budget did not see it."""
+        import ledger
+        self.fake.attempt = {"cost_usd": 0.2}
+        self.fake.score = {"judge_cost_usd": 0.1}
+        self.baseline()
+        wf = self.state()["workflow"]
+        st = self.state()
+        st["extra_usd"] = 0.9  # as R judge-check keeps it
+        (self.out / "state.json").write_text(json.dumps(st))
+        ledger.append_findings(self.work / "runs" / f"q-{wf}-1a", [ledger.event("diagnoser", model="opus",
+                                                                              cost_usd=0.76, at=ledger.now())])
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual(rep["spend"], [{"step": "check 1 (the base): answers $4.00, judge $2.00", "usd": 6.0},
+                                        {"step": "the judge check", "usd": 0.9},
+                                        {"step": "diagnose of check 1's runs", "usd": 0.76}])
+        self.assertIn("spent: $7.66 so far, by step, from what the scripts stored: check 1 (the base): answers $4.00, "
+                      "judge $2.00 $6.00; the judge check $0.90; diagnose of check 1's runs $0.76", self.R("show")[1])
+        # The budget reads the same total: one sum, so the two cannot disagree.
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        self.assertEqual(record.spent_usd(a, record.State.load(self.out)), 7.66)
 
     def test_r_show_lists_an_open_candidates_tries_and_a_dropped_ones_stay_readable(self):
         """Paid run 7, item 3: after a candidate's check, R show still printed only the base's tries, so why a
@@ -2195,6 +2241,24 @@ class SearchFirstTest(Base):
     def answer_runs(self):
         return [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]
 
+    def test_r_measure_says_what_search_returned_as_the_record_reads_it(self):
+        """Paid run 7, item 10: the run printed one search share and the app another, with no word on why. R
+        measure now prints the record's, which R show and the app use, and says what the run's own counts."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.R("measure")
+        # Every question has one route with one need; the fake run's searches recorded no hit for any.
+        self.assertIn(f"# search, as the record reads q-{wf}-1a: returned 0 of the 10 things the answers to 10 "
+                      f"questions needed (0%), counted against each golden's routes on this model version. R show "
+                      f"and the history app use this number; the run's own \"search\" line above counts against the "
+                      f"needs the set's cases carry, so the two can differ.", self.err)
+        # Paid run 7, bug 3: the Routes value an answer run's Scorecard names is in the record, so the answer
+        # page finds the question's route. It was built from the set's files and never stored.
+        (card,) = [r for r in self.rows("opt_scorecard__") if r["instrument"] == "answer"]
+        self.assertTrue(card["routes_id"])
+        self.assertEqual({r["qid"] for r in self.rows("opt_route__") if r["routes_id"] == card["routes_id"]},
+                         set(QIDS))
+
     def test_r_show_lists_a_stale_route_as_a_finding_against_the_set(self):
         """SC3, paid run 6 item 4: stale means a stored route no longer gives the golden's value or no longer
         runs. The finding is stored by the answer run and R show prints it."""
@@ -2215,7 +2279,9 @@ class SearchFirstTest(Base):
         # Paid run 6, item 3: R show printed only the reading over a question's tries. It now prints each
         # try's outcome, its route check and what search did for it; questions that read alike share a line.
         self.assertIn("each working question on check 1: its reading, then each try (outcome and a wrong "
-                      "answer's tag, route check, search):", shown)
+                      "answer's tag, route check, search). A try's search is what that answerer's own searches and "
+                      "listings delivered; the search check's status, further down, is the stored searches sent "
+                      "again, against the routes:", shown)
         self.assertIn("q5: steady right. every try (2): right (route ", shown)
         # A question whose routes all still give their value is never listed, whatever route its answers took.
         self.assertNotIn("q4: route", shown)
@@ -2472,6 +2538,9 @@ class SearchFirstTest(Base):
         # The decision's words and the statuses printed after them agree (paid run 6, item 6): a question
         # gained is one search did not find before and finds now.
         self.assertIn(f"{wf}_c2: kept at the search check (gained 3 (q0, q1, q2), lost 0)", self.err)
+        # Paid run 7, part 7: the line says what "improved" counts against "gained".
+        self.assertIn("Gained and lost count a question search did not find before and finds now, or the reverse. "
+                      "Improved, in the rule's reason, also counts an aimed question that is still missed", self.err)
         self.assertIn("gained 3 (q0, q1, q2), lost 0\n", self.err.split("working items")[1])
         # Every decision ends with a reason, a kept search edit too.
         kept = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
@@ -7581,7 +7650,7 @@ class SchemaTest(unittest.TestCase):
                                 ("tool_call", "error"), ("search_target", "search_text"),
                                 ("host_build_unit", "message"), ("host_build", "error"),
                                 ("decision", "explanation"), ("candidate", "why"), ("workflow", "caveat"),
-                                ("candidate", "attested_source"),
+                                ("candidate", "attested_source"), ("candidate", "overfit_why"),
                                 ("set_audit", "skip_reason"), ("candidate_event", "reason"),
                                 ("step", "why"), ("measurement_void", "why"), ("query_run", "query"),
                                 ("query_run", "error")},
