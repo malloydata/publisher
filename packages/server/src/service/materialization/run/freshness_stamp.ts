@@ -166,10 +166,16 @@ function withoutFreshness(entry: ManifestEntry): ManifestEntry {
    return rest;
 }
 
+/** The oldest anchor there is: a table whose age is unknown is never new. */
+const UNKNOWN_AGE = new Date(0).toISOString();
+
 /**
  * The anchor of each entry, as `anchorOf(address)`: a carried entry keeps its
- * own (`dataAsOf`, absent when it carries none: an entry from before every
- * database entry carried one). A built one is anchored at the run's start,
+ * own `dataAsOf`, or, when it carries none (a host's reference that names
+ * none, or an entry from before every database entry carried one), the
+ * epoch: never newer than its data, so a table that declares a window reads
+ * as past it, and one that refuses refuses. A standalone run rebuilds such a
+ * table rather than carry it (materialization_service.ts). A built one is anchored at the run's start,
  * or at the oldest anchor of a stored table it was built from, directly or
  * through others, when that is older: its rows are no newer than what it
  * read. A table it read whose age is unknown anchors it at the epoch, so it
@@ -191,8 +197,9 @@ function anchorsOf(
       const entry = entries[address];
       if (!entry) return undefined;
       if (carried.has(address)) {
-         anchors.set(address, entry.dataAsOf);
-         return entry.dataAsOf;
+         const anchor = entry.dataAsOf ?? UNKNOWN_AGE;
+         anchors.set(address, anchor);
+         return anchor;
       }
       if (visiting.has(address)) return runStartedAt.toISOString();
       visiting.add(address);
@@ -237,7 +244,13 @@ export function stampDeclaredFreshness(
       // fallback and max. An extract's entry keeps the `dataAsOf` its build
       // read its rows at, which its age is measured from; its fallback is
       // `refuse`, fixed, and its max the declaration's (a host may tighten
-      // it on the manifest it binds, never loosen it).
+      // it on the manifest it binds, never loosen it). A failed build's
+      // entry (`error`) describes no table: no anchor, no columns, and the
+      // binder skips it.
+      if (entry.error !== undefined) {
+         stamped[address] = entry;
+         continue;
+      }
       const dataAsOf =
          entry.extract !== undefined ? entry.dataAsOf : anchorOf(address);
       stamped[address] = {
@@ -267,7 +280,9 @@ export function stampDataAsOf(
    const stamped: Record<string, ManifestEntry> = {};
    for (const [address, entry] of Object.entries(entries)) {
       const dataAsOf =
-         entry.extract === undefined ? anchorOf(address) : undefined;
+         entry.extract === undefined && entry.error === undefined
+            ? anchorOf(address)
+            : undefined;
       const anchored = dataAsOf !== undefined ? { ...entry, dataAsOf } : entry;
       // The host's window and fallback stand, but a declared `refuse` is
       // tighten-only, and the declaration's max a host may only tighten:

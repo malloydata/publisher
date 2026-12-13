@@ -518,6 +518,11 @@ export class ManifestCommitter {
                ...(e.ledger ? { ledger: e.ledger } : {}),
                // How old its rows are, for an extract built over it.
                ...(e.dataAsOf ? { dataAsOf: e.dataAsOf } : {}),
+               // Its columns, which every stored entry carries.
+               ...(e.schema?.length ? { schema: e.schema } : {}),
+               ...(e.nativeSchema?.length
+                  ? { nativeSchema: e.nativeSchema }
+                  : {}),
             };
          }
       }

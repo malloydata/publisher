@@ -3,7 +3,7 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { capturedDatabaseSchema } from "./database_build_strategy";
+import { capturedDatabaseSchema } from "./database_schema_capture";
 
 /**
  * The v1 cutover's G1: a database build captures the columns it wrote, read

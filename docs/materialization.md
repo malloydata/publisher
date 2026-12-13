@@ -1451,8 +1451,8 @@ warehouse.
 
 **A standalone run rebuilds a table past its window.** A run normally carries an unchanged table
 forward rather than rebuild it. A table past its declared window at the run's start is rebuilt
-instead, as is a windowed table whose entry has no `dataAsOf` (one built before tables were
-stamped); a table inside its window is carried, keeping its anchor and taking the window declared
+instead, as is any stored table whose entry has no `dataAsOf` (one built before tables were
+stamped), window or none; a table inside its window is carried, keeping its anchor and taking the window declared
 now. A run is what refreshes a table: nothing rebuilds it the moment its window passes, and the
 package's `schedule` cron cannot be declared beside a freshness policy
 ([the publish gate](#the-persistence-policy-the-publish-gate)). So on a standalone server a table

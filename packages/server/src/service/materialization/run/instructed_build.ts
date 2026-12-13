@@ -112,6 +112,7 @@ import {
    type ResolvedInstruction,
 } from "./materialization_instructed_run";
 import { pastDeclaredWindow } from "./freshness_stamp";
+import { carriedEntrySchemas } from "./database_schema_capture";
 import {
    allSourcesRefusedError,
    refusalRecord,
@@ -489,6 +490,22 @@ export class InstructedBuild {
       assertNoTableCollisions(builds, compiled, index);
 
       await this.buildEveryTable(run, builds, tables, connections);
+      // Every carried database entry carries its columns, as a built one
+      // does: a host's reference and a bound manifest's entry carry none.
+      await carriedEntrySchemas(
+         run.entries,
+         Object.keys(seedEntries).filter(
+            (address) =>
+               !run.builtAddresses.has(address) &&
+               run.entries[address] === seedEntries[address],
+         ),
+         (name) =>
+            name === undefined
+               ? connections.size === 1
+                  ? [...connections.values()][0]
+                  : undefined
+               : connections.get(name),
+      );
       // Stopped during the last source: the loop has nothing left to check
       // before, so the run settles CANCELLED here rather than committing a
       // partial manifest that would serve.

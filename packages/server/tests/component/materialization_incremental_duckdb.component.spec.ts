@@ -49,6 +49,8 @@ type Entry = {
    physicalTableName: string;
    refresh?: string;
    lateRows?: { count: number };
+   schema?: { name: string; type: string }[];
+   dataAsOf?: string;
 };
 
 describe("an incremental #(materialize) source on a DuckDB connection", () => {
@@ -212,6 +214,25 @@ describe("an incremental #(materialize) source on a DuckDB connection", () => {
       expect(live).toEqual({ n: 3, total: 330 });
       expect(entryOf(delta).lateRows).toBeUndefined();
       expect(await lateRowWarnings()).toEqual([]);
+   });
+
+   it("writes schema and dataAsOf on a delta's entry and a skip's, as on a full build's", async () => {
+      const columns = (e: Entry) => e.schema?.map((c) => c.name);
+      const seed = await build();
+      expect(columns(entryOf(seed))).toEqual(["id", "loaded_at", "amt"]);
+      await sql(
+         `INSERT INTO ev VALUES (3, date_trunc('second', LOCALTIMESTAMP - INTERVAL 1 HOUR)::TIMESTAMP, 300.0)`,
+      );
+      await tick();
+      const delta = await build();
+      expect(entryOf(delta).refresh).toBe("delta");
+      expect(columns(entryOf(delta))).toEqual(["id", "loaded_at", "amt"]);
+      expect(entryOf(delta).dataAsOf).toBeDefined();
+      await tick();
+      const skip = await build();
+      expect(entryOf(skip).refresh).not.toBe("full");
+      expect(columns(entryOf(skip))).toEqual(["id", "loaded_at", "amt"]);
+      expect(entryOf(skip).dataAsOf).toBeDefined();
    });
 
    it("replaces a restated row by its merge key", async () => {

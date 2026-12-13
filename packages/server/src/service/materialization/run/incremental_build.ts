@@ -23,6 +23,7 @@
  */
 
 import { captureDatabaseContract } from "./column_contract_capture";
+import { builtTableSchema } from "./database_schema_capture";
 import type { Connection as ReadConnectionSource } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { recordedTableKey } from "../domain/physical_table";
@@ -1541,6 +1542,8 @@ export async function refreshOneSourceIncrementally(params: {
     * absent field reads as "no persisted upstream".
     */
    upstreamReuse: Pick<ManifestEntry, "upstreamReuse">;
+   /** The table's connection, whose schema reader reads its columns back. */
+   schemaReader?: Pick<ReadConnectionSource, "fetchSchemaForTables">;
 }): Promise<ManifestEntry | undefined> {
    const { context, lineage, persistSource, instruction, target } = params;
    const sourceEntityId = instruction.sourceEntityId;
@@ -1577,6 +1580,22 @@ export async function refreshOneSourceIncrementally(params: {
       dialect: target.dialect,
       sourceName: persistSource.name,
    });
+   // Its columns, which every built entry carries, read as a full build
+   // reads them (database_schema_capture.ts): a delta or a skip writes an
+   // entry too. Never written without them.
+   const schema = await builtTableSchema({
+      ...(params.schemaReader ? { connection: params.schemaReader } : {}),
+      physicalTableName: target.logicalTablePath,
+      dialect: target.dialect,
+      sourceName: persistSource.name,
+      ...(nativeSchema?.length ? { nativeSchema } : {}),
+      declared: persistSource,
+   });
+   if (!schema?.length) {
+      throw new Error(
+         `the columns of the table refreshed for ${persistSource.name} could not be read or derived, so no manifest entry is written for it`,
+      );
+   }
    type ReadConnection = Pick<ReadConnectionSource, "runSQL">;
    // Its column contract, read again after the delta: a delta writes in
    // place, outside any transaction, and never changes the column set, so a
@@ -1621,6 +1640,7 @@ export async function refreshOneSourceIncrementally(params: {
       ...refreshFields(outcome.refresh),
       ...lateRowsFields(outcome.lateRows),
       ...mergeKeyNotUniqueFields(context, lineage),
+      schema,
       ...(nativeSchema?.length ? { nativeSchema } : {}),
    };
 }

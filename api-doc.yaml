@@ -15947,6 +15947,13 @@ components:
             does not type-check a virtual source's declared columns, so a wrong
             or pre-build-approximated schema would surface as a serve-time
             execution error, which is why the post-build capture is authoritative.
+            Always set on a stored entry that is not an error entry: a full
+            build, a delta, a skip and a carried table alike. Read back from
+            the warehouse (a second time when the first read fails), else
+            spelled from the `nativeSchema` the build captured, else derived
+            from the build source's compiled output; a build whose columns
+            none of these yields fails rather than write an entry without
+            it. An error entry (`error` set) carries none.
           items:
             $ref: "#/components/schemas/Column"
         nativeSchema:
@@ -16102,9 +16109,13 @@ components:
             refreshed the table, or the oldest stored table that build read.
             An extract over the table measures its own `dataAsOf` from it, so a
             host echoes it unchanged in a `referenceManifest` or a bound
-            manifest. An entry from before this release may lack it; an
-            extract over that table fails its build until the table is built
-            again.
+            manifest. Always set on a stored entry that is not an error entry
+            (`error` set), which carries none: an error entry describes no
+            table, and a binder skips it. A carried table whose reference or
+            entry names none is anchored at the epoch (`1970-01-01T00:00:00Z`),
+            never newer than its data: it reads as past any window, and a
+            `refuse` table refuses until it is built again. A standalone run
+            rebuilds such a table rather than carry it.
         freshnessMaxSeconds:
           type: integer
           format: int64
