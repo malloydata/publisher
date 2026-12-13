@@ -202,6 +202,23 @@ describe('a query the warehouse rejects (docs/inputs.md, §4, "At query time")',
       expect(await rechecksOf(captured)).toBe(1);
    });
 
+   it("re-checks nothing for a typo in an ad-hoc query", async () => {
+      setInputCheckModeForTests("enforce");
+      const pkg = await load({ contract });
+      let rechecks = 0;
+      pkg.setInputRecheck(() => rechecks++);
+      // A field that does not exist, and a raw SQL call a caller's query may
+      // not make: both answered before any statement runs.
+      for (const query of [
+         "run: orders -> { aggregate: x is sum(amout) }",
+         "run: orders -> { aggregate: x is sum(nope_fn!number(amount)) }",
+      ]) {
+         const error = await run(pkg, query).catch((e: unknown) => e);
+         expect(error).toBeInstanceOf(Error);
+      }
+      expect(rechecks).toBe(0);
+   });
+
    it("re-checks nothing in observe mode", async () => {
       setInputCheckModeForTests("observe");
       expect(await rechecksOf(await load())).toBe(0);
