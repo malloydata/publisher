@@ -241,9 +241,13 @@ function liveField(live: LiveRelation, name: string): unknown {
    );
 }
 
-/** A record's or array's nested fields, by name, type and kind, as text. */
+/**
+ * A record's or array's nested fields, by name, type and kind, as text. The
+ * field's own name is left out: the column was matched by name already (a
+ * case-only rename matches), and only its members' names are its shape.
+ */
 function nestedShape(field: unknown): string {
-   const shape = (f: unknown): unknown => {
+   const shape = (f: unknown, top = false): unknown => {
       const x = f as {
          name?: unknown;
          type?: unknown;
@@ -259,18 +263,18 @@ function nestedShape(field: unknown): string {
          /NULL/.test(x.rawType) &&
          withNullAsInteger(x.rawType) === "INTEGER";
       return {
-         name: x?.name,
+         ...(top ? {} : { name: x?.name }),
          type: nullMember ? "number" : x?.type,
          numberType: nullMember ? "integer" : x?.numberType,
          rawType: nullMember ? undefined : x?.rawType,
          ...(x?.type === "array" ? { element: shape(x.elementTypeDef) } : {}),
          // An array of records keeps its members on its own `fields`.
          ...(Array.isArray(x?.fields)
-            ? { fields: (x.fields as unknown[]).map(shape) }
+            ? { fields: (x.fields as unknown[]).map((m) => shape(m)) }
             : {}),
       };
    };
-   return JSON.stringify(shape(field));
+   return JSON.stringify(shape(field, true));
 }
 
 /** Which code a failed read of a bound relation is. */

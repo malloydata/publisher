@@ -553,6 +553,36 @@ describe("the binding check's rules", () => {
       ).toEqual(["load-type-field-mismatch"]);
    });
 
+   it("finds nothing for a record column whose name only changed case, and still sees a member's change", () => {
+      const record = (name: string, member: string) => ({
+         fields: [
+            {
+               name,
+               type: "record",
+               join: "one",
+               fields: [{ name: member, type: "number" }],
+            },
+         ],
+      });
+      const input = {
+         connectionName: "lake",
+         handle: "sql:q",
+         kind: "sql" as const,
+         origin: "inferred" as const,
+         columns: [{ name: "Payload", type: "record" }],
+         wholeRelation: true as const,
+         schema: record("Payload", "child"),
+      };
+      expect(
+         checkInferred(input, { schema: record("payload", "child") }, ["s"]),
+      ).toEqual([]);
+      expect(
+         checkInferred(input, { schema: record("payload", "other") }, [
+            "s",
+         ]).map((f) => f.code),
+      ).toContain("load-type-field-mismatch");
+   });
+
    it("redacts a declared input's compile message before it reaches a finding", () => {
       const [draft] = declaredDrafts(
          {
