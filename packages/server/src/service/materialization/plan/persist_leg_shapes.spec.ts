@@ -403,6 +403,19 @@ describe("a shared table's bound and the retired stale_ok", () => {
       });
    }
 
+   for (const spelling of ["#@ persist", "#(materialize)"]) {
+      it(`warns a source served through a ${spelling} table that wrote stale_ok, and not one that wrote refuse`, async () => {
+         const out = await plan(
+            `${FLAGS}${T}${spelling} freshness.window="1h"\nsource: q is ${QUERY}\n#@ freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n#@ freshness.fallback="refuse"\nsource: r is q extend { dimension: y is 1 }\n`,
+         );
+         expect(
+            out.findings.filter((f) =>
+               f.startsWith("freshness-stale-ok-retired"),
+            ),
+         ).toEqual(["freshness-stale-ok-retired e"]);
+      });
+   }
+
    it("warns each source that wrote stale_ok, though its table folds with another's", async () => {
       const out = await plan(
          `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ persist freshness.fallback="refuse"\nsource: q2 is ${QUERY}\n`,

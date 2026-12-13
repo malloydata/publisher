@@ -1759,6 +1759,22 @@ function recordServedThroughFreshness(
          name,
          args.modelPath,
       );
+      // Its own retired `stale_ok`, which the fold into its owner's table
+      // turns to `refuse` there: warned here, as a planned source's is.
+      if (
+         tagFreshnessLayer(ownAtTag(def.annotations) as ReadableTag | undefined)
+            .fallback === RETIRED_STALE_OK
+      ) {
+         addAnnotationFinding(parts, {
+            route: "materialize",
+            outcome: "deprecated",
+            code: FRESHNESS_STALE_OK_RETIRED_CODE,
+            message: `${name}: ${FRESHNESS_STALE_OK_RETIRED_MESSAGE}`,
+            rewrite: 'freshness.fallback="refuse"',
+            subject: name,
+            model: args.modelPath,
+         });
+      }
       parts.servedThroughFreshness[sourceID] = {
          owner,
          freshness: servedThroughMaterializeFreshness(
