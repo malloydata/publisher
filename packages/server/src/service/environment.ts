@@ -3822,6 +3822,12 @@ export class Environment {
     * Held weakly, so an evicted copy is not kept.
     */
    private readonly compiledCopies = new Map<string, WeakRef<Package>>();
+   /**
+    * How many times each package's binding records were forgotten by a
+    * package delete: a push that read its version's row across one is
+    * refused, never applied to a version gone.
+    */
+   private readonly packageRecordsRetired = new Map<string, number>();
 
    /**
     * The verdicts `version`'s last load reached, kept past an eviction, for
@@ -4010,7 +4016,19 @@ export class Environment {
          );
       }
       return versions.withVersionLock(packageName, versionId, async () => {
+         // A package delete takes the package's lock, not this one: one that
+         // forgets the package's records while the row is read here would
+         // otherwise see this push recreate them for a version now gone.
+         const retiredBefore = this.packageRecordsRetired.get(packageName) ?? 0;
          const now = await versions.getVersion(packageName, versionId);
+         if (
+            (this.packageRecordsRetired.get(packageName) ?? 0) !== retiredBefore
+         ) {
+            throw new PackageVersionError(
+               "VERSION_NOT_FOUND",
+               `Version ${versionId} of package ${packageName} was deleted while the push waited; its binding record was not applied.`,
+            );
+         }
          if (now.archived) {
             throw new PackageVersionError(
                "VERSION_ARCHIVED",
@@ -4164,6 +4182,10 @@ export class Environment {
 
    /** {@link forgetBindingRecord} for every version of `packageName`. */
    private forgetPackageBindingRecords(packageName: string): void {
+      this.packageRecordsRetired.set(
+         packageName,
+         (this.packageRecordsRetired.get(packageName) ?? 0) + 1,
+      );
       for (const map of [
          this.appliedGenerations,
          this.lastVerdicts,

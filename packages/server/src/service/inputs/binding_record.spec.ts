@@ -467,6 +467,42 @@ describe("a push that waited for the version's lock", () => {
    });
 });
 
+describe("a push racing a package delete", () => {
+   it("applies nothing when the package's records are forgotten while it reads the version's row", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const versions = env.getVersionService()!;
+      const original = versions.getVersion.bind(versions);
+      // The delete, which holds the package's lock and not the version's,
+      // forgets the package's records between the push's read and its apply.
+      const read = spyOn(versions, "getVersion").mockImplementation(
+         async (...args: Parameters<typeof versions.getVersion>) => {
+            const row = await original(...args);
+            (
+               env as unknown as {
+                  forgetPackageBindingRecords(name: string): void;
+               }
+            ).forgetPackageBindingRecords(PKG);
+            return row;
+         },
+      );
+      try {
+         const error = await env
+            .pushBindingRecord(
+               PKG,
+               "1.0.0",
+               record(9, connectionName, handle, "refused"),
+               loaded,
+            )
+            .catch((e: unknown) => e);
+         expect(error).toMatchObject({ reason: "VERSION_NOT_FOUND" });
+      } finally {
+         read.mockRestore();
+      }
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBeNull();
+      expect(loaded.refusedInputCount()).toBe(0);
+   });
+});
+
 describe("a package delete", () => {
    it("forgets its versions' binding records, so the same version published again starts at no generation", async () => {
       const { env, connectionName, handle } = await served();
