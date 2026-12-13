@@ -125,4 +125,53 @@ describe("a version whose model file does not compile", () => {
          "load-model-refused",
       );
    });
+
+   it("stays refused through a manifest bind while the file still does not compile", async () => {
+      const first = await boot();
+      const published = await publish(first, {
+         "good.malloy": GOOD,
+         "broken.malloy": GOOD.replace("ok", "bad"),
+      });
+      const folder = path.join(
+         storage.envPath,
+         "pkg",
+         published.version.dirName,
+      );
+      fs.writeFileSync(path.join(folder, "broken.malloy"), BROKEN);
+      await first.closeAllConnections();
+
+      const env = await boot();
+      await env.getPackage(parsePackageName("pkg"), false);
+      const manifest = path.join(storage.root, "manifest.json");
+      fs.writeFileSync(
+         manifest,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            // A database entry: the bind recompiles the package's models.
+            entries: {
+               x: {
+                  sourceEntityId: "x",
+                  sourceName: "x",
+                  physicalTableName: "x_tbl",
+                  connectionName: "duckdb",
+                  dataAsOf: new Date().toISOString(),
+                  schema: [{ name: "a", type: "number" }],
+               },
+            },
+         }),
+      );
+      const bound = await env
+         .getVersionService()!
+         .setManifest("pkg", "1.0.0", manifest);
+      const error = await bound
+         .getModel("broken.malloy")!
+         .runQuery(unrecordedAudit(), {
+            query: "run: bad -> { select: a }",
+            filterParams: {},
+            responseShape: "compact",
+         })
+         .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ModelRefusedError);
+   });
 });

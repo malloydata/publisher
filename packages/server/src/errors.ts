@@ -4628,6 +4628,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       status: 422,
       reason: "VERSION_LOAD_REFUSED",
       inputFindings: (error) => [...error.findings],
+      // Raised as a cold query loads the version: the package's to fix.
+      mcpSetup: "package",
       mcp: {
          advice: "fixed",
          suggestions: [

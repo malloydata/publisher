@@ -4401,15 +4401,34 @@
       "logs": []
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: The version is refused: The version's curation file index.malloy did not compile, so the version is refused. 'no_such_field' is not defined",
+      "message": "The version is refused: The version's curation file index.malloy did not compile, so the version is refused. 'no_such_field' is not defined",
       "suggestions": [
-        "Try the request again later.",
-        "If the problem persists, check server logs or contact support."
+        "The version's index.malloy, which decides what it publishes, did not compile when it loaded, so nothing of the version serves. The findings say why.",
+        "Publish a version whose index.malloy compiles."
       ],
+      "reason": "VERSION_LOAD_REFUSED",
+      "details": {
+        "inputFindings": [
+          {
+            "id": "9a0c3d1e2b4f5a67",
+            "scope": "model",
+            "cause": "model_text",
+            "code": "load-curation-refused",
+            "severity": "error",
+            "message": "The version's curation file index.malloy did not compile, so the version is refused.",
+            "why": "'no_such_field' is not defined",
+            "location": {
+              "sourceName": "index.malloy"
+            },
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
       "logs": [
         [
-          "error",
-          "[MCP Server Error] Error accessing package/model for query"
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
         ]
       ]
     }

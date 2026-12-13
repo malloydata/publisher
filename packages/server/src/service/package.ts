@@ -5768,6 +5768,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       for (const [modelPath, next] of nextModels) {
          const error = next.getCompilationError();
          const prior = this.models.get(modelPath);
+         // A file an accepted version's load refused (MODEL_REFUSED) that
+         // still does not compile stays refused, with its finding: a
+         // manifest bind never turns it into a plain compile error. One
+         // that compiles now replaces it.
+         if (
+            error &&
+            prior &&
+            prior.getCompilationError() instanceof ModelRefusedError
+         ) {
+            nextModels.set(modelPath, prior);
+            continue;
+         }
          if (!error || !prior || prior.getCompilationError()) continue;
          const compiledFrom = this.compiledFrom.get(modelPath);
          if (
