@@ -28,7 +28,7 @@ from record_test import QIDS, TARGET, FakeEval  # noqa: E402
 import optimize  # noqa: E402
 import record  # noqa: E402
 
-GOLD = {"kind": "scalar", "status": "verified", "value": {"n": 1}, "canonicalQuery": "run: t -> n"}
+GOLD = {"authority": "data", "kind": "scalar", "status": "verified", "value": {"n": 1}, "canonicalQuery": "run: t -> n"}
 
 
 class World(FakeEval):
