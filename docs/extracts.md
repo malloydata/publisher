@@ -937,7 +937,7 @@ fingerprinter reads:
 | Snowflake | account, database, schema |
 | BigQuery | the data project: `defaultProjectId`, else the key's `project_id` |
 | Postgres | host, port, database (from a connection string, its credentials and parameters dropped) |
-| Trino | the coordinator's host, lower-cased, and port (the `server` URL's, else `port`, else its scheme's default; its scheme, userinfo and path dropped), catalog, schema |
+| Trino | the coordinator's host, lower-cased, its port (the `server` URL's, else `port`, else its scheme's default) and its path, when it has one (a gateway routing by prefix); its scheme, userinfo and query dropped; catalog, schema |
 | Databricks | host, default catalog, default schema |
 | MySQL | host, port, database |
 | SQL Server | server and port, or instance; database |
