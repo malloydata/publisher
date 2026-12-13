@@ -132,6 +132,8 @@ table, have the downstream read the stored source through its own model's import
 file: declare the refinement it reads in that model (`import { orders } from "a.malloy"`, then
 `source: s is orders extend { … }`). Adding a direct import beside a refinement another file
 defines does not rebind that refinement, so the downstream is still refused.
+A rollup records as its upstreams only the stored sources its build SQL reads, so a joined
+source none of its fields reads is not one (from 0.25.0, #2480).
 An extension that writes its own `#@` line inherits its base's keys, as before.
 
 ## What is deprecated, and when

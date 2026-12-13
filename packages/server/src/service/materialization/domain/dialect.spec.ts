@@ -79,6 +79,7 @@ const DECIDED: Record<Flag, DialectName[]> = {
    naiveWatermarkExact: [
       "databricks",
       "duckdb",
+      "mysql",
       "postgres",
       "snowflake",
       "sqlserver",

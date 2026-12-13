@@ -358,7 +358,14 @@ function exit(connection: object): void {
       afterDrained.delete(connection);
       for (const { run, token } of later) {
          neverDrained.unregister(token);
-         run();
+         // One waiter that throws must not keep the rest from running.
+         try {
+            run();
+         } catch (error) {
+            logger.warn("A drained DuckDB connection's waiter failed", {
+               errorCode: errorCodeOf(error),
+            });
+         }
       }
    }
 }

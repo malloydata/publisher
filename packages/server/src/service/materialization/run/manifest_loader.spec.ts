@@ -569,16 +569,20 @@ describe("readLocationBounded on a local location", () => {
       await fs.rm(dir, { recursive: true, force: true });
    });
 
-   it("refuses a FIFO with no writer at once, rather than waiting on its open", async () => {
-      const { execFileSync } = await import("child_process");
-      const fifo = path.join(dir, "contract.json");
-      execFileSync("mkfifo", [fifo]);
-      const started = Date.now();
-      await expect(
-         readLocationBounded(fifo, { maxBytes: 1024, timeoutMs: 5_000 }),
-      ).rejects.toThrow(/not a regular file/);
-      expect(Date.now() - started).toBeLessThan(2_000);
-   });
+   // Windows has no mkfifo.
+   it.skipIf(process.platform === "win32")(
+      "refuses a FIFO with no writer at once, rather than waiting on its open",
+      async () => {
+         const { execFileSync } = await import("child_process");
+         const fifo = path.join(dir, "contract.json");
+         execFileSync("mkfifo", [fifo]);
+         const started = Date.now();
+         await expect(
+            readLocationBounded(fifo, { maxBytes: 1024, timeoutMs: 5_000 }),
+         ).rejects.toThrow(/not a regular file/);
+         expect(Date.now() - started).toBeLessThan(2_000);
+      },
+   );
 
    it("refuses a directory, and reads a regular file", async () => {
       await expect(
