@@ -25,6 +25,7 @@ const executeQueryModel = mock(
       _packageName: string,
       _modelPath: string,
       _request: { versionId?: string },
+      _includeHiddenFilesAndSources?: boolean,
    ) => pending(),
 );
 

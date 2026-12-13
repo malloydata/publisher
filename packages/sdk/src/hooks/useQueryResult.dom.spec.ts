@@ -51,7 +51,7 @@ const renderResult = () =>
 it("shows no hidden file's answer while the same request runs plainly", async () => {
    executeQueryModel.mockImplementationOnce(() => Promise.resolve(answered));
    const { result, rerender } = renderResult();
-   await waitFor(() => expect(result.current.data).toBe(answered));
+   await waitFor(() => expect(result.current.data as unknown).toBe(answered));
 
    rerender({ hidden: false, region: "W" });
 
@@ -63,10 +63,10 @@ it("shows no hidden file's answer while the same request runs plainly", async ()
 it("keeps the last answer while only the givens change", async () => {
    executeQueryModel.mockImplementationOnce(() => Promise.resolve(answered));
    const { result, rerender } = renderResult();
-   await waitFor(() => expect(result.current.data).toBe(answered));
+   await waitFor(() => expect(result.current.data as unknown).toBe(answered));
 
    rerender({ hidden: true, region: "E" });
 
    expect(result.current.isPlaceholderData).toBe(true);
-   expect(result.current.data).toBe(answered);
+   expect(result.current.data as unknown).toBe(answered);
 });
