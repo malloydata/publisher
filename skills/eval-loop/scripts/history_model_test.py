@@ -322,10 +322,6 @@ class ModelInUse(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.d)
         three_checks(self.d)
 
-    def test_quality_points_count_a_kept_candidates_check(self):
-        out = run_sql(self.d, "quality_points", "select check_n, passed from {x} where split = 'all' order by check_n")
-        self.assertEqual(out.splitlines(), ["1,3", "2,7"])
-
     def test_recently_asked_and_stability_read_the_model_in_use(self):
         """plan C4: recently-asked dropped every candidate's check, kept ones too; stability read baselines only."""
         out = run_sql(self.d, "recently_asked", "select check_n, in_use from {x} order by check_n")
@@ -368,8 +364,6 @@ class Voided(unittest.TestCase):
         # 6 tries of 4 questions, less the voided try's 4, less the one near
         # match in each of the 4 tries that count (a near match is neither)
         self.assertEqual(run_sql(self.d, "question_status", "select sum(answers_scored) from {x}"), "16")
-        # its check counts in no point of the trend; the kept change's check was the latest
-        self.assertEqual(run_sql(self.d, "quality_points", "select check_n from {x} where split = 'all'"), "1")
         self.assertEqual(run_sql(self.d, "measurement_totals", f"select label, voided, void_why from {{x}} "
                                                                f"where run_id = 'q-{wf}-2b'"),
                          '"with Quality change 1 · try 2 of 2 · voided",true,ran on the wrong model')

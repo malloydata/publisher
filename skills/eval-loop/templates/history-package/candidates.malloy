@@ -1,0 +1,37 @@
+// What was decided about each candidate, read from its stored events (record.py EVENTS): the newest outcome
+// stands, and a reopening sets aside every decision before it. The words are the app's (rules.json).
+import "record.malloy"
+
+#(doc) When each candidate was last reopened: no decision before that stands.
+source: candidate_reopened is candidate_event -> {
+  where: event = 'reopened'
+  group_by: candidate_id
+  aggregate: reopened_at is max(`at`)
+}
+
+#(doc) Each candidate's events that still stand: every event since its last reopening, and its `open`.
+source: candidate_standing_event is candidate_event extend {
+  join_one: ro is candidate_reopened on ro.candidate_id = candidate_id
+  where: event != 'reopened' and (ro.reopened_at is null or `at` >= ro.reopened_at or event = 'open')
+}
+
+#(doc) Each candidate's newest outcome (kept, dropped or undecided) since its last reopening, and its reason code.
+source: candidate_outcome is candidate_standing_event -> {
+  where: event = 'kept' | 'dropped' | 'undecided'
+  group_by: candidate_id, event, `at`, reason
+  calculate: nth is row_number() { partition_by: candidate_id; order_by: `at` desc }
+} -> {
+  where: nth = 1
+  select: candidate_id, outcome is event, decided_at is `at`, outcome_reason is reason
+}
+
+#(doc) Whether each candidate was kept: its newest outcome is kept, or it was never decided and a release step (a pull request, a merge, a publish) followed it.
+source: candidate_kept is candidate_standing_event -> {
+  group_by: candidate_id
+  aggregate: releases is count() { where: event = 'pr_opened' | 'merged' | 'published' }
+} extend {
+  primary_key: candidate_id
+  join_one: o is candidate_outcome on o.candidate_id = candidate_id
+  #(doc) Its change is in the model people use.
+  dimension: kept is o.outcome = 'kept' or (o.outcome is null and releases > 0)
+}

@@ -25,6 +25,10 @@ export const resultWords = (result) => RULES?.outcomes?.[result] ?? result
 export const reasonWords = (code) => RULES?.reasons?.[code]?.words ?? null
 /** A question the base passed only sometimes, set aside by the keep rule's score (rules.json unstable_at_base). */
 export const unstableAtBaseWords = () => RULES?.unstable_at_base ?? null
+/** Why a check is not a quality number, in words: its comma-joined test codes (rules.json check_tests). Null for none. */
+export const testWords = (codes) => (codes ? String(codes).split(',').filter(Boolean).map((c) => RULES?.check_tests?.[c] ?? c).join('; ') || null : null)
+/** A flip's class in words (rules.json flip_classes); the code itself when rules.json has none. Null for no class. */
+export const flipWords = (code) => (code ? RULES?.flip_classes?.[code] ?? code : null)
 /** What a kept change of this kind was kept for, in the keep rule's words (rules.json kept_words). */
 export function keptWords(kind) {
   if (!RULES) throw new Error('rules.json is not loaded: call setRules first')

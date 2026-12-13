@@ -1,0 +1,148 @@
+##! experimental.aggregate_order_by
+// The checks: two tries of one model, and whether their number can be trusted (eval-loop/workflows/concepts.md,
+// "Check"). Each check, its runs and its pass rate per try and split are stored by R check (record.py SCHEMA
+// check, check_try_run, check_try_split), and each flip's class by the flip classifier (finding, finding_item).
+// The words for a failed test or a flip's class are the app's (rules.json check_tests, flip_classes).
+import "record.malloy"
+import "measurements.malloy"
+import "candidates.malloy"
+
+#(doc) The runs each check compared, by try (side a or b) and in order (position, from 0). Read by `R begin --resume`.
+source: check_runs is check_try_run extend {
+  primary_key: `key`
+}
+
+#(doc) Each check's runs, comma-joined per try in order, its first run, and whether any of its runs was voided.
+source: check_run_lists is check_try_run extend {
+  join_one: void is measurement_void on void.run_id = run_id
+} -> {
+  group_by: workflow_run_id, check_n
+  aggregate:
+    run_a is string_agg(run_id, ',') { where: side = 'a'; order_by: `position` }
+    run_b is string_agg(run_id, ',') { where: side = 'b'; order_by: `position` }
+    first_run is max(run_id) { where: side = 'a' and `position` = 0 }
+    voided_runs is count(void.run_id)
+}
+
+#(doc) One row per check: two tries of one model, its result in R's words (VALID, INVALID, unverified), the tests it failed and its numbers. A check one of whose runs was voided counts in no number.
+source: checks is check extend {
+  primary_key: `key`
+  join_one: r is check_run_lists on r.workflow_run_id = workflow_run_id and r.check_n = check_n
+  join_one: fm is measurement_named on fm.run_id = r.first_run
+  join_one: kc is candidate_kept on kc.candidate_id = candidate_id
+  dimension:
+    #(doc) The check's result as R prints it: VALID, INVALID, or unverified.
+    verdict is pick 'VALID' when result = 'valid' pick 'INVALID' when result = 'invalid' else result
+    #(doc) The tests it failed, comma-joined codes (rules.json check_tests has their words).
+    failed_test is reasons
+    #(doc) Try a's runs, comma-joined in order.
+    run_a is r.run_a
+    #(doc) Try b's runs, comma-joined in order.
+    run_b is r.run_b
+    #(doc) Try a's first run: it names which questions the check answered.
+    first_run is r.first_run
+    #(doc) One of its runs was voided: the check counts in no number.
+    voided is (r.voided_runs ?? 0) > 0
+    #(doc) Which questions its tries answered: its first run's selection, `all` on an old check.
+    selection is fm.selection_read ?? 'all'
+    #(doc) A check of the model people use: a baseline or plain measure, one linked to no candidate, or a candidate's that was kept. A candidate's check that was not kept never is.
+    in_use is
+      pick (kc.kept ?? false) when role = 'candidate'
+      pick true when (role ?? '') = '' or role = 'baseline'
+      else (candidate_id ?? '') = '' or (kc.kept ?? false)
+    passed_low is least(passed_a, passed_b)
+    passed_high is greatest(passed_a, passed_b)
+  measure: check_count is count()
+  #(doc) One row per check: two runs of one model, and whether the number counts.
+  view: by_check is {
+    group_by: workflow_run_id, check_n, role, candidate_id, run_a, run_b, verdict, failed_test,
+      cases, unscored, no_golden, doubted, compared, flips, flip_low, flip_high, run_failed_flips,
+      passed_a, passed_b, `at`
+    order_by: `at` desc
+  }
+  #(doc) One workflow run's checks, filtered by workflow_run_id.
+  view: in_run is {
+    select: check_n, role, candidate_id, selection, run_a, run_b, verdict, failed_test, cases, unscored,
+      no_golden, doubted, compared, flips, flip_low, flip_high, run_failed_flips, passed_a, passed_b
+    order_by: check_n
+    limit: 500
+  }
+}
+
+#(doc) Each check's pass rate per try and split (`all` is the whole set), with the 95% Wilson range R check stored: the range the true rate plausibly lies in. Two ranges that overlap are not shown to differ.
+source: check_splits is check_try_split extend {
+  primary_key: `key`
+  #(doc) Every check's rates, per try and split.
+  view: by_check_split is {
+    group_by: workflow_run_id, check_n, side, split, passed, scored, low, high
+    order_by: workflow_run_id, check_n, side, split
+  }
+  #(doc) One workflow run's rates per check, try and split, filtered by workflow_run_id.
+  view: in_run is {
+    select: check_n, side, split, passed, scored, low, high
+    order_by: check_n, side, split
+    limit: 2000
+  }
+}
+
+#(doc) The quality number over time: one row per VALID check of the model people use (a kept candidate's check included; never one that was not kept) and split, its two tries pooled, with the 95% Wilson range of the pooled rate (record.wilson).
+source: quality_points is check_try_split extend {
+  join_one: k is checks on k.workflow_run_id = workflow_run_id and k.check_n = check_n
+} -> {
+  where: k.verdict = 'VALID' and not k.voided and k.in_use
+  group_by: workflow_run_id, check_n, split, target is k.target, `at` is k.`at`, role is k.role,
+    candidate_id is k.candidate_id
+  aggregate: passed is sum(passed), scored is sum(scored), questions is max(scored)
+} extend {
+  primary_key: point_key
+  dimension:
+    #(doc) The check and split this point is.
+    point_key is concat(workflow_run_id, '|', check_n::string, '|', split)
+    #(doc) Passed over scored, both tries pooled.
+    rate is pick null when scored = 0 else passed / scored
+    // record.wilson's 95% range around `rate`: z = record.WILSON_Z, z2 = z * z. The row test holds it equal.
+    wilson_centre is (passed / scored + 3.8414588206941254 / (2.0 * scored)) / (1 + 3.8414588206941254 / scored)
+    wilson_half is 1.959963984540054 * sqrt(passed / scored * (1 - passed / scored) / scored
+      + 3.8414588206941254 / (4.0 * scored * scored)) / (1 + 3.8414588206941254 / scored)
+    #(doc) The low end of the pooled rate's 95% Wilson range.
+    low is pick null when scored = 0 pick 0.0 when passed = 0 else greatest(0.0, wilson_centre - wilson_half)
+    #(doc) The high end of the pooled rate's 95% Wilson range.
+    high is pick null when scored = 0 pick 1.0 when passed = scored else least(1.0, wilson_centre + wilson_half)
+  #(doc) Every point, oldest first.
+  view: trend is {
+    select: workflow_run_id, check_n, split, `at`, role, candidate_id, passed, scored, questions, rate, low, high
+    order_by: `at`
+    limit: 5000
+  }
+}
+
+#(doc) Each flip: a question one try of a check got right and the other wrong, with the flip classifier's class (`cause`; rules.json flip_classes has its words) and who fixes it (`owner`, diagnose_rules.FLIP_OWNER, stored on the Finding).
+source: flips is finding_item extend {
+  join_one: f is finding on f.finding_id = finding_id
+} -> {
+  where: f.code = 'flip'
+  select: `key` is concat(run_a, '|', run_b, '|', qid), workflow_run_id is f.workflow_run_id, target is f.target,
+    check_n, run_a, run_b, qid, split, verdict_a, verdict_b, cause is f.cause, dimension is dimension ?? '',
+    owner is f.owner
+} extend {
+  primary_key: `key`
+  measure: flip_count is count()
+  #(doc) Each check's flips by class: who fixes them (concepts.md's flip table).
+  view: by_class is {
+    group_by: workflow_run_id, check_n, cause, owner
+    aggregate: flips is flip_count
+    order_by: workflow_run_id, check_n, flips desc
+  }
+  #(doc) One workflow run's flips, filtered by workflow_run_id.
+  view: in_run is {
+    select: check_n, run_a, run_b, qid, split, verdict_a, verdict_b, cause, dimension, owner
+    order_by: check_n, qid
+    limit: 2000
+  }
+  #(doc) The checks one question flipped in, filtered by qid.
+  view: by_question is {
+    select: workflow_run_id, check_n, run_a, run_b, verdict_a, verdict_b, cause, dimension, owner
+    order_by: workflow_run_id, check_n
+    limit: 500
+  }
+}

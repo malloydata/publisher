@@ -50,7 +50,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, STORY, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown,
   avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
-  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHead, unstableAtBaseWords, searchEndedBy, wrongOfTriesline, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
+  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEAR_MATCH, NEEDS_HUMAN, notRightReason, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -1730,7 +1730,7 @@ function runPage(s) {
             const behind = new Set([...ids(k.run_a), ...ids(k.run_b)])
             const tries = groupTries(arr(d.measurements).filter((m) => behind.has(m.run_id)))
             put(body, part(triedModel(k, d.measurements),
-              h('p', { class: 'lead2__say' }, status(k.verdict, k.verdict === 'VALID' ? 'Valid' : k.verdict === 'INVALID' ? 'Not valid' : k.verdict), k.failed_test_words ? `: ${k.failed_test_words}. Not a quality number.` : '.', ` ${of(k.passed_a, k.cases) ?? '?'} right on try 1 and ${of(k.passed_b, k.cases) ?? '?'} on try 2`,
+              h('p', { class: 'lead2__say' }, status(k.verdict, k.verdict === 'VALID' ? 'Valid' : k.verdict === 'INVALID' ? 'Not valid' : k.verdict), testWords(k.failed_test) ? `: ${testWords(k.failed_test)}. Not a quality number.` : '.', ` ${of(k.passed_a, k.cases) ?? '?'} right on try 1 and ${of(k.passed_b, k.cases) ?? '?'} on try 2`,
                 k.flips != null ? `; ${k.flips} of ${k.compared} questions flipped between them${k.flip_low == null ? '' : ` (${range(k.flip_low, k.flip_high)})`}` : '', k.unscored ? `; ${k.unscored} with no verdict` : '', k.no_golden ? `; ${k.no_golden} with no usable key` : '', k.doubted ? `; the judge doubted ${k.doubted === 1 ? 'one right answer' : `${k.doubted} right answers`}` : '', '.'),
               more('The measurements behind it', h('ul', { class: 'rows rows--nested' }, tries.map((t) => (t.row ? h('li', {}, link('measurement', t.row.run_id, measurementName(t.row.run_id)), h('span', { text: measurementResult(t.row) }))
                 : h('li', {}, h('div', {}, `${cap(TRY[t.parts[0].side] || 'A try')}: ${tryWords(t)}`, h('ul', { class: 'rows' }, t.parts.map((m) => h('li', {}, link('measurement', m.run_id, `Part ${m.part} of ${m.parts} · ${when(m.started_at)}`), h('span', { text: measurementResult(m) }))))), h('span')))))),
@@ -1759,7 +1759,7 @@ function runPage(s) {
       tableBlock({
         kicker: 'Questions whose two tries disagreed', queries: mine, hideEmpty: true, open: { entity: 'question', key: 'qid' },
         what: 'Questions the two tries on the same model disagreed about. The class says who fixes it: the model (it allows two readings), a person in the set (the question, rubric or key), the harness (a failed run), or nobody (the answerer slipped).',
-        rows: (rs) => { const ks = arr(detail(rs).checks); return arr(detail(rs).flips).filter((f) => f.qid).map((f) => ({ ...f, on: triedModel(ks.find((k) => k.check_n === f.check_n) || {}, detail(rs).measurements), verdicts: `${verdictWord(f.verdict_a)} → ${verdictWord(f.verdict_b)}`, why: `${cap(f.cause_label || 'not classified')}${f.dimension ? ` (${f.dimension})` : ''}`, who: OWNER[f.owner] || f.owner || '' })) },
+        rows: (rs) => { const ks = arr(detail(rs).checks); return arr(detail(rs).flips).filter((f) => f.qid).map((f) => ({ ...f, on: triedModel(ks.find((k) => k.check_n === f.check_n) || {}, detail(rs).measurements), verdicts: `${verdictWord(f.verdict_a)} → ${verdictWord(f.verdict_b)}`, why: `${cap(flipWords(f.cause) || 'not classified')}${f.dimension ? ` (${f.dimension})` : ''}`, who: OWNER[f.owner] || f.owner || '' })) },
         columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'on', label: 'Measured on' }, { key: 'split', label: 'Split', format: (v) => SPLIT_LEAD[v] || v }, { key: 'verdicts', label: 'Try 1 → try 2' }, { key: 'why', label: 'Why' }, { key: 'who', label: 'Who fixes it' }],
       }),
     )),
@@ -1811,7 +1811,7 @@ function runStory(d, w, story) {
     const test = arr(d.check_splits).filter((x) => x.check_n === k.check_n && x.split === 'test')
     const inParts = arr(d.measurements).some((m) => m.check_n === k.check_n && m.parts > 1)
     out.push(h('li', {}, `It measured ${k.role === 'baseline' ? 'the model it started from' : k.role === 'confirm' ? 'the published version' : 'the model'} twice${inParts ? ', each try in parts' : ''}: `, b2(`${of(k.passed_a, k.cases) ?? '?'} and ${of(k.passed_b, k.cases) ?? '?'} right`), '. ', status(k.verdict, CHECK_VERDICT[k.verdict] || `The check is ${k.verdict}`),
-      k.failed_test_words ? `, because ${k.failed_test_words}, so this is not a quality number` : '', '.', test.length ? ` On the test questions: ${test.map((x) => `${of(x.passed, x.scored)} (${range(x.low, x.high)})`).join(' and ')}.` : ''))
+      testWords(k.failed_test) ? `, because ${testWords(k.failed_test)}, so this is not a quality number` : '', '.', test.length ? ` On the test questions: ${test.map((x) => `${of(x.passed, x.scored)} (${range(x.low, x.high)})`).join(' and ')}.` : ''))
   }
   for (const m of arr(d.measurements).filter((x) => x.kind === 'latency')) out.push(h('li', {}, m.role === 'confirm' ? 'Replayed with the change’s tables built' : m.role === 'baseline' ? 'Replayed before any change of this run' : 'Replay', ' (', link('measurement', m.run_id, measurementName(m.run_id)), `): ${latencyWords(m) ?? 'no time recorded'}${m.failed ? `, ${m.failed} of ${m.queries} failed` : ''}. ${bytesSentence(m)}`.trim()))
   if (arr(w.kinds).some((k) => k.kind === 'improve_latency')) {
@@ -2075,7 +2075,7 @@ function measurementPage(s) {
       tableBlock({
         kicker: ANSWERS, queries: () => [Q.answers(id)], hideEmpty: true, open: { entity: 'answer', key: 'key' },
         what: 'Each question answered once in this measurement, with the judge’s verdict, how much of what the right answer needs search returned, how long the agent took, its turns and the tokens it read (cache included). The other try disagreed means the second measurement of the same model gave a different verdict. Open a row for the answer itself.',
-        rows: ([rows]) => rows.map((a) => ({ ...a, tokens: a.input_tokens, result: verdictText(a), flip: a.flip_cause ? `Yes: ${a.flip_cause_label || 'not classified'}` : '', search: searchShort(a), splitName: SPLIT_LEAD[a.split] || a.split })),
+        rows: ([rows]) => rows.map((a) => ({ ...a, tokens: a.input_tokens, result: verdictText(a), flip: a.flip_cause ? `Yes: ${flipWords(a.flip_cause) || 'not classified'}` : '', search: searchShort(a), splitName: SPLIT_LEAD[a.split] || a.split })),
         filter: { label: 'Show', initial: 'all', none: (o) => `No answer in this measurement is ${o.label.toLowerCase()}.`, options: ANSWER_FILTERS },
         columns: [{ key: 'key', label: 'Question', format: answerName }, { key: 'splitName', label: 'Split' }, { key: 'result', label: 'Verdict' }, { key: 'search', label: 'Search returned' }, { key: 'flip', label: 'The other try disagreed' },
           { key: 'seconds', label: 'Took', format: (v) => dur(v) ?? '', align: 'right' }, { key: 'turns', label: 'Turns', format: (v) => v ?? '', align: 'right' }, { key: 'tokens', label: 'Tokens read', format: (v) => count(v) ?? '', align: 'right' }],
@@ -2362,7 +2362,7 @@ function answerPage(s) {
           put(body, part('The agent’s query', a.final_query ? h('pre', { class: 'text', text: a.final_query }) : missing('The agent ran no query that succeeded, or an older run did not store it.')),
             part('The judge’s full reasoning', a.judge_reason ? [fullText(a.judge_reason), wasCut(a.judge_reason) ? missing(CUT_NOTE) : null] : missing(a.no_golden ? 'The judge was not asked: the question had no right answer to compare with.' : 'The judge recorded no reason.')),
             part('Details', facts([['Measurement', link('measurement', a.run_id, measurementTitleOf(a.run_id))], ['Split', SPLIT_LEAD[a.split] || a.split], ['Took', dur(a.seconds)], ['Turns', a.turns], ['Tool calls', a.tool_calls],
-              ['Agent tokens', tokenWords(a.input_tokens, a.output_tokens)], ['The judge doubted the right answer', a.doubted ? 'Yes' : null], ['The other try disagreed', a.flip_cause ? a.flip_cause_label || 'Yes' : null], ['Verdict as stored', a.verdict], ['Id', a.key]])))
+              ['Agent tokens', tokenWords(a.input_tokens, a.output_tokens)], ['The judge doubted the right answer', a.doubted ? 'Yes' : null], ['The other try disagreed', a.flip_cause ? flipWords(a.flip_cause) || 'Yes' : null], ['Verdict as stored', a.verdict], ['Id', a.key]])))
         },
       }),
       block({
@@ -2478,7 +2478,7 @@ function questionPage(s) {
       tableBlock({
         kicker: 'Runs where the two tries disagreed on it', queries: () => [Q.questionFlips(qid)], hideEmpty: true, open: { entity: 'run', key: 'workflow_run_id' },
         what: 'Each time the two tries on one model gave this question different verdicts, with the class the classifier gave it and who fixes that.',
-        rows: ([rows]) => rows.map((f) => ({ ...f, verdicts: `${verdictWord(f.verdict_a)} → ${verdictWord(f.verdict_b)}`, why: `${cap(f.cause_label || 'not classified')}${f.dimension ? ` (${f.dimension})` : ''}`, who: OWNER[f.owner] || f.owner || '' })),
+        rows: ([rows]) => rows.map((f) => ({ ...f, verdicts: `${verdictWord(f.verdict_a)} → ${verdictWord(f.verdict_b)}`, why: `${cap(flipWords(f.cause) || 'not classified')}${f.dimension ? ` (${f.dimension})` : ''}`, who: OWNER[f.owner] || f.owner || '' })),
         columns: [{ key: 'workflow_run_id', label: 'Run', format: runName }, { key: 'verdicts', label: 'Try 1 → try 2' }, { key: 'why', label: 'Why' }, { key: 'who', label: 'Who fixes it' }],
       }),
       tableBlock({

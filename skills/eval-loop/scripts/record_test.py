@@ -353,14 +353,15 @@ class Base(unittest.TestCase):
         a = argparse.Namespace(out=self.out, set_dir=self.set, env_file=None)
         return [{k: "" if v is None else str(v) for k, v in q.items()} for q in record.decision_questions(a)]
 
-    # The check tables a test reads, now the history model's views over the
-    # stored Check and the flip Findings.
-    CHECK_VIEWS = {"opt_check__": "check_stored", "opt_check_run__": "check_run",
-                   "opt_check_split__": "check_split", "opt_flip__": "flip"}
+    # The check tables a test reads: the history model's views over the
+    # stored Check and the flip Findings, and the rows of each try stored beside the Check.
+    CHECK_VIEWS = {"opt_check__": "check_stored", "opt_flip__": "flip"}
+    CHECK_TABLES = {"opt_check_run__": "opt_check_try_run__", "opt_check_split__": "opt_check_try_split__"}
 
     def rows(self, prefix):
         if prefix in self.CHECK_VIEWS:
             return self.view(self.CHECK_VIEWS[prefix])
+        prefix = self.CHECK_TABLES.get(prefix, prefix)
         out = []
         for f in sorted(self.out.glob(f"{prefix}*.csv")):
             with f.open() as h:
@@ -3364,7 +3365,8 @@ class BatchedLoadTest(Base):
         self.assertIn("step", q)
         self.assertIn("workflow_run_id = '261204070312_3fa9c1'", q["step"])
         # Each query names a source the history model defines.
-        defined = set(re.findall(r"^source: ([a-z_]+) is", history_model.MALLOY, re.M))
+        defined = set(re.findall(r"^source: ([a-z_]+) is",
+                                 history_model.model_text({t: [] for t in record.SCHEMA}, "duckdb"), re.M))
         self.assertEqual({t: v for t, v in record.RESUME_TABLES.items() if v not in defined}, {})
 
 class StepStatusTest(Base):
@@ -6179,7 +6181,7 @@ class SchemaTest(unittest.TestCase):
             self.assertTrue(set(keys) <= names, t)
 
     def test_every_column_reaches_the_model(self):
-        model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
+        model = history_model.model_text({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
         for t, (_, cols) in record.SCHEMA.items():
             for c, _, _ in cols:
                 self.assertIn(f'"{c}"', model, f"{t}.{c} is not read by the model")
@@ -6256,7 +6258,7 @@ class SchemaTest(unittest.TestCase):
         return body.split(f"view: {view} is", 1)[1].split("\n  view:", 1)[0]
 
     def test_the_app_shows_what_a_hosted_quality_run_records(self):
-        model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
+        model = history_model.model_text({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
         detail = self.view_body(model, "workflows", "run_detail")
         row = self.view_body(model, "workflows", "run_row")
         # A rerun is told from a run of the set; flips are counted by class.

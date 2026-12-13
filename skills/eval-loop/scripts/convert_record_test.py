@@ -149,8 +149,7 @@ class Convert(unittest.TestCase):
             self.skipTest("no DuckDB CLI")
         src = history_model.sources({t: [history_model.local_part(self.rows / t)] if (self.rows / t).is_dir() else []
                                      for t in record.SCHEMA}, None)
-        for table, view in (("check", "check_stored"), ("check_run", "check_run"), ("check_split", "check_split"),
-                            ("flip", "flip")):
+        for table, view in (("check", "check_stored"), ("check_run", "check_run"), ("flip", "flip")):
             old = []
             for f in sorted((FIXTURE / "rows" / table).glob("*.csv")):
                 with f.open(newline="") as fh:

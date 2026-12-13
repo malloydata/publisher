@@ -1,4 +1,21 @@
 {
+ "check_tests": {
+  "abandoned": "it was abandoned",
+  "doubted_goldens": "the judge doubted too many goldens",
+  "quick": "it is one measurement, not two",
+  "run_failed": "a flip came from a failed run",
+  "triage_skipped": "its flips were not classified (skipped)",
+  "unclassified_flips": "its flips were not classified",
+  "unscored": "too many answers had no verdict",
+  "voided": "an answer had no verdict because its run failed, ran out of turns or was contaminated"
+ },
+ "flip_classes": {
+  "answerer_slip": "the answerer ignored what the model says",
+  "golden_wrong": "the golden is wrong",
+  "model_ambiguous": "the model allows two readings",
+  "question_or_rubric": "the question or rubric is open",
+  "run_failed": "a run failed"
+ },
  "gates": {
   "doubted_target": "a target whose golden the judge doubted in the baseline check",
   "judge_mixed": "more than 10% of answers got mixed verdicts in the judge check",

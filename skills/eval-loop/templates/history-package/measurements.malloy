@@ -1,0 +1,24 @@
+// A measurement as the history reads it: only the ones the workflow named, which are a quality or a latency
+// number, with whether it was voided and whether it measured the whole set. Every Malloy file of the history
+// reads measurements from here.
+import "record.malloy"
+
+#(doc) A measurement the workflow named, of its loop's full instrument: an answer run (kind quality) or a replay (kind latency). A measurement box.py made alone (its run_id is its Measurement's id) is not a quality or latency number: the search check and the simulation have sources of their own. An empty instrument is a row R wrote before its measurements were values.
+source: measurement_named is measurement extend {
+  where: (measurement_id ?? '') != run_id
+    and ((kind = 'quality' and (instrument ?? '') in ('', 'answer'))
+      or (kind = 'latency' and (instrument ?? '') in ('', 'replay')))
+  join_one: void is measurement_void on void.run_id = run_id
+  #(doc) Voided by `R void --run`: its rows stay and its own page shows them, but no number, chart or "latest" reads it.
+  dimension: voided is void.run_id is not null
+  #(doc) Why it was voided, as the person who voided it said.
+  dimension: void_why is void.why
+  #(doc) When it was voided.
+  dimension: voided_at is void.`at`
+  #(doc) Who voided it.
+  dimension: voided_by is void.`by`
+  #(doc) Which questions it answered: `all` for a row that stored none.
+  dimension: selection_read is pick selection when (selection ?? '') != '' else 'all'
+  #(doc) A full measurement: the stored column (record.full_measurement), else, on a row written before it, the same test: no rerun, every question, and it ran to the end.
+  dimension: is_full is `full` ?? (rerun is null and selection_read = 'all' and status = 'complete')
+}

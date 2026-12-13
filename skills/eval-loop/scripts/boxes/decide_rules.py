@@ -368,6 +368,13 @@ def _gate_words() -> dict[str, str]:
     return dict(record.GATE_WORDS)
 
 
+def _record_words(name: str) -> dict[str, str]:
+    """A code's words record.py keeps: why a check is not a quality number
+    (TEST_LABEL), a flip's class (FLIP_LABEL)."""
+    import record  # here: record imports this module
+    return dict(getattr(record, name))
+
+
 def _loop_numbers() -> dict[str, Any]:
     from boxes import loop_rules  # here: loop_rules imports this module
     return {"max_candidates": loop_rules.MAX_CANDIDATES}
@@ -410,6 +417,8 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
         "keys": _key_rules(),
         "owners": _owner_words(),
         "gates": _gate_words(),
+        "check_tests": _record_words("TEST_LABEL"),
+        "flip_classes": _record_words("FLIP_LABEL"),
         "score_line": _score_line(),
         "search": _search_rules(),
         "numbers": {"latency_band": band_of(cfg), "min_delta_ms": min_delta_of(cfg),

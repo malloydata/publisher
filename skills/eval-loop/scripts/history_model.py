@@ -71,7 +71,8 @@ views and lays out what they return:
                                     its measurements
   model_edits -> every              what each change did to the model's files: its diff,
                                     commits, branch and pull request
-  quality_points -> trend           the quality number over time
+  quality_points -> trend           the quality number over time. Real Malloy in the template's
+                                    checks.malloy, with checks, check_splits, check_runs and flips
   recently_asked -> by_check        each check on the questions people asked in the week before it
   log_samples -> by_window          each read of the logs, and the asks of stored questions in it
   timings -> by_query, latest_replay, query_history, traffic_by_source, traffic_by_query;
@@ -1196,21 +1197,6 @@ MEASUREMENT_SPLITS = """select run_id, target, split, run_id || '|' || split as 
                  count(*) filter (where {scored}), count(*)
           from ({answer}) group by run_id)"""
 
-# The quality number over time: one row per VALID check of a model people
-# use, and split: a baseline, a plain measure, a confirm, or the check of a
-# candidate that was kept (`in_use`: after a kept change, its check measured
-# the model people use). A candidate that was not kept is never a point.
-# The two runs of a check are pooled: `passed` of `scored` over both, with
-# the 95% Wilson range of that pooled rate.
-QUALITY_POINTS = """select workflow_run_id, target, check_n, split, workflow_run_id || '|' || check_n || '|' || split as point_key,
-      "at", role, candidate_id, passed, scored, questions, passed * 1.0 / nullif(scored, 0) as rate, {low} as low, {high} as high
-    from (select s.workflow_run_id, max(k.target) as target, s.check_n, s.split, max(k."at") as "at", max(k.role) as role,
-                 max(k.candidate_id) as candidate_id,
-                 sum(s.passed) as passed, sum(s.scored) as scored, max(s.scored) as questions
-          from ({check_split}) s
-          join ({check}) k on k.workflow_run_id = s.workflow_run_id and k.check_n = s.check_n
-          where k.verdict = 'VALID' and not k.voided and {in_use_k}
-          group by all)"""
 # ---- Before and after, defined once ----
 # "Before" is the first measurement in the record of the model people use,
 # "after" the latest. The three parts below give the app that, for quality
@@ -1731,11 +1717,9 @@ CHECK_FROM_VALUES = """select k.workflow_run_id || '|' || k.check_n as "key", k.
       k.reasons as failed_test, k.cases, k.unscored, k.no_golden, k.doubted, k.compared, k.flips,
       k.run_failed_flips, k.passed_a, k.passed_b, k."at", k.flip_low, k.flip_high
     from ({check_value}) k"""
-# Each side's runs of a check, in order (`position`), and its pass rate per
-# side and split: the rows Store writes beside the Check (check_try_run,
-# check_try_split).
+# Each side's runs of a check, in order (`position`): the rows Store writes
+# beside the Check (check_try_run).
 CHECK_RUN_FROM_VALUES = """select * from ({check_try_run})"""
-CHECK_SPLIT_FROM_VALUES = """select * from ({check_try_split})"""
 # A flip with its class: the flip classifier's Finding about one pair (code
 # `flip`), whose one item names both tries, their verdicts and the check.
 FLIP_FROM_VALUES = """select i.run_a || '|' || i.run_b || '|' || i.qid as "key", d.workflow_run_id, d.target, i.check_n,
@@ -1764,14 +1748,12 @@ CANDIDATE_WITH_TARGETS = """select c.*, t.target_qids, w.run_caveat from ({candi
     where nullif(c.base_subject_id, '') is null
        or c.candidate_id in (select candidate_id from ({candidate_run}))"""
 
-# A check with why it failed in words, and a flip with its class in words.
+# A check with why it failed in words.
 # A check's selection is its first measurement's: run a and run b answer the
 # same questions. An old check reads as `all`.
 CHECK_LABELLED = """select k.*, {test_words} as failed_test_words, coalesce(m.selection, 'all') as selection
     from ({check}) k
     left join (select run_id, selection from ({measurement_labelled})) m on m.run_id = k.first_run"""
-# A flip's owner follows from its cause (diagnose_rules.FLIP_OWNER).
-FLIP_LABELLED = """select f.*, {cause_label} as cause_label, {owner} as owner from ({flip}) f"""
 
 # One row per replayed query, with where the time goes: `weighted_ms` is its
 # median time by how often the workload says it runs (once, when a replay
@@ -2083,6 +2065,7 @@ SEARCH_COMPARISONS = """select c.comparison_id, c.target, c."at" as compared_at,
 
 MALLOY = """
 import "search.malloy"
+import "checks.malloy"
 
 // The eval set. Only modelers can read this package: `goldens` holds every
 // golden, and pull_set.py reads it to build a run's set. No column here
@@ -2727,57 +2710,6 @@ source: measurements is {db}.sql(\"\"\"{measurement_totals}\"\"\") extend {{
   }}
 }}
 
-source: checks is {db}.sql(\"\"\"{check_labelled}\"\"\") extend {{
-  primary_key: `key`
-  dimension:
-    passed_low is least(passed_a, passed_b)
-    passed_high is greatest(passed_a, passed_b)
-  measure: check_count is count()
-  // One row per check: two runs of one model, and whether the number counts.
-  view: by_check is {{
-    group_by: workflow_run_id, check_n, role, candidate_id, run_a, run_b, verdict, failed_test,
-      cases, unscored, no_golden, doubted, compared, flips, flip_low, flip_high, run_failed_flips,
-      passed_a, passed_b, `at`
-    order_by: `at` desc
-  }}
-  // One workflow run's checks, filtered by workflow_run_id.
-  view: in_run is {{
-    select: check_n, role, candidate_id, selection, run_a, run_b, verdict, failed_test, failed_test_words, cases, unscored,
-      no_golden, doubted, compared, flips, flip_low, flip_high, run_failed_flips, passed_a, passed_b
-    order_by: check_n
-    limit: 500
-  }}
-}}
-
-// Each check's pass rate per run and split (`all` is the whole set), with the
-// 95% Wilson range record.py stored: the range the true rate plausibly lies in.
-// Two ranges that overlap are not shown to differ.
-source: check_splits is {db}.sql(\"\"\"{check_split}\"\"\") extend {{
-  primary_key: `key`
-  view: by_check_split is {{
-    group_by: workflow_run_id, check_n, side, split, passed, scored, low, high
-    order_by: workflow_run_id, check_n, side, split
-  }}
-  // One workflow run's rates per check, try and split, filtered by workflow_run_id.
-  view: in_run is {{
-    select: check_n, side, split, passed, scored, low, high
-    order_by: check_n, side, split
-    limit: 2000
-  }}
-}}
-
-// The quality number over time: one row per VALID check of a model people
-// use (a kept candidate's check included; never one that was not kept) and
-// split, its two runs pooled, with the 95% Wilson range of the pooled rate.
-source: quality_points is {db}.sql(\"\"\"{quality_points}\"\"\") extend {{
-  primary_key: point_key
-  view: trend is {{
-    select: workflow_run_id, check_n, split, `at`, role, candidate_id, passed, scored, questions, rate, low, high
-    order_by: `at`
-    limit: 5000
-  }}
-}}
-
 // ---- Before and after, defined once ----
 // "Before" is the first measurement of the model people use, "after" the
 // latest. A kept change's own check or replay is the model people use from
@@ -2999,12 +2931,6 @@ source: decisions is {db}.sql(\"\"\"{rule_decision}\"\"\") extend {{
   }}
 }}
 
-// The runs each check compared, by side and order, and each quality
-// candidate's targets: read by `R begin --resume` (record.RESUME_TABLES).
-source: check_runs is {db}.sql(\"\"\"{check_run}\"\"\") extend {{
-  primary_key: `key`
-}}
-
 source: candidate_targets is {db}.sql(\"\"\"{candidate_target}\"\"\") extend {{
   primary_key: `key`
 }}
@@ -3066,29 +2992,6 @@ source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
     where: status = 'dropped'
     group_by: candidate_id, target, kind, option_id, target_qids, candidate_status.reason, base_version
     order_by: candidate_id desc
-  }}
-}}
-
-source: flips is {db}.sql(\"\"\"{flip_labelled}\"\"\") extend {{
-  primary_key: `key`
-  measure: flip_count is count()
-  // Each check's flips by class: who fixes them (concepts.md's flip table).
-  view: by_class is {{
-    group_by: workflow_run_id, check_n, cause, owner
-    aggregate: flips is flip_count
-    order_by: workflow_run_id, check_n, flips desc
-  }}
-  // One workflow run's flips, filtered by workflow_run_id.
-  view: in_run is {{
-    select: check_n, run_a, run_b, qid, split, verdict_a, verdict_b, cause, cause_label, dimension, owner
-    order_by: check_n, qid
-    limit: 2000
-  }}
-  // The checks one question flipped in, filtered by qid.
-  view: by_question is {{
-    select: workflow_run_id, check_n, run_a, run_b, verdict_a, verdict_b, cause, cause_label, dimension, owner
-    order_by: workflow_run_id, check_n
-    limit: 500
   }}
 }}
 
@@ -3591,7 +3494,7 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
     }}
     nest: checks is {{
       group_by: checks.check_n, checks.role, checks.candidate_id, checks.run_a, checks.run_b,
-        checks.verdict, checks.failed_test, checks.failed_test_words, checks.cases, checks.unscored, checks.no_golden, checks.doubted,
+        checks.verdict, checks.failed_test, checks.cases, checks.unscored, checks.no_golden, checks.doubted,
         checks.compared, checks.flips, checks.flip_low, checks.flip_high, checks.run_failed_flips, checks.passed_a, checks.passed_b
       order_by: check_n
     }}
@@ -3615,7 +3518,7 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
     }}
     nest: flips is {{
       group_by: flips.check_n, flips.run_a, flips.run_b, flips.qid, flips.split, flips.verdict_a,
-        flips.verdict_b, flips.cause, flips.cause_label, flips.dimension, flips.owner
+        flips.verdict_b, flips.cause, flips.dimension, flips.owner
     }}
   }}
 }}
@@ -3628,7 +3531,7 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
 # pages slow down as the history grows. A built table is as old as its last
 # build: rebuild after every load (record.py's [storage] rebuild).
 MATERIALIZED = ("goldens", "golden_reviews", "set_meta", "case_asks", "set_members", "issues", "judge_checks",
-                "check_splits", "candidate_events", "decisions", "check_runs", "candidate_targets", "measurements")
+                "candidate_events", "decisions", "candidate_targets", "measurements")
 
 
 def build(batches: dict[str, list[str]], db: str, target: str | None = None, materialize: bool = False) -> str:
@@ -3652,7 +3555,7 @@ def build(batches: dict[str, list[str]], db: str, target: str | None = None, mat
 # A stored table's source name where the table's own name is a Malloy word.
 RECORD_NAMES = {"case": "case_row"}
 # The model files the template ships as they are (the search check's family).
-STATIC_MODELS = ("search.malloy",)
+STATIC_MODELS = ("search.malloy", "measurements.malloy", "candidates.malloy", "checks.malloy")
 
 
 def record_model(batches: dict[str, list[str]], db: str, target: str | None = None) -> str:
@@ -3667,6 +3570,14 @@ def record_model(batches: dict[str, list[str]], db: str, target: str | None = No
         out.append(f"source: {RECORD_NAMES.get(t, t)} is {db}.sql(\"\"\"\n    {raw_sql(t, batches.get(t, []), target)}\n  \"\"\") "
                    "extend {\n  primary_key: `key`\n}\n")
     return "\n".join(out)
+
+
+def model_text(batches: dict[str, list[str]], db: str, target: str | None = None) -> str:
+    """Every model file of the package, one after another: history.malloy,
+    record.malloy and the template's static files. What a test reads when it
+    looks for a source or a column by name."""
+    return "\n".join([build(batches, db, target), record_model(batches, db, target),
+                      *((PACKAGE_TEMPLATE / n).read_text() for n in STATIC_MODELS)])
 
 
 def place_models(home: pathlib.Path, batches: dict[str, list[str]], db: str, target: str | None = None) -> None:
@@ -3717,7 +3628,6 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
 
     part("check_stored", CHECK_FROM_VALUES, "check_value")
     part("check_run", CHECK_RUN_FROM_VALUES, "check_try_run")
-    part("check_split", CHECK_SPLIT_FROM_VALUES, "check_try_split")
     part("flip", FLIP_FROM_VALUES, "finding finding_item")
     part("check", CHECK_WITH_RUNS, "check_stored check_run measurement_void")
     part("box_runs", BOX_RUNS, "measurement_stored")
@@ -3775,8 +3685,6 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          in_use_m=in_use("m"))
     part("check_labelled", CHECK_LABELLED, "check measurement_labelled",
          test_words=words_sql("k.failed_test", TEST_LABEL))
-    part("flip_labelled", FLIP_LABELLED, "flip", cause_label=label("f.cause", FLIP_LABEL),
-         owner=label("f.cause", FLIP_OWNER_OF))
     part("measurement_splits", MEASUREMENT_SPLITS, "answer", low=low, high=high)
     kept_words = ", ".join(f"'{k}'" for k in KEPT)
     part("kept_changes", KEPT_CHANGES, "candidate_event measurement_counted candidate candidate_status",
@@ -3787,8 +3695,6 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          in_use_c=in_use("c"), state_n=state_sql(STATE_N, "u"), state_label=state_sql(STATE_LABEL, "n"))
     part("latency_history", LATENCY_HISTORY, "measurement_counted candidate_status kept_changes kept_models",
          in_use_m=in_use("m"), state_n=state_sql(STATE_N, "u"), state_label=state_sql(STATE_LABEL, "n"))
-    part("quality_points", QUALITY_POINTS, "check_split check candidate_status", low=low, high=high,
-         in_use_k=in_use("k"))
     all_low, all_high = wilson_sql("all_passed", "all_n")
     test_low, test_high = wilson_sql("test_passed", "test_n")
     part("recently_asked", RECENTLY_ASKED, "check check_run answer case_ask log_sample candidate_status",
