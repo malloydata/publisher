@@ -95,6 +95,19 @@ per-handle map; it does not sit beside it. What folds in:
 | The extract state machine | `ExtractBoundConnection.targetStates` (l.2452–2632), `generationOf` (l.1218–1332), `lastServed` (l.1396) | resolutions computed at the pin |
 | Compiler-key filing | `Snapshot.compilerKeys` and `underCompilerKeys` (`domain/binding.ts` l.395–519) | joins the store (K-3); shrinks in P1 and P4 (below) |
 
+**PR A's end state: an internal relation map.** At the query pin, Publisher builds the same map it
+would hand Malloy: `source:` and `table:` keys, each to `table`, `table@snapshot`, `live` or
+`refused`. Until M0 ships, a translator turns that map into today's three delivery paths:
+
+- the filed build manifest (K-F);
+- the served copy's re-root;
+- `ExtractBoundConnection`.
+
+Serving then has one decision and one interface, with delivery still three ways underneath. When
+M0 lands, or under the pinned-patch fallback, only the translator changes: P1 and P2 become swaps of
+the translator, not redesigns. Running the internal map in production first also gives the API real
+use before it is proposed upstream.
+
 **The delivery: a relation map.**
 
 - The pin turns the store into one host-supplied map, handed to Malloy at SQL generation.
@@ -144,11 +157,27 @@ it is a follow-up, outside this page's acceptance criteria.
 
 Those stay as declaration rewrites. Their table handle still arrives through the map.
 
+## What doesn't need Malloy
+
+The decision half of this work lands without M0:
+
+| Work | Why it needs no Malloy change |
+| --- | --- |
+| PR A, with the internal relation map | The map is built and translated inside Publisher. |
+| A2 | Build-run resolution is a store change. |
+| K-E | Generations are a run-store and instruction change. |
+| Row 5, the plan | A planning change in the load worker. |
+| Row 6, addressing (**decision pending**) | An address-scheme change. |
+
+Rough split: the decision half is about 40–50% of the binding unification's savings and can land
+first. The delivery half (rows 1–3, P1 and P2) waits for M0 or the pinned patch. Because PR A
+already speaks the map, that wait costs a translator swap, not a redesign.
+
 ## The sequence
 
 | PR | What it does | Rows it deletes | Depends on |
 | --- | --- | --- | --- |
-| **PR A** | The binding store, grown from `Snapshot`: one `Resolution` per handle at the pin. Built tables (`stored:`), extract generations and refusals become handles. The extract state machine (`targetStates`, `generationOf`, `lastServed`) and compiler-key filing (K-3) move into it. | none alone; prepares 1, 3 | K-1 (#2518) |
+| **PR A** | The binding store, grown from `Snapshot`: one `Resolution` per handle at the pin. Built tables (`stored:`), extract generations and refusals become handles. The extract state machine (`targetStates`, `generationOf`, `lastServed`) and compiler-key filing (K-3) move into it. Ends with the internal relation map: the pin builds the map Malloy would take, and a translator delivers it through today's three paths (manifest, served-copy re-root, `ExtractBoundConnection`). | none alone; prepares 1, 3 | K-1 (#2518) |
 | **A2** | Build-run resolution joins the store. | none; prepares P4 | #2506, PR A |
 | **K-E** | Stored tables get generation = build. | 4 | #2506, A2 |
 | **M0** | The upstream Malloy proposal: `relationBindings`, snapshot reads, source lineage. **On hold.** The fallback is a pinned patch of Malloy, used only if P1 is ready before upstream ships, and dropped at the first release that ships it. | none | none |
