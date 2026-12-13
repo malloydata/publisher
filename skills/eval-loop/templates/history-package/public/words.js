@@ -2373,14 +2373,14 @@ export function splitLine(points, key) {
   const a = avgText(f.first[`${key}_right_avg`]), b = avgText(f.latest[`${key}_right_avg`])
   return f.first === f.latest || a === null ? `${name}: ${b} of ${n}` : `${name}: ${a} → ${b} of ${n}`
 }
-/** The latency headline's words, the typical query first → latest. Null with none. */
+/** The latency headline's words, the typical query before any kept change → latest. Null with none. */
 export function latencyHeadWords(points) {
   const f = firstAndLatest(points)
   if (!f || f.latest.p50_ms == null) return null
   if (f.n === 1 || f.first === f.latest) return { only: true, latest: secs(f.latest.p50_ms), parts: ['The typical query takes ', ' at the only replay so far.'] }
   const t = timesShown(f.first.p50_ms, f.latest.p50_ms)
-  if (t[0] === t[1]) return { first: t[0], latest: t[1], parts: ['The typical query stayed at ', ' from the first replay (', ') to the latest.'], same: true }
-  return { first: t[0], latest: t[1], parts: ['The typical query went from ', ' at the first replay to ', ' at the latest.'] }
+  if (t[0] === t[1]) return { first: t[0], latest: t[1], parts: ['The typical query stayed at ', ' from before any change (', ') to the latest.'], same: true }
+  return { first: t[0], latest: t[1], parts: ['The typical query went from ', ' before any change to ', ' at the latest.'] }
 }
 /** The small line under it: "The slowest 5% went from 11.5 s to 0.82 s." Null with fewer than two replays. */
 export function slowestLine(points) {
