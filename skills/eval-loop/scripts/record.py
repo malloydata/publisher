@@ -6241,7 +6241,7 @@ def flagged_targets(a, st: State, targets: list[str], doubted: set[str]) -> tupl
         else:
             print(f"# {q} is left out of the targets: {why[1]}. "
                   + ("" if why[0] == "right_target" else
-                     f"Start the repair agent for it (reference/repair-agent.md)"
+                     f"Start the repair agent for it (reference/repair-agent.md), handing it {repair_request(a, [q])}"
                      f"{'; when it finds nothing wrong, R repair --qid ' + q + ' --clear' if q in doubted else ''}; or ")
                   + f"{'Keep' if why[0] == 'right_target' else 'keep'} it with --target-ok {q} --why \"<the reason>\".",
                   file=sys.stderr)
@@ -7145,7 +7145,7 @@ def after_decision(a, st: State, c: dict, r: dict) -> None:
     doubted = held_goldens(r)
     if doubted:
         print(f"# held for repair: {', '.join(doubted)}. Start the repair agent for each "
-              f"(reference/repair-agent.md).", file=sys.stderr)
+              f"(reference/repair-agent.md), handing it {repair_request(a, doubted)}.", file=sys.stderr)
 
 
 def repair_held(a, cid: str) -> None:

@@ -43,10 +43,13 @@ define (`model_gap`) and the golden uses a definition of it.
 question has one right answer. Fix each wrong part where it lives, or hold the
 question for a person and say why.
 
-**What you are handed:** the question id, the checks and runs it was in, and
-the verdicts `R` printed, sometimes with a lead. Gather the judge's reasons
-and the answers yourself from the run's files (step 1). Treat a lead as
-something to check.
+**What you are handed:** the question id, the folder for your files, the
+checks and runs it was in, and the verdicts `R` printed, sometimes with a
+lead. `R` names the folder (`<out>/repair/<qid>`) where it says to start you;
+the conductor passes it on. Write every file of yours there (the new golden,
+the derivation record, your notes), never beside it. Gather the judge's
+reasons and the answers yourself from the run's files (step 1). Treat a
+lead as something to check.
 
 1. **Look first.** Do what `auditing-a-golden.md` says: the question, the
    judge's full reason on every run, every answer and its queries in order, the

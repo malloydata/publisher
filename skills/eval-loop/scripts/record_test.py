@@ -4806,9 +4806,11 @@ class DecideDoesNotRepair(unittest.TestCase):
         with mock.patch.object(record, "agent_command", lambda a: ["fake-agent"]), \
                 mock.patch.object(record, "auto_repair", lambda *a, **k: self.fail("Decide started a repair")), \
                 contextlib.redirect_stderr(err):
-            record.after_decision(mock.Mock(), None, {"id": "c1"}, r)
+            record.after_decision(mock.Mock(out=pathlib.Path("/o")), None, {"id": "c1"}, r)
+        # Paid run 5: the repair agent wrote its files beside the conductor's folder. Its request names its folder.
         self.assertEqual(err.getvalue(), "# held for repair: q3, q7. Start the repair agent for each "
-                                         "(reference/repair-agent.md).\n")
+                                         "(reference/repair-agent.md), handing it q3, files in /o/repair/q3; q7, "
+                                         "files in /o/repair/q7.\n")
 
     def test_the_golden_step_repairs_each_held_golden_inside_the_limits(self):
         out = pathlib.Path(tempfile.mkdtemp())
