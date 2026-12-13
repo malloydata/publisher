@@ -2436,6 +2436,25 @@ export class Environment {
                   ? {}
                   : { reloadError: errMessage(reloadError) }),
             });
+            // A reload that ran out of time answers as one (504), saying the
+            // write was undone: the timed-out load committed nothing, so the
+            // package serves what it served before the write.
+            if (error instanceof PackageLoadTimeoutError) {
+               throw new PackageLoadTimeoutError(
+                  error.packageName,
+                  error.phase,
+                  error.setting,
+                  error.limitMs,
+                  undefined,
+                  `the write was rolled back: ` +
+                     (previous === undefined
+                        ? `the new \`${modelPath}\` was removed, and the package keeps serving what it served before`
+                        : `\`${modelPath}\` has its previous text again, and the previous report keeps serving`) +
+                     (reloadError === undefined
+                        ? ""
+                        : ` (the package did not reload the restored text, and may need a reload)`),
+               );
+            }
             // Only a refusal worded for the caller is echoed; anything else can carry a server path.
             const reason =
                error instanceof WriteVerifyError ? error.message : undefined;

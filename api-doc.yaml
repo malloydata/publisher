@@ -2976,19 +2976,29 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           description: >-
-            The package did not reload with the new text, its reload's
-            recompile running out of time (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS)
-            included, so the previous text was put back (a rolled-back
-            write), or another internal error. The rollback reloads the
-            previous text under a deadline of its own, so a write whose
-            reload ran out of time can hold the client for up to about twice
-            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS before it answers.
+            The package did not reload with the new text, so the previous
+            text was put back (a rolled-back write), or another internal
+            error.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "504":
+          description: >-
+            The reload with the new text ran out of time
+            (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or a compile past twice
+            PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS; `reason`
+            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). The write was rolled
+            back: the previous text was put back (a created file removed),
+            and the previous report keeps serving. The rollback reloads the
+            previous text under a deadline of its own, so this can hold the
+            client for up to about twice PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/packages/{packageName}/models/{path}/query:
     post:

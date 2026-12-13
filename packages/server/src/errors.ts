@@ -3350,10 +3350,17 @@ export class PackageLoadTimeoutError extends Error {
        * Absent: nothing was committed.
        */
       readonly retained?: string,
+      /**
+       * How a write whose reload ran out of time was undone (a report
+       * write's), in place of "nothing was committed". Absent: not a write.
+       */
+      readonly rolledBack?: string,
    ) {
-      const committed = retained
-         ? `nothing else was committed, but ${retained}`
-         : "nothing was committed";
+      const committed =
+         rolledBack ??
+         (retained
+            ? `nothing else was committed, but ${retained}`
+            : "nothing was committed");
       super(
          setting === "packageLoad.timeoutMs"
             ? `Package ${packageName} did not load within packageLoad.timeoutMs (${limitMs} ms): it was ${phase} when the deadline passed, so the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]`

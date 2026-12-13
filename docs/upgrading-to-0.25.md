@@ -431,10 +431,13 @@ file); with it unset or `0` nothing here changes.
     through exactly as Publisher wrote them ([section 2](#response-fields)).
 16. **Find clients that retry a raw write after a `504`**: on any dialect, DuckDB included, the
     statement may have completed, so check before resending it ([section 2](#http-statuses-and-request-shapes)).
-17. **Update clients** that retry a 503 from a publish or a reload: a package load that runs out of
-    time is now a 504, a failure of that request not to retry automatically or at once (a retry later
-    can succeed when the time went to waiting; [section 2](#2-api-clients-and-hosts)).
-13. **Find where `duckdb.memoryLimit` is unset** (`PUBLISHER_DUCKDB_MEMORY_LIMIT`, `--duckdb-memory-limit`
+17. **Find where `duckdb.memoryLimit` is unset** (`PUBLISHER_DUCKDB_MEMORY_LIMIT`, `--duckdb-memory-limit`
     or `duckdb.memoryLimit` in `publisher.config.json`): those servers now derive a limit from the
     memory ceiling ([section 3](#defaults-that-changed)). After the upgrade, read the boot log and
     `/status` for `duckdbMemoryOvercommit`, set or derived.
+18. **Find clients that retry a publish or a reload on `503 ADMISSION_REFUSED` with `Retry-After`**:
+    a package load that runs out of time now answers `504 PACKAGE_LOAD_TIMEOUT` with no
+    `Retry-After` (and so does a report write whose reload runs out of time, rolled back, where it
+    answered `500`). Handle it as a failure of that request, not to retry automatically or at once,
+    and raise `packageLoad.timeoutMs` for a package that needs longer
+    ([section 2](#http-statuses-and-request-shapes)).

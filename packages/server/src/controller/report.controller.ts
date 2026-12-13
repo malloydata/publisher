@@ -11,6 +11,7 @@ import {
    FrozenConfigError,
    InstalledFromLocationError,
    InvalidModelPathError,
+   PackageLoadTimeoutError,
    PackageNotFoundError,
    PackageVersionError,
    ReportNotFoundError,
@@ -95,7 +96,11 @@ function outcomeOf(error: Error): {
       return { outcome: "compile_failed", reason: "compile_failed" };
    if (error instanceof WriteRollbackFailedError)
       return { outcome: "rollback_failed", reason: "reload_failed" };
-   if (error instanceof WriteRolledBackError)
+   // A reload that ran out of time is rolled back too, and answers 504.
+   if (
+      error instanceof WriteRolledBackError ||
+      error instanceof PackageLoadTimeoutError
+   )
       return { outcome: "rolled_back", reason: "reload_failed" };
    const reason: ReportWriteReason =
       error instanceof InstalledFromLocationError ||
