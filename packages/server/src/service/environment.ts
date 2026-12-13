@@ -6388,7 +6388,7 @@ export class Environment {
                });
                if (withdrawn.sources.length > 0) {
                   logger.warn(
-                     "A failed publish found upstream tables changed; their stored tables answer live",
+                     "A failed publish found upstream tables changed; their stored tables keep serving within their bound",
                      {
                         environmentName: this.environmentName,
                         packageName,
@@ -6398,7 +6398,7 @@ export class Environment {
                }
                if (withdrawn.unread.sources.length > 0) {
                   logger.warn(
-                     "A failed publish could not read upstream tables; their stored tables answer live until a read succeeds",
+                     "A failed publish could not read upstream tables; their stored tables keep serving within their bound",
                      {
                         environmentName: this.environmentName,
                         packageName,
