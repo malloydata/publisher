@@ -42,17 +42,35 @@ export function isPostgresSchemaUnread(message: string): boolean {
 }
 
 /**
- * Whether `message` is the connection's own login being refused (a bad
- * credential, a role or user that is not there), which says nothing of any
- * table: MySQL's "Access denied for user 'u'@'h'", Postgres's "password
- * authentication failed" and `role "u" does not exist`, SQL Server's "Login
- * failed for user", Snowflake's "Incorrect username or password".
+ * Whether `message` is a failure of the connection as a whole, which says
+ * nothing of any one table: its login refused (MySQL's "Access denied for
+ * user 'u'@'h'", Postgres's "password authentication failed" and
+ * `role "u" does not exist`, SQL Server's "Login failed for user",
+ * Snowflake's "Incorrect username or password"), its database gone or its
+ * CONNECT revoked (Postgres's `database "x" does not exist` and "permission
+ * denied for database x"), its role, database or warehouse not there or not
+ * granted (Snowflake's "Role 'R' specified in the connect string does not
+ * exist or not authorized." and "The requested database|warehouse does not
+ * exist or not authorized.", anchored so a table's "Table 'T' does not exist
+ * or not authorized." still refuses), or its SQL warehouse not usable
+ * (Databricks's PERMISSION_DENIED for CAN_USE on a warehouse).
  */
-export function isLoginFailure(message: string): boolean {
-   return /Access denied for user '[^']*'@|password authentication failed|Login failed for user|role "[^"]*" does not exist|Incorrect username or password/i.test(
-      message,
-   );
+export function isConnectionLevelFailure(message: string): boolean {
+   return CONNECTION_LEVEL.some((re) => re.test(message));
 }
+
+const CONNECTION_LEVEL: readonly RegExp[] = [
+   /Access denied for user '[^']*'@/i,
+   /password authentication failed/i,
+   /Login failed for user/i,
+   /role "[^"]*" does not exist/i,
+   /Incorrect username or password/i,
+   /database "[^"]*" does not exist/i,
+   /permission denied for database\b/i,
+   /specified in the connect string does not exist or not authorized/i,
+   /The requested (database|warehouse) does not exist or not authorized/i,
+   /PERMISSION_DENIED\b[\s\S]*\bCAN_USE\b[\s\S]*\bwarehouse\b/i,
+];
 
 /**
  * Whether a query failed because a table or column it read is not there,
