@@ -61,6 +61,7 @@ import { type QueryAudit } from "./access_record";
 import {
    type Binding,
    EMPTY_SNAPSHOT,
+   extractEntriesOf,
    makeSnapshot,
    pin,
    pinDeclared,
@@ -3242,7 +3243,7 @@ export class Model {
             undefined,
             contracts,
             undefined,
-            pkg.extracts,
+            extractEntriesOf(pkg),
          );
       }
       return override.snapshot;

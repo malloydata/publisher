@@ -48,7 +48,6 @@ import {
    type KeyedTable,
    type Pinned,
    storeFailureFallbackOfBinding,
-   underCompilerKeys,
 } from "../domain/binding";
 import type { StoreFailureFallback } from "../domain/freshness";
 import type { BuildManifest } from "../domain/types";
@@ -242,11 +241,8 @@ function persistedResultLeg(
             givens: q.givens,
             authorRunnable: q.authorRunnable,
             pinned: p,
-            // As Malloy reads it (underCompilerKeys).
-            buildManifest: underCompilerKeys(
-               pinnedManifest(p),
-               p.snapshot.compilerKeys,
-            ),
+            // As Malloy reads it: filed by the pin's store.
+            buildManifest: p.store.file(pinnedManifest(p)),
          });
          return {
             runnable: answer.runnable,

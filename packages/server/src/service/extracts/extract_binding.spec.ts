@@ -28,6 +28,18 @@ import {
    spyOn,
 } from "bun:test";
 import { withPinnedExtracts } from "./extract_pin";
+import { makeSnapshot, pin } from "../materialization/domain/binding";
+import type { ManifestEntry } from "../materialization/domain/types";
+
+/** A query's pin over a snapshot holding `entries` as its extract generations. */
+function pinnedOver(entries: readonly unknown[]) {
+   return pin(
+      makeSnapshot([], {}, undefined, undefined, undefined, [
+         ...entries,
+      ] as ManifestEntry[]),
+      new Date(),
+   );
+}
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -1013,7 +1025,7 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
          // The query begins at `start`, however long setting up took: the
          // entry is then 1s inside its bound.
          setSystemTime(new Date(start));
-         await withPinnedExtracts([...manifest] as never, async () => {
+         await withPinnedExtracts(pinnedOver(manifest), async () => {
             expect((await read(crossing)).rows).toEqual([{ id: 1 }]);
             setSystemTime(new Date(start + 10_000));
             expect((await read(crossing)).rows).toEqual([{ id: 1 }]);
@@ -1027,14 +1039,14 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
       const { manifest, crossing, late, start, read } =
          await pinnedSetUp("pinned_late");
       try {
-         await withPinnedExtracts([...manifest] as never, async () => {
+         await withPinnedExtracts(pinnedOver(manifest), async () => {
             expect(errorReason(await failureOf(read(late)))).toBe(
                "SOURCE_REFUSED",
             );
          });
          // Begun past the bound, then the clock reads earlier: still refused.
          setSystemTime(new Date(start + 120_000));
-         await withPinnedExtracts([...manifest] as never, async () => {
+         await withPinnedExtracts(pinnedOver(manifest), async () => {
             setSystemTime(new Date(start - 120_000));
             expect(errorReason(await failureOf(read(crossing)))).toBe(
                "SOURCE_REFUSED",
@@ -1057,7 +1069,7 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
          ...two,
          extract: { ...two.extract, snapshot: next },
       });
-      await withPinnedExtracts([...manifest] as never, async () => {
+      await withPinnedExtracts(pinnedOver(manifest), async () => {
          expect((await read(flip)).rows).toEqual([{ id: 1 }]);
          // Generation 2 lands mid-query, at the snapshot the entry names:
          // a statement deciding afresh would now read it.
@@ -1065,7 +1077,7 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
          expect((await read(flip)).rows).toEqual([{ id: 1 }]);
       });
       // The next query reads generation 2.
-      await withPinnedExtracts([...manifest] as never, async () => {
+      await withPinnedExtracts(pinnedOver(manifest), async () => {
          expect((await read(flip)).rows).toEqual([{ id: 2 }]);
       });
    });

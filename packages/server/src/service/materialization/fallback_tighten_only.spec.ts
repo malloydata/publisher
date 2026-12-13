@@ -20,7 +20,7 @@ import { contractFor } from "../../test_helpers/contract_fixture";
 import { SourceRefusedError } from "../../errors";
 import type { Model } from "../model";
 import { ModelServing, type ModelServingHost } from "../model_serving";
-import { pin } from "./domain/binding";
+import { pin, refusingAt } from "./domain/binding";
 import { effectiveFreshnessFallback, freshnessOf } from "./domain/freshness";
 import type {
    BuildPlan,
@@ -299,7 +299,7 @@ describe("a refuse table the bind takes out of serving", () => {
       });
       const snapshot = m.snapshot();
       expect(snapshot.entries[ADDRESS]).toBeUndefined();
-      expect(snapshot.refusing?.get(ADDRESS)).toMatchObject({
+      expect(refusingAt(snapshot, ADDRESS)).toMatchObject({
          built: true,
          withdrawn: true,
       });
@@ -336,7 +336,7 @@ describe("a refuse table the bind takes out of serving", () => {
       });
       const snapshot = m.snapshot();
       expect(snapshot.entries[ADDRESS]).toBeUndefined();
-      expect(snapshot.refusing?.get(ADDRESS)).toMatchObject({
+      expect(refusingAt(snapshot, ADDRESS)).toMatchObject({
          withdrawn: true,
       });
       // The declaration alone, with no host refuse: answered live.
@@ -348,7 +348,7 @@ describe("a refuse table the bind takes out of serving", () => {
             [ADDRESS, { columns: [{ name: "id", type: "VARCHAR" }] }],
          ]),
       });
-      expect(live.snapshot().refusing?.has(ADDRESS) ?? false).toBe(false);
+      expect(refusingAt(live.snapshot(), ADDRESS) !== undefined).toBe(false);
    });
 });
 

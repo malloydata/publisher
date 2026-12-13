@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The extract generations a query pinned (`Snapshot.extracts`), held for the
- * query's own async work: every statement it runs reads them, so a bind
- * during the query does not move it to another generation. The pin also
- * holds the instant the query began, which an extract's expiry is measured
- * at, and each extract's binding as the query's first statement that read it
- * decided it (the generation it reads, the last-served fallback, the
- * expiry): every later statement of the query reads the same, so an extract
- * only has to be fresh enough when the query began.
+ * The binding store a query pinned (`Pinned.store`), held for the query's
+ * own async work: every statement it runs reads the extract generations its
+ * snapshot holds, so a bind during the query does not move it to another
+ * generation. The pin also holds the instant the query began, which an
+ * extract's expiry is measured at, and its relation map, where each
+ * extract's `table:` entry is decided by the query's first statement that
+ * read it (the generation it reads, the last-served fallback, the expiry):
+ * every later statement of the query reads the same, so an extract only
+ * has to be fresh enough when the query began.
  *
  * The store follows async work started inside the query, so work that
  * outlives it (a rebind the query's failed read starts, a timer a commit
@@ -18,31 +19,40 @@
  */
 
 import { AsyncLocalStorage } from "async_hooks";
+import {
+   extractEntriesOf,
+   type Pinned,
+   type RelationMap,
+} from "../materialization/domain/binding";
 import type { ManifestEntry } from "../materialization/domain/types";
 
 interface ExtractPin {
    readonly entries: readonly ManifestEntry[];
-   /** When the query began: an extract's expiry is measured here. */
+   /** When the query began (its pin): an extract's expiry is measured here. */
    readonly at: Date;
-   /** Each extract's binding, by binder and address, as the query decided it. */
-   readonly decided: Map<string, unknown>;
+   /** The pin's relation map, where each extract's decision is kept. */
+   readonly relations: RelationMap;
 }
 
 const pinnedExtracts = new AsyncLocalStorage<ExtractPin>();
 
 /**
- * Run `fn` (a query, from its pin on) reading `entries`, the extract
- * generations its snapshot holds, for every statement. With none (a
- * snapshot that holds no extract entries), each statement reads the
- * generations bound.
+ * Run `fn` (a query, from its pin on) reading the extract generations
+ * `pinned`'s snapshot holds, for every statement. With none (a snapshot
+ * that holds no extract entries), each statement reads the generations
+ * bound.
  */
 export function withPinnedExtracts<T>(
-   entries: readonly ManifestEntry[] | undefined,
+   pinned: Pinned,
    fn: () => Promise<T>,
 ): Promise<T> {
+   const entries = extractEntriesOf(pinned.snapshot);
    return entries === undefined
       ? fn()
-      : pinnedExtracts.run({ entries, at: new Date(), decided: new Map() }, fn);
+      : pinnedExtracts.run(
+           { entries, at: pinned.asOf, relations: pinned.store.relations },
+           fn,
+        );
 }
 
 /** The extract generations the current query pinned; undefined outside one. */
@@ -56,11 +66,12 @@ export function pinnedExtractInstant(): Date | undefined {
 }
 
 /**
- * The current query's decisions, by key, so a statement reads what the
- * query's first statement decided; undefined outside a query's pin.
+ * The current query's relation map, where a statement reads what the
+ * query's first statement decided of each extract; undefined outside a
+ * query's pin.
  */
-export function pinnedExtractDecisions(): Map<string, unknown> | undefined {
-   return pinnedExtracts.getStore()?.decided;
+export function pinnedRelations(): RelationMap | undefined {
+   return pinnedExtracts.getStore()?.relations;
 }
 
 /**

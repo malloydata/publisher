@@ -78,9 +78,9 @@ import {
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
 import {
-   pinnedExtractDecisions,
    pinnedExtractEntries,
    pinnedExtractInstant,
+   pinnedRelations,
 } from "./extract_pin";
 import { createHash } from "crypto";
 import { constants as fsConstants, promises as fsp } from "fs";
@@ -141,6 +141,7 @@ import {
    freshnessOf,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
+import type { RelationEntry } from "../materialization/domain/binding";
 import {
    dateOf,
    extractFreshnessFactsOf,
@@ -668,6 +669,23 @@ interface BoundTarget {
 
 /** What a statement may read of one target now (`ExtractResolution`). */
 type TargetState = ExtractResolution<ExtractRefusal>;
+
+/**
+ * The relation-map entry an extract's resolution delivers: its generation
+ * at its snapshot, or refused (not built, refused, or unreadable).
+ */
+function relationEntryOf(state: TargetState): RelationEntry {
+   return state.state === "bound"
+      ? {
+           kind: "table@snapshot",
+           table: state.served.table,
+           snapshot: state.served.snapshot,
+        }
+      : {
+           kind: "refused",
+           code: state.state === "refused" ? state.refusal.code : state.state,
+        };
+}
 
 /** How many generation tables a bound connection remembers the changing snapshots of. */
 const KNOWN_CHANGING_TABLES = 256;
@@ -2049,11 +2067,15 @@ export class ExtractBoundConnection implements Connection {
       // Decided once per query, at its pin: the generation each extract
       // reads, the last-served fallback and the expiry, so every statement
       // of one query reads the same generation, and an extract only has to
-      // be fresh enough when the query began (extract_pin.ts).
-      const decided = pinnedExtractDecisions();
+      // be fresh enough when the query began (extract_pin.ts). Each
+      // decision is the relation map's `table:` entry for the extract.
+      const relations = pinnedRelations();
       const at = pinnedExtractInstant() ?? new Date();
-      const keyOf = (t: BoundTarget) => `${this.args.name}\u0000${t.address}`;
-      const undecided = named.filter((t) => !decided?.has(keyOf(t)));
+      const keyOf = (t: BoundTarget) =>
+         `table:${this.args.name}:${t.address}` as const;
+      const undecided = named.filter(
+         (t) => relations?.decided<TargetState>(keyOf(t)) === undefined,
+      );
       const fresh =
          undecided.length > 0
             ? await this.targetStates(undecided, destination)
@@ -2061,9 +2083,8 @@ export class ExtractBoundConnection implements Connection {
       const states = new Map<string, TargetState>();
       for (const t of named) {
          const state =
-            (decided?.get(keyOf(t)) as TargetState | undefined) ??
-            fresh.get(t.address)!;
-         decided?.set(keyOf(t), state);
+            relations?.decided<TargetState>(keyOf(t)) ?? fresh.get(t.address)!;
+         relations?.decide(keyOf(t), state, relationEntryOf(state));
          states.set(t.address, state);
       }
       const renames = new Map<string, { table: string; snapshot?: number }>();

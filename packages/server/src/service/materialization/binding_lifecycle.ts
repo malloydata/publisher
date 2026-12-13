@@ -75,6 +75,7 @@ import {
    pin,
    type Snapshot,
    underCompilerKeys,
+   withExtracts,
 } from "./domain/binding";
 import { observedDatabaseColumns } from "./run/database_column_read";
 import {
@@ -1347,10 +1348,10 @@ export class BindingLifecycle implements BoundTables {
          // query pinned while this commit compiles reads the generations
          // bound now, beside the database tables from before the bind.
          if (this.committing) {
-            this.committing = Object.freeze({
-               ...this.committing,
-               extracts: Object.freeze(Object.values(this.extractEntries)),
-            });
+            this.committing = withExtracts(
+               this.committing,
+               Object.values(this.extractEntries),
+            );
          }
       }
    }

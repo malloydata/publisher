@@ -193,7 +193,6 @@ import {
    type KeyedTable,
    manifestUnderCompilerKey,
    type Pinned,
-   underCompilerKeys,
 } from "../domain/binding";
 import {
    isDeclineOf,
@@ -1097,10 +1096,7 @@ export class RollupVariantServe {
          result = await runnable.getPreparedResult({
             ...(q.args.givens ? { givens: q.args.givens as never } : {}),
             buildManifest: manifestUnderCompilerKey(
-               underCompilerKeys(
-                  q.args.pinned.compilerManifest,
-                  q.args.pinned.snapshot.compilerKeys,
-               ),
+               q.args.pinned.store.file(q.args.pinned.compilerManifest),
                table.keyedTable,
             ),
          } as never);
@@ -1303,10 +1299,7 @@ export class RollupVariantServe {
             buildManifest: table.virtualMap
                ? EMPTY_BUILD_MANIFEST
                : manifestUnderCompilerKey(
-                    underCompilerKeys(
-                       args.pinned.compilerManifest,
-                       args.pinned.snapshot.compilerKeys,
-                    ),
+                    args.pinned.store.file(args.pinned.compilerManifest),
                     table.keyedTable,
                  ),
          } as never);

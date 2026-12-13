@@ -91,9 +91,9 @@ import {
 } from "./access_record";
 import {
    manifestUnderCompilerKey,
-   readsUnderCompilerKeys,
-   underCompilerKeys,
    pin,
+   refusedCode,
+   refusingAt,
    pinNothing,
    type Pinned,
    readsByAddress,
@@ -127,16 +127,13 @@ import {
    type ResultRows as Float4ResultRows,
    roundFloat4AsLive,
 } from "./materialization/domain/live_float4";
-import type { Binding, RefusingTable } from "./materialization/domain/binding";
+import type { Binding } from "./materialization/domain/binding";
 import {
    readPreparedQuery,
    resolveStructRef,
    resolveStructRefSource,
 } from "./governance/ir/prepared_query";
-import {
-   freshnessOf,
-   refusesPastBound,
-} from "./materialization/domain/freshness";
+import { refusesPastBound } from "./materialization/domain/freshness";
 import {
    tableExpiredFinding,
    type UnservedTableCode,
@@ -355,6 +352,9 @@ export function countingExclusions(pinned: Pinned): Pinned {
       },
       serves: (binding: Binding) => pinned.serves(binding),
       isStale: (binding: Binding) => pinned.isStale(binding),
+      get store() {
+         return pinned.store;
+      },
       tableFor(sourceID: string, kind: Parameters<Pinned["tableFor"]>[1]) {
          const lookup = pinned.tableFor(sourceID, kind);
          if (
@@ -499,7 +499,8 @@ interface RoutedRead {
    readonly effectiveBuildManifest: BuildManifest | undefined;
    readonly runManifest: BuildManifest | undefined;
    readonly keyedTable: Parameters<typeof readsByAddress>[1];
-   readonly compilerKeys: Snapshot["compilerKeys"];
+   /** The binding store the run's manifest was filed from. */
+   readonly store: Pinned["store"];
 }
 
 /** A call of an extract's view target, as the run reads it. */
@@ -703,7 +704,7 @@ export class ModelServing {
       const pinned = this.pin();
       // Every statement reads the extract generations pinned with the
       // database tables, at the same instant.
-      return withPinnedExtracts(pinned.snapshot.extracts, async () => {
+      return withPinnedExtracts(pinned, async () => {
          // Under simulation nothing real is bound anywhere on the server, so a
          // table any query routes to is a simulated one, whatever its snapshot
          // says: its routed SQL must never run.
@@ -952,7 +953,9 @@ export class ModelServing {
          const covered = refusingCoveringTable(answer, snapshot);
          if (covered !== undefined) this.throwUnserved(ctx, covered, asOf);
       }
-      const unserved = unservedRefusingTables(pinned);
+      // The store's refused stored handles: admission enforces them, since
+      // the build manifest has no refused entry.
+      const unserved = pinned.store.refused;
       if (unserved.length === 0) return;
       let reached: ReadonlySet<string>;
       try {
@@ -2295,63 +2298,6 @@ function extractRefusalReasonOf(
  * which no freshness window filters and no path report names.
  */
 /**
- * The stored tables whose fallback refuses live that no table serves at
- * `pinned`'s instant: none bound (not built yet, or withdrawn for drift or an
- * incompatibility), or each bound one past its bound. A binding or entry
- * whose own stamped fallback refuses counts as well as one the plan lists.
- */
-function unservedRefusingTables(
-   pinned: Pinned,
-): (RefusingTable & { code: UnservedTableCode })[] {
-   const { snapshot, asOf } = pinned;
-   const tables = new Map<string, RefusingTable>(snapshot.refusing ?? []);
-   for (const b of snapshot.bindings) {
-      if (
-         refusesPastBound(b.freshnessFallback) &&
-         !tables.has(b.virtualHandle)
-      ) {
-         tables.set(b.virtualHandle, {
-            sourceName: b.sourceName,
-            sourceIDs: b.sourceIDs ?? [],
-            built: true,
-         });
-      }
-   }
-   const out: (RefusingTable & { code: UnservedTableCode })[] = [];
-   for (const [address, table] of tables) {
-      const bound = snapshot.bindings.filter(
-         (b) => b.virtualHandle === address,
-      );
-      const entry = snapshot.entries[address];
-      const served =
-         bound.some((b) => pinned.serves(b)) ||
-         (entry !== undefined && freshnessOf(entry, asOf) !== "expired");
-      if (!served) {
-         out.push({
-            ...table,
-            code: unservedCode(table, bound.length > 0 || entry !== undefined),
-         });
-      }
-   }
-   return out;
-}
-
-/**
- * Why no stored table of a refusing `table` serves: never built
- * (`load-table-unbuilt`), built and taken out of serving for drift or an
- * incompatibility (`load-table-withdrawn`), or bound and past its bound
- * (`load-table-expired`).
- */
-function unservedCode(
-   table: Pick<RefusingTable, "built" | "withdrawn">,
-   held: boolean,
-): UnservedTableCode {
-   if (held) return "load-table-expired";
-   if (table.withdrawn || table.built) return "load-table-withdrawn";
-   return "load-table-unbuilt";
-}
-
-/**
  * The decline codes a rollup, view or query leg gives when it covers the
  * query but has no table to read: none built, or past its freshness bound.
  */
@@ -2392,7 +2338,7 @@ function refusingCoveringTable(
             const binding = snapshot.bindings.find(
                (b) => b.virtualHandle === id,
             );
-            const planned = snapshot.refusing?.get(id);
+            const planned = refusingAt(snapshot, id);
             const fallback =
                entry?.freshnessFallback ?? binding?.freshnessFallback;
             if (planned || refusesPastBound(fallback)) {
@@ -2402,7 +2348,7 @@ function refusingCoveringTable(
                      binding?.sourceName ??
                      ("name" in d ? d.name : id),
                   code: planned
-                     ? unservedCode(
+                     ? refusedCode(
                           planned,
                           entry !== undefined || binding !== undefined,
                        )
@@ -2431,13 +2377,15 @@ function routedRead(
          : undefined;
    const keyedTable =
       keyed && runManifest?.entries[keyed.tableId] ? keyed : undefined;
-   const compilerKeys = pinned.snapshot.compilerKeys;
    return {
       runManifest,
       keyedTable,
-      compilerKeys,
+      store: pinned.store,
+      // The relation map delivered through the filed manifest: each entry
+      // under the key Malloy files it under, never across a conflict, and
+      // the answer's own table under its key.
       effectiveBuildManifest: manifestUnderCompilerKey(
-         underCompilerKeys(runManifest, compilerKeys),
+         pinned.store.file(runManifest),
          keyedTable,
       ),
    };
@@ -2445,10 +2393,9 @@ function routedRead(
 
 /** The table addresses a routed run read, from the entries it recorded. */
 function readAddresses(read: RoutedRead, recorded: ReadonlySet<string>) {
-   return readsUnderCompilerKeys(
+   return read.store.readsOf(
       readsByAddress(recorded, read.keyedTable),
       read.runManifest,
-      read.compilerKeys,
    );
 }
 
