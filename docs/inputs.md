@@ -383,7 +383,9 @@ no stored table satisfies. The freshness keys follow the annotation pass
 
 **When it runs.**
 
-- **On every load:** publish, placement, reload and manifest bind.
+- **On every load:** publish, placement, reload, and a manifest bind that recompiles the version. A
+  bind that names the same tables and moves only their freshness reuses the compiled models and
+  reads no input; the next load or re-check checks them.
 - **On a re-check:** `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
   handles, or `mode: gates` to read the collations gates compare. Publisher has no timer of its own.
 - **On a periodic sweep,** behind a host: the host runs it over degraded versions, and over every
