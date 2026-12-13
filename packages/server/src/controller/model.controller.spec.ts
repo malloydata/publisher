@@ -40,7 +40,7 @@ function buildController(
       ) => Promise<"admit" | "deny" | "unresolvable">;
    },
    getModelFileText: sinon.SinonStub = sinon.stub().resolves(SOURCE_TEXT),
-   plan: { getServedBuildPlan?: () => unknown } = {},
+   plan: { getBuildPlan?: () => unknown } = {},
 ) {
    // The text is read from the PACKAGE on getPackage's lock-free fast path,
    // never through the environment's locked read — the fake environment
@@ -56,7 +56,7 @@ function buildController(
          ...model,
       }),
       getModelFileText,
-      isBuildPlanUnavailable: () => plan.getServedBuildPlan === undefined,
+      isBuildPlanUnavailable: () => plan.getBuildPlan === undefined,
       ...plan,
    };
    const fakeEnv = { getPackage: sinon.stub().resolves(fakePackage) };
@@ -152,7 +152,7 @@ describe("ModelController.getModel", () => {
          { getType: () => "model", getModel: sinon.stub().resolves(compiled) },
          sinon.stub().resolves(SOURCE_TEXT),
          {
-            getServedBuildPlan: () => {
+            getBuildPlan: () => {
                throw new BuildPlanRefreshingError("extracts still planning");
             },
          },
