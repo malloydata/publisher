@@ -1,0 +1,11 @@
+---
+"@malloy-publisher/server": minor
+---
+
+One walk of a run's tables, whatever their kind
+
+**[refactor] A run builds every table in one walk of its build graph.** Stored tables and extract generations were built in two fixed passes, stored first. A run now orders every table after the tables it reads, whatever their kind, and hands each to its mechanism's builder: an extract over a stored table still builds after the table this run rebuilt, and reads it. No content address moves, and no table builds or answers differently.
+
+**[breaking] An extract that reads no failed table is built when every stored source fails.** A run whose every stored source failed or was refused failed before any extract was attempted. Each extract that reads none of them is now built, and the run commits with the stored sources' failures recorded. A run that builds nothing at all still fails, and its failures now name the extracts too.
+
+See [docs/upgrading-to-0.25.md](docs/upgrading-to-0.25.md#run-outcomes-pr3).

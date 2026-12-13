@@ -4,6 +4,10 @@
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { beforeEach, describe, expect, it } from "bun:test";
 import * as sinon from "sinon";
+import {
+   BuildRunFailedError,
+   failedRunManifestOf,
+} from "./build_failure_class";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import {
    fakeSource,
@@ -133,5 +137,60 @@ describe("one walk of a run's tables, whatever their mechanism", () => {
          "bs00000000000000",
          "e__x0",
       ]);
+   });
+
+   it("builds an extract independent of a failed stored source, and the run commits with the failure recorded", async () => {
+      const log: string[] = [];
+      const runSQL = sinon.stub().callsFake(async (sql: string) => {
+         if (String(sql).includes("bad_v1")) {
+            throw new Error("Permission denied while writing to dataset x");
+         }
+      });
+      const { entries, failures } = await execute({
+         compiled: plan(["bad"], runSQL),
+         instructions: [instruction("bbad000000000000", "bad_v1")],
+         otherBuilders: extractLike([], log),
+      });
+      // The extract was built, though the run's only stored source failed.
+      expect(log.length).toBe(1);
+      expect(entries["e__x0"]?.physicalTableName).toBe("e__x0__g1");
+      expect(failures["bbad000000000000"]?.reason).toContain(
+         "Permission denied",
+      );
+   });
+
+   it("still fails a run that built nothing of any kind, naming every failure", async () => {
+      const runSQL = sinon.stub().callsFake(async (sql: string) => {
+         if (String(sql).includes("bad_v1")) {
+            throw new Error("Permission denied while writing to dataset x");
+         }
+      });
+      const failing = (): MechanismBuilder[] => [
+         {
+            mechanism: "extract",
+            nodes: () => [{ keys: [extractKey("e")], upstreams: [] }],
+            build: async () => undefined,
+            built: () => 0,
+            entries: () => ({}),
+            failures: () => ({
+               e__x0: {
+                  sourceEntityId: "e__x0",
+                  reason: "the origin could not be read",
+               } as never,
+            }),
+         },
+      ];
+      const err = await execute({
+         compiled: plan(["bad"], runSQL),
+         instructions: [instruction("bbad000000000000", "bad_v1")],
+         otherBuilders: failing,
+      }).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(BuildRunFailedError);
+      expect(
+         Object.keys(failedRunManifestOf(err)?.failures ?? {}).sort(),
+      ).toEqual(["bbad000000000000", "e__x0"]);
    });
 });

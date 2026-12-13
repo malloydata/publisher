@@ -100,6 +100,11 @@ export function walkOrder(builders: readonly MechanismBuilder[]): WalkStep[] {
    return out;
 }
 
+/** How many tables `builders` built in this run. */
+export function builtByAll(builders: readonly MechanismBuilder[]): number {
+   return builders.reduce((n, b) => n + b.built(), 0);
+}
+
 /** Build every node of `builders` in {@link walkOrder}. */
 export async function walkBuildGraph(
    builders: readonly MechanismBuilder[],

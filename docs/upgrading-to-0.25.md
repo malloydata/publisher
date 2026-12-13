@@ -163,6 +163,16 @@ the parent by delta only when it defines the watermark as the parent does.
 | `materializationSummary` (a dry run, a reload, `GET …/packages/{packageName}/status` and its `/status` digest), a dry run's `buildPlan` and `serveVerdicts`, for a package's `#(extract)`s | No extract item; a package whose only stored sources are extracts had a null summary and no `buildPlan` on its dry run | Each extract is an item, `kind` `extract` and `tier` `extract` (new enum values on `MaterializationItem` and the digest's `notServed`); the dry run answers the served build plan, its extracts' entries included (but no `buildPlan` at all when the persist plan could not be derived, even with extracts planned), and a serve verdict, `tier` and `origin` `extract`, per extract its load did not refuse | A client with a closed enum for `MaterializationItem.kind` or `tier` accepts `extract`. **A package with stored sources and extracts:** `materializationSummary.counts`, and the `/status` digest's `counts`, `notServed` and `hiddenNotServed`, now count its extracts too (an extract awaiting its build, or refused, is in `notServed`), so a host that gates on those counts or on `notServed` being empty sees them change on upgrade: filter `notServed` on `kind` `extract` to keep its old view. `counts` (one number per state) and `hiddenNotServed` (a number) carry no breakdown by kind, so they cannot be filtered: a gate on them must allow for the package's extracts (a hidden extract awaiting its build raises `hiddenNotServed`). No existing field changes shape | #2494 |
 | The `extract-refused` package warning, in a publish's answer, its dry run, a reload and the package's `warnings` | Absent: an extract refused at load (a column whose type no DuckDB type holds, such as `GEOGRAPHY`, `extract-type-unmapped`) showed only on `/status` and its build plan entry's `refusal` | One per refused extract, `warn`, `model` its file, `subject` its query, `reason` the refusal's code in snake_case (`extract_type_unmapped`), the message naming the code and the refusal's message, with the column and its type | Nothing required. A client that lists a publish's problems can show it | #2494 |
 
+### Run outcomes (#PR3)
+
+A run builds every table in one walk of its build graph, each after the tables it reads, whatever
+their kind. The tables it builds and their answers are unchanged; these outcomes are not:
+
+| A run | 0.24.x | 0.25.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| Every stored source failed or was refused, and an `#(extract)` reads none of them | `FAILED` before any extract was attempted: no extract was built | The extract is built, and the run commits (`MANIFEST_FILE_READY`) with each stored source's failure in its `failures`, as a run where one stored source of several fails always did | A host that read a `FAILED` run as "nothing was written" reads `failures` on a committed run, as it already does for a partial failure. Nothing otherwise |
+| Every stored source failed or was refused, and every extract failed too | `FAILED`; its failed-run `failures` named the stored sources only (the extracts were never attempted) | `FAILED`; its `failures` name every stored source and every extract | Nothing |
+
 ## 3. Operators
 
 ### Configuration that fails at load
