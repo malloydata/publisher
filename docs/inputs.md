@@ -335,7 +335,9 @@ compared with the whole captured schema, not the contract's columns, so a column
 had and the version never read is not one. A declared contract (`virtual('h')::T`, or
 `table('t')::T`) names its columns on purpose, so a column outside `T` is never reported: a source
 that reads a table through `::T` is not told, though another source reading the same table plainly
-is. In the observe-mode release a load still
+is. A source that marks one of the table's own columns `internal:` (the experimental
+`access_modifiers` flag) reads as `::T` too, so it is not told either: the advisory errs toward
+saying less. In the observe-mode release a load still
 compiles live, so a source that exposes every column may already answer for an added one; publishing
 a new version is what takes it into the contract. The check reads the catalog, not the data. Its cost is one
 schema fetch per distinct bound path, batched per connection (what a `table()` compile costs today,
