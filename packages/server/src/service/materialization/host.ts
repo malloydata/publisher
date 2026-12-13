@@ -25,7 +25,7 @@ import type {
    PlannedExtract,
 } from "./domain/extract_generation";
 
-import type { KeptTable, LateRows } from "./domain/types";
+import type { KeptTable, LateRows, MergeKeyNotUnique } from "./domain/types";
 import type {
    IncrementalCheckFinding,
    LedgerParent,
@@ -60,6 +60,13 @@ export interface BoundTables {
     * incremental delta carries until a rebuild.
     */
    boundLateRows(): ReadonlyMap<string, LateRows>;
+   /**
+    * The `mergeKeyNotUnique` the bound entries report, by content address:
+    * what the `incremental-merge-key-not-unique` warning names on every
+    * replica that binds the manifest, and what a delta or skip that does not
+    * check the key again carries.
+    */
+   boundMergeKeysNotUnique(): ReadonlyMap<string, MergeKeyNotUnique>;
    /**
     * Which build of each parent's table each bound entry was reached over,
     * by the entry's address (incremental_upstream.ts, `boundParentReads`).
