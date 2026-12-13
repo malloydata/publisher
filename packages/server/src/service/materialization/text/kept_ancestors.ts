@@ -24,6 +24,7 @@
  * Pure.
  */
 
+import { fieldNameOf, fieldNames, fieldsOf } from "../../governance/ir/fields";
 import { mkSourceID, parseSourceID } from "../../source_identity";
 import { declarationSpans, declaredBaseName } from "./declaration_text";
 import { lexAll, statementStarts, type Token } from "../../malloy_lexer_core";
@@ -273,8 +274,10 @@ function declaredTableBase(
    if (!parentURL || !parentRange) return undefined;
    // What the source has and did not declare itself, the base has.
    const baseNames = new Set(fieldNames(base));
-   const inherited = fieldList(own).filter((f) => !declaredIn(f, url, range));
-   if (!inherited.every((f) => baseNames.has(fieldName(f) ?? ""))) {
+   const inherited = fieldsOf<unknown>(own).filter(
+      (f) => !declaredIn(f, url, range),
+   );
+   if (!inherited.every((f) => baseNames.has(fieldNameOf(f) ?? ""))) {
       return undefined;
    }
    return { sourceID: parent.sourceID, url: parentURL, range: parentRange };
@@ -300,20 +303,6 @@ function declaredBaseID(
    const bound = fileScope(text, url, fileText)?.bindings.get(name);
    const id = bound ? mkSourceID(bound.name, bound.file) : undefined;
    return id !== undefined && nodeOf(id) !== undefined ? id : undefined;
-}
-
-function fieldList(def: TableDef): unknown[] {
-   return Array.isArray(def.fields) ? def.fields : [];
-}
-
-function fieldName(field: unknown): string | undefined {
-   const f = field as { as?: unknown; name?: unknown } | undefined;
-   const name = f?.as ?? f?.name;
-   return typeof name === "string" ? name : undefined;
-}
-
-function fieldNames(def: TableDef): string[] {
-   return fieldList(def).flatMap((f) => fieldName(f) ?? []);
 }
 
 /** Whether a compiled field was declared inside the statement at `range` in `url`. */

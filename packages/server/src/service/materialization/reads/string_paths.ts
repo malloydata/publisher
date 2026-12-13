@@ -7,6 +7,7 @@
  * (`admission_lookup.ts`).
  */
 
+import { activeName } from "../../governance/ir/fields";
 import { fieldPathsIn } from "./gate_paths";
 
 /**
@@ -47,7 +48,7 @@ export function stringPaths(
                type?: unknown;
                e?: unknown;
             }[]
-         ).find((f) => String(f.as ?? f.name) === name);
+         ).find((f) => activeName(f) === name);
          if (!field) return undefined;
          at = field;
       }

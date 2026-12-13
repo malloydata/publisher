@@ -43,6 +43,7 @@ import {
    readPreparedQuery,
    resolveStructRefSource,
 } from "../../governance/ir/prepared_query";
+import { activeName, fieldsByName } from "../../governance/ir/fields";
 import { capabilitiesOf, type Capabilities } from "../domain/dialect";
 import type { GateReads } from "./gate_reads_types";
 import { queryKey, storedUpstreamResolver } from "./stored_upstream";
@@ -167,20 +168,6 @@ function nonStringType(t: unknown): boolean {
 
 function asArray(x: unknown): unknown[] {
    return Array.isArray(x) ? x : [];
-}
-
-function activeName(f: FieldLike): string {
-   return String(f.as ?? f.name);
-}
-
-function fieldsOf(struct: unknown): Map<string, FieldLike> {
-   const out = new Map<string, FieldLike>();
-   for (const f of asArray(
-      (struct as { fields?: unknown } | undefined)?.fields,
-   )) {
-      out.set(activeName(f as FieldLike), f as FieldLike);
-   }
-   return out;
 }
 
 /** A stage's output fields, by the name each goes by. */
@@ -656,7 +643,7 @@ class ResultReadWalk {
       let at: unknown = input.source;
       let f: FieldLike | undefined;
       for (const name of path) {
-         f = fieldsOf(at).get(name);
+         f = fieldsByName<FieldLike>(at).get(name);
          if (f === undefined) return undefined;
          at = f;
       }
@@ -708,7 +695,7 @@ class ResultReadWalk {
       let owner = scope.source;
       const prefix = [...scope.prefix];
       for (const name of path.slice(0, -1)) {
-         const j = fieldsOf(owner).get(name);
+         const j = fieldsByName<FieldLike>(owner).get(name);
          if (j === undefined || j.join === undefined) {
             this.unresolved = true;
             return NONE;
@@ -718,7 +705,7 @@ class ResultReadWalk {
          prefix.push(name);
       }
       const last = path[path.length - 1];
-      const f = fieldsOf(owner).get(last);
+      const f = fieldsByName<FieldLike>(owner).get(last);
       if (f === undefined) {
          this.unresolved = true;
          return NONE;
@@ -783,7 +770,7 @@ class ResultReadWalk {
       let owner = scope.source;
       const prefix = [...scope.prefix];
       for (const name of path as unknown[]) {
-         const j = fieldsOf(owner).get(String(name));
+         const j = fieldsByName<FieldLike>(owner).get(String(name));
          if (j === undefined || j.join === undefined) {
             this.unresolved = true;
             return;
@@ -840,7 +827,7 @@ class ResultReadWalk {
       )) {
          this.expr((f as { e?: unknown }).e, at, "judge", undefined);
       }
-      for (const j of fieldsOf(source).values()) {
+      for (const j of fieldsByName<FieldLike>(source).values()) {
          if (j.join === undefined) continue;
          this.inner(j);
          if (j.onExpression !== undefined) {

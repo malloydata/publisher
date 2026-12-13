@@ -13,6 +13,7 @@
  * resolves to the member, by position, that live resolves it to.
  */
 
+import { activeName, fieldsOf } from "../../governance/ir/fields";
 import type { QueryMaterializer } from "@malloydata/malloy";
 import { LegDecline } from "../domain/leg_decline";
 import {
@@ -49,14 +50,6 @@ function holdsComposite(x: unknown, depth = 0): boolean {
    return Object.values(x).some((v) => holdsComposite(v, depth + 1));
 }
 
-function activeName(f: StructLike): string {
-   return String(f.as ?? f.name);
-}
-
-function fieldsOf(s: StructLike): StructLike[] {
-   return Array.isArray(s.fields) ? (s.fields as StructLike[]) : [];
-}
-
 function filtersOf(s: StructLike): unknown[] {
    return Array.isArray(s.filterList) ? s.filterList : [];
 }
@@ -91,8 +84,8 @@ function isResolvedMember(member: StructLike, resolved: StructLike): boolean {
       return canon(rest);
    };
    if (identity(member) !== identity(resolved)) return false;
-   const own = fieldsOf(member);
-   const all = fieldsOf(resolved);
+   const own = fieldsOf<StructLike>(member);
+   const all = fieldsOf<StructLike>(resolved);
    if (all.length < own.length) return false;
    const tail = all.slice(all.length - own.length);
    for (let i = 0; i < own.length; i++) {
@@ -126,7 +119,9 @@ function placeMembers(
       // A composite's own joins (`compose(a, b) extend { join_one: … }`)
       // are not followed here.
       if (
-         fieldsOf(source).some((f) => f.join !== undefined && holdsComposite(f))
+         fieldsOf<StructLike>(source).some(
+            (f) => f.join !== undefined && holdsComposite(f),
+         )
       ) {
          return false;
       }
@@ -216,8 +211,10 @@ function placeJoins(
    out: string[],
    modelDef: unknown,
 ): boolean {
-   const byName = new Map(fieldsOf(resolved).map((f) => [activeName(f), f]));
-   for (const f of fieldsOf(source)) {
+   const byName = new Map(
+      fieldsOf<StructLike>(resolved).map((f) => [activeName(f), f]),
+   );
+   for (const f of fieldsOf<StructLike>(source)) {
       if (!holdsComposite(f)) continue;
       // Only a join holds a source; anything else holding a composite is a
       // shape this check does not follow.

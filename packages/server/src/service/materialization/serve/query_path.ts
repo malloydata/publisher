@@ -29,6 +29,7 @@
  * on real compiled queries.
  */
 
+import { fieldAt } from "../../governance/ir/fields";
 import { parseSourceID } from "../../source_identity";
 import { recordedTimezoneOf } from "../../governance/ir/compiled_model";
 import type { components } from "../../../api";
@@ -1333,7 +1334,7 @@ export function queryShapeOf(
       const at = (path: readonly string[]) => [...prefix, ...path].join(".");
       for (const f of s?.queryFields ?? []) {
          if (f.type === "fieldref" && f.path) {
-            const def = resolvePath(root, f.path);
+            const def = fieldAt<IrField>(root, f.path);
             if (def?.type === "turtle") {
                // A nested named view (`nest: by_category`): its own groups,
                // filters and measures are part of what the query reads. (Malloy
@@ -1384,22 +1385,7 @@ function resolveStruct(
    root: { fields?: readonly IrField[] } | undefined,
    path: readonly string[],
 ): { fields?: readonly IrField[] } | undefined {
-   return path.length === 0 ? root : resolvePath(root, path);
-}
-
-/** The field a dotted path names, through the joins on the way. */
-function resolvePath(
-   source: { fields?: readonly IrField[] } | undefined,
-   path: readonly string[],
-): IrField | undefined {
-   let fields = source?.fields;
-   let found: IrField | undefined;
-   for (const name of path) {
-      found = fields?.find((f) => (f.as ?? f.name) === name);
-      if (!found) return undefined;
-      fields = found.fields;
-   }
-   return found;
+   return path.length === 0 ? root : fieldAt<IrField>(root, path);
 }
 
 /**

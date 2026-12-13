@@ -21,6 +21,7 @@
  * Pure: it reads the compiled IR it is handed and nothing else.
  */
 
+import { fieldNameOf } from "../../governance/ir/fields";
 import { parseSourceID } from "../../source_identity";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
 import { embeddedStructs } from "../../governance/ir/sql_embeds";
@@ -619,10 +620,9 @@ interface ReachedSources {
    visited: string[];
 }
 
+/** A field's name, `""` when it has none to match by. */
 function fieldKey(field: unknown): string {
-   const f = field as { as?: unknown; name?: unknown };
-   if (typeof f?.as === "string") return f.as;
-   return typeof f?.name === "string" ? f.name : "";
+   return fieldNameOf(field) ?? "";
 }
 
 /**

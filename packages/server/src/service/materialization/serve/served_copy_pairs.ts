@@ -9,6 +9,7 @@
  * record.
  */
 
+import { activeName } from "../../governance/ir/fields";
 import {
    buildRowLevelProbe,
    gateFilterText,
@@ -490,7 +491,7 @@ function pairRecordsOf(
                e?: unknown;
                timeframe?: unknown;
             }[]
-         ).map((f) => [String(f.as ?? f.name), f] as const),
+         ).map((f) => [activeName(f), f] as const),
       );
       const at = names.join(".");
       const out: (JoinedColumn & { internalName: string })[] = [];
@@ -561,7 +562,7 @@ function pairRecordsOf(
             join?: unknown;
             accessModifier?: unknown;
          }[]
-      ).find((f) => f.join !== undefined && String(f.as ?? f.name) === join);
+      ).find((f) => f.join !== undefined && activeName(f) === join);
       return def ? hiddenAccess(def) : undefined;
    };
    const recordOf = (p: MaterializePair, own: boolean) => {
@@ -621,7 +622,7 @@ function pairParentMeasures(
       as?: unknown;
       accessModifier?: unknown;
    }[]) {
-      const name = String(f.as ?? f.name);
+      const name = activeName(f);
       const level = levels.get(name);
       if (!level || level.size !== 1) continue;
       const only = [...level][0];

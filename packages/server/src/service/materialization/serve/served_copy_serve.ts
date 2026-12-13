@@ -14,6 +14,11 @@
  * reported as a coded package warning.
  */
 
+import {
+   activeName,
+   fieldNameOf,
+   fieldNames,
+} from "../../governance/ir/fields";
 import type { AuthorReroot } from "./served_copy_columns";
 import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
 import { CompiledCopyLanes } from "./served_copy_lanes";
@@ -1224,7 +1229,7 @@ export class ServedCopyServe {
                as?: unknown;
                timeframe?: unknown;
             }[]
-         ).map((f) => [String(f.as ?? f.name), f] as const),
+         ).map((f) => [activeName(f), f] as const),
       );
       const timeframeOf = (name: string) => {
          const tf = fieldsByName.get(name)?.timeframe;
@@ -2578,7 +2583,7 @@ export function sourceIDsReadThrough(
          name?: string;
       }[]) {
          if (f?.join === undefined) continue;
-         const name = f.as ?? f.name;
+         const name = fieldNameOf(f);
          if (!name) continue;
          walk(f, path ? `${path}.${name}` : name, depth + 1);
       }
@@ -2707,17 +2712,6 @@ function modelFieldNames(map: SourceMap): string[] {
       for (const n of fieldNames(node.def)) names.add(n);
    }
    return [...names];
-}
-
-/** The names of a compiled source's fields. */
-function fieldNames(def: unknown): Set<string> {
-   const fields = (def as { fields?: { name?: unknown; as?: unknown }[] })
-      ?.fields;
-   return new Set(
-      (fields ?? [])
-         .map((f) => (typeof f.as === "string" ? f.as : f.name))
-         .filter((n): n is string => typeof n === "string"),
-   );
 }
 
 /**
