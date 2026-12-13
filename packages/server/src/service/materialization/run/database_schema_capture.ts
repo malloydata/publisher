@@ -86,7 +86,8 @@ export async function capturedDatabaseSchema(args: {
  * The `schema` a built table's entry carries ({@link capturedDatabaseSchema},
  * read a second time when the first read fails or finds nothing, else the
  * build's `nativeSchema` spelled, else `declared`, the build source's
- * compiled definition), or undefined when none of them yields a column.
+ * compiled definition, when it spells every column), or undefined when
+ * none of them yields one.
  */
 export async function builtTableSchema(args: {
    /** The table's connection; absent, nothing is read back. */
@@ -106,23 +107,26 @@ export async function builtTableSchema(args: {
    const spelled = capturedOfNative(args.nativeSchema, args.dialect);
    if (spelled?.length) return spelled;
    try {
-      const derived = args.declared
-         ? storedColumnsOfOutput(
-              outputColumnsOf(args.declared).map(
-                 ([name, type, numberType]) => ({
-                    name,
-                    type,
-                    ...(numberType ? { numberType } : {}),
-                 }),
-              ),
-              {
-                 nested: capabilitiesOf(args.dialect).nestedColumns,
-                 bigint: true,
-                 timestamptz: true,
-              },
-           )
-         : undefined;
-      if (derived?.length) return derived;
+      const outputs = args.declared ? outputColumnsOf(args.declared) : [];
+      const derived = storedColumnsOfOutput(
+         outputs.map(([name, type, numberType]) => ({
+            name,
+            type,
+            ...(numberType ? { numberType } : {}),
+         })),
+         {
+            nested: capabilitiesOf(args.dialect).nestedColumns,
+            bigint: true,
+            timestamptz: true,
+         },
+      );
+      // Only a derivation of every column: the output read here carries
+      // no nested definition (an array's element, a record's fields), so a
+      // column it cannot spell is left out, and a schema missing a column
+      // the table holds is no schema.
+      if (derived.length > 0 && derived.length === outputs.length) {
+         return derived;
+      }
    } catch {
       // A source whose output cannot be read derives nothing.
    }

@@ -760,6 +760,13 @@ function withoutForeignBuild(
    if (otherBuiltAt || otherAdvance || otherTable) {
       delete out.mergeKeyNotUnique;
    }
+   // Another table's columns are not this one's: a reference that names
+   // another table and no schema leaves the entry for the carried-schema
+   // read to fill, never paired with the bound table's columns.
+   if (otherTable) {
+      delete out.schema;
+      delete out.nativeSchema;
+   }
    return out;
 }
 
