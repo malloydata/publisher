@@ -485,27 +485,34 @@ Origin rules the type mapping and the collation reads carry:
   naive bound compares as written.
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
 - **MySQL.** The extract query is described by one prepared statement on a session of its own
-  (`multipleStatements: false`, `time_zone` `+00:00`, `character_set_results` unset so each column
-  names its own collation), in a `READ ONLY` transaction rolled back, and never run. Integers keep
+  (`multipleStatements: false`, `NO_BACKSLASH_ESCAPES` cleared as on Malloy's own MySQL sessions,
+  `time_zone` `+00:00`, `character_set_results` unset so each column names its own collation), in a `READ ONLY` transaction rolled back, and never run. Integers keep
   their width and sign (`BIGINT UNSIGNED` is `UBIGINT`, `TINYINT(1)` is `TINYINT`), `DECIMAL(p,s)`
-  is `DECIMAL(p,s)` up to 38 digits, `YEAR` is `INTEGER`, `BIT(1)` is `BOOLEAN`, binary strings are
-  `BLOB`, and `DATETIME` and `TIMESTAMP` are `TIMESTAMP` (a `TIMESTAMP` read in UTC). A `DECIMAL`
-  past 38 digits is `extract-type-unmapped`, its fix `::"DECIMAL(38,s)"` keeping the integer digits
-  and rounding the scale, or `::"CHAR"` when the integer digits alone pass 38 (MySQL's `CAST`
-  clamps a value past its precision rather than fail). `TIME` (which spans ±838 hours), `JSON`,
-  `BIT(n)` past 1 and `GEOMETRY` are `extract-type-unmapped`, the first two with `::"CHAR"`. Text
+  is `DECIMAL(p,s)` up to 38 digits, `YEAR` is `INTEGER`, `BIT(1)` is `BOOLEAN`, and `DATETIME`
+  and `TIMESTAMP` are `TIMESTAMP` (a `TIMESTAMP` read in UTC). A `DECIMAL` past 38 digits is
+  `extract-type-unmapped`, its fix `::"DECIMAL(38,s)"` keeping the integer digits and one more for
+  a carry (`DECIMAL(39,1)`'s 38 nines and `.9` rounds to 10^38), rounding the scale, or `::"CHAR"`
+  when the integer digits alone reach 38 (MySQL's `CAST` clamps a value past its precision rather
+  than fail). `TIME` (which spans ±838 hours), `JSON`, `BIT(n)` past 1, `GEOMETRY` and binary
+  strings (`BINARY`, `VARBINARY`, `BLOB`: no Malloy type declares a DuckDB `BLOB`) are
+  `extract-type-unmapped`, the first two with `::"CHAR"`. Text
   compares by its collation: `binary`, and a `NO PAD` `_bin` collation of a UTF-8 character set,
   compare bytewise; a `_ci` or `_ai` collation (the `utf8mb4_0900_ai_ci` default included) or a
-  `PAD SPACE` one (`utf8mb4_bin`, `utf8mb4_general_ci`) changes equality, so the column is
-  `extract-collation-unacknowledged` until it is declared `compare="exact"`; any other
-  (`utf8mb4_0900_as_cs`, another character set's `_bin`) and an `ENUM` (which orders by its
-  declared order) get `extract-collation-order`. The build reads through DuckDB's `mysql` extension
-  with its session pinned to UTC, `TINYINT(1)` read as its integer, and no time limit of the
-  extension's own. It describes the query again at build, as the load did, and reads each text
-  column converted to `utf8mb4` (the extension reads `_bin` text as bytes) and each `DECIMAL` at its
-  own precision. A build that meets MySQL's zero date (`0000-00-00`), which the extension would
-  store as NULL, fails, writing nothing, and so does one whose read session reads `\` in a string
-  literal as itself (`NO_BACKSLASH_ESCAPES`), as Malloy's SQL does not. A naive `timestamp` watermark is bounded in
+  `PAD SPACE` one (`utf8mb4_bin`, `utf8mb4_general_ci`) changes equality, and so does any other
+  Unicode collation (`utf8mb4_0900_as_cs`), which equates a precomposed character with its
+  decomposed spelling, so the column is `extract-collation-unacknowledged` until it is declared
+  `compare="exact"`; any other (another character set's `_bin` or `_cs`) gets
+  `extract-collation-order`, as does an
+  `ENUM` under a bytewise collation (it orders by its declared order; under a collation that changes
+  equality it is `extract-collation-unacknowledged` like any text). The build reads through DuckDB's `mysql` extension
+  with its session pinned to UTC, `TINYINT(1)` read as its integer, `BIT(1)` as a boolean, and no
+  time limit of the extension's own. It describes the query again at build, as the load did, and reads each text
+  column converted to `utf8mb4` (the extension reads `_bin` text as bytes; every character valid in
+  the column's character set converts unchanged) and each `DECIMAL` at its own precision. A build that meets MySQL's zero date (`0000-00-00`), which the extension would
+  store as NULL, fails, writing nothing. So does a build whose read session reads `\` in a string
+  literal as itself (`NO_BACKSLASH_ESCAPES` in the server's global `sql_mode`, which the extension's
+  sessions take), as Malloy's SQL does not: it is asked before the read, so a read that would
+  return no rows fails too. A naive `timestamp` watermark is bounded in
   that UTC session; a string watermark is refused (no bytewise comparison is forced on MySQL).
 - **Nested results.** A `nest:` in the target's output is refused (`extract-type-unmapped`).
   An origin column that is an array or a record is copied as a list or a struct, under the rules

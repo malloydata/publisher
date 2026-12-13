@@ -8,7 +8,8 @@
  *
  *  - **Text is converted to utf8mb4.** The extension reads text under a
  *    `_bin` collation, which carries the binary flag, as a BLOB; converted,
- *    it arrives as VARCHAR, its characters unchanged. Every text column is
+ *    it arrives as VARCHAR, each character valid in its character set
+ *    unchanged. Every text column is
  *    converted, so no collation's flags decide the copy's type.
  *  - **A DECIMAL is cast to the width the extension reads.** The extension
  *    types a DECIMAL two digits narrower than its length, a digit short for

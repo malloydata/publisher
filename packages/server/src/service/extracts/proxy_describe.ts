@@ -150,7 +150,6 @@ function comparison(
 /** DuckDB types a describe can map a column to (with DECIMAL, lists and structs). */
 const DUCKDB_TYPES = new Set([
    "BOOLEAN",
-   "BLOB",
    "TINYINT",
    "SMALLINT",
    "INTEGER",

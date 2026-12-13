@@ -22,10 +22,11 @@
  *
  * How text compares, from its collation (`information_schema.COLLATIONS`):
  * `binary` and a NO PAD `_bin` collation of a UTF-8 character set compare
- * bytewise; a PAD SPACE collation ignores trailing spaces, and a `_ci` or
- * `_ai` one case or accents, so equality changes; any other (`_as_cs`, a
- * `_bin` of another character set) keeps equality and orders otherwise. An
- * ENUM orders by its declared order.
+ * bytewise; a PAD SPACE collation ignores trailing spaces, a `_ci` or
+ * `_ai` one case or accents, and any other Unicode collation (`_as_cs`)
+ * equates a precomposed character with its decomposed spelling, so equality
+ * changes; another character set's `_bin` keeps equality and orders
+ * otherwise. An ENUM orders by its declared order.
  */
 
 import type { Connection } from "@malloydata/malloy";
@@ -148,6 +149,17 @@ export interface MysqlCollation {
 /** The character sets whose bytes order as their code points do. */
 const UTF8_CHARSETS = new Set(["utf8mb4", "utf8mb3", "utf8", "ascii"]);
 
+/** The Unicode character sets, whose collations (but `_bin`) weigh by the UCA. */
+const UNICODE_CHARSETS = new Set([
+   "utf8mb4",
+   "utf8mb3",
+   "utf8",
+   "utf16",
+   "utf16le",
+   "utf32",
+   "ucs2",
+]);
+
 /** How text under `collation` compares, as a bytewise copy changes it. */
 export function mysqlComparison(
    collation: MysqlCollation | undefined,
@@ -178,6 +190,15 @@ export function mysqlComparison(
    if (name.endsWith("_bin") && UTF8_CHARSETS.has(collation.charset)) {
       return { kind: "bytewise" };
    }
+   // A case- and accent-sensitive Unicode collation still weighs a
+   // precomposed character and its decomposed spelling alike (on MySQL 8.4,
+   // `é` = `e` + U+0301 under utf8mb4_0900_as_cs), which bytes do not.
+   if (!name.endsWith("_bin") && UNICODE_CHARSETS.has(collation.charset)) {
+      return {
+         kind: "equality",
+         reason: `compares under the collation ${name}, which equates a precomposed character with its decomposed spelling`,
+      };
+   }
    return { kind: "order", collation: name };
 }
 
@@ -203,8 +224,10 @@ function decimalPrecision(f: MysqlField): number {
  */
 function wideDecimalCast(p: number, s: number): OriginCast {
    const integer = p - s;
-   if (integer > DUCKDB_MAX_PRECISION) return TEXT_CAST;
-   const scale = Math.min(s, DUCKDB_MAX_PRECISION - integer);
+   // One integer digit spare: rounding the scale away can carry into it
+   // (DECIMAL(39,1)'s 38 nines and .9 rounds to 10^38).
+   if (integer >= DUCKDB_MAX_PRECISION) return TEXT_CAST;
+   const scale = Math.min(s, DUCKDB_MAX_PRECISION - 1 - integer);
    return {
       cast: `::"DECIMAL(${DUCKDB_MAX_PRECISION},${scale})"`,
       changesValues: scale < s,
@@ -313,7 +336,9 @@ export function mysqlOriginType(
       default:
          break;
    }
-   if (f.characterSet === BINARY_COLLATION) return scalar("BLOB");
+   // Bytes: no Malloy type declares a BLOB on a reader (duckdb_type.ts), and
+   // MySQL's CAST has no text form that keeps every byte.
+   if (f.characterSet === BINARY_COLLATION) return unmapped();
    const compared = mysqlComparison(collation);
    const text: TextComparison =
       compared.kind === "bytewise" && (f.flags & ENUM_FLAG) !== 0

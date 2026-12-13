@@ -28,6 +28,7 @@ import {
 } from "bun:test";
 import mysql from "mysql2/promise";
 import type { components } from "../../../src/api";
+import { escapeSQL } from "../../../src/service/duckdb_session_setup";
 import { describeExtractColumns } from "../../../src/service/extracts/describe_extract";
 import type { PlannedExtract } from "../../../src/service/materialization/domain/extract_generation";
 import { checkExtractInstructions } from "../../../src/service/materialization/domain/extract_instructions";
@@ -72,7 +73,7 @@ const SEED = [
       '838:59:59', 'Acme', 'Acme', 'x', 'y', 'a', x'00ff', '{"a": 1}')`,
    `INSERT INTO ${db}.t (id, name) VALUES (2, 'b')`,
    `CREATE TABLE ${db}.inc (id INT PRIMARY KEY, ts TIMESTAMP(6) NULL, dtm DATETIME(6))`,
-   `INSERT INTO ${db}.inc VALUES (1, '2026-01-01 00:00:00.000001', '2026-01-01 00:00:00'), (2, '2026-01-02 00:00:00', '2026-01-02 00:00:00')`,
+   `INSERT INTO ${db}.inc VALUES (1, '2026-01-01 00:00:00.000001', '2026-01-01 00:00:00'), (2, '2026-01-02 00:00:00.500000', '2026-01-02 00:00:00')`,
    `CREATE TABLE ${db}.zero (id INT PRIMARY KEY, dt DATE)`,
    "SET SESSION sql_mode = ''",
    `INSERT INTO ${db}.zero VALUES (1, '2026-01-01'), (2, '0000-00-00')`,
@@ -158,9 +159,9 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
          name: ["varchar(20)", null],
          code: ["varchar(20)", "VARCHAR"],
          padded: ["varchar(20)", null],
-         cs: ["varchar(20)", "VARCHAR"],
+         cs: ["varchar(20)", null],
          e: ["enum('b','a')", null],
-         vb: ["varbinary(8)", "BLOB"],
+         vb: ["varbinary(8)", null],
          j: ["json", null],
       });
       expect(
@@ -174,7 +175,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
                   kind: "set_query_column",
                   queryName: "q",
                   column: "d65",
-                  expression: 'd65::"DECIMAL(38,3)"',
+                  expression: 'd65::"DECIMAL(38,2)"',
                },
             ],
          ],
@@ -215,6 +216,18 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
             ],
          ],
          [
+            "cs",
+            "extract-collation-unacknowledged",
+            [
+               {
+                  kind: "set_column_compare",
+                  queryName: "q",
+                  column: "cs",
+                  value: "exact",
+               },
+            ],
+         ],
+         [
             "e",
             "extract-collation-unacknowledged",
             [
@@ -226,6 +239,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
                },
             ],
          ],
+         ["vb", "extract-type-unmapped", undefined],
          [
             "j",
             "extract-type-unmapped",
@@ -239,7 +253,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
             ],
          ],
       ]);
-      expect(d.notices.map((n) => n.path)).toEqual(["cs"]);
+      expect(d.notices).toEqual([]);
    });
 
    it("reads a computed column's collation from the prepare, and accepts MySQL's casts", async () => {
@@ -304,7 +318,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
                "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres; SET TimeZone = 'UTC';",
             );
             await w.run(
-               `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS credible (DATA_PATH '${dataPath}')`,
+               `ATTACH '${escapeSQL(`ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}`)}' AS credible (DATA_PATH '${escapeSQL(dataPath)}')`,
             );
             return (await (await w.run(sql)).getRowObjectsJson()) as Record<
                string,
@@ -393,7 +407,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
       });
 
       const COLUMNS =
-         "id, flag, tu, si, mu, iu, bi, bu, d10_2, d38, f, db, b1, yr, dt, dtm6, ts6, code, vb";
+         "id, flag, tu, si, mu, iu, bi, bu, d10_2, d38, f, db, b1, yr, dt, dtm6, ts6, code";
 
       const planned = (
          name = "mt",
@@ -515,7 +529,6 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
             dtm6: "2024-02-29 12:34:56.123456",
             ts6: "2024-02-29 12:34:56.654321",
             code: "Acme",
-            vb: "\\x00\\xFF",
          });
       });
 
@@ -531,7 +544,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
          const g1 = await build(p, 1);
          expect(g1.failure).toBeUndefined();
          await admin.query(
-            `INSERT INTO ${db}.inc VALUES (3, '2026-01-02 00:00:00.000001', '2026-01-03 00:00:00')`,
+            `INSERT INTO ${db}.inc VALUES (3, '2026-01-02 00:00:00.500001', '2026-01-03 00:00:00')`,
          );
          // Under a server zone east of UTC, the session the read pins still
          // compares in UTC.
@@ -544,17 +557,19 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
             );
             expect(rows).toEqual([
                { id: 1, ts: "2026-01-01 00:00:00.000001" },
-               { id: 2, ts: "2026-01-02 00:00:00" },
-               { id: 3, ts: "2026-01-02 00:00:00.000001" },
+               // A mark with a fraction: one rounded up a second would miss 3.
+               { id: 2, ts: "2026-01-02 00:00:00.5" },
+               { id: 3, ts: "2026-01-02 00:00:00.500001" },
             ]);
          } finally {
             await admin.query("SET GLOBAL time_zone = 'SYSTEM'");
          }
       });
 
-      it("fails a build whose read session reads \\ in a string literal as itself, writing nothing", async () => {
+      it("fails a build whose read session reads \\ in a string literal as itself, writing nothing, before it reads", async () => {
          const p = planned("esc", "id, name", "t", {
-            sql: `SELECT id, name FROM \`${db}\`.\`t\` AS base WHERE name <> 'a\\\\b'`,
+            sql: `SELECT id, name FROM \`${db}\`.\`t\` AS base WHERE name = 'a\\\\b'`,
+            // No row matches either way: a per-row check alone would pass.
             // 'a\\b' reads as a\b, and as a\\b with NO_BACKSLASH_ESCAPES.
             columns: [
                { name: "id", type: "number" },
@@ -570,11 +585,11 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
          try {
             const { entry, failure } = await build(p, 1);
             expect(entry).toBeUndefined();
-            expect(failure).toMatchObject({
-               retryable: false,
-               reason:
-                  "extract credible.esc generation 1: its read's session on my reads \\ in a string literal as itself (sql_mode NO_BACKSLASH_ESCAPES), where the extract's SQL escapes with it: clear NO_BACKSLASH_ESCAPES from the server's global sql_mode",
-            });
+            // Asked before the read (dialects/mysql.ts), so it holds for a
+            // read that would return no rows too.
+            expect(failure?.reason).toBe(
+               "extract credible.esc generation 1: MySQL reads \\ in a string literal as itself on my (sql_mode NO_BACKSLASH_ESCAPES), where an extract's SQL escapes with it: clear NO_BACKSLASH_ESCAPES from the server's global sql_mode",
+            );
          } finally {
             await admin.query(`SET GLOBAL sql_mode = '${mode.m}'`);
          }

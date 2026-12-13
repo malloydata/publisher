@@ -152,19 +152,48 @@ async function federateMySQL(
          `CREATE TEMPORARY SECRET ${secret} (${options.join(", ")});`,
       );
       // The read's session, pinned: TIMESTAMP in UTC whatever the server's
-      // zone, TINYINT(1) as its integer, and no time limit of the
-      // extension's own on the read (the build's cancel interrupts it).
+      // zone, TINYINT(1) as its integer, BIT(1) as the BOOLEAN the describe
+      // maps it to, and no time limit of the extension's own on the read
+      // (the build's cancel interrupts it).
       await connection.runSQL(
-         "SET mysql_session_time_zone = '+00:00'; SET mysql_tinyint1_as_boolean = false; SET mysql_query_timeout_enabled = false;",
+         "SET mysql_session_time_zone = '+00:00'; SET mysql_tinyint1_as_boolean = false; SET mysql_bit1_as_boolean = true; SET mysql_query_timeout_enabled = false;",
       );
       await connection.runSQL(
          `ATTACH '' AS ${quoteIdentifier(alias, "duckdb")} (TYPE mysql, READ_ONLY, SECRET ${secret});`,
       );
+      await refuseLiteralBackslashes(connection, alias);
    } catch (e) {
       throw showAliasAsConnection(e, alias, config.name);
    }
    logger.info(`Federated MySQL source '${config.name}' for passthrough`);
    return { handle: alias, sourceType: "mysql", privateAlias: alias };
+}
+
+/**
+ * Throws when a session the extension opens on `alias` reads `\\` in a
+ * string literal as itself (`NO_BACKSLASH_ESCAPES`), as Malloy's SQL, which
+ * escapes with it, does not: the extension sets no `sql_mode` of its own,
+ * so its sessions take the server's global one, and a literal in the read
+ * could match other rows, or none. Asked before the read, so a read that
+ * returns no rows is refused too (the read's own check confirms the session
+ * that ran it: run/mysql_origin_read.ts).
+ */
+async function refuseLiteralBackslashes(
+   connection: DuckDBConnection,
+   alias: string,
+): Promise<void> {
+   const probe = await connection.runSQL(
+      wrapMySQL(alias, "SELECT @@SESSION.sql_mode AS sql_mode"),
+      { rowLimit: 1 },
+   );
+   const mode = String(
+      (probe.rows[0] as Record<string, unknown> | undefined)?.sql_mode ?? "",
+   );
+   if (/\bNO_BACKSLASH_ESCAPES\b/i.test(mode)) {
+      throw new Error(
+         `MySQL reads \\ in a string literal as itself on ${alias} (sql_mode NO_BACKSLASH_ESCAPES), where an extract's SQL escapes with it: clear NO_BACKSLASH_ESCAPES from the server's global sql_mode`,
+      );
+   }
 }
 
 /** A SELECT as a mysql_query call: the ATTACH alias, then the SQL. */

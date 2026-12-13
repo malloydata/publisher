@@ -72,14 +72,24 @@ describe("how MySQL text compares", () => {
       });
    });
 
-   it("keeps equality and orders otherwise under a case- and accent-sensitive collation, and another character set's _bin", () => {
-      expect(mysqlComparison(collation("utf8mb4_0900_as_cs"))).toEqual({
-         kind: "order",
-         collation: "utf8mb4_0900_as_cs",
-      });
+   it("keeps equality and orders otherwise under another character set's _bin or case-sensitive collation", () => {
       expect(mysqlComparison(collation("gb18030_bin"))).toEqual({
          kind: "order",
          collation: "gb18030_bin",
+      });
+      expect(mysqlComparison(collation("latin1_general_cs"))).toEqual({
+         kind: "order",
+         collation: "latin1_general_cs",
+      });
+   });
+
+   it("changes equality under a case- and accent-sensitive Unicode collation, which equates a precomposed character with its decomposed spelling", () => {
+      // Probed on MySQL 8.4: _utf8mb4 X'C3A9' = X'65CC81' is 1 under
+      // utf8mb4_0900_as_cs, 0 under utf8mb4_0900_bin.
+      expect(mysqlComparison(collation("utf8mb4_0900_as_cs"))).toEqual({
+         kind: "equality",
+         reason:
+            "compares under the collation utf8mb4_0900_as_cs, which equates a precomposed character with its decomposed spelling",
       });
    });
 
@@ -125,19 +135,24 @@ describe("the DuckDB type each MySQL column maps to", () => {
       });
    });
 
-   it("refuses a DECIMAL past 38 digits with a cast that keeps its integer digits, or its text", () => {
+   it("refuses a DECIMAL past 38 digits with a cast that keeps its integer digits and one for a carry, or its text", () => {
       expect(
          t({ columnType: 246, columnLength: 67, decimals: 30 }),
       ).toMatchObject({
          kind: "unmapped",
          origin: "decimal(65,30)",
-         fix: { cast: '::"DECIMAL(38,3)"', changesValues: true },
+         fix: { cast: '::"DECIMAL(38,2)"', changesValues: true },
       });
       expect(
          t({ columnType: 246, columnLength: 42, decimals: 10 }),
       ).toMatchObject({
-         fix: { cast: '::"DECIMAL(38,8)"' },
+         fix: { cast: '::"DECIMAL(38,7)"' },
       });
+      // DECIMAL(39,1): 38 nines and .9 rounds to 10^38, which 38 integer
+      // digits cannot hold (MySQL's CAST would clamp it).
+      expect(
+         t({ columnType: 246, columnLength: 41, decimals: 1 }),
+      ).toMatchObject({ origin: "decimal(39,1)", fix: { cast: '::"CHAR"' } });
       expect(t({ columnType: 246, columnLength: 66 })).toMatchObject({
          fix: { cast: '::"CHAR"' },
       });
@@ -156,9 +171,10 @@ describe("the DuckDB type each MySQL column maps to", () => {
       });
    });
 
-   it("maps bytes to BLOB, BIT(1) to BOOLEAN, and refuses a wider BIT, JSON and GEOMETRY", () => {
-      expect(t({ columnType: 252, characterSet: 63 })).toMatchObject({
-         duckdb: "BLOB",
+   it("maps BIT(1) to BOOLEAN, and refuses bytes, a wider BIT, JSON and GEOMETRY", () => {
+      expect(t({ columnType: 252, characterSet: 63 })).toEqual({
+         kind: "unmapped",
+         origin: "varbinary",
       });
       expect(t({ columnType: 16, columnLength: 1 })).toMatchObject({
          duckdb: "BOOLEAN",
@@ -235,7 +251,7 @@ describe("the findings a MySQL column takes", () => {
                kind: "set_query_column",
                queryName: "q",
                column: "big",
-               expression: 'big::"DECIMAL(38,3)"',
+               expression: 'big::"DECIMAL(38,2)"',
             },
          ],
          [

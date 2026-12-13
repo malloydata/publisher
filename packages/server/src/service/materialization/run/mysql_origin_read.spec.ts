@@ -50,14 +50,13 @@ describe("a MySQL origin's read", () => {
       const read = mysqlOriginRead(planned, [
          column("id", "int", "INTEGER"),
          column("code", "varchar(20)", "VARCHAR"),
-         column("bytes", "varbinary(20)", "BLOB"),
          column("n0", "decimal(10,0)", "DECIMAL(10,0)"),
          column("nu", "decimal(10,2) unsigned", "DECIMAL(10,2)"),
          column("n2", "decimal(10,2)", "DECIMAL(10,2)"),
          column("we`ird", "bigint unsigned", "UBIGINT"),
       ]);
       expect(read.wrap(planned.sql)).toBe(
-         "SELECT __o.`id`, CONVERT(__o.`code` USING utf8mb4) AS `code`, __o.`bytes`, " +
+         "SELECT __o.`id`, CONVERT(__o.`code` USING utf8mb4) AS `code`, " +
             "CAST(__o.`n0` AS DECIMAL(11,0)) AS `n0`, CAST(__o.`nu` AS DECIMAL(10,2)) AS `nu`, " +
             `__o.\`n2\`, __o.\`we\`\`ird\`, ${ESCAPES} FROM (\nSELECT base.\`id\` AS \`id\` FROM \`d\`.\`t\` AS base -- trailing\n) AS __o`,
       );
