@@ -205,7 +205,7 @@ describe.skipIf(!url)("extract builds", () => {
             ...(base
                ? {
                     mode: "incremental" as const,
-                    base: { generation: base.extract!.generation, entry: base },
+                    base: { generation: base.generation!, entry: base },
                  }
                : {}),
             ...(options.upstreams ? { upstreams: options.upstreams } : {}),
