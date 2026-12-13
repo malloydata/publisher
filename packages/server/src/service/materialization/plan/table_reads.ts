@@ -99,11 +99,14 @@ interface EdgedTable {
  * - **A downstream's.** A persisted view's or named query's build source or a
  *   rollup (`kind` `view` or `rollup`) reads every planned table its
  *   definition reaches, and any table, whatever its kind, reads each
- *   upstream its build reads over (`overStoredBase`). Their companions are
- *   compiled over the author's files with the source-level `#@` lines
- *   blanked, so Malloy's own targets name no upstream for them. An extension
- *   that only inherits `#@ persist` has no table, so its definition reaches
- *   no planned source for it, and the upstream is the one it is a chain over.
+ *   upstream its build reads over (`overStoredBase`). A rollup built over
+ *   stored tables reads only those (rollup_compile.ts records the ones its
+ *   build SQL reads), so a stored source it only joins is no edge. Their
+ *   companions are compiled over the author's files with the source-level
+ *   `#@` lines blanked, so Malloy's own targets name no upstream for them.
+ *   An extension that only inherits `#@ persist` has no table, so its
+ *   definition reaches no planned source for it, and the upstream is the one
+ *   it is a chain over.
  * - **A `#(materialize)` table's.** It reads every planned table its
  *   definition reaches whose table its build reads (`readsTable`, the build
  *   SQL rendered with that table in its manifest). A `#(materialize)` source
@@ -151,11 +154,16 @@ export function withReadEdges<T extends EdgedTable>(
       let found = downstream.get(sourceID);
       if (found !== undefined) return found;
       const table = tables[sourceID];
+      const over = table?.overStoredBase?.upstreamSourceIDs ?? [];
+      // A rollup built over stored tables reads exactly those its build SQL
+      // reads (`upstreamSourceIDs`), not every one its definition reaches.
+      const overStoredRollup = table?.kind === "rollup" && over.length > 0;
       const reached =
-         table && (table.kind === "view" || table.kind === "rollup")
+         table &&
+         !overStoredRollup &&
+         (table.kind === "view" || table.kind === "rollup")
             ? tableReadsOf(table.source).reached
             : undefined;
-      const over = table?.overStoredBase?.upstreamSourceIDs ?? [];
       found = [...new Set([...(reached ?? []), ...over])]
          .filter((id) => id !== sourceID && upstreamIDs.has(id))
          .sort();
