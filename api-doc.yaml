@@ -15641,9 +15641,9 @@ components:
         source's, is a 400, as are duplicate entries for one table. An entry
         whose own shape is malformed (not an object, a required field missing,
         empty or not a string, an unknown `strategy`, `mergeKeys` not an array
-        of strings, an empty `storageDestinationName`, an unusable
-        `physicalTableName`) is not a 400: it is dropped with a logged warning
-        before those checks, and its source seeds (rebuilds in full) under the
+        of strings, an unusable `physicalTableName`) is not a 400: it is
+        dropped with a logged warning before those checks, and its source
+        seeds (rebuilds in full) under the
         reason `ledger_entry_malformed`, so one corrupted entry cannot wedge
         every build of the package. After a publish or rollback that changes
         the source, delete the entry (the source seeds) or set `reseed`.

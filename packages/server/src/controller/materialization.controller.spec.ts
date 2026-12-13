@@ -553,10 +553,8 @@ describe("MaterializationController.createMaterialization validation", () => {
       });
       expect(parsed.ledger).toEqual([entry]);
 
-      // A boundary on a table in a storage destination names that destination,
-      // which is part of the table's identity. Carried with the same weight as
-      // the table name: an entry indexed without it is never found by the source
-      // that owns it, so the source rebuilds in full on every refresh.
+      // A retired storageDestinationName is carried as sent, like any key:
+      // the service refuses it, 400, before the run starts.
       const stored = { ...entry, storageDestinationName: "lake" };
       expect(
          (await parse({ buildInstructions: { sources, ledger: [stored] } }))
@@ -703,16 +701,6 @@ describe("MaterializationController.createMaterialization validation", () => {
          [{ ...valid, strategy: "upsert" }, "'strategy'", "orders_v1"],
          [{ ...valid, mergeKeys: "order_id" }, "'mergeKeys'", "orders_v1"],
          [{ ...valid, mergeKeys: [1] }, "'mergeKeys'", "orders_v1"],
-         [
-            { ...valid, storageDestinationName: "" },
-            "'storageDestinationName'",
-            "orders_v1",
-         ],
-         [
-            { ...valid, storageDestinationName: 7 },
-            "'storageDestinationName'",
-            "orders_v1",
-         ],
       ];
       const warn = spyOn(logger, "warn");
       try {
