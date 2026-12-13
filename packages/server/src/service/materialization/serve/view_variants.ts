@@ -94,6 +94,7 @@ import { fieldNotes, noteSource } from "../text/field_notes";
 import { TIMEFRAMES } from "./served_copy";
 import { type ColumnCast, storedTypedSource } from "./stored_typed_source";
 import { LegDecline } from "../domain/leg_decline";
+import type { ResultLeg } from "../domain/vocabulary";
 import {
    canonicalStoredSchema,
    nativeTypeLookup,
@@ -200,15 +201,24 @@ export interface CompiledVariant {
    refusal?: string;
 }
 
-/** One model's persisted views. */
-export class PersistedViewServe {
-   private packagePath?: string;
-   private packageConfig?: ModelConnectionInput;
-   /** The compiled variants, by key: a graft cache scope per generation. */
-   private readonly compiled = new VariantCompileCache<CompiledVariant>();
-   private planMemo?: { modelDef: unknown; plans: PersistedViewPlan[] };
+/**
+ * What the view leg and the query leg keep alike: the package context, the
+ * compiled variants (by key: a graft cache scope per generation) and the
+ * leg's plans, memoized per compiled model.
+ */
+export abstract class PersistedResultLeg<
+   Plan,
+   Host extends { modelDef(): ModelDef | undefined },
+> {
+   protected packagePath?: string;
+   protected packageConfig?: ModelConnectionInput;
+   protected readonly compiled = new VariantCompileCache<CompiledVariant>();
+   private planMemo?: { modelDef: unknown; plans: Plan[] };
 
-   constructor(private readonly host: ViewVariantHost) {}
+   constructor(protected readonly host: Host) {}
+
+   /** The leg's plans in a compiled model, as the planner reads them. */
+   protected abstract readPlans(modelDef: ModelDef): Plan[];
 
    setContext(packagePath: string, packageConfig: ModelConnectionInput): void {
       this.packagePath = packagePath;
@@ -220,20 +230,103 @@ export class PersistedViewServe {
       this.compiled.invalidate();
    }
 
-   /** Every persisted view a source this model can see declares. */
-   plans(): PersistedViewPlan[] {
+   /** Every persisted result of the leg's kind this model can see. */
+   plans(): Plan[] {
       const modelDef = this.host.modelDef();
       const memo = this.planMemo;
       if (memo && memo.modelDef === modelDef) return memo.plans;
-      const plans = modelDef
-         ? this.host.planModelPersistedViews(modelDef).plans
-         : [];
+      const plans = modelDef ? this.readPlans(modelDef) : [];
       this.planMemo = { modelDef, plans };
       return plans;
    }
 
-   hasViews(): boolean {
+   hasPlans(): boolean {
       return this.plans().length > 0;
+   }
+
+   /**
+    * The variant `compile` makes, cached under `key` and the table's read
+    * (its held binding, or the database table), its graft cache scope
+    * named from the cache's own by `scoped`.
+    */
+   protected compiledVariantOf(
+      leg: ResultLeg,
+      key: readonly string[],
+      table: ResolvedTable,
+      compile: () => Promise<CompiledVariant>,
+      scoped: (scope: string) => string,
+   ): Promise<CompiledVariant> {
+      const read = table.binding
+         ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
+         : "database";
+      return this.compiled.get(
+         [...key, read].join("\u0000"),
+         (scope) =>
+            reportedVariantCompile(leg, compile).then((v) => ({
+               ...v,
+               cacheScope: scoped(scope),
+            })),
+         (error) => ({ error }),
+      );
+   }
+}
+
+/**
+ * The table a persisted result's query reads, when it can answer `name` (a
+ * view's or a named query's, by `kind`), else its decline: not built, past
+ * its freshness window or with no read, or altered outside its build.
+ */
+export function servableTable(
+   table: ResolvedTable,
+   kind: ResultLeg,
+   name: string,
+): ResolvedTable {
+   const tableIds = table.tableId ? { tableIds: [table.tableId] } : {};
+   if (!table.built) {
+      throw new LegDecline(`${kind}_not_built`, undefined, { ...tableIds });
+   }
+   if (table.stale || (!table.virtualMap && !table.databaseTable)) {
+      throw new LegDecline(`${kind}_stale`, undefined, { ...tableIds });
+   }
+   const altered = alteredColumnsRefusal(table);
+   if (altered) throw missingFieldDecline(kind, name, altered);
+   return table;
+}
+
+/** The decline of a stored result that cannot answer `name` with live's columns. */
+export function missingFieldDecline(
+   kind: ResultLeg,
+   name: string,
+   detail: string,
+): LegDecline {
+   return new LegDecline(
+      `${kind}_missing_field`,
+      `the stored result cannot answer \`${name}\` with live's columns: ${detail}`,
+   );
+}
+
+/** A resolved table as the path report names it. */
+export function reportedViewTable(resolved: ResolvedTable): ViewTable {
+   const {
+      virtualMap,
+      quotedPath,
+      binding,
+      databaseTable,
+      leftOut,
+      asOfBuild,
+      ...table
+   } = resolved;
+   void [virtualMap, quotedPath, binding, databaseTable, leftOut, asOfBuild];
+   return table;
+}
+
+/** One model's persisted views. */
+export class PersistedViewServe extends PersistedResultLeg<
+   PersistedViewPlan,
+   ViewVariantHost
+> {
+   protected readPlans(modelDef: ModelDef): PersistedViewPlan[] {
+      return this.host.planModelPersistedViews(modelDef).plans;
    }
 
    /**
@@ -244,7 +337,7 @@ export class PersistedViewServe {
    calledView(
       queryString: string,
    ): { call: RunViewCall; plan: PersistedViewPlan } | undefined {
-      if (!this.hasViews()) return undefined;
+      if (!this.hasPlans()) return undefined;
       const called = calledView(queryString, (source, view) => {
          const sourceID = SourceMap.of(this.host.modelDef()).sourceIDOf(source);
          if (sourceID === undefined) return undefined;
@@ -260,22 +353,9 @@ export class PersistedViewServe {
    reportedTable(queryString: string, pinned: Pinned): ViewTable | undefined {
       const called = this.calledView(queryString);
       if (!called) return undefined;
-      const {
-         virtualMap,
-         quotedPath,
-         binding,
-         databaseTable,
-         leftOut,
-         asOfBuild,
-         ...table
-      } = this.tableOf(called.plan, pinned, pinned.compilerManifest);
-      void virtualMap;
-      void quotedPath;
-      void binding;
-      void databaseTable;
-      void leftOut;
-      void asOfBuild;
-      return table;
+      return reportedViewTable(
+         this.tableOf(called.plan, pinned, pinned.compilerManifest),
+      );
    }
 
    /**
@@ -345,30 +425,14 @@ export class PersistedViewServe {
          );
          if (inexact) throw inexact;
       }
-      const table = this.tableOf(plan, args.pinned, args.buildManifest);
-      if (!table.built) {
-         throw new LegDecline("view_not_built", undefined, {
-            ...(table.tableId ? { tableIds: [table.tableId] } : {}),
-         });
-      }
-      if (table.stale || (!table.virtualMap && !table.databaseTable)) {
-         throw new LegDecline("view_stale", undefined, {
-            ...(table.tableId ? { tableIds: [table.tableId] } : {}),
-         });
-      }
-      const altered = alteredColumnsRefusal(table);
-      if (altered) {
-         throw new LegDecline(
-            "view_missing_field",
-            `the stored result cannot answer \`${call.view}\` with live's columns: ${altered}`,
-         );
-      }
+      const table = servableTable(
+         this.tableOf(plan, args.pinned, args.buildManifest),
+         "view",
+         call.view,
+      );
       const variant = await this.compiledVariant(plan, localName, table);
       if (variant.refusal) {
-         throw new LegDecline(
-            "view_missing_field",
-            `the stored result cannot answer \`${call.view}\` with live's columns: ${variant.refusal}`,
-         );
+         throw missingFieldDecline("view", call.view, variant.refusal);
       }
       return readStoredVariant({
          ...args,
@@ -459,23 +523,13 @@ export class PersistedViewServe {
       localName: string,
       table: ResolvedTable,
    ): Promise<CompiledVariant> {
-      const key = [
-         plan.buildSourceID,
-         localName,
-         table.binding
-            ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
-            : "database",
-      ].join("\u0000");
-      return this.compiled.get(
-         key,
+      return this.compiledVariantOf(
+         "view",
+         [plan.buildSourceID, localName],
+         table,
+         () => this.compile(plan, localName, table),
          (scope) =>
-            reportedVariantCompile("view", () =>
-               this.compile(plan, localName, table),
-            ).then((v) => ({
-               ...v,
-               cacheScope: `persisted_view\u0000${scope}\u0000${plan.buildSourceID}\u0000${localName}`,
-            })),
-         (error) => ({ error }),
+            `persisted_view\u0000${scope}\u0000${plan.buildSourceID}\u0000${localName}`,
       );
    }
 
@@ -918,16 +972,19 @@ export function stageShape(
    return { columns, orderBy };
 }
 
-/** The view's output columns, ordering and notes, from a compile of the bare call. */
-async function viewShape(
-   author: ModelMaterializer,
-   modelDef: ModelDef,
-   plan: PersistedViewPlan,
-   localName: string,
+/**
+ * A persisted result's output columns (with live's kinds), ordering, notes
+ * and time zones, from a compile of its bare call: `declared` reads, from
+ * that compile, its notes and the source whose zone and dialect it has.
+ */
+export async function persistedResultShape(
+   call: QueryMaterializer,
+   declared: (prepared: Awaited<ReturnType<typeof readPreparedQuery>>) => {
+      annotations: Parameters<typeof viewNoteTexts>[0];
+      queryTimezone?: unknown;
+      dialect?: unknown;
+   },
 ): Promise<ViewShape> {
-   const call = author.loadQuery(
-      `run: ${identifier(localName)} -> ${identifier(plan.viewName)}`,
-   );
    const prepared = await readPreparedQuery(call);
    const stages = (
       Array.isArray(prepared.pipeline) ? prepared.pipeline : []
@@ -939,36 +996,54 @@ async function viewShape(
       last,
       resultKinds(result.resultExplore),
    );
-   const def = SourceMap.of(modelDef).node(plan.sourceID)?.def as
-      | {
-           fields?: {
-              type?: unknown;
-              name?: unknown;
-              as?: unknown;
-              annotations?: never;
-           }[];
-        }
-      | undefined;
-   const view = def?.fields?.find(
-      (f) => f.type === "turtle" && (f.as ?? f.name) === plan.viewName,
-   );
-   const { queryTimezone: ownZone, dialect } = (def ?? {}) as {
-      queryTimezone?: unknown;
-      dialect?: unknown;
-   };
+   const { annotations, queryTimezone: ownZone, dialect } = declared(prepared);
    const sourceTimezone = queryTimezoneOf({ queryTimezone: ownZone });
    const viewTimezone = queryTimezoneOf({ query: { pipeline: stages } });
    const queryTimezone = viewTimezone ?? sourceTimezone;
    return {
       columns,
       orderBy,
-      notes: viewNoteTexts(view?.annotations),
+      notes: viewNoteTexts(annotations),
       ...(typeof last?.type === "string" ? { stageType: last.type } : {}),
       ...(queryTimezone ? { queryTimezone } : {}),
       ...(sourceTimezone ? { sourceTimezone } : {}),
       ...(viewTimezone ? { viewTimezone } : {}),
       ...(dialect !== undefined ? { dialect } : {}),
    };
+}
+
+/** The view's shape, from a compile of the bare call. */
+function viewShape(
+   author: ModelMaterializer,
+   modelDef: ModelDef,
+   plan: PersistedViewPlan,
+   localName: string,
+): Promise<ViewShape> {
+   const call = author.loadQuery(
+      `run: ${identifier(localName)} -> ${identifier(plan.viewName)}`,
+   );
+   return persistedResultShape(call, () => {
+      const def = SourceMap.of(modelDef).node(plan.sourceID)?.def as
+         | {
+              fields?: {
+                 type?: unknown;
+                 name?: unknown;
+                 as?: unknown;
+                 annotations?: never;
+              }[];
+              queryTimezone?: unknown;
+              dialect?: unknown;
+           }
+         | undefined;
+      const view = def?.fields?.find(
+         (f) => f.type === "turtle" && (f.as ?? f.name) === plan.viewName,
+      );
+      return {
+         annotations: view?.annotations,
+         queryTimezone: def?.queryTimezone,
+         dialect: def?.dialect,
+      };
+   });
 }
 
 /**

@@ -77,7 +77,7 @@ describe("PersistedViewServe (database)", () => {
    });
 
    it("plans the model's persisted views, and only those", () => {
-      expect(f.views.hasViews()).toBe(true);
+      expect(f.views.hasPlans()).toBe(true);
       expect(
          f.views
             .plans()

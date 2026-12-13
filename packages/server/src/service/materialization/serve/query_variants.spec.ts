@@ -74,7 +74,7 @@ describe("PersistedQueryServe (database)", () => {
    }
 
    it("plans the model's persisted queries, and only those", () => {
-      expect(f.queries.hasQueries()).toBe(true);
+      expect(f.queries.hasPlans()).toBe(true);
       expect(
          f.queries
             .plans()

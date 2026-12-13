@@ -32,7 +32,6 @@
  * an entry-point gate (`leg.ts`), so the gate policy has no row for it.
  */
 
-import { VariantCompileCache } from "./variant_compile_cache";
 import type {
    ModelDef,
    ModelMaterializer,
@@ -42,9 +41,7 @@ import {
    readPreparedQuery,
    resolveStructRefSource,
 } from "../../governance/ir/prepared_query";
-import { queryTimezoneOf } from "../../governance/ir/compiled_model";
 import { identifier } from "../../malloy_text";
-import type { ModelConnectionInput } from "../../model_runtime";
 import { extractRunQueryCall, type RunQueryCall } from "../../query_text";
 import type { Pinned } from "../domain/binding";
 import { LegDecline } from "../domain/leg_decline";
@@ -54,19 +51,19 @@ import type {
 } from "../domain/table_plans";
 import type { BuildManifest } from "../domain/types";
 import { viewNoteTexts } from "../text/read_text";
-import { reportedVariantCompile } from "./compile_timing";
 import { runTargetName } from "./run_target";
 import {
-   alteredColumnsRefusal,
    callerTextDecline,
    compilePersistedResultVariant,
    type CompiledVariant,
+   missingFieldDecline,
+   PersistedResultLeg,
+   persistedResultShape,
    type PersistedViewServe,
    readStoredVariant,
+   reportedViewTable,
    type ResolvedTable,
-   resultKinds,
-   type StageIR,
-   stageShape,
+   servableTable,
    type ViewAnswer,
    viewDeclaration,
    type ViewShape,
@@ -90,46 +87,23 @@ interface QueryVariantHost {
 }
 
 /** One model's persisted named queries. */
-export class PersistedQueryServe {
-   private packagePath?: string;
-   private packageConfig?: ModelConnectionInput;
-   /** The compiled variants, by key: a graft cache scope per generation. */
-   private readonly compiled = new VariantCompileCache<CompiledVariant>();
-   private planMemo?: { modelDef: unknown; plans: PersistedQueryPlan[] };
-
+export class PersistedQueryServe extends PersistedResultLeg<
+   PersistedQueryPlan,
+   QueryVariantHost
+> {
    /**
     * `views` is the same model's view leg, whose table lookup a query's
     * table shares (one catalog, one pin).
     */
    constructor(
-      private readonly host: QueryVariantHost,
+      host: QueryVariantHost,
       private readonly views: PersistedViewServe,
-   ) {}
-
-   setContext(packagePath: string, packageConfig: ModelConnectionInput): void {
-      this.packagePath = packagePath;
-      this.packageConfig = packageConfig;
-      this.invalidate();
+   ) {
+      super(host);
    }
 
-   invalidate(): void {
-      this.compiled.invalidate();
-   }
-
-   /** Every persisted named query this model can see. */
-   plans(): PersistedQueryPlan[] {
-      const modelDef = this.host.modelDef();
-      const memo = this.planMemo;
-      if (memo && memo.modelDef === modelDef) return memo.plans;
-      const plans = modelDef
-         ? this.host.planModelPersistedQueries(modelDef).plans
-         : [];
-      this.planMemo = { modelDef, plans };
-      return plans;
-   }
-
-   hasQueries(): boolean {
-      return this.plans().length > 0;
+   protected readPlans(modelDef: ModelDef): PersistedQueryPlan[] {
+      return this.host.planModelPersistedQueries(modelDef).plans;
    }
 
    /**
@@ -141,7 +115,7 @@ export class PersistedQueryServe {
    calledQuery(
       queryString: string,
    ): { call: RunQueryCall; plan: PersistedQueryPlan } | undefined {
-      if (!this.hasQueries()) return undefined;
+      if (!this.hasPlans()) return undefined;
       const call = extractRunQueryCall(queryString);
       if (!call) return undefined;
       const entry = (
@@ -166,22 +140,12 @@ export class PersistedQueryServe {
    ): (ViewTable & { kind: "query" }) | undefined {
       const called = this.calledQuery(queryString);
       if (!called) return undefined;
-      const {
-         virtualMap,
-         quotedPath,
-         binding,
-         databaseTable,
-         leftOut,
-         asOfBuild,
-         ...table
-      } = this.views.tableOf(called.plan, pinned, pinned.compilerManifest);
-      void virtualMap;
-      void quotedPath;
-      void binding;
-      void databaseTable;
-      void leftOut;
-      void asOfBuild;
-      return { ...table, kind: "query" };
+      return {
+         ...reportedViewTable(
+            this.views.tableOf(called.plan, pinned, pinned.compilerManifest),
+         ),
+         kind: "query",
+      };
    }
 
    /**
@@ -268,30 +232,14 @@ export class PersistedQueryServe {
          } as never);
          if (result.resultExplore.name !== plan.queryName) throw notTheQuery;
       }
-      const table = this.views.tableOf(plan, args.pinned, args.buildManifest);
-      if (!table.built) {
-         throw new LegDecline("query_not_built", undefined, {
-            ...(table.tableId ? { tableIds: [table.tableId] } : {}),
-         });
-      }
-      if (table.stale || (!table.virtualMap && !table.databaseTable)) {
-         throw new LegDecline("query_stale", undefined, {
-            ...(table.tableId ? { tableIds: [table.tableId] } : {}),
-         });
-      }
-      const altered = alteredColumnsRefusal(table);
-      if (altered) {
-         throw new LegDecline(
-            "query_missing_field",
-            `the stored result cannot answer \`${call.query}\` with live's columns: ${altered}`,
-         );
-      }
+      const table = servableTable(
+         this.views.tableOf(plan, args.pinned, args.buildManifest),
+         "query",
+         call.query,
+      );
       const variant = await this.compiledVariant(plan, table);
       if (variant.refusal) {
-         throw new LegDecline(
-            "query_missing_field",
-            `the stored result cannot answer \`${call.query}\` with live's columns: ${variant.refusal}`,
-         );
+         throw missingFieldDecline("query", call.query, variant.refusal);
       }
       return readStoredVariant({
          ...args,
@@ -311,22 +259,12 @@ export class PersistedQueryServe {
       plan: PersistedQueryPlan,
       table: ResolvedTable,
    ): Promise<CompiledVariant> {
-      const key = [
-         plan.buildSourceID,
-         table.binding
-            ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
-            : "database",
-      ].join("\u0000");
-      return this.compiled.get(
-         key,
-         (scope) =>
-            reportedVariantCompile("query", () =>
-               this.compile(plan, table),
-            ).then((v) => ({
-               ...v,
-               cacheScope: `${scope}\u0000${plan.buildSourceID}`,
-            })),
-         (error) => ({ error }),
+      return this.compiledVariantOf(
+         "query",
+         [plan.buildSourceID],
+         table,
+         () => this.compile(plan, table),
+         (scope) => `${scope}\u0000${plan.buildSourceID}`,
       );
    }
 
@@ -420,47 +358,28 @@ function inlineTargetOf(plan: PersistedQueryPlan): string {
 }
 
 /**
- * The query's output columns (with live's kinds), ordering, notes and time
- * zone, from a compile of the bare call on the author's model, as the view
- * leg reads a view's.
+ * The query's shape, from a compile of the bare call on the author's model,
+ * as the view leg reads a view's: the notes the query declares, the zone and
+ * dialect of the source it runs on.
  */
-async function queryShape(
+function queryShape(
    author: ModelMaterializer,
    modelDef: ModelDef,
    plan: PersistedQueryPlan,
 ): Promise<ViewShape> {
    const call = author.loadQuery(`run: ${identifier(plan.queryName)}`);
-   const prepared = await readPreparedQuery(call);
-   const stages = (
-      Array.isArray(prepared.pipeline) ? prepared.pipeline : []
-   ) as StageIR[];
-   const last = stages[stages.length - 1];
-   const result = await call.getPreparedResult();
-   const { columns, orderBy } = stageShape(
-      last,
-      resultKinds(result.resultExplore),
-   );
-   const def = (modelDef.contents as Record<string, unknown>)[
-      plan.queryName
-   ] as { annotations?: Parameters<typeof viewNoteTexts>[0] } | undefined;
-   const source = resolveStructRefSource<{
-      queryTimezone?: unknown;
-      dialect?: unknown;
-   }>(prepared.structRef, prepared.modelDef ?? modelDef);
-   const sourceTimezone = queryTimezoneOf({
-      queryTimezone: source?.queryTimezone,
+   return persistedResultShape(call, (prepared) => {
+      const def = (modelDef.contents as Record<string, unknown>)[
+         plan.queryName
+      ] as { annotations?: Parameters<typeof viewNoteTexts>[0] } | undefined;
+      const source = resolveStructRefSource<{
+         queryTimezone?: unknown;
+         dialect?: unknown;
+      }>(prepared.structRef, prepared.modelDef ?? modelDef);
+      return {
+         annotations: def?.annotations,
+         queryTimezone: source?.queryTimezone,
+         dialect: source?.dialect,
+      };
    });
-   const viewTimezone = queryTimezoneOf({ query: { pipeline: stages } });
-   const queryTimezone = viewTimezone ?? sourceTimezone;
-   const dialect = source?.dialect;
-   return {
-      columns,
-      orderBy,
-      notes: viewNoteTexts(def?.annotations),
-      ...(typeof last?.type === "string" ? { stageType: last.type } : {}),
-      ...(queryTimezone ? { queryTimezone } : {}),
-      ...(sourceTimezone ? { sourceTimezone } : {}),
-      ...(viewTimezone ? { viewTimezone } : {}),
-      ...(dialect !== undefined ? { dialect } : {}),
-   };
 }
