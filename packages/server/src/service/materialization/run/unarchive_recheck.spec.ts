@@ -1,0 +1,168 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Reclaimer.recheckUnarchivedVersion over a DuckLake destination on local
+ * files (test_helpers/extract_lake.ts). A destination drop does not count an
+ * archived version's runs as holders, so a host may drop a generation while
+ * the version is archived. Before an unarchive puts the version back, each
+ * destination table its kept runs name is probed. A table that is gone is
+ * marked superseded on the runs naming it, so what the version's load binds
+ * (runStoreBindingResolverFor) no longer names it: an extract answers
+ * `load-table-unbuilt`, and a stored table follows its fallback.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { Materialization } from "../../../storage/DatabaseInterface";
+import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
+import {
+   runStoreBindingResolverFor,
+   SUPERSEDED_TABLES_KEY,
+} from "../../versions/materialization_scope";
+import type { ManifestEntry } from "../domain/types";
+import { Reclaimer } from "./reclaimer";
+
+const KEPT = "orders__x0123456789abcdef";
+const GONE = "events__x0123456789abcdef";
+const STORED = "summary__x0123456789abcdef";
+
+let lake: FileLake;
+
+beforeEach(async () => {
+   lake = await fileLake();
+});
+
+afterEach(() => lake.restore());
+
+function generation(address: string): ManifestEntry {
+   return {
+      sourceEntityId: address,
+      sourceName: address.split("__")[0],
+      physicalTableName: `${address}__g1`,
+      connectionName: "pg",
+      storageDestinationName: "lake",
+      extract: { target: `credible.${address}`, address, generation: 1 },
+   } as ManifestEntry;
+}
+
+/** A table on the source connection, which a destination drop never reaches. */
+function databaseTable(address: string): ManifestEntry {
+   return {
+      sourceEntityId: address,
+      sourceName: address.split("__")[0],
+      physicalTableName: `${address}_table`,
+      connectionName: "pg",
+   } as ManifestEntry;
+}
+
+function run(
+   id: string,
+   version: string,
+   entries: ManifestEntry[],
+   status = "MANIFEST_FILE_READY",
+): Materialization {
+   return {
+      id,
+      environmentId: "env-1",
+      packageName: "pkg",
+      version,
+      status,
+      manifest: {
+         entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
+      },
+      metadata: { mode: "auto", scope: "version" },
+      error: null,
+      createdAt: new Date(Date.parse("2026-12-01T00:00:00Z") + Number(id)),
+      completedAt: new Date(Date.parse("2026-12-01T00:00:00Z") + Number(id)),
+   } as unknown as Materialization;
+}
+
+/** Re-check version 1.0.0 over `runs`; the runs as the store then holds them. */
+async function recheck(
+   runs: Materialization[],
+   { destination = true }: { destination?: boolean } = {},
+): Promise<{
+   runs: Materialization[];
+   repository: Record<string, unknown>;
+}> {
+   const stored = new Map(runs.map((m) => [m.id, structuredClone(m)]));
+   const repository = {
+      getEnvironmentByName: async () => ({ id: "env-1" }),
+      listMaterializations: async () => [...stored.values()],
+      updateMaterialization: async (
+         id: string,
+         patch: Partial<Materialization>,
+      ) => {
+         const current = stored.get(id)!;
+         stored.set(id, { ...current, ...patch });
+      },
+   };
+   const environment = {
+      getEnvironmentName: () => "e1",
+      getStorageDestination: () => {
+         if (destination) return lake.destination;
+         throw new Error("no such destination");
+      },
+      getEnvironmentPath: () => lake.environmentPath,
+   };
+   const reclaimer = new Reclaimer({
+      repository: () => repository as never,
+      host: {} as never,
+      lifecycle: {} as never,
+      dropManifestEntries: async () => [],
+   });
+   await reclaimer.recheckUnarchivedVersion(
+      environment as never,
+      "pkg",
+      "1.0.0",
+   );
+   return { runs: [...stored.values()], repository };
+}
+
+const superseded = (m: Materialization | undefined) =>
+   (m?.metadata?.[SUPERSEDED_TABLES_KEY] as string[] | undefined) ?? [];
+
+describe("re-checking an unarchived version's destination tables", () => {
+   it("marks a generation that is gone superseded, so the version no longer binds it", async () => {
+      await lake.query(
+         `CREATE TABLE lake.main.${KEPT}__g1 AS SELECT 1::BIGINT AS id`,
+      );
+      const after = await recheck([
+         run("1", "1.0.0", [
+            generation(KEPT),
+            generation(GONE),
+            databaseTable(STORED),
+         ]),
+         // Another version's run naming the same table is its own to check.
+         run("2", "2.0.0", [generation(GONE)]),
+      ]);
+      const byId = new Map(after.runs.map((m) => [m.id, m]));
+      expect(superseded(byId.get("1"))).toEqual([`${GONE}__g1`]);
+      expect(superseded(byId.get("2"))).toEqual([]);
+      // What the version's load binds: the present generation and the
+      // database table, and nothing for the one that is gone.
+      const bound = await runStoreBindingResolverFor(
+         after.repository as never,
+         "env-1",
+      )("pkg", { versionId: "1.0.0", owned: "1.0.0" });
+      expect(Object.keys(bound).sort()).toEqual([KEPT, STORED]);
+   });
+
+   it("leaves every record as it was when each generation is there", async () => {
+      await lake.query(
+         `CREATE TABLE lake.main.${KEPT}__g1 AS SELECT 1::BIGINT AS id`,
+         `CREATE TABLE lake.main.${GONE}__g1 AS SELECT 1::BIGINT AS id`,
+      );
+      const after = await recheck([
+         run("1", "1.0.0", [generation(KEPT), generation(GONE)]),
+      ]);
+      expect(superseded(after.runs[0])).toEqual([]);
+   });
+
+   it("leaves a table recorded when the destination cannot be reached", async () => {
+      const after = await recheck([run("1", "1.0.0", [generation(GONE)])], {
+         destination: false,
+      });
+      expect(superseded(after.runs[0])).toEqual([]);
+   });
+});

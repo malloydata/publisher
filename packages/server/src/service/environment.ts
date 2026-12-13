@@ -802,6 +802,12 @@ export class Environment {
    private packageRetiringHook:
       | ((packageName: string) => Promise<void>)
       | null = null;
+   // Called before an unarchive puts a version back in service, to re-check
+   // the destination tables its kept runs name. Set by EnvironmentStore (see
+   // setVersionUnarchivedHook).
+   private versionUnarchivedHook:
+      | ((packageName: string, versionId: string) => Promise<void>)
+      | null = null;
    // Called before a publish creates a version's row, to reclaim what a
    // deleted version of that id still owes. Set by EnvironmentStore (see
    // setOwedReclaimHook).
@@ -2630,6 +2636,17 @@ export class Environment {
    }
 
    /**
+    * Set the callback an unarchive runs before it puts a version back in
+    * service, which re-checks the storage-destination tables its kept runs
+    * name. It must not throw.
+    */
+   public setVersionUnarchivedHook(
+      hook: ((packageName: string, versionId: string) => Promise<void>) | null,
+   ): void {
+      this.versionUnarchivedHook = hook;
+   }
+
+   /**
     * Set the callback a publish runs before it creates a version's row,
     * which reclaims what a deleted version of the same id still owes when
     * the delete's background cleanup has not run yet. It must not throw.
@@ -3699,6 +3716,9 @@ export class Environment {
                this.isVersionBuilding(packageName, versionId),
             onVersionArchived: (packageName, versionId) =>
                this.versionArchivedHook?.(packageName, versionId),
+            recheckUnarchived: async (packageName, versionId) => {
+               await this.versionUnarchivedHook?.(packageName, versionId);
+            },
             onVersionDeleted: (packageName, versionId) => {
                // A version published again under this id starts unmarked,
                // with no binding record applied.

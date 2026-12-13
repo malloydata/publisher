@@ -513,6 +513,17 @@ interface EnvironmentHooks {
         ) => void)
       | null;
    /**
+    * An unarchive is about to put a version back in service. Takes the
+    * Environment itself, as {@link owedReclaim} does.
+    */
+   versionUnarchived:
+      | ((
+           environment: Environment,
+           packageName: string,
+           versionId: string,
+        ) => Promise<void>)
+      | null;
+   /**
     * Takes the Environment itself: a configured package publishes while the
     * store is still initializing, when a lookup by name would wait for that
     * very initialization.
@@ -580,6 +591,11 @@ const ATTACH_HOOK: {
             ((packageName, versionId) =>
                hook(env.getEnvironmentName(), packageName, versionId)),
       ),
+   versionUnarchived: (env, hook) =>
+      env.setVersionUnarchivedHook(
+         hook &&
+            ((packageName, versionId) => hook(env, packageName, versionId)),
+      ),
    owedReclaim: (env, hook) =>
       env.setOwedReclaimHook(
          hook &&
@@ -594,6 +610,7 @@ const PACKAGE_HOOKS = ["packageLoaded", "packageRetiring"] as const;
 const VERSION_HOOKS = [
    "versionArchived",
    "versionDeleted",
+   "versionUnarchived",
    "owedReclaim",
 ] as const;
 
@@ -674,6 +691,7 @@ export class EnvironmentStore
       packageRetiring: null,
       versionArchived: null,
       versionDeleted: null,
+      versionUnarchived: null,
       owedReclaim: null,
       packageDeleted: null,
       environmentDeleted: null,
@@ -840,6 +858,17 @@ export class EnvironmentStore
    private readyGate:
       | ((environments: ReadonlyMap<string, Environment>) => Promise<void>)
       | null = null;
+
+   /**
+    * Attach (or detach with `null`) the callback an unarchive runs before it
+    * puts a version back in service, which re-checks the storage-destination
+    * tables its kept runs name.
+    */
+   public setVersionUnarchivedHook(
+      hook: EnvironmentHooks["versionUnarchived"],
+   ): void {
+      this.setHook("versionUnarchived", hook);
+   }
 
    /**
     * Attach (or detach with `null`) the callback a publish runs before it

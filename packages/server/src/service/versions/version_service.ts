@@ -161,6 +161,14 @@ export interface VersionHost<P> {
     */
    onVersionArchived?(packageName: string, versionId: string): void;
    /**
+    * A version is about to come back into service (an unarchive, before its
+    * row says so): re-check the tables its kept runs name in a storage
+    * destination, since a host may drop one while the version is archived
+    * (docs/extracts.md), so it never binds a table that is gone. Called
+    * holding the version's lock; must not throw.
+    */
+   recheckUnarchived?(packageName: string, versionId: string): Promise<void>;
+   /**
     * A version was deleted (its row is gone): stop any build of it, then
     * reclaim what it alone owns (its `scope: version` tables), as an archive
     * does. Runs in the background; must not throw.
@@ -1342,8 +1350,9 @@ export class VersionService<P = unknown> {
     * Archive or unarchive a version. Archiving refuses the package's
     * `latest`, its last version in service, and a version a materialization
     * is building; then unloads it and hands its own tables to reclaim. Its
-    * files stay. Unarchiving puts it back in service; it loads on its next
-    * read. The state it is already in changes nothing.
+    * files stay. Unarchiving re-checks the tables its kept runs name in a
+    * storage destination, then puts it back in service; it loads on its
+    * next read. The state it is already in changes nothing.
     */
    async setArchived(
       packageName: string,
@@ -1381,6 +1390,8 @@ export class VersionService<P = unknown> {
                `A materialization of version ${versionId} of package ${packageName} is running, and archiving would reclaim the tables it is writing. Wait for it, or stop it.`,
             );
          }
+         // Still archived while this runs, so nothing loads it meanwhile.
+         if (!archived) await host.recheckUnarchived?.(packageName, versionId);
          const updated = await this.registry.setVersionArchived(
             this.environmentId,
             packageName,

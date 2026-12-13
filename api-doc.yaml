@@ -2430,7 +2430,11 @@ paths:
           files stay on disk, so it can be unarchived. To remove them, delete the version with
           `DELETE .../versions/{versionId}`.
         - `archived: false` puts it back in service. It loads again on its next read, and serves live
-          until it is built again.
+          until it is built again. An unarchive before that background reclaim has run keeps the
+          version's run records, so it first checks each table they name in a storage destination,
+          which a host may drop while the version is archived: one that is gone is not built
+          here, so an extract on it answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`) and a
+          stored table follows its fallback, until a build replaces it.
 
         Archiving stops the version's materialization schedule, if it has one, and unarchiving
         starts it again. An archive is refused with 409 when:

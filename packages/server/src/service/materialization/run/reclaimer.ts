@@ -58,6 +58,7 @@ import {
    newestServingEntries,
    readsRun,
    type ServingReader,
+   SUPERSEDED_TABLES_KEY,
    tableNamesIn,
    WRITES_TABLES_KEY,
    WRITES_TARGETS_KEY,
@@ -2850,6 +2851,131 @@ export class Reclaimer {
             });
          }
       });
+   }
+
+   /**
+    * Before an unarchive puts a version back in service, holding the
+    * version's lock while its row still says archived: probe each table its
+    * kept committed runs name in a storage destination, and mark each one
+    * found gone superseded (SUPERSEDED_TABLES_KEY) on the runs naming it, so
+    * the version treats it as not built here. An extract then answers 409
+    * `SOURCE_REFUSED` (`load-table-unbuilt`) until a build binds a
+    * generation, and a stored table follows its fallback. A destination drop
+    * does not count an archived version's runs as holders (docs/extracts.md),
+    * so a host may drop such a table after the archive and before its
+    * reclaim runs, which an unarchive then skips. A table whose existence
+    * cannot be read (an unreachable destination, a failed probe) stays as
+    * recorded. Best-effort: never throws.
+    */
+   async recheckUnarchivedVersion(
+      environment: MaterializationEnvironment,
+      packageName: string,
+      versionId: string,
+   ): Promise<void> {
+      // A simulating server makes no materialization write.
+      if (simulationActive()) return;
+      const environmentName = environment.getEnvironmentName();
+      try {
+         const environmentId = await this.resolveEnvironmentId(environmentName);
+         const kept = async () =>
+            (
+               (await readRunHistory(
+                  this.repository,
+                  environmentId,
+                  packageName,
+                  { version: versionId },
+               )) ?? []
+            ).filter(
+               (m) =>
+                  m.version === versionId && m.status === "MANIFEST_FILE_READY",
+            );
+         const placeOf = (e: ManifestEntry) =>
+            JSON.stringify([entryDestination(e), e.physicalTableName]);
+         const tables = new Map<string, ManifestEntry>();
+         for (const m of await kept()) {
+            const superseded = new Set(
+               tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY).map(leafKey),
+            );
+            for (const e of Object.values(m.manifest?.entries ?? {})) {
+               if (!entryDestination(e) || !e.physicalTableName) continue;
+               if (superseded.has(leafKey(e.physicalTableName))) continue;
+               tables.set(placeOf(e), e);
+            }
+         }
+         if (tables.size === 0) return;
+         // Destination tables only: no source connection is reached.
+         const siteContext: TableSiteContext = {
+            connectionFor: () => undefined,
+            destinationFor: (name) => {
+               try {
+                  return environment.getStorageDestination(name);
+               } catch {
+                  return undefined;
+               }
+            },
+            get environmentPath() {
+               return environment.getEnvironmentPath();
+            },
+         };
+         const gone = new Set<string>();
+         for (const [place, e] of tables) {
+            const exists = await atTableSite(
+               {
+                  connectionName: e.connectionName ?? "",
+                  storageDestinationName: entryDestination(e),
+               },
+               siteContext,
+               async (site) =>
+                  capabilitiesOf(site.dialect).catalogHidesTables
+                     ? undefined
+                     : tableExistsAt(site, e.physicalTableName),
+            ).catch(() => undefined);
+            if (exists !== false) continue;
+            gone.add(place);
+            logger.warn(
+               "An unarchived version's run names a destination table that is gone: it is not built here until a build replaces it",
+               {
+                  environmentName,
+                  packageName,
+                  versionId,
+                  physicalTableName: e.physicalTableName,
+                  storageDestinationName: entryDestination(e),
+               },
+            );
+         }
+         if (gone.size === 0) return;
+         const withTableLock =
+            this.deps.withTableLock ??
+            (<T>(_i: string, _p: string, fn: () => Promise<T>) => fn());
+         await withTableLock(environmentId, packageName, async () => {
+            for (const m of await kept()) {
+               const marked = tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY);
+               const missing = Object.values(m.manifest?.entries ?? {})
+                  .filter((e) => entryDestination(e) && gone.has(placeOf(e)))
+                  .map((e) => e.physicalTableName)
+                  .filter((t) => !marked.includes(t));
+               if (missing.length === 0) continue;
+               await this.repository.updateMaterialization(m.id, {
+                  metadata: {
+                     ...(m.metadata ?? {}),
+                     [SUPERSEDED_TABLES_KEY]: [
+                        ...new Set([...marked, ...missing]),
+                     ],
+                  },
+               });
+            }
+         });
+      } catch (err) {
+         logger.warn(
+            "Could not re-check the destination tables of an unarchived version",
+            {
+               environmentName,
+               packageName,
+               versionId,
+               code: errorCodeOf(err),
+            },
+         );
+      }
    }
 
    /**
