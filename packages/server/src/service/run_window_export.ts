@@ -30,7 +30,7 @@ const DEFAULT_EXPORT_DIR = process.env.PUBLISHER_RUN_EXPORT_DIR ?? "exports";
  * adjacent windows never export the same run.
  */
 export function inWindow(row: RunRow, window: RunWindow): boolean {
-   return row.startedAt >= window.from && row.startedAt <= window.to;
+   return row.startedAt >= window.from && row.startedAt < window.to;
 }
 
 /** Reads the runs of one table in the window. */
@@ -69,8 +69,8 @@ export async function exportRunWindow(
    try {
       await fs.writeFile(target, JSON.stringify(runs));
    } catch (err) {
-      logger.error(`run window export failed: ${(err as Error).message}`);
-      return 0;
+      const e = err;
+      throw e;
    }
    const totl = runs.length;
    return totl;
