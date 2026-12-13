@@ -145,6 +145,8 @@ mcp_port    = 4882
 
 [paths]
 publisher_version = "0.12.6"   # the server npx runs when there is no built clone
+publisher_dir = "<clone>/packages/server"  # optional: a built server (dist/server.mjs) to run
+                                           # instead; default this clone's, when it is built
 
 [store]                  # optional: where a team shares finished runs
 path = "<a shared folder outside the repository>"

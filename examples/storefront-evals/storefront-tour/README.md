@@ -157,6 +157,13 @@ python3 $EVAL serve model --set $SET  # :4811 / :4812
 python3 $EVAL serve truth --set $SET  # :4881 / :4882
 ```
 
+For keyword matching (lexical search), the server must find no embedding
+key. It reads two names: `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` and the
+older `EMBEDDING_API_KEY`. Leave both blank (`unset
+PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY EMBEDDING_API_KEY`), and leave
+`PUBLISHER_RETRIEVAL_EMBEDDING_PROVIDER` unset: an `ollama` or `vertex`
+provider searches by embedding with no key.
+
 Each returns once its server answers, and keeps it running after the shell
 exits; `--stop` stops it. With an embedding key, `serve model` also waits for
 the retrieval index to finish building, so the run's first questions are
