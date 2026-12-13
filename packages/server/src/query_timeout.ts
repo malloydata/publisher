@@ -207,10 +207,14 @@ export function isDatabaseStatementTimeout(error: unknown): boolean {
    for (const e of causeChain(error)) {
       const code = (e as { code?: unknown }).code;
       const message = e instanceof Error ? e.message : String(e);
-      if (/canceling statement due to statement timeout/i.test(message)) {
+      // The database's own error, by its code: a message that only quotes
+      // the phrase (a column named for it) is not one.
+      if (
+         code === "57014" &&
+         /^canceling statement due to statement timeout/i.test(message)
+      ) {
          return true;
       }
-      if (code === "57014" && /statement timeout/i.test(message)) return true;
    }
    return false;
 }
