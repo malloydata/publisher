@@ -326,6 +326,9 @@ export function requestedVersionId(raw: unknown): string | undefined {
    return raw;
 }
 
+/** {@link VersionService.withCopyEvictedOnFailure}: evict nothing. */
+const NO_RESIDENT = Symbol("no resident");
+
 /**
  * The version rules of one environment's packages, in one place: which
  * version a request means, publishing, moving `latest`, archiving and
@@ -1052,55 +1055,65 @@ export class VersionService<P = unknown> {
             : undefined;
       // One fetch of the manifest for the binds below: a bind that failed
       // reports no bound manifest, so the second would read it again.
-      const loaded = await this.sharingManifestFetches(async () => {
-         // A binding record the placement would refuse changes nothing: it
-         // is checked against the version's contract before the manifest is
-         // written or bound (docs/inputs.md, §3: an invalid record binds
-         // nothing).
-         if (newManifest && options.bindingRecord && host.checkBindingRecord) {
-            host.checkBindingRecord(
-               packageName,
-               versionId,
-               await this.cache.get(packageName, versionId),
-               options.bindingRecord,
-            );
-         }
-         if (newManifest) {
-            version = await this.registry.setVersionManifestPath(
-               this.environmentId,
-               packageName,
-               versionId,
-               newManifest,
-            );
-            const resident = this.cache.peek(packageName, versionId);
-            if (resident !== undefined) {
-               await host.bindVersionManifest(resident, newManifest);
-            }
-         }
+      const loaded = await this.withCopyEvictedOnFailure(
+         packageName,
+         versionId,
+         options.contractLocation !== undefined ? resident : NO_RESIDENT,
+         () =>
+            this.sharingManifestFetches(async () => {
+               // A binding record the placement would refuse changes nothing: it
+               // is checked against the version's contract before the manifest is
+               // written or bound (docs/inputs.md, §3: an invalid record binds
+               // nothing).
+               if (
+                  newManifest &&
+                  options.bindingRecord &&
+                  host.checkBindingRecord
+               ) {
+                  host.checkBindingRecord(
+                     packageName,
+                     versionId,
+                     await this.cache.get(packageName, versionId),
+                     options.bindingRecord,
+                  );
+               }
+               if (newManifest) {
+                  version = await this.registry.setVersionManifestPath(
+                     this.environmentId,
+                     packageName,
+                     versionId,
+                     newManifest,
+                  );
+                  const resident = this.cache.peek(packageName, versionId);
+                  if (resident !== undefined) {
+                     await host.bindVersionManifest(resident, newManifest);
+                  }
+               }
 
-         // Loaded before `latest` can point at it: a version that cannot load
-         // must never become what every request without a version reaches.
-         const loaded = await this.cache.get(packageName, versionId);
-         // A load already running when the manifest was written binds the
-         // one it read before; bring it up to the row.
-         if (
-            newManifest &&
-            host.boundManifestOf &&
-            host.boundManifestOf(loaded) !== newManifest
-         ) {
-            await host.bindVersionManifest(loaded, newManifest);
-         }
-         // The placement's binding record, on the copy it serves.
-         if (options.bindingRecord) {
-            host.applyBindingRecord?.(
-               packageName,
-               versionId,
-               loaded,
-               options.bindingRecord,
-            );
-         }
-         return loaded;
-      });
+               // Loaded before `latest` can point at it: a version that cannot load
+               // must never become what every request without a version reaches.
+               const loaded = await this.cache.get(packageName, versionId);
+               // A load already running when the manifest was written binds the
+               // one it read before; bring it up to the row.
+               if (
+                  newManifest &&
+                  host.boundManifestOf &&
+                  host.boundManifestOf(loaded) !== newManifest
+               ) {
+                  await host.bindVersionManifest(loaded, newManifest);
+               }
+               // The placement's binding record, on the copy it serves.
+               if (options.bindingRecord) {
+                  host.applyBindingRecord?.(
+                     packageName,
+                     versionId,
+                     loaded,
+                     options.bindingRecord,
+                  );
+               }
+               return loaded;
+            }),
+      );
       try {
          if (options.description !== undefined) {
             // Never creates the row, as after a commit.
@@ -1143,6 +1156,32 @@ export class VersionService<P = unknown> {
             this.cache.peek(packageName, versionId) === loaded
          ) {
             this.cache.evict(packageName, versionId);
+         }
+         throw error;
+      }
+   }
+
+   /**
+    * `fn`, a placement's load and binds; when it fails and the placement
+    * named a contract location, a copy it left in the cache other than
+    * `resident` (compiled against that location, which the caller puts
+    * back) leaves the cache, so the next load checks against the location
+    * restored. With {@link NO_RESIDENT}, nothing is evicted.
+    */
+   private async withCopyEvictedOnFailure<T>(
+      packageName: string,
+      versionId: string,
+      resident: P | undefined | typeof NO_RESIDENT,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      try {
+         return await fn();
+      } catch (error) {
+         if (resident !== NO_RESIDENT) {
+            const now = this.cache.peek(packageName, versionId);
+            if (now !== undefined && now !== resident) {
+               this.cache.evict(packageName, versionId);
+            }
          }
          throw error;
       }
@@ -1676,6 +1715,10 @@ export class VersionService<P = unknown> {
             : undefined;
       const resident = this.cache.peek(packageName, versionId);
       let loaded = resident;
+      // Whether the manifest row has been written: a failure before it
+      // (the binding record's check) leaves the copy loaded under the
+      // manifest the version serves now as it is.
+      let written = false;
       try {
          // A binding record the bind would refuse binds nothing: checked
          // against the version's contract, on a copy loaded under the
@@ -1690,6 +1733,7 @@ export class VersionService<P = unknown> {
                bindingRecord,
             );
          }
+         written = true;
          await this.registry.setVersionManifestPath(
             this.environmentId,
             packageName,
@@ -1772,7 +1816,7 @@ export class VersionService<P = unknown> {
             restoreContractLocation !== undefined
          ) {
             this.cache.evict(packageName, versionId);
-         } else if (resident === undefined && loaded !== undefined) {
+         } else if (written && resident === undefined && loaded !== undefined) {
             await host
                .bindVersionManifest(loaded, current.manifestPath, {
                   withoutFetch: true,

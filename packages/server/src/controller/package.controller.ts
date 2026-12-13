@@ -701,22 +701,31 @@ export class PackageController {
                   stagingPath,
                ),
             {
-               // The publish's own checks, a strict one's included.
-               validate: versionedPublishValidator(strict),
+               // The publish's own checks, a strict one's included, over the
+               // staged copy with the binding record applied first, as a
+               // publish applies it before its checks: a record the publish
+               // would refuse (an unknown handle, a binding-target change)
+               // fails the dry run, and one that refuses every source fails
+               // a strict one. The staged copy is never served, and the
+               // environment's applied generation is untouched.
+               validate: (loaded) => {
+                  if (bindingRecord) {
+                     const at = new Date();
+                     loaded.applyRecordedVerdicts(
+                        recordVerdicts(
+                           bindingRecord,
+                           loaded.getInputContract(),
+                           at,
+                        ),
+                        at,
+                     );
+                  }
+                  return versionedPublishValidator(strict)(loaded);
+               },
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
                ...(contract ? { inputs: { contract } } : {}),
                describe: async (pkg, versionId) => {
-                  // A binding record the publish would refuse (a handle the
-                  // version does not read, a binding-target change) fails
-                  // the dry run too; nothing of it is applied.
-                  if (bindingRecord) {
-                     recordVerdicts(
-                        bindingRecord,
-                        pkg.getInputContract(),
-                        new Date(),
-                     );
-                  }
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.
                   const mz = pkg.materialization();

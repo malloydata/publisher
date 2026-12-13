@@ -1555,17 +1555,41 @@ describe("PackageController.dryRunPackage", () => {
       expect(seen[0].readVersion).toBe(true);
    });
 
-   it("refuses a binding record the publish would refuse, and applies none", async () => {
+   it("applies a binding record to the staged copy before the publish's checks, refusing what the publish refuses", async () => {
       const contract = {
          inputs: [{ connectionName: "lake", handle: "orders", kind: "table" }],
       };
-      const { controller } = controllerWith(async (options) =>
-         options.describe(
-            { ...loadedPackage, getInputContract: () => contract },
-            undefined,
-         ),
-      );
-      const withRecord = (handle: string) => ({
+      /** A staged copy whose findings the record's verdicts decide. */
+      const staged = () => {
+         let findings: { severity: string; code: string }[] = [];
+         return {
+            ...loadedPackage,
+            getInputContract: () => contract,
+            formatInvalidExplores: () => "",
+            formatInvalidPersistencePolicy: () => "",
+            formatLoadGateText: () => "",
+            getInputFindings: () => findings,
+            // Refusing the one source it serves: nothing servable.
+            applyRecordedVerdicts: (
+               verdicts: Map<string, { verdict: string }>,
+            ) => {
+               if (
+                  [...verdicts.values()].some((v) => v.verdict === "refused")
+               ) {
+                  findings = [
+                     { severity: "error", code: "load-nothing-servable" },
+                  ];
+               }
+               return true;
+            },
+         };
+      };
+      const { controller } = controllerWith(async (options) => {
+         const pkg = staged();
+         options.validate?.(pkg);
+         return options.describe(pkg, undefined);
+      });
+      const withRecord = (handle: string, verdict = "bound") => ({
          ...body,
          bindingRecord: {
             generation: 1,
@@ -1573,8 +1597,25 @@ describe("PackageController.dryRunPackage", () => {
                {
                   connectionName: "lake",
                   handle,
-                  verdict: "bound",
-                  reason: "healed",
+                  verdict,
+                  reason: verdict === "bound" ? "healed" : "refused",
+                  ...(verdict === "refused"
+                     ? {
+                          findings: [
+                             {
+                                id: "0123456789abcdef",
+                                scope: "source",
+                                cause: "origin",
+                                code: "load-table-missing",
+                                severity: "error",
+                                message: "gone",
+                                why: "",
+                                phase: "load",
+                                detectedAt: "2026-12-12T00:00:00.000Z",
+                             },
+                          ],
+                       }
+                     : {}),
                },
             ],
          },
@@ -1582,6 +1623,12 @@ describe("PackageController.dryRunPackage", () => {
       await expect(
          controller.dryRunPackage("env", withRecord("absent") as never),
       ).rejects.toThrow(/reads no handle absent/);
+      await expect(
+         controller.dryRunPackage(
+            "env",
+            withRecord("orders", "refused") as never,
+         ),
+      ).rejects.toBeInstanceOf(InputsRefusedError);
       await controller.dryRunPackage("env", withRecord("orders") as never);
    });
 
