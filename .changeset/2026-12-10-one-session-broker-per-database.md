@@ -11,7 +11,7 @@ are reused (`ROLLBACK`, `DISCARD ALL` and the connection's setup between callers
 login per statement, logins go through a token bucket of 5 a second per database, and statements
 are admitted by lane (`query`, `metadata`, `build`) so catalog reads cannot take every session from
 queries. See the design in [#2456](https://github.com/malloydata/publisher/pull/2456) and
-[docs/connections.md](docs/connections.md#sizing-the-session-budget).
+[docs/connections.md](https://github.com/malloydata/publisher/blob/main/docs/connections.md#sizing-the-session-budget).
 
 What changes for an operator:
 
@@ -64,7 +64,7 @@ What changes for an operator:
   `publisher_db_session*` metrics report sessions open, in use and waiting, wait time, exhaustions,
   logins, closes and the effective cap, labelled by the first connection that reached the database.
 
-What to change on upgrade is in [docs/upgrading-to-0.25.md](docs/upgrading-to-0.25.md).
+What to change on upgrade is in [docs/upgrading-to-0.25.md](https://github.com/malloydata/publisher/blob/main/docs/upgrading-to-0.25.md).
 
 Size every database for its servers: cap × servers + build runners + headroom must stay under the
 database's `max_connections` and the role's `CONNECTION LIMIT`.

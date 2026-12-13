@@ -16,6 +16,7 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
+import { plansAnyTable } from "../domain/one_plan";
 import {
    BadRequestError,
    BuildInstructionsInvalidError,
@@ -387,7 +388,7 @@ async function storedReadFor(
       // The plan and the extracts: every kind is stamped by the one rule
       // (divergence 5).
       declaredFreshnessIndex(
-         target.pkg.getBuildPlan(),
+         target.pkg.getBuildPlan({ mechanism: "stored" }),
          target.pkg.getExtractPlan?.(),
       ),
       new Set(Object.keys(derived.carried)),
@@ -1090,10 +1091,11 @@ export class MaterializationService {
             `Version ${version} of package ${packageName} is not its latest, and the package's materialization scope is "package": its versions share the package's tables, so an auto-run of this version would rebuild what latest serves. Build latest, give each version tables of its own with "materialization": { "scope": "version" } in publisher.json, or pass buildInstructions to build into tables you name.`,
          );
       }
-      // An extract plan still being made refuses the run before it starts,
-      // retryably (503, Retry-After): a standalone run builds the extracts
-      // it names, and instructions are checked against it.
-      const extractPlan = pkg.getExtractPlan?.() ?? [];
+      // The one plan, extracts included. One whose extracts are still being
+      // planned refuses the run before it starts, retryably (503,
+      // Retry-After): a standalone run builds the extracts it names, and
+      // instructions are checked against them.
+      const plan = pkg.getBuildPlan();
       // A standalone run of named sources builds only what it names: a name
       // the package does not declare would build nothing and read as done.
       // A persisted view or query may be named as its author wrote it.
@@ -1101,8 +1103,7 @@ export class MaterializationService {
          !orchestrated && options.sourceNames?.length
             ? declaredSourceNames(
                  options.sourceNames,
-                 pkg.getBuildPlan(),
-                 extractPlan,
+                 pkg.isBuildPlanUnavailable() ? null : plan,
                  packageName,
               )
             : options.sourceNames;
@@ -1121,9 +1122,11 @@ export class MaterializationService {
                `The build plan of package ${packageName} could not be derived, so the build instructions cannot be checked against it. Reload the package to derive it again.`,
             );
          }
+         // Stored entries alone: an extract's instruction names the
+         // destination that is its own to name.
          buildInstructions = ignoringManagedDestinations(
             buildInstructions!,
-            pkg.getBuildPlan(),
+            pkg.getBuildPlan({ mechanism: "stored" }),
             environment,
             packageName,
          );
@@ -1143,7 +1146,7 @@ export class MaterializationService {
          // A run of extracts alone needs no stored-table plan.
          if (split.extracts.length === 0 || split.others.length > 0) {
             validateInstructions(
-               pkg.getBuildPlan(),
+               pkg.getBuildPlan({ mechanism: "stored" }),
                split.others,
                options.ledger,
                options.reseed ?? false,
@@ -1634,8 +1637,10 @@ export class MaterializationService {
          environmentId,
          packageName,
          runId: id,
+         // Stored entries alone: an extract's generations are reclaimed by
+         // the generational rule (reclaimer.ts), never as write targets.
          targets: writeTargetsFor(
-            pkg.getBuildPlan(),
+            pkg.getBuildPlan({ mechanism: "stored" }),
             state.buildsStarted
                .filter((b) => !b.authorNamed)
                .map((b) => b.instruction),
@@ -1822,7 +1827,9 @@ export class MaterializationService {
          let recheck: Record<string, BuildInstruction>;
          let confirmExists: Record<string, BuildInstruction>;
          let advanced: Record<string, ManifestEntry>;
-         const freshness = declaredFreshnessIndex(pkg.getBuildPlan());
+         const freshness = declaredFreshnessIndex(
+            pkg.getBuildPlan({ mechanism: "stored" }),
+         );
          // Each table it keeps (carried, or advanced by a delta), held to
          // its contract as it is now: one altered since the bind is
          // rebuilt in full, never carried and built over; an advanced one
@@ -2042,7 +2049,10 @@ export class MaterializationService {
                instructions,
                {
                   supersede: true,
-                  targets: writeTargetsFor(pkg.getBuildPlan(), instructions),
+                  targets: writeTargetsFor(
+                     pkg.getBuildPlan({ mechanism: "stored" }),
+                     instructions,
+                  ),
                },
             );
          }
@@ -2068,7 +2078,10 @@ export class MaterializationService {
             instructions,
             {
                supersede: false,
-               targets: writeTargetsFor(pkg.getBuildPlan(), instructions),
+               targets: writeTargetsFor(
+                  pkg.getBuildPlan({ mechanism: "stored" }),
+                  instructions,
+               ),
             },
          );
       } else if (!orchestrated && instructions.length > 0) {
@@ -2082,7 +2095,10 @@ export class MaterializationService {
             packageName,
             id,
             instructions,
-            writeTargetsFor(pkg.getBuildPlan(), instructions),
+            writeTargetsFor(
+               pkg.getBuildPlan({ mechanism: "stored" }),
+               instructions,
+            ),
          );
       }
    }
@@ -2189,7 +2205,7 @@ export class MaterializationService {
       // source since (judged against tables bound after the served plan was
       // derived), and then holds no table for it.
       const refusedAtPlan = planRefusalOf(
-         pkg.getBuildPlan()?.sources ?? {},
+         pkg.getBuildPlan({ mechanism: "stored" })?.sources ?? {},
          target.planRefusals,
       );
       return await this.collaborators.executeInstructedBuild({
@@ -2212,7 +2228,9 @@ export class MaterializationService {
          ...(rebuiltToVerify ? { rebuiltToVerify } : {}),
          hostInstructed: orchestrated,
          freshness: (() => {
-            const index = declaredFreshnessIndex(pkg.getBuildPlan());
+            const index = declaredFreshnessIndex(
+               pkg.getBuildPlan({ mechanism: "stored" }),
+            );
             return {
                windowSecondsAt: (address: string) =>
                   index.factsAt(address)?.freshnessWindowSeconds,
@@ -2369,7 +2387,7 @@ export class MaterializationService {
       // The plan and the extracts: an extract's entry is stamped by the
       // same rule as every other kind's (divergence 5).
       const freshnessIndex = declaredFreshnessIndex(
-         pkg.getBuildPlan(),
+         pkg.getBuildPlan({ mechanism: "stored" }),
          pkg.getExtractPlan?.(),
       );
       const committedEntries = (
@@ -2540,7 +2558,10 @@ export class MaterializationService {
       // Carried forward, so never in the build loop: counted once the run
       // has committed them. A host's reference to an address this run
       // rebuilt was counted as built.
-      const kindByAddress = buildKindsByAddress(compiled, pkg.getBuildPlan());
+      const kindByAddress = buildKindsByAddress(
+         compiled,
+         pkg.getBuildPlan({ mechanism: "stored" }),
+      );
       for (const [address, entry] of Object.entries(carried)) {
          if (failures[address] || telemetry.builtAddresses.has(address)) {
             continue;
@@ -2866,23 +2887,20 @@ export function incompatibleTablesOf(
 }
 
 /**
- * A standalone run's `sourceNames` as its build plan names them: each a
- * planned or refused source of its build plan, an extract's query, or a
- * persisted view's or query's name as its author wrote it (`r2 -> v`, `mq`;
- * `authorName`), which is read as its build source's name. Refuses (400)
- * any name the package does not declare. Not checked while the plan is
- * unavailable, which the run reports itself.
+ * A standalone run's `sourceNames` as its one build plan names them: each a
+ * planned or refused entry of it, a stored source's or an extract's query
+ * alike, or a persisted view's or query's name as its author wrote it
+ * (`r2 -> v`, `mq`; `authorName`), which is read as its build source's name.
+ * Refuses (400) any name the package does not declare. Not checked while the
+ * plan is unavailable, which the run reports itself, or when it plans
+ * nothing.
  */
 function declaredSourceNames(
    sourceNames: readonly string[],
-   plan: {
-      sources?: Readonly<Record<string, { name: string; authorName?: string }>>;
-      refusedSources?: Readonly<Record<string, { name: string }>>;
-   } | null,
-   extracts: readonly { queryName: string }[],
+   plan: BuildPlan | null,
    packageName: string,
 ): string[] {
-   if (!plan) return [...sourceNames];
+   if (!plan || !plansAnyTable(plan)) return [...sourceNames];
    /** Each name a caller may write, to the name the run builds by. */
    const named = new Map<string, string>();
    for (const s of Object.values(plan.sources ?? {})) {
@@ -2894,7 +2912,6 @@ function declaredSourceNames(
       const author = authorNameOfBuildSource(s.name);
       if (author !== undefined && !named.has(author)) named.set(author, s.name);
    }
-   for (const e of extracts) named.set(e.queryName, e.queryName);
    const unknown = [...new Set(sourceNames)].filter((n) => !named.has(n));
    if (unknown.length > 0) {
       throw new BadRequestError(
@@ -2946,7 +2963,9 @@ function untouchedEntries(
    // A source the plan holds but also refuses (a rollup refused for its
    // gate stays in `sources`): a full run would not carry its table, so
    // neither does this.
-   const plan = target.pkg.getBuildPlan();
+   // Stored entries here, every extract below: a refused extract's
+   // refusal names no address.
+   const plan = target.pkg.getBuildPlan({ mechanism: "stored" });
    const refused = plan?.refusedSources ?? {};
    const planned = new Set<string>([
       ...Object.entries(plan?.sources ?? {})

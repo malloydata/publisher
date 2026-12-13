@@ -506,7 +506,7 @@ export async function loadFixture(
       | { key: unknown; compiled: Promise<FinishedBuildPlan> }
       | undefined;
    const runPlan = (): Promise<FinishedBuildPlan> => {
-      const key = pkg.getBuildPlan();
+      const key = pkg.getBuildPlan({ mechanism: "stored" });
       if (runPlanCache?.key !== key) {
          runPlanCache = { key, compiled: compilePackageBuildPlan(pkg) };
       }
@@ -940,7 +940,9 @@ async function buildAll(
    // an extension that inherits its annotation.
    // Rollups only when asked (`#(rollup)`), each
    // recorded with its origin, as a build records it.
-   const entries = Object.entries(pkg.getBuildPlan()?.sources ?? {})
+   const entries = Object.entries(
+      pkg.getBuildPlan({ mechanism: "stored" })?.sources ?? {},
+   )
       .map(([sourceID, e]) => ({ ...e, sourceID }))
       .filter((e) => options.includeRollups || e.origin !== "rollup")
       .sort(
@@ -1081,7 +1083,7 @@ async function buildAll(
    // Every table was built by this run, so none is carried with an anchor of
    // its own.
    const declared = declaredFreshnessIndex(
-      pkg.getBuildPlan(),
+      pkg.getBuildPlan({ mechanism: "stored" }),
       pkg.getExtractPlan?.(),
    );
    const stamp = (entries: Record<string, Record<string, unknown>>) =>

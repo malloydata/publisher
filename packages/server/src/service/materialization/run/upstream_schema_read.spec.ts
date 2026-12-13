@@ -410,6 +410,25 @@ describe("a plan's reading remembered from a capture", () => {
       }
    });
 
+   it("answers a capture's failed read with the table's last columns, under a refresh too, as a failed read would", async () => {
+      await duckdb.runSQL("CREATE TABLE t_kept AS SELECT 1 AS n");
+      // Another load recorded the table's columns after the capture failed.
+      await read(["t_kept"], duckdb, true);
+      const failed = { [key("t_kept")]: { unread: "timed_out" as const } };
+      for (const refresh of [true, false]) {
+         const planned = await readUpstreamSchemas({
+            tables: [{ connectionName: "duckdb", table: "t_kept" }],
+            connection: async () => duckdb,
+            refresh,
+            remember: failed,
+            timeoutMs: 5_000,
+         });
+         expect(planned[key("t_kept")]).toMatchObject({
+            columns: [{ name: "n", nativeType: "INTEGER" }],
+         });
+      }
+   });
+
    it("is not kept when it was read on a connection since replaced", async () => {
       await duckdb.runSQL("CREATE TABLE t_moved AS SELECT 1 AS n");
       const digestsRead = new Map<string, string>();

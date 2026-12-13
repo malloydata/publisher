@@ -691,6 +691,37 @@ describe("the binding check's rules", () => {
       }
    });
 
+   it("never reads a live native type a contract could not hold as unchanged", () => {
+      const input = {
+         connectionName: "wh",
+         handle: "t",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [
+            {
+               name: "mood",
+               type: "sql native",
+               nativeType: "ENUM('a', 'b')",
+            },
+         ],
+      };
+      const live = (native: string) => ({
+         schema: { fields: [{ name: "mood", type: "sql native" }] },
+         nativeTypes: new Map([["mood", native]]),
+      });
+      expect(checkInferred(input, live("ENUM('a', 'b')"), ["s"])).toEqual([]);
+      // A label with a backslash, and a type past the length a contract
+      // holds: neither is kept on the column, both still compared.
+      for (const changed of [
+         "ENUM('a', 'b\\c')",
+         `ENUM(${"'x', ".repeat(200)}'y')`,
+      ]) {
+         expect(
+            checkInferred(input, live(changed), ["s"]).map((f) => f.code),
+         ).toEqual(["load-type-field-mismatch"]);
+      }
+   });
+
    it("sees a change inside an array of records", () => {
       // An array of records keeps its members on the array's own `fields`.
       const records = (childType: string) => ({

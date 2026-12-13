@@ -125,6 +125,7 @@ import {
 } from "./connection";
 import {
    getStaticConnectionAttributes,
+   PACKAGE_SANDBOX_CONNECTION,
    storageDestinationRoot,
    processStorageDestinations,
    processStorageDestinationsOrThrow,
@@ -154,6 +155,10 @@ import {
    gateReadsOfSource,
    queryFilterReadsOfQuery,
 } from "./materialization";
+import {
+   ownedDuckDBCallsInFlight,
+   ownsUnopenedDuckDBConnection,
+} from "./duckdb_hard_close";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
@@ -572,6 +577,24 @@ export function extractFindingsOf(error: unknown): {
    return error instanceof ExtractDeclarationsRefusedError
       ? { extractFindings: error.findings }
       : {};
+}
+
+/**
+ * Whether `pkg` serves stored tables a build wrote into its own in-memory
+ * sandbox: closing that sandbox loses them until the next build, so memory
+ * pressure never unloads such a copy.
+ */
+function servesTablesFromItsSandbox(pkg: Package): boolean {
+   const mz = pkg.materialization();
+   if (!mz.hasBoundTableNameManifest()) return false;
+   // Unknown connections are taken to include the sandbox.
+   const connections = mz.planConnectionNames();
+   return connections === null || connections.has(PACKAGE_SANDBOX_CONNECTION);
+}
+
+/** A version's key in the build registry (registerVersionBuild). */
+function versionBuildKey(packageName: string, versionId: string): string {
+   return `${packageName}@${versionId}`;
 }
 
 export class Environment {
@@ -3666,7 +3689,7 @@ export class Environment {
             shareManifestFetches: (fn) => this.shareManifestFetches(fn),
             hostMarked: (loaded) => loaded.materialization().isHostOwned(),
             isVersionBuilding: (packageName, versionId) =>
-               this.versionBuilds.has(`${packageName}@${versionId}`),
+               this.isVersionBuilding(packageName, versionId),
             onVersionArchived: (packageName, versionId) =>
                this.versionArchivedHook?.(packageName, versionId),
             onVersionDeleted: (packageName, versionId) => {
@@ -3674,6 +3697,9 @@ export class Environment {
                // with no binding record applied.
                this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
                this.forgetBindingRecord(packageName, versionId);
+               this.queryRecheckAt.delete(
+                  versionInputsKey(packageName, versionId),
+               );
                this.versionDeletedHook?.(packageName, versionId);
             },
             reclaimOwedBy: async (packageName, versionId) => {
@@ -3774,7 +3800,11 @@ export class Environment {
     */
    private readonly lastVerdicts = new Map<
       string,
-      ReadonlyMap<string, InputVerdict>
+      {
+         /** The content they were reached for: never another content's. */
+         contentHash: string | undefined;
+         verdicts: ReadonlyMap<string, InputVerdict>;
+      }
    >();
    /**
     * The generation of the binding record each version last applied, by
@@ -3792,6 +3822,25 @@ export class Environment {
     * Held weakly, so an evicted copy is not kept.
     */
    private readonly compiledCopies = new Map<string, WeakRef<Package>>();
+
+   /**
+    * The verdicts `version`'s last load reached, kept past an eviction, for
+    * the same content only: a version deleted and published again under its
+    * id inherits nothing.
+    */
+   private lastVerdictsFor(
+      packageName: string,
+      version: { versionId: string; contentHash?: string },
+   ): ReadonlyMap<string, InputVerdict> | undefined {
+      const last = this.lastVerdicts.get(
+         versionInputsKey(packageName, version.versionId),
+      );
+      return last && last.contentHash === version.contentHash
+         ? last.verdicts
+         : undefined;
+   }
+   /** The versions whose re-check under way a query's warehouse rejection started. */
+   private readonly recheckByQuery = new Set<string>();
    /** A re-check of each version under way, which a second one joins. */
    private readonly rechecks = new Map<string, Promise<Package>>();
    /** When each version was last re-checked because a query failed at the warehouse. */
@@ -3841,8 +3890,11 @@ export class Environment {
             const resident = versions.cache.peek(packageName, versionId);
             if (resident) {
                this.recheckPrevious.set(key, resident.getInputVerdicts());
-               versions.cache.evict(packageName, versionId);
+               // A build of the version may still be running on this copy:
+               // its connections are released once the build settles.
+               this.takeOutOfService(packageName, versionId);
             }
+            if (trigger === "query") this.recheckByQuery.add(key);
             try {
                const now = await versions.getLoaded(packageName, versionId);
                if (!now) {
@@ -3853,6 +3905,7 @@ export class Environment {
                return now.loaded;
             } finally {
                this.recheckPrevious.delete(key);
+               this.recheckByQuery.delete(key);
             }
          }),
       );
@@ -3980,6 +4033,7 @@ export class Environment {
             record,
             "push",
             loaded,
+            now.contentHash,
          );
          return versions.cache.peek(packageName, versionId) ?? loaded;
       });
@@ -4001,6 +4055,8 @@ export class Environment {
       record: BindingRecord,
       mode: "push" | "placement",
       copy: Package | undefined,
+      /** The version's content, when the caller holds its row. */
+      contentHash?: string,
    ): void {
       const key = versionInputsKey(packageName, versionId);
       const applied = this.appliedGenerations.get(key);
@@ -4040,14 +4096,28 @@ export class Environment {
       for (const target of targets) {
          if (target.applyRecordedVerdicts(verdicts, at)) appliedTo ??= target;
       }
+      // Kept for the content they were set on: the version's, or the one
+      // its last load reached them for.
+      const prior = this.lastVerdicts.get(key);
+      const forContent = contentHash ?? prior?.contentHash;
       if (appliedTo) {
          const now = appliedTo.getInputVerdicts();
-         if (now) this.lastVerdicts.set(key, now);
+         if (now) {
+            this.lastVerdicts.set(key, {
+               contentHash: forContent,
+               verdicts: now,
+            });
+         }
       } else if (inputCheckMode() === "enforce") {
          // No copy to set them on: the next load keeps them.
-         const kept = new Map(this.lastVerdicts.get(key) ?? []);
+         const kept = new Map(
+            prior && prior.contentHash === forContent ? prior.verdicts : [],
+         );
          for (const [k, v] of verdicts) kept.set(k, v);
-         this.lastVerdicts.set(key, kept);
+         this.lastVerdicts.set(key, {
+            contentHash: forContent,
+            verdicts: kept,
+         });
       }
       this.appliedGenerations.set(key, record.generation);
       logger.info("Applied a version's binding record", {
@@ -4098,6 +4168,7 @@ export class Environment {
          this.appliedGenerations,
          this.lastVerdicts,
          this.compiledCopies,
+         this.queryRecheckAt,
       ] as Map<string, unknown>[]) {
          for (const key of [...map.keys()]) {
             if ((JSON.parse(key) as string[])[0] === packageName) {
@@ -4318,7 +4389,7 @@ export class Environment {
     * folder, which captures the contract and returns it, in both forms, for
     * the host to keep and name as `contractLocation` from then on. The
     * version being served is left as it is. Refused for a version that has a
-    * contract, stored or at a location.
+    * readable contract, stored or at a location.
     */
    public async captureVersionContract(
       packageName: string,
@@ -4372,8 +4443,16 @@ export class Environment {
       // load is how it is captured again.
       const storedReadable =
          Boolean(stored?.contract) && decodesAsContract(stored!.contract!);
+      // So is a recorded location that cannot be read now (decided item 26):
+      // the version compiles live, unchecked, until this load captures it.
+      const locationReadable = stored?.contractLocation
+         ? await this.readContractLocationFor(stored.contractLocation).then(
+              () => true,
+              () => false,
+           )
+         : false;
       const hasContract =
-         Boolean(stored?.contractLocation) ||
+         locationReadable ||
          (!version.hostOwned &&
             (storedReadable || resident?.getInputContract() !== undefined));
       if (hasContract) {
@@ -4731,6 +4810,11 @@ export class Environment {
                   // serves the rest. A publish's load is strict and fails
                   // (docs/inputs.md, §5, decided item 27).
                   ...(accepted ? { refuseFailedModels: true } : {}),
+                  ...(this.recheckByQuery.has(
+                     versionInputsKey(packageName, version.versionId),
+                  )
+                     ? { phase: "query" as const }
+                     : {}),
                },
                manifest,
                stored,
@@ -4765,8 +4849,14 @@ export class Environment {
          // Kept past an eviction, for the next load's check that does not
          // finish.
          const verdicts = loaded.getInputVerdicts();
-         if (verdicts) this.lastVerdicts.set(verdictKey, verdicts);
-         else this.lastVerdicts.delete(verdictKey);
+         if (verdicts) {
+            this.lastVerdicts.set(verdictKey, {
+               contentHash: version.contentHash,
+               verdicts,
+            });
+         } else {
+            this.lastVerdicts.delete(verdictKey);
+         }
          // A query the warehouse rejects (a column or table gone) checks the
          // version's inputs again (docs/inputs.md, §4, "At query time").
          loaded.setInputRecheck(() =>
@@ -4804,7 +4894,7 @@ export class Environment {
    private compileVersionCopy(
       packageName: string,
       versionPath: string,
-      version: { versionId: string },
+      version: { versionId: string; contentHash?: string },
       refreshSchemas: boolean,
       inputs: PackageLoadInputs,
       manifest: Promise<FetchedManifest> | undefined,
@@ -4846,7 +4936,7 @@ export class Environment {
                      .peek(packageName, version.versionId)
                      ?.getInputVerdicts() ??
                   this.recheckPrevious.get(verdictKey) ??
-                  this.lastVerdicts.get(verdictKey),
+                  this.lastVerdictsFor(packageName, version),
             },
          },
       );
@@ -5040,6 +5130,11 @@ export class Environment {
       }
    }
 
+   /** Whether a materialization of the version is registered and not yet settled (registerVersionBuild). */
+   private isVersionBuilding(packageName: string, versionId: string): boolean {
+      return this.versionBuilds.has(versionBuildKey(packageName, versionId));
+   }
+
    /**
     * Take a loaded version out of service now. Unloaded outright, unless a
     * build of it is running: then it leaves the cache now (the next read
@@ -5051,11 +5146,11 @@ export class Environment {
       versionId: string,
    ): "now" | "after its build" {
       const versions = this.versionService!;
-      const k = `${packageName}@${versionId}`;
-      if (!this.versionBuilds.has(k)) {
+      if (!this.isVersionBuilding(packageName, versionId)) {
          versions.cache.evict(packageName, versionId);
          return "now";
       }
+      const k = versionBuildKey(packageName, versionId);
       const detached = versions.cache.detach(packageName, versionId);
       if (detached) {
          const held = this.pendingVersionReleases.get(k) ?? [];
@@ -7635,6 +7730,70 @@ export class Environment {
     */
    public registerConfiguredPackage(packageName: string): void {
       this.transition(packageName, { type: "configure" });
+   }
+
+   /**
+    * Package copies held in memory whose sandbox a lookup has built but whose
+    * instance has not opened yet, so in no open-instance count. A copy builds
+    * its sandbox only on a lookup of `duckdb` or of an unnamed connection
+    * (its data files, or a model reading them), which its load makes: a copy
+    * with no sandbox after its load (a warehouse-only package) never opens
+    * one, and one whose sandbox is open is among the open instances.
+    */
+   public loadedPackageCopiesWithUnopenedSandbox(): number {
+      const copies = [
+         ...this.packages.values(),
+         ...(this.versionService?.cache.entries() ?? []).map(([, , v]) => v),
+      ];
+      return copies.filter((copy) =>
+         ownsUnopenedDuckDBConnection(copy.getMalloyConfig()),
+      ).length;
+   }
+
+   /**
+    * The loaded versions memory pressure may unload, least recently used
+    * first: each with when it was last served, whether it may be its
+    * package's `latest`, and whether in-flight work pins it: a DuckDB call
+    * on its own connections (its sandbox), a materialization of it
+    * registered and not yet settled (registerVersionBuild), from its
+    * planning to its last step, extract-only builds included, or stored
+    * tables it serves from its own in-memory sandbox, which an unload would
+    * lose. Loads and reads nothing.
+    */
+   public versionUnloadCandidates(): {
+      packageName: string;
+      versionId: string;
+      lastUsedAt: number;
+      mayBeLatest: boolean;
+      pinned: boolean;
+   }[] {
+      const versions = this.versionService;
+      if (!versions) return [];
+      return versions.cache
+         .leastRecentlyUsed()
+         .map(({ packageName, versionId, loaded, lastUsedAt }) => ({
+            packageName,
+            versionId,
+            lastUsedAt,
+            mayBeLatest: versions.mayBeLatest(packageName, versionId),
+            pinned:
+               ownedDuckDBCallsInFlight(loaded.getMalloyConfig()) > 0 ||
+               this.isVersionBuilding(packageName, versionId) ||
+               servesTablesFromItsSandbox(loaded),
+         }));
+   }
+
+   /**
+    * Unload one loaded version to free its memory: out of the cache, its
+    * connections released after the drain every retired generation gets
+    * (RETIRED_CONNECTION_DRAIN_MS), so a statement that already holds it
+    * finishes. It stays published: the next request for it loads it again,
+    * admitted as any load is.
+    */
+   public unloadVersionForMemory(packageName: string, versionId: string): void {
+      if (!this.versionService) return;
+      // A build registered since the pick keeps its copy until it settles.
+      this.takeOutOfService(packageName, versionId);
    }
 
    /**

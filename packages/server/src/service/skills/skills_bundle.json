@@ -616,8 +616,8 @@
                "size": 23546
             },
             "scripts/simulate.py": {
-               "digest": "sha256:dc7660204179e0257c0d4fee39aa9bf78080da3e060817f5df4caba9daedddce",
-               "size": 246958
+               "digest": "sha256:4e496e9a881147d955b189b71a308dddfbdb578b2ed709769898c1e7a5f2ca78",
+               "size": 246936
             },
             "scripts/surface_load.py": {
                "digest": "sha256:0dd966dee2ef2cce3b57f9527414f09dced791e65cfadbf3b2419983f93ca4da",

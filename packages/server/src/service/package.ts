@@ -40,7 +40,11 @@ import {
    inheritDigestConnections,
    recordDigestConnections,
 } from "./connection_digest_peers";
-import type { BoundTables, OriginDescribe } from "./materialization";
+import type {
+   BoundTables,
+   OriginDescribe,
+   StoredEntriesOnly,
+} from "./materialization";
 import {
    ExtractBinder,
    extractBinderOf,
@@ -777,6 +781,23 @@ export function importedFileOf(
    return undefined;
 }
 
+/**
+ * What a load of a published version is told to compile against its stored
+ * contract (docs/inputs.md, §8): the contract, the check's mode, and the
+ * declared check file.
+ */
+function contractLoadRequest(
+   contract: VersionContract,
+): NonNullable<LoadPackageRequest["inputs"]> {
+   const checkFile = checkFileOf(contract);
+   return {
+      contract,
+      mode: inputCheckMode(),
+      contractLargeColumns: settings.get("contractLargeColumns"),
+      ...(checkFile ? { checkFile } : {}),
+   };
+}
+
 export class Package implements LoadGatedPackage, ReportViewPackage {
    private readonly environmentName: string;
    private packageName: string;
@@ -856,6 +877,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * here: a version with no contract, a capture, or observe mode.
     */
    private inputVerdicts: Map<string, InputVerdict> | undefined;
+   /** The phase this copy's findings carry: `query` for a query's re-check. */
+   private findingPhase: "load" | "query" = "load";
    /**
     * The package's materialization state: build plan, eligibility, bound
     * manifest, serve routing and persistence-policy findings.
@@ -887,10 +910,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
    // The load path is the only writer of these; the accessors let a spec that
    // isolates a filter set them on the package.
-   private get buildPlan(): BuildPlan | null {
-      return this.mz.plan.buildPlan;
-   }
-   private set buildPlan(plan: BuildPlan | null) {
+   protected set buildPlan(plan: BuildPlan | null) {
       this.mz.plan.buildPlan = plan;
    }
    protected set databaseSourceEligibility(
@@ -1524,7 +1544,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       for (const model of this.models.values()) {
          // A model built outside a load (a spec's double) may not take them.
          model.setInputRefusals?.(() => this.inputVerdicts);
-         model.setInputRecheck?.(() => this.inputRecheck?.());
+         model.setInputRecheck?.(() => {
+            if (this.rechecksOnWarehouseRejection()) this.inputRecheck?.();
+         });
       }
    }
 
@@ -2283,18 +2305,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                  }
                : inputs?.contract
                  ? // Compiled against its stored contract (docs/inputs.md, §8).
-                   {
-                      inputs: {
-                         contract: inputs.contract,
-                         mode: inputCheckMode(),
-                         contractLargeColumns: settings.get(
-                            "contractLargeColumns",
-                         ),
-                         ...(checkFileOf(inputs.contract)
-                            ? { checkFile: checkFileOf(inputs.contract) }
-                            : {}),
-                      },
-                   }
+                   { inputs: contractLoadRequest(inputs.contract) }
                  : {}),
             adoptExtracts: true,
          }),
@@ -2481,6 +2492,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
       // The binding check's findings (docs/inputs.md, §4), and each model
       // file the load refused: reported on the load's answer and /status.
+      pkg.findingPhase = inputs?.phase ?? "load";
       pkg.inputFindings = [
          ...modelRefusals,
          ...(outcome.inputs?.findings ?? []).map((draft) =>
@@ -2492,6 +2504,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   versionId,
                },
                detectedAt,
+               pkg.findingPhase,
             ),
          ),
       ];
@@ -2510,6 +2523,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      versionId,
                   },
                   detectedAt,
+                  pkg.findingPhase,
                ),
             );
          }
@@ -2523,6 +2537,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   versionId,
                },
                detectedAt,
+               pkg.findingPhase,
             ),
          );
       }
@@ -2771,6 +2786,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          previous ?? this.inputVerdicts,
          at,
       );
+      // A refusal a check that did not finish carried over keeps the
+      // finding that explains it, which `degraded` names by id.
+      const reported = new Set(this.inputFindings.map((f) => f.id));
+      for (const verdict of this.inputVerdicts.values()) {
+         if (verdict.verdict !== "refused") continue;
+         for (const finding of verdict.findings) {
+            if (reported.has(finding.id)) continue;
+            reported.add(finding.id);
+            this.inputFindings.push(finding);
+         }
+      }
       const refused = [...this.inputVerdicts.values()].filter(
          (v) => v.verdict === "refused",
       );
@@ -2789,6 +2815,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   versionId: this.getVersionId(),
                },
                at,
+               this.findingPhase,
             ),
          );
       }
@@ -2855,10 +2882,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             | Record<string, { type?: unknown }>
             | undefined;
          for (const entry of Object.values(contents ?? {})) {
+            // A `given:` declaration serves no query.
             if (
                entry &&
                typeof entry === "object" &&
-               entry.type !== "function"
+               entry.type !== "function" &&
+               entry.type !== "given"
             ) {
                total++;
             }
@@ -2967,6 +2996,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          });
       }
       return { refused, hiddenRefused, refusedInputs };
+   }
+
+   /**
+    * Whether a query the warehouse rejects checks this version's inputs
+    * again: a published version with a readable contract, under enforce.
+    * A copy that just captured its contract holds no verdicts yet and is
+    * eligible; observe mode, a package with no versions and an unreadable
+    * contract are not.
+    */
+   private rechecksOnWarehouseRejection(): boolean {
+      return (
+         this.getVersionId() !== undefined &&
+         this.inputs?.contract !== undefined &&
+         inputCheckMode() === "enforce"
+      );
    }
 
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
@@ -3120,19 +3164,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.mz.reportIncompatible(handles);
    }
 
-   /** The persist build plan, or null when the package declares no persist source. */
-   public getBuildPlan(): BuildPlan | null {
-      return this.mz.getBuildPlan();
-   }
-
-   /**
-    * The build plan as a host reads it (`GET …/build-plan`): with each
-    * `#(index)` dimension's upstreams (`indexes`), rendered against the plan
-    * in force. A package that declares no persist source answers an empty
-    * plan, its indexes listed all the same.
-    */
-   public getServedBuildPlan(): BuildPlan {
-      return this.mz.getServedBuildPlan();
+   /** See {@link PackageMaterialization.getBuildPlan}: the one plan, extracts included. */
+   public getBuildPlan(): BuildPlan;
+   /** Its stored entries alone, for code that must skip extracts; null when none. */
+   public getBuildPlan(only: StoredEntriesOnly): BuildPlan | null;
+   public getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null {
+      return only?.mechanism === "stored"
+         ? this.mz.getBuildPlan({ mechanism: "stored" })
+         : this.mz.getBuildPlan();
    }
 
    /**
@@ -3300,7 +3339,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.indexReachMs + (performance.now() - started);
    }
 
-   /** Whether the build plan could not be derived at load, so `getBuildPlan` says nothing. */
+   /** Whether the build plan could not be derived at load, so `getBuildPlan` holds no stored entry. */
    public isBuildPlanUnavailable(): boolean {
       return this.mz.isBuildPlanUnavailable();
    }
@@ -3697,9 +3736,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // The deprecated inline fields, added while
          // PUBLISHER_PACKAGE_INLINE_FIELDS is on: the serving and binding
          // fields (getOperationalFields, also at `GET …/packages/{pkg}/status`)
-         // and the build plan (also at its own route).
+         // and the build plan (also at its own route). That plan is its
+         // stored entries alone, as it always was: a metadata read must not
+         // wait on, or fail for, an extract plan still being made. The one
+         // plan, extracts included, is at `GET …/build-plan`.
          Object.assign(metadata, this.getOperationalFields(), {
-            buildPlan: this.buildPlan,
+            buildPlan: this.getBuildPlan({ mechanism: "stored" }),
          });
          // Never stored in `packageMetadata` (see storableMetadata): memoized
          // per models map and frozen, so it is returned by reference. Left
@@ -5157,7 +5199,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          this.packageName,
          (connectionName) => this.getMalloyConnection(connectionName),
          entries,
-         Package.planConnectionsOf(this.buildPlan),
+         // Stored entries alone: the names quoted here are the stored
+         // tables'; an extract's readers name their generation themselves.
+         Package.planConnectionsOf(this.getBuildPlan({ mechanism: "stored" })),
          this.mz.plan.withheldKeys,
          await digestSharedConnections(this.malloyConfig),
       );
@@ -5419,6 +5463,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                buildManifest,
                readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
                adoptExtracts: true,
+               // A published version compiles against its contract on a
+               // bind as on a load, and its inputs are checked again
+               // (docs/inputs.md, §4, "On every load").
+               ...(this.getVersionId() !== undefined && this.inputs?.contract
+                  ? { inputs: contractLoadRequest(this.inputs.contract) }
+                  : {}),
             }),
          );
       } catch (error) {
@@ -5518,6 +5568,28 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             : undefined;
       // Moves the identity as soon as the new models are installed.
       this.adoptOutcomeMetadata(outcome);
+      // The bind's check of the version's inputs: its findings replace the
+      // last check's, and its verdicts follow them; a check that did not
+      // finish keeps each verdict it had.
+      if (outcome.inputs?.findings !== undefined) {
+         const at = new Date();
+         this.inputFindings = outcome.inputs.findings.map((draft) =>
+            finishFinding(
+               draft,
+               {
+                  environment: this.environmentName,
+                  package: this.packageName,
+                  versionId: this.getVersionId(),
+               },
+               at,
+            ),
+         );
+         recordInputCheckIncomplete(
+            this.inputFindings.filter((f) => f.code === "load-check-incomplete")
+               .length,
+         );
+         this.applyInputVerdicts(undefined, at);
+      }
       // A version's binding is serving state on its registry row, which a
       // reload keeps; its publisher.json is immutable content. Only a package
       // with no versions keeps its `manifestLocation` in publisher.json.
@@ -5883,7 +5955,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          quoted: quoting.quoted,
          models: this.models,
          database: this.mz.boundTables().boundDatabaseEntries(),
-         buildPlan: this.mz.getBuildPlan(),
+         // The served copies hold stored tables only: an extract's readers
+         // are pinned per query, so its plan moving recompiles nothing.
+         buildPlan: this.mz.getBuildPlan({ mechanism: "stored" }),
          connectionEdits: this.connectionEdits,
       };
    }
@@ -5906,7 +5980,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          last.compiledFor === compiledFor &&
          last.models === this.models &&
          last.database === this.mz.boundTables().boundDatabaseEntries() &&
-         last.buildPlan === this.mz.getBuildPlan() &&
+         last.buildPlan === this.mz.getBuildPlan({ mechanism: "stored" }) &&
          last.connectionEdits === this.connectionEdits
       );
    }

@@ -48,6 +48,7 @@ import type { VersionService } from "../service/versions/version_service";
 import { versionManifestLocation } from "./manifest_location";
 import { changedFields } from "./versioned_patch";
 import { admitPatch } from "../service/package_patch";
+import { plansAnyTable } from "../service/materialization";
 import { loadedPackage } from "./loaded_package";
 import {
    parseEnvironmentName,
@@ -151,14 +152,26 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
 }
 
 /**
- * Whether `pkg` plans any `#(extract)`. Throws `BuildPlanRefreshingError`
- * while that plan is being made, so the caller retries rather than reading
- * "no extracts".
+ * A versioned publish's checks of its loaded tree, which its dry run runs
+ * too: the publish rejections (400), then, when `strict` (else the
+ * `strictPublish` setting), inputs that fail their binding check, with every
+ * finding (424). A warning never refuses.
  */
-function extractsPlanned(pkg: {
-   getExtractPlan(): readonly unknown[];
-}): boolean {
-   return pkg.getExtractPlan().length > 0;
+function versionedPublishValidator(
+   strict: boolean | undefined,
+): (pkg: Package) => string | undefined {
+   return (pkg) => {
+      const rejected = formatPublishRejections(pkg);
+      if (rejected) return rejected;
+      const findings = pkg.getInputFindings();
+      if (
+         findings.some((f) => f.severity === "error") &&
+         (strict ?? strictPublishDefault())
+      ) {
+         throw new InputsRefusedError(findings.map(statusFinding));
+      }
+      return undefined;
+   };
 }
 
 export class PackageController {
@@ -448,7 +461,7 @@ export class PackageController {
             `The build plan of package ${packageName} could not be derived (at load, or after a connection change). Reload the package to derive it again; retrying the read does not.`,
          );
       }
-      return pkg.getServedBuildPlan();
+      return pkg.getBuildPlan();
    }
 
    /**
@@ -644,6 +657,8 @@ export class PackageController {
    async dryRunPackage(
       environmentName: string,
       body: ApiPackage,
+      /** As a publish's `strict`; the `strictPublish` setting when absent. */
+      strict?: boolean,
    ): Promise<ApiPackage> {
       await assertEnvironmentWritable(
          this.environmentStore,
@@ -686,7 +701,8 @@ export class PackageController {
                   stagingPath,
                ),
             {
-               validate: (loaded) => formatPublishRejections(loaded),
+               // The publish's own checks, a strict one's included.
+               validate: versionedPublishValidator(strict),
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
                ...(contract ? { inputs: { contract } } : {}),
@@ -705,15 +721,16 @@ export class PackageController {
                   // verdicts, views checked, and the plan they come from.
                   const mz = pkg.materialization();
                   const serveVerdicts = await mz.previewServeVerdicts();
-                  // The served plan: the persist plan with the extracts
-                  // joined, also when extracts are all it stores.
-                  // A persist plan that could not be derived answers no
-                  // plan, never the extracts alone as if it were the whole.
-                  const buildPlan =
-                     (pkg.getBuildPlan() ||
-                        (!pkg.isBuildPlanUnavailable() &&
-                           extractsPlanned(pkg))) &&
-                     pkg.getServedBuildPlan();
+                  // The one plan, stored entries and extracts alike, also
+                  // when extracts are all it stores. Its extracts still
+                  // being planned throws BuildPlanRefreshingError, to
+                  // retry. A plan that could not be derived answers no
+                  // plan, never the extracts alone as if they were the
+                  // whole.
+                  const plan = pkg.isBuildPlanUnavailable()
+                     ? undefined
+                     : pkg.getBuildPlan();
+                  const buildPlan = plan && plansAnyTable(plan) && plan;
                   // Each item as a publish would leave it, over the same
                   // verdicts: the staged copy binds nothing, so none reads
                   // as built or served from a table.
@@ -887,20 +904,7 @@ export class PackageController {
          ...(bindingRecord ? { bindingRecord } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
-         validate: (pkg) => {
-            const rejected = formatPublishRejections(pkg);
-            if (rejected) return rejected;
-            // A strict publish refuses inputs that fail their binding
-            // check, with every finding (424); a warning never refuses.
-            const findings = pkg.getInputFindings();
-            if (
-               findings.some((f) => f.severity === "error") &&
-               (strict ?? strictPublishDefault())
-            ) {
-               throw new InputsRefusedError(findings.map(statusFinding));
-            }
-            return undefined;
-         },
+         validate: versionedPublishValidator(strict),
          refreshSchemas: true,
       });
       return published.loaded;

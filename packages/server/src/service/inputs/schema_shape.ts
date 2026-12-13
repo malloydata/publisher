@@ -133,7 +133,11 @@ export function rawTypeRefusal(raw: unknown): string | undefined {
       if (/[A-Za-z_]/.test(c)) {
          let j = i;
          while (j < raw.length && /[A-Za-z0-9_]/.test(raw[j])) j++;
-         if (STATEMENT_WORDS.has(raw.slice(i, j).toUpperCase())) {
+         const word = raw.slice(i, j).toUpperCase();
+         // DuckDB's `UNION(num INTEGER, str VARCHAR)` is a type: the word
+         // followed by its parameters. Anything else it starts is not.
+         const unionType = word === "UNION" && /^ *\(/.test(raw.slice(j));
+         if (STATEMENT_WORDS.has(word) && !unionType) {
             return "a raw type holds a statement word";
          }
          i = j;

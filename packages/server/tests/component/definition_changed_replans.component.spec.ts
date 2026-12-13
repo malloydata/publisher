@@ -214,7 +214,7 @@ async function fixture(
          // What `GET …/build-plan` reads.
          await pkg.whenBuildPlanCurrent();
          expect(pkg.isBuildPlanUnavailable()).toBe(false);
-         return Object.values(pkg.getServedBuildPlan().sources).find(
+         return Object.values(pkg.getBuildPlan().sources).find(
             (s) => s.name === name,
          )!.sourceEntityId;
       },

@@ -174,6 +174,139 @@ describe("a source whose input fails its binding check, under enforce", () => {
    });
 });
 
+describe('a query the warehouse rejects (docs/inputs.md, §4, "At query time")', () => {
+   /** `pkg`'s re-check count as a query runs into a dropped column. */
+   async function rechecksOf(pkg: Package): Promise<number> {
+      let rechecks = 0;
+      pkg.setInputRecheck(() => rechecks++);
+      await writeOrders(false);
+      // revenue reads the dropped column: the warehouse's binder rejects it.
+      const error = await run(
+         pkg,
+         "run: orders -> { aggregate: revenue }",
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      return rechecks;
+   }
+
+   it("re-checks a version loaded against its contract, though the error is mapped to a 400", async () => {
+      setInputCheckModeForTests("enforce");
+      expect(await rechecksOf(await load({ contract }))).toBe(1);
+   });
+
+   it("re-checks a version whose load just captured its contract, which holds no verdicts yet", async () => {
+      setInputCheckModeForTests("enforce");
+      const captured = await load();
+      expect(captured.capturedInputContract()).toBe(true);
+      expect(captured.getInputVerdicts()).toBeUndefined();
+      expect(await rechecksOf(captured)).toBe(1);
+   });
+
+   it("re-checks nothing in observe mode", async () => {
+      setInputCheckModeForTests("observe");
+      expect(await rechecksOf(await load())).toBe(0);
+   });
+});
+
+describe("what a refused version reports", () => {
+   it("keeps the finding that explains a refusal an unfinished check carried over", async () => {
+      setInputCheckModeForTests("enforce");
+      await writeOrders(false);
+      const refused = await load({ contract });
+      const previous = refused.getInputVerdicts()!;
+      const carried = [...previous.values()].find(
+         (v) => v.verdict === "refused",
+      )!;
+      const explains = carried.findings[0];
+      // The next check could not finish for that input.
+      const next = await load({ contract });
+      const internals = next as unknown as {
+         inputFindings: unknown[];
+         applyInputVerdicts(p: unknown, at: Date): void;
+      };
+      internals.inputFindings = [
+         {
+            ...explains,
+            id: "incomplete",
+            code: "load-check-incomplete",
+            severity: "warn",
+         },
+      ];
+      internals.applyInputVerdicts(previous, new Date());
+      expect(next.refusedInputCount()).toBe(1);
+      const ids = next.getInputFindings().map((f) => f.id);
+      expect(ids).toContain(explains.id);
+      // Each finding once.
+      expect(new Set(ids).size).toBe(ids.length);
+      // `degraded` names a finding the version reports.
+      for (const r of next.refusedSources()) {
+         expect(ids).toContain(r.findingId);
+      }
+   });
+
+   it("checks its inputs again on a manifest bind, compiled against its contract", async () => {
+      setInputCheckModeForTests("enforce");
+      const pkg = await load({ contract });
+      expect(pkg.refusedInputCount()).toBe(0);
+      await writeOrders(false);
+      await pkg.reloadAllModels({});
+      // Compiled from the contract, not the live table: the file still
+      // compiles, and the drifted input is refused.
+      expect(pkg.refusedInputCount()).toBe(1);
+      const error = await run(
+         pkg,
+         "run: orders -> { aggregate: n is count() }",
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(SourceRefusedError);
+      const served = await run(pkg, "run: customers -> { group_by: name }");
+      expect(JSON.stringify(served)).toContain("ann");
+   });
+
+   it("serves nothing when its only source is refused, beside a given", async () => {
+      const lone = writeTempPackage(
+         {
+            "lone.malloy": `##! experimental.givens
+given: REGION :: string
+source: orders is duckdb.table('data/orders.parquet')
+`,
+         },
+         { name: "lone" },
+      );
+      const fs = await import("fs");
+      fs.mkdirSync(path.join(lone.dir, "data"), { recursive: true });
+      const file = path.join(lone.dir, "data", "orders.parquet");
+      const loadLone = async (inputs?: PackageLoadInputs) => {
+         const pkg = await Package.create(
+            "env",
+            "lone",
+            lone.dir,
+            new MalloyConfig({ connections: {} }),
+            false,
+            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
+         );
+         loaded.push(pkg);
+         return pkg;
+      };
+      try {
+         await writer.runSQL(
+            `COPY (SELECT 1 AS id, 2.5::DOUBLE AS amount) TO '${file}' (FORMAT PARQUET)`,
+         );
+         const captured = (await loadLone()).getInputContract()!;
+         await writer.runSQL(
+            `COPY (SELECT 1 AS id) TO '${file}' (FORMAT PARQUET)`,
+         );
+         setInputCheckModeForTests("enforce");
+         const pkg = await loadLone({ contract: captured });
+         expect(pkg.refusedInputCount()).toBe(1);
+         expect(pkg.getInputFindings().map((f) => f.code)).toContain(
+            "load-nothing-servable",
+         );
+      } finally {
+         lone.cleanup();
+      }
+   });
+});
+
 describe("observe mode", () => {
    it("refuses nothing, and compiles live as before refusal shipped", async () => {
       setInputCheckModeForTests("observe");

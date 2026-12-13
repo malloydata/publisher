@@ -1,0 +1,72 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The binding check's read bounds (docs/inputs.md, §4): a read past the
+// load's deadline is never started, and a table whose native-type read
+// failed is unknown, never taken as unchanged.
+import { describe, expect, it } from "bun:test";
+import type { LiveRelation } from "../service/inputs/binding_check";
+import { applyNativeReadings, beforeDeadline, LATE } from "./check_reads";
+
+describe("a check read bounded by the load's deadline", () => {
+   it("is never started past the deadline", async () => {
+      let started = 0;
+      const answer = await beforeDeadline(async () => {
+         started++;
+         return "read";
+      }, performance.now() - 1);
+      expect(answer).toBe(LATE);
+      expect(started).toBe(0);
+   });
+
+   it("answers a read that settles in time, and LATE for one that does not", async () => {
+      expect(
+         await beforeDeadline(async () => "read", performance.now() + 1_000),
+      ).toBe("read");
+      expect(
+         await beforeDeadline(
+            () => new Promise<string>(() => undefined),
+            performance.now() + 10,
+         ),
+      ).toBe(LATE);
+   });
+});
+
+describe("a table's native types, as the check reads them", () => {
+   const schema = { fields: [{ name: "amount", type: "number" }] };
+   const relation = (): LiveRelation => ({ schema });
+
+   it("are set from a reading with columns", () => {
+      const live = new Map([["k", relation()]]);
+      applyNativeReadings(live, [{ key: "k", readingKey: "r" }], {
+         r: { columns: [{ name: "amount", nativeType: "DECIMAL(18,3)" }] },
+      });
+      expect(live.get("k")?.nativeTypes?.get("amount")).toBe("DECIMAL(18,3)");
+      expect(live.get("k")?.incomplete).toBeUndefined();
+   });
+
+   it.each(["timed_out", "catalog_query_failed", "connection_failed"] as const)(
+      "are unknown when the table's own read failed (%p): incomplete, so a refused input is not healed",
+      (unread) => {
+         const live = new Map([["k", relation()]]);
+         applyNativeReadings(live, [{ key: "k", readingKey: "r" }], {
+            r: { unread },
+         });
+         expect(live.get("k")?.incomplete).toEqual(["native"]);
+      },
+   );
+
+   it("are unknown when the reading is missing", () => {
+      const live = new Map([["k", relation()]]);
+      applyNativeReadings(live, [{ key: "k", readingKey: "r" }], {});
+      expect(live.get("k")?.incomplete).toEqual(["native"]);
+   });
+
+   it("stand on Malloy's types for a table the catalog holds none for by its nature", () => {
+      const live = new Map([["k", relation()]]);
+      applyNativeReadings(live, [{ key: "k", readingKey: "r" }], {
+         r: { unread: "unparseable" },
+      });
+      expect(live.get("k")?.incomplete).toBeUndefined();
+   });
+});

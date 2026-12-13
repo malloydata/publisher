@@ -2013,8 +2013,9 @@ paths:
             Publish strictly (docs/inputs.md, §4): a version whose inputs
             fail their binding check (a version published with a host's
             `contractLocation`) is refused 424 `INPUTS_REFUSED` with every
-            finding; a warning never refuses. The `strictPublish` setting
-            (on by default) when absent.
+            finding; a warning never refuses. A dry run (`dryRun=true`)
+            answers the same 424. The `strictPublish` setting (on by default)
+            when absent.
           schema:
             type: boolean
       requestBody:
@@ -2098,8 +2099,9 @@ paths:
             forms), with `inferredContracts` and `inputs`, for a host to keep
             and name as `contractLocation` from then on. The version being
             served is left as it is. Refused with 400 for a version that has a
-            contract, for a package with no published versions, and without
-            `reload=true`. `true` and `false` only, as `reload`.
+            contract it can read (a recorded `contractLocation` that cannot be
+            read is no contract), for a package with no published versions, and
+            without `reload=true`. `true` and `false` only, as `reload`.
           required: false
           schema:
             type: boolean
@@ -6099,6 +6101,58 @@ components:
                   sandbox is down; a package is listed once per version. Absent
                   for a package held in the single unversioned slot, and for
                   the other kinds.
+        duckdbMemoryOvercommit:
+          type: object
+          readOnly: true
+          description: >-
+            Present only when the DuckDB instances this process holds could
+            together hold more memory than it has: the sum of each instance's
+            `memory_limit` (the open instances, a package sandbox built and
+            still opening, the native instances it holds outside its cache, the
+            dead ones not yet closed, and the metadata store) exceeds the
+            memory ceiling (`memory.maxBytes`, else the tightest cgroup limit
+            on the process, else the host's memory). Each instance
+            stays inside its own limit while the process is OOM-killed. Lower
+            `duckdb.memoryLimit`, raise `duckdb.memoryBudgetInstances` when the
+            limit is derived, or give the process more memory. Absent when the
+            caps fit.
+          required:
+            - memoryLimitSource
+            - instances
+            - committedBytes
+            - memoryCeilingBytes
+            - memoryCeilingSource
+          properties:
+            memoryLimit:
+              type: string
+              description: >-
+                The `memory_limit` every instance but a storage destination's
+                opens with, as DuckDB reads it (`256MiB`). Absent under `off`,
+                where each instance takes DuckDB's own default.
+            memoryLimitSource:
+              type: string
+              enum: [configured, derived, "off"]
+              description: >-
+                `configured`: the operator set `duckdb.memoryLimit`.
+                `derived`: unset, so half the memory ceiling divided by
+                `duckdb.memoryBudgetInstances`. `off`: DuckDB's per-instance
+                default, counted at 80% of the memory DuckDB detects (the
+                cgroup or host memory, independent of `memory.maxBytes`) each.
+            instances:
+              type: integer
+              description: The DuckDB instances counted.
+            committedBytes:
+              type: integer
+              format: int64
+              description: The sum of their memory limits, in bytes.
+            memoryCeilingBytes:
+              type: integer
+              format: int64
+              description: The memory the process may use, in bytes.
+            memoryCeilingSource:
+              type: string
+              enum: [memory.maxBytes, cgroup, host]
+              description: Where the memory ceiling came from.
         frozenConfig:
           type: boolean
           description:
@@ -6545,7 +6599,8 @@ components:
             bound table. `after_build`: nothing is bound yet; they are
             answered live now and from its table once a build binds one (an
             `extract` item's are never answered live: they fail 409
-            `EXTRACT_AWAITING_BUILD` until then).
+            `SOURCE_REFUSED`, `detail.legacyReason` `EXTRACT_AWAITING_BUILD`,
+            until then).
             `live`: answered live, for `reason`, and a build alone does not
             change that (a failed item with nothing bound is `live`).
             `extract`: a `refused` item with no table of its own whose queries
@@ -6553,7 +6608,8 @@ components:
             (`reason` `extract_reader_stored`). `not_judged`: no serve verdict
             was computed: any other refused item (a refused `extract` item,
             `reason` `extract_finding`, whose queries fail 409
-            `EXTRACT_REFUSED`, included), or a draft a compile planned
+            `SOURCE_REFUSED`, `detail.legacyReason` `EXTRACT_REFUSED`,
+            included), or a draft a compile planned
             without binding. Releases before 0.23.0 said `not_judged` for an
             `extract` item.
         queries:
@@ -6830,13 +6886,14 @@ components:
           type: string
           enum: [error, warn, info]
           description: >-
-            `error` for a finding that would refuse what it breaks once
-            refusal ships; `warn` refuses nothing (`load-type-field-widened`,
+            `error` refuses what it breaks: the sources that read the input
+            answer 409 `SOURCE_REFUSED`, and a strict publish answers 424
+            `INPUTS_REFUSED`; in observe mode (`refuseOnDrift` off) it is
+            only reported. `warn` refuses nothing (`load-type-field-widened`,
             `load-type-field-precision`, `load-contract-large`); `info`
             refuses nothing and reports no fault
             (`load-input-columns-added`: the table or query gained columns
-            since the version's contract was captured). In this release no finding
-            refuses anything.
+            since the version's contract was captured).
         message:
           type: string
           description: What is wrong, for a person, in model names only.
@@ -7014,8 +7071,9 @@ components:
             catalog; its verdict is `serves` while a generation of it is
             bound that its readers accept, within its `freshness.max=`,
             else `awaiting_build`, and its queries are never answered
-            live). An extract refused at load has no verdict; its
-            `MaterializationItem` says why.
+            live), in a dry run's preview and, since 0.25.0, in a served
+            package's `serveVerdicts` too. An extract refused at load has no
+            verdict; its `MaterializationItem` says why.
         verdict:
           type: string
           description: >-
@@ -7411,12 +7469,16 @@ components:
           type: array
           readOnly: true
           description: >-
-            Server-computed, read-only: for each source the package
-            materializes (each `#@ persist` source and each synthesized
-            rollup), whether queries are answered from its table, and when
-            not, why and what to change. Recomputed on every read from the
-            build plan and the binding as they stand, so it moves with each
-            bind. Absent when the package materializes nothing.
+            Server-computed, read-only: for each table the package plans, of
+            every kind (each stored source, persisted view or query and
+            synthesized rollup, and, since 0.25.0, each `#(extract)` its load
+            did not refuse, `tier` `extract`), whether queries are answered
+            from its table, and when not, why and what to change. An
+            extract's row is `serves` or `awaiting_build`, never `live`; its
+            generation facts stay on the `/status` entry's `extracts`.
+            Recomputed on every read from the build plan and the binding as
+            they stand, so it moves with each bind. Absent when the package
+            materializes nothing.
 
 
             A `live` verdict is the package-level form of a live fallback

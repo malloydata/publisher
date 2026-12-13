@@ -6,7 +6,7 @@
 // name, or the contract is refused (docs/inputs.md, decided 2026-12-12).
 import { describe, expect, it } from "bun:test";
 import { rawTypeRefusal } from "./schema_shape";
-import { decodeContract } from "./contract";
+import { buildContract, decodeContract } from "./contract";
 
 describe("a native type in a contract", () => {
    it.each([
@@ -26,6 +26,9 @@ describe("a native type in a contract", () => {
       "Enum8('a' = 1, 'b' = 2)",
       "NUMBER(38,0)",
       "MAP(VARCHAR, INTEGER)",
+      // DuckDB's union type, alone and as a member.
+      "UNION(num INTEGER, str VARCHAR)",
+      "STRUCT(u UNION(a INTEGER, b VARCHAR))",
       // Postgres's enum, composite and range columns, as Malloy reports them.
       "USER-DEFINED",
    ])("reads %p as a type name", (t) => {
@@ -38,6 +41,8 @@ describe("a native type in a contract", () => {
       "INT -x",
       "USER--DEFINED",
       "INT) UNION (SELECT 1",
+      "INT UNION",
+      "UNION(SELECT 1)",
       "VARCHAR(1)/* x */",
       "INT, BIGINT",
       "SELECT",
@@ -102,5 +107,45 @@ describe("a native type in a contract", () => {
          { name: "id", type: "sql native", nativeType: "INT; DROP TABLE t" },
       ];
       expect(() => decodeContract(contract)).toThrow(/columns/);
+   });
+});
+
+describe("a capture over a DuckDB UNION column", () => {
+   it("keeps the table, with the UNION column beside an ordinary one", () => {
+      const union = "UNION(num INTEGER, str VARCHAR)";
+      const contract = buildContract(
+         [
+            {
+               connectionName: "duckdb",
+               handle: "t",
+               kind: "table",
+               columns: "all",
+               sources: new Set(["t"]),
+            },
+         ],
+         {
+            table: () => ({
+               type: "table",
+               name: "duckdb:t",
+               dialect: "duckdb",
+               tablePath: "t",
+               connection: "duckdb",
+               fields: [
+                  { name: "id", type: "number", numberType: "integer" },
+                  { name: "u", type: "sql native", rawType: union },
+               ],
+            }),
+            sql: () => undefined,
+            nativeType: (_c: string, _t: string, column: string) =>
+               column === "u" ? union : "INTEGER",
+         },
+         new Date(0),
+      );
+      expect(contract.inputs).toHaveLength(1);
+      expect(contract.inputs[0].columns.map((c) => c.name)).toEqual([
+         "id",
+         "u",
+      ]);
+      expect(contract.inputs[0].columns[1].nativeType).toBe(union);
    });
 });

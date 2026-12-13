@@ -1,0 +1,76 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The binding check's read bounds (docs/inputs.md, §4): what a read the
+ * load's deadline cut short, or one that failed, leaves unknown. What was
+ * not read is never taken as unchanged, so it never heals a refused input
+ * (decided 2026-12-12).
+ */
+
+import type { LiveRelation } from "../service/inputs/binding_check";
+import { isFailedRead } from "../service/materialization/domain/types";
+import type { UpstreamSchemaReading } from "../service/materialization/domain/upstream_schemas";
+
+/** What {@link beforeDeadline} answers for a read not settled by its deadline. */
+export const LATE: unique symbol = Symbol("late");
+
+/**
+ * The value of the read `start` begins, or {@link LATE} when it has not
+ * settled by `deadline` (a `performance.now()` instant). Past the deadline
+ * `start` is never called, so no read whose answer cannot be used is
+ * started. A read still pending at the deadline is left to settle on its
+ * own; its late value is not read.
+ */
+export async function beforeDeadline<T>(
+   start: () => Promise<T>,
+   deadline: number,
+): Promise<T | typeof LATE> {
+   const left = deadline - performance.now();
+   if (left <= 0) return LATE;
+   const promise = start();
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   try {
+      return await Promise.race([
+         promise,
+         new Promise<typeof LATE>((resolve) => {
+            timer = setTimeout(() => resolve(LATE), left);
+         }),
+      ]);
+   } finally {
+      if (timer) clearTimeout(timer);
+      promise.catch(() => undefined);
+   }
+}
+
+/**
+ * Each table's native types, from the catalog's `readings` (by upstream
+ * table key), into its relation in `live`. A table whose catalog read
+ * failed (timed out, the catalog query or the connection failed) is marked
+ * incomplete (`native`): its types are unknown. A table the catalog holds no
+ * types for by its nature (`not_found`, `ambiguous`, `unparseable`) is
+ * compared on Malloy's types alone, as before.
+ */
+export function applyNativeReadings(
+   live: Map<string, LiveRelation>,
+   reads: readonly { key: string; readingKey: string }[],
+   readings: Readonly<Record<string, UpstreamSchemaReading | undefined>>,
+): void {
+   for (const { key, readingKey } of reads) {
+      const relation = live.get(key);
+      if (!relation) continue;
+      const reading = readings[readingKey];
+      if (reading && "columns" in reading && Array.isArray(reading.columns)) {
+         relation.nativeTypes = new Map(
+            reading.columns.map((c) => [c.name, c.nativeType]),
+         );
+         continue;
+      }
+      const failed =
+         reading === undefined ||
+         ("unread" in reading && isFailedRead(reading.unread));
+      if (failed && relation.schema !== undefined && !relation.nativeTypes) {
+         relation.incomplete = [...(relation.incomplete ?? []), "native"];
+      }
+   }
+}

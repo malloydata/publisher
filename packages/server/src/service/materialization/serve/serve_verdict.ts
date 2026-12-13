@@ -179,14 +179,13 @@ export interface ServeVerdict {
     * The mechanism that declared it, in the table kinds' words: `persist`
     * (`#@ persist` on a source), `materialize` (`#(materialize)`), `view`
     * (`#@ persist` on a view), `query` (`#@ persist` on a named query), or
-    * `preaggregate` (a rollup); `extract` for an `#(extract)`, which only a
-    * dry run's preview judges.
+    * `preaggregate` (a rollup); `extract` for an `#(extract)`
+    * (`PackageMaterialization.withExtractVerdicts`).
     */
    origin: TableOrigin | "extract";
    /**
     * Where its table lives: the source's own connection (`database`), or,
-    * for an extract a dry run's preview judges, its managed catalog
-    * (`extract`).
+    * for an extract, its managed catalog (`extract`).
     */
    tier: Tier;
    /**

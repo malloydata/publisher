@@ -119,6 +119,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "sessions.metadataStatementTimeoutMs":
       "PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS",
    "duckdb.extensionFetchPolicy": "PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY",
+   "duckdb.memoryBudgetInstances": "PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES",
    "duckdb.memoryLimit": "PUBLISHER_DUCKDB_MEMORY_LIMIT",
    "duckdb.sessionsPerDestination": "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION",
    "duckdb.destinationMemoryLimit": "PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT",

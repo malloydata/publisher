@@ -407,14 +407,28 @@ export function checkInferred(
       });
    }
    const liveColumns: ContractColumn[] = [];
+   // Each live column's native type as read, compared as text only: one a
+   // contract could not hold (not a type name, or too long) is dropped from
+   // the column, never from the comparison, so it never reads as unchanged.
+   const liveNative = new Map<string, string>();
    for (const f of fieldsOf(live.schema)) {
-      const column = contractColumnOf(
-         f as Parameters<typeof contractColumnOf>[0],
+      const said =
          typeof f.name === "string"
             ? nativeTypeOf(live.nativeTypes, f.name)
-            : undefined,
+            : undefined;
+      const column = contractColumnOf(
+         f as Parameters<typeof contractColumnOf>[0],
+         said,
       );
-      if (column) liveColumns.push(withNullColumnAsInteger(column));
+      if (!column) continue;
+      liveColumns.push(withNullColumnAsInteger(column));
+      const field = f as { type?: unknown; rawType?: unknown };
+      const raw =
+         said ??
+         (field.type === "sql native" && typeof field.rawType === "string"
+            ? field.rawType
+            : undefined);
+      if (raw !== undefined) liveNative.set(column.name, raw);
    }
    const contractNames = new Set(input.columns.map((c) => c.name));
    const liveNames = new Set(liveColumns.map((c) => c.name));
@@ -466,8 +480,9 @@ export function checkInferred(
                ? "widened"
                : "changed";
       }
-      if (change !== "changed" && want.nativeType && got.nativeType) {
-         const native = nativeChange(want.nativeType, got.nativeType);
+      const gotNative = liveNative.get(got.name) ?? got.nativeType;
+      if (change !== "changed" && want.nativeType && gotNative) {
+         const native = nativeChange(want.nativeType, gotNative);
          if (native === "changed") change = "changed";
          else if (native === "widened") change = "widened";
       }
@@ -822,11 +837,16 @@ export function loadFindingId(identity: {
       .slice(0, 16);
 }
 
-/** `draft` as the finding a load reports, for one version of one package. */
+/**
+ * `draft` as the finding a load reports, for one version of one package.
+ * `phase` is `query` for a re-check a query's warehouse rejection started
+ * (docs/inputs.md, §4, "At query time").
+ */
 export function finishFinding(
    draft: FindingDraft,
    where: { environment: string; package: string; versionId?: string },
    detectedAt: Date,
+   phase: "load" | "query" = "load",
 ): LoadFinding {
    const subject = draft.location?.sourceName ?? where.package;
    return {
@@ -842,7 +862,7 @@ export function finishFinding(
             : {}),
       }),
       ...draft,
-      phase: "load",
+      phase,
       detectedAt: detectedAt.toISOString(),
    };
 }
