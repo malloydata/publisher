@@ -202,9 +202,13 @@ export async function runWithQueryTimeout<T>(
 }
 
 /**
- * Whether `error`, or one it wraps, is Postgres cancelling a statement for
- * its statement timeout: SQLSTATE 57014 with that reason (a cancel request
- * shares the code and says "user request").
+ * Whether `error`, or one it wraps, is the database's statement timeout
+ * ending a statement: Postgres's SQLSTATE 57014 with that reason (a cancel
+ * request shares the code and says "user request"), or SQL Server's
+ * `ETIMEOUT` on a request (the wall-clock deadline the session broker keeps
+ * on a statement, or tedious's own request timeout, which say "Request
+ * failed to complete"), never the `ETIMEOUT` of a login, which is a server
+ * that could not be reached.
  */
 export function isDatabaseStatementTimeout(error: unknown): boolean {
    for (const e of causeChain(error)) {
@@ -215,6 +219,14 @@ export function isDatabaseStatementTimeout(error: unknown): boolean {
       if (
          code === "57014" &&
          /^canceling statement due to statement timeout/i.test(message)
+      ) {
+         return true;
+      }
+      // SQL Server's: a request ended at its deadline, by its code and
+      // tedious's own wording (a login's ETIMEOUT says otherwise).
+      if (
+         code === "ETIMEOUT" &&
+         /^Timeout: Request failed to complete in/.test(message)
       ) {
          return true;
       }

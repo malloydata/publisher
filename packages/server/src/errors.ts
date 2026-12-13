@@ -3373,6 +3373,17 @@ const SESSION_CAP = new RegExp(
 );
 
 /**
+ * SQL Server's table read (`Error fetching schema for table <path>: 0: `)
+ * in front of this server's own session-cap refusal, which carries no SQL
+ * Server error number. Only that refusal: a numbered server error keeps its
+ * number. The path may hold a colon (`dbo."orders:archive"`), so it is read
+ * up to the first `: 0: Connection '`, not the first colon, and across a line
+ * break a quoted segment keeps.
+ */
+export const SQLSERVER_UNNUMBERED_SCHEMA_READ =
+   /^Error fetching schema for table [\s\S]+?: 0: (?=Connection ')/;
+
+/**
  * What a schema read puts in front of the driver's message: Postgres's table
  * read (`Error fetching schema for <path>: `), a `.sql()` source's read
  * (`Invalid SQL, `), and the `Error: ` an error's string form starts with.
@@ -3380,6 +3391,9 @@ const SESSION_CAP = new RegExp(
  * `isTransientDatabaseMessage` strips them.
  */
 const SCHEMA_READ_PREFIXES = [
+   // SQL Server's table read numbers its error, 0 when it has no number, as
+   // a session-cap refusal from this server's own broker has none.
+   SQLSERVER_UNNUMBERED_SCHEMA_READ,
    /^Error fetching schema for [^:]*: /,
    /^Invalid SQL, /,
    /^Error: /,
