@@ -541,6 +541,30 @@ def replay_bytes(d: pathlib.Path) -> None:
         for q, b in (("w0", 5000), ("w1", 10000), ("w2", None))])
 
 
+def latency_noise_first(d: pathlib.Path) -> None:
+    """latency_run, with a replay of the unchanged model an hour before the run's baseline: the first replay on the
+    line, but not the base the kept change was compared with."""
+    history_model_test.write(d, "measurement", [{"run_id": f"l-{LWF}-0", "workflow_run_id": LWF, "kind": "latency",
+                                                 "role": "baseline", "selection": "all", "status": "complete",
+                                                 "started_at": "2026-12-10T00:00:00+00:00"}])
+    history_model_test.write(d, "timing", [{"run_id": f"l-{LWF}-0", "workflow_run_id": LWF, "query_id": "q1",
+                                            "median_ms": 700.0, "served_from": "live", "times_run": 1}])
+    latency_run(d)
+
+
+def two_simulations(d: pathlib.Path) -> None:
+    """Two simulations of one run: sim-old, whose option the kept change wrote, and sim-new, recorded after it."""
+    w = history_model_test.write
+    for sim, at in (("sim-old", "2026-12-10T01:00:00+00:00"), ("sim-new", "2026-12-10T02:00:00+00:00")):
+        w(d, "option", [{"workflow_run_id": LWF, "simulation_id": sim, "option": "fastest", "simulated_at": at}])
+        w(d, "domain_result", [{"workflow_run_id": LWF, "simulation_id": sim, "option": "fastest", "domain": "dash",
+                                "recorded_from": "forecast", "chosen": True, "simulated_at": at}])
+    w(d, "candidate", [{"candidate_id": f"{LWF}_c1", "workflow_run_id": LWF, "kind": "latency", "n": 1,
+                        "option_id": "fastest", "simulation_id": "sim-old", "title": "edit 1"}])
+    w(d, "candidate_event", [{"candidate_id": f"{LWF}_c1", "workflow_run_id": LWF, "at": "2026-12-10T01:30:00+00:00",
+                              "event": "kept"}])
+
+
 FIXTURES = {"decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
             "split": (record_test.retrieval_split,), "latency": (latency_run,), "latency_band": (latency_band,),
@@ -548,7 +572,8 @@ FIXTURES = {"decisions": (decisions,), "edits": (edits,), "later_runs": (later_r
             "rerun": (quality_rerun,), "unsure": (quality_unsure,), "hashes": (model_hashes,), "full": (full_or_not,),
             "option_two": (two_on_one_option,), "pairs_failed": (pairs_failed,), "pairs_noise": (pairs_noise,),
             "pairs_band": (pairs_noise_band,), "beside": (confirms_beside,), "bytes": (replay_bytes,),
-            "two_targets": (record_test.two_target_rows,)}
+            "two_targets": (record_test.two_target_rows,), "noise_first": (latency_noise_first,),
+            "two_sims": (two_simulations,)}
 # The fixtures whose rows are another target's than `t`.
 FIXTURE_TARGETS = {"split": TARGET}
 
@@ -924,6 +949,25 @@ class LatencyFamily(Served):
         self.assertEqual(sorted((r["run_id"], r["role"], r["paired_with"] or "") for r in runs), [
             ("l-1", "confirm", ""), ("l-2", "confirm", ""), ("l-2b", "beside_confirm", "l-2"), ("l-3", "confirm", ""),
             ("l-3b", "beside_confirm", "l-3"), ("l-4", "confirm", ""), ("l-old", "baseline", "")])
+
+    def test_before_is_the_kept_changes_base_not_the_first_replay(self):
+        """latency run 3: the Overview and the Latency headline read the first replay as "before", the change's
+        page the base its keep rule compared with. Both read the base now."""
+        line = self.run_view("noise_first", "latency_history", "over_time", "", "t")
+        self.assertEqual([r["run_id"] for r in line if r["is_first"]], [f"l-{LWF}-1"])
+        rows = SERVER.rows("noise_first", "run: timings -> { where: target = 't' and in_first_replay; group_by: run_id }")
+        self.assertEqual([r["run_id"] for r in rows], [f"l-{LWF}-1"])
+
+    def test_the_domain_pages_read_the_simulation_the_kept_change_came_from(self):
+        """latency run 3: the newer simulation, after the keep, showed the model as it is."""
+        got = {r["simulation_id"] for r in self.run_view("two_sims", "domain_results", "by_option", "", "t")}
+        self.assertEqual(got, {"sim-old"})
+        self.assertEqual({r["simulation_id"] for r in self.run_view("two_sims", "domain_results", "by_domain", "", "t")},
+                         {"sim-old"})
+
+    def test_a_query_pair_says_each_sides_status(self):
+        rows = self.run_view("pairs_failed", "query_pairs", "by_query", "", "t")
+        self.assertTrue(all("candidate_status" in r and "base_status" in r for r in rows))
 
     def test_a_replay_reads_the_bytes_each_row_read(self):
         """One run of each (bytes_once), a day of the workload (each as often as it runs), and how many reported

@@ -730,6 +730,41 @@ source: latency_state_rows is measurement_counted extend {
     before_n is max(kk.change_n) { where: kk.kept_at <= started_at }
 }
 
+#(doc) Each target's "before" replay: the base its first kept latency change (by when its confirm replay ran) was compared with, as the change's confirm stored it on its Comparison. The Latency headline and the change's page then read one before. Empty for a target with no kept latency change.
+source: latency_before is latest_confirm extend {
+  join_one: c is candidate on c.candidate_id = candidate_id
+  join_one: kc is candidate_kept on kc.candidate_id = candidate_id
+  join_one: m is measurement on m.run_id = confirm_run_id
+  join_one: cb is confirm_base on cb.candidate_run_id = confirm_run_id
+} -> {
+  where: c.kind = 'latency' and kc.kept and cb.base_run_id is not null
+  group_by: target is c.target, candidate_id, confirmed_at is m.started_at, base_run_id is cb.base_run_id
+  calculate: nth is row_number() { partition_by: target; order_by: confirmed_at asc, candidate_id asc }
+} -> {
+  where: nth = 1
+  select: target, base_run_id
+}
+
+#(doc) Each usable replay's place on the model's line: the target's first replay of the model people use ("before": its first kept latency change's base, when that base is on the line; else the first) and its latest ("after").
+source: replay_line is measurement_counted extend {
+  join_one: lb is latency_before on lb.target = target
+} -> {
+  where: kind = 'latency' and usable_replay
+  group_by: run_id, target, started_at, in_use, before_run_id is lb.base_run_id
+  calculate:
+    nth is row_number() { partition_by: target, in_use; order_by: started_at asc, run_id asc }
+    nth_desc is row_number() { partition_by: target, in_use; order_by: started_at desc, run_id desc }
+} -> {
+  group_by: run_id, target, in_use, before_run_id, nth, nth_desc
+  aggregate: base_on_line is all(count() { where: in_use and run_id = before_run_id }, target)
+} -> {
+  group_by: run_id
+    is_first is in_use and (pick run_id = before_run_id when base_on_line > 0 else nth = 1)
+    is_latest is in_use and nth_desc = 1
+} extend {
+  primary_key: run_id
+}
+
 #(doc) Each usable replay with which model it measured (`state_n`), as quality_states reads a check.
 source: latency_states is latency_state_rows extend {
   dimension: state_n is
@@ -749,6 +784,7 @@ source: latency_states is latency_state_rows extend {
 source: latency_history is latency_states extend {
   primary_key: run_id
   join_one: x is kept_changes on x.target = target and x.change_n = state_n
+  join_one: rl is replay_line on rl.run_id = run_id
   dimension:
     #(doc) Which model it measured, in words: "Before any change", "With Latency change 1", or "Not kept: ...".
     state_label is
@@ -760,13 +796,13 @@ source: latency_history is latency_states extend {
     state_change_title is x.title
     #(doc) The measurement a click on its point opens: itself.
     open_run_id is run_id
-    #(doc) The target's first replay of the model people use: "before".
-    is_first is in_use and nth = 1
+    #(doc) The target's first replay of the model people use: "before" (replay_line: its first kept latency change's base, when that base is on the line).
+    is_first is rl.is_first ?? false
     #(doc) The same model as the point before it on the line, measured again.
     measured_again is in_use and nth > 1 and (
       (state_n is null and state_before is null) or state_n = state_before) ?? false
     #(doc) The target's latest replay of the model people use: "after".
-    is_latest is in_use and nth_desc = 1
+    is_latest is rl.is_latest ?? false
   #(doc) Before and after: the first and the latest replay of the model people use, one row each (one row with both flags when there is only one).
   view: first_and_latest is {
     where: is_first or is_latest
