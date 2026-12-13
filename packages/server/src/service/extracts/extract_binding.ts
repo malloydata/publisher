@@ -213,6 +213,7 @@ import { renameIdentifiers } from "./extract_rename";
 import { databricksNameParts } from "./databricks_names";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import { sqlserverTableParts } from "./sqlserver_table_path";
+import { trinoNameParts } from "./trino_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
    DEFAULT_DESCRIBE_TIMEOUT_MS,
@@ -842,12 +843,12 @@ export function unqualifiedRead(
    packageRoot: string,
 ): ExtractRefusal | { file: string } | { url: string } | undefined {
    if (type === "mysql") return mysqlUnqualified(queryName, connection, path);
-   // A Snowflake or Databricks table is never a file or a URL, and its parts
-   // are split by its identifier rules: `"my.db".orders` names two parts on
-   // Snowflake, not three, `` `my.cat`.s.t `` three on Databricks, and a
-   // quoted part may hold a `/`.
+   // A Snowflake, Databricks or Trino table is never a file or a URL, and
+   // its parts are split by its identifier rules: `"my.db".orders` names two
+   // parts on Snowflake, not three, `` `my.cat`.s.t `` three on Databricks,
+   // and a quoted part may hold a `/`.
    const snowflake = type === "snowflake";
-   const tableOnly = snowflake || type === "databricks";
+   const tableOnly = snowflake || type === "databricks" || type === "trino";
    const outside = (): ExtractRefusal => ({
       code: "extract-file-outside-package",
       message: `${queryName} reads the file ${path} on ${connection}, outside the package: an extract reads a file by a path inside the package or by a URL`,
@@ -887,7 +888,7 @@ export function unqualifiedRead(
    const { parts, part, prefixes } = partsRequired(type);
    // A Snowflake path that is not a well-formed name names no table: it is
    // refused as such (an empty part, a character a bare name cannot hold),
-   // never split on its dots. A Databricks one names none of its parts.
+   // never split on its dots. A malformed Databricks or Trino path names no part.
    const named =
       path === undefined
          ? []
@@ -895,9 +896,11 @@ export function unqualifiedRead(
            ? snowflakeNameParts(path)
            : type === "databricks"
              ? (databricksNameParts(path) ?? [])
-             : type === "sqlserver"
-               ? (sqlserverTableParts(path) ?? [])
-               : path.split(".");
+             : type === "trino"
+               ? trinoNameParts(path)
+               : type === "sqlserver"
+                 ? (sqlserverTableParts(path) ?? [])
+                 : path.split(".");
    if (named === undefined) {
       return {
          code: "extract-table-unqualified",
@@ -910,6 +913,14 @@ export function unqualifiedRead(
       return {
          code: "extract-table-unqualified",
          message: `${queryName} reads ${path} on ${connection} through the linked server ${named[0]}: an extract's table name hashes the dataset ${connection} reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('${named.slice(1).join(".")}')`,
+      };
+   }
+   // Trino names a table in at most three parts: a fourth is a dot that
+   // belongs in a quoted name.
+   if (type === "trino" && named.length > parts) {
+      return {
+         code: "extract-table-unqualified",
+         message: `${queryName} reads ${path} on ${connection}, a name of ${named.length} parts: a Trino table is named catalog.schema.table, so quote a part that holds a dot, as ${connection}.table('${named.slice(0, parts - 1).join(".")}."${named.slice(parts - 1).join(".")}"')`,
       };
    }
    if (path !== undefined && named.length >= parts) return undefined;

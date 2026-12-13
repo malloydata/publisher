@@ -2954,6 +2954,31 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       );
    });
 
+   it("reads a Trino path by Trino's identifier rules, and never as a file", async () => {
+      // A dot inside quotes is part of the name: two parts, not three.
+      expect(await errorFor("trino", '"my.schema".orders')).toContain(
+         `src.table('<catalog>."my.schema".orders')`,
+      );
+      // A name that looks like a file is still a table: four parts are
+      // refused (Trino names at most three), its dotted part quoted reads.
+      expect(await errorFor("trino", "hive.raw.orders.csv")).toContain(
+         `[extract-table-unqualified] q_extract reads hive.raw.orders.csv on src, a name of 4 parts: a Trino table is named catalog.schema.table, so quote a part that holds a dot, as src.table('hive.raw."orders.csv"')`,
+      );
+      expect(await errorFor("trino", 'hive.raw."orders.csv"')).not.toContain(
+         "extract-",
+      );
+      expect(await errorFor("trino", "/data/orders.csv")).toContain(
+         "extract-table-unqualified",
+      );
+      // A malformed path names no part.
+      expect(await errorFor("trino", 'hive."raw.orders')).toContain(
+         "without naming its catalog and schema",
+      );
+      expect(await errorFor("trino", '"hive"."raw"."orders"')).not.toContain(
+         "extract-",
+      );
+   });
+
    it("names a package file by its path and content: an edit to the file moves the address", async () => {
       const addressFor = async (rows: string) => {
          const dir = writePackage(`files_${rows.length}`, {
