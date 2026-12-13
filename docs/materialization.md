@@ -1678,8 +1678,11 @@ every rollup over a source on that reach, and every planned extract the index re
 (an index on an extract's reader, `credible.table('orders')` or `orders extend { … }`, lists it). An
 extract's address is the same for each of its generations, so a run that builds a new generation
 names it in its manifest's entries and the recipe below re-embeds the index; an extract the plan
-refuses has no table and is not listed. It is transitive, so an index over `y` built on `z`
-lists both. It is deliberately an over-approximation: an extra id costs a needless re-embed, never
+refuses has no table and is not listed. It is transitive through stored tables, so an index over
+`y` built on stored `z` lists both. It stops at an extract: an index on an extract's reader lists
+that extract and not the extracts its query reads, since the reader reads only that extract's
+generation, which does not change until that extract is rebuilt, and that rebuild names it in the
+run's manifest. It is deliberately an over-approximation: an extra id costs a needless re-embed, never
 a stale index. They are content addresses, the keys of `BuildManifest.entries` and of a run's
 failures, unlike `BuildNode.dependsOn`, which names sourceIDs.
 
