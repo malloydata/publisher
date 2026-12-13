@@ -9,7 +9,7 @@
  * absolute path, holding the `contract` a publish answered (both forms).
  */
 
-import { BadRequestError } from "../../errors";
+import { BadRequestError, ContractLocationUnreadableError } from "../../errors";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
@@ -263,14 +263,16 @@ export async function readContractLocation(
       });
    } catch (error) {
       if (error instanceof LocationTooLargeError) {
-         throw new BadRequestError(
+         throw new ContractLocationUnreadableError(
             `The contract at ${location} is over the ${CONTRACT_MAX_BYTES}-byte limit.`,
          );
       }
       // Nothing at the location is the caller's to fix; anything else (a
       // timeout, the network, credentials) is the server's.
       if (isNotFound(error)) {
-         throw new BadRequestError(`No contract at ${location}.`);
+         throw new ContractLocationUnreadableError(
+            `No contract at ${location}.`,
+         );
       }
       throw new Error(
          `Could not read the contract at ${location}: ${(error as Error).message}`,
@@ -281,7 +283,7 @@ export async function readContractLocation(
    try {
       text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
    } catch {
-      throw new BadRequestError(
+      throw new ContractLocationUnreadableError(
          `The contract at ${location} is unusable: it is not UTF-8 text`,
       );
    }
@@ -295,7 +297,9 @@ export async function readContractLocation(
       // The decode's error rides along, so a later load can tell an
       // unchecked declared type from another unreadable contract.
       throw Object.assign(
-         new BadRequestError(`The contract at ${location} is unusable: ${why}`),
+         new ContractLocationUnreadableError(
+            `The contract at ${location} is unusable: ${why}`,
+         ),
          { cause: error },
       );
    }

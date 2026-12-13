@@ -990,12 +990,14 @@ export class Reclaimer {
     * by its table segment anywhere: a sibling version may serve it), and a
     * table another package has marked since; a table another run of the
     * package is writing now (`inFlightElsewhere`, or an active run's
-    * recorded WRITES_TABLES_KEY), which may hold that run's rows since. Nor
+    * recorded writes), which may hold that run's rows since; and a table a
+    * loaded copy of any package is bound to ({@link keepSet}). Nor
     * anything once the run's own record is terminal: it committed before the
     * abort reached it, and its record serves them. Nothing is dropped when the
     * run's own record is gone already (a retire that stopped waiting for
     * it removed the package's records), since what other runs named can no
-    * longer be read. Best-effort: never throws.
+    * longer be read, nor while a loaded copy cannot say which tables it is
+    * bound to. Best-effort: never throws.
     */
    async reclaimRetiredRunTables(request: {
       environment: MaterializationEnvironment;
@@ -1046,23 +1048,27 @@ export class Reclaimer {
                   );
                   return;
                }
-               const stillReferenced = tablesStillReferenced(
+               // What another run is writing now (a newer run may have
+               // rewritten a table at the same name since this one wrote it),
+               // and what a loaded copy is bound to.
+               const kept = await this.keepSet(
+                  request.environment,
+                  environmentId,
                   listed,
-                  (other) => other.id !== runId,
+                  {
+                     references: (other) => other.id !== runId,
+                     writer: runId,
+                     inFlight: request.inFlightElsewhere,
+                  },
                );
-               // What another run is writing now: a newer run may have rewritten
-               // a table at the same name since this one wrote it.
-               const writing = [
-                  ...(request.inFlightElsewhere ?? []),
-                  ...listed
-                     .filter((m) => m.id !== runId && isActiveRun(m.status))
-                     .flatMap((m) =>
-                        tableNamesIn(m.metadata, WRITES_TABLES_KEY),
-                     ),
-               ];
-               for (const table of writing) {
-                  stillReferenced.add(leafReferenceKey(table));
+               if ("unknownCopy" in kept) {
+                  logger.warn(
+                     "Not dropping a retired run's tables: a loaded copy cannot say which tables it is bound to",
+                     { runId, packageName, copy: kept.unknownCopy },
+                  );
+                  return;
                }
+               const stillReferenced = kept.keep;
                const owed = await this.deps.dropManifestEntries(
                   request.environment,
                   environmentName,
@@ -1241,38 +1247,19 @@ export class Reclaimer {
          return;
       }
       const sweptIds = new Set(swept.map((m) => m.id));
-      const stillReferenced = tablesStillReferenced(
-         listed,
-         (other) => !sweptIds.has(other.id),
-      );
-      for (const table of [
-         ...active.flatMap(writing),
-         ...(request.inFlight?.() ?? []),
-      ]) {
-         stillReferenced.add(leafReferenceKey(table));
-      }
       // What a loaded copy serves: a host's manifest, an extract generation.
-      const copies = [
-         ...(await this.loadedCopies(environment, environmentId, (pkg) =>
-            boundNames(pkg, "boundTableNames"),
-         )),
-         ...(await this.loadedCopies(environment, environmentId, (pkg) =>
-            boundNames(pkg, "boundStorageTableNames"),
-         )),
-      ];
-      const unknown = copies.find((c) => c.names === undefined);
-      if (unknown) {
+      const kept = await this.keepSet(environment, environmentId, listed, {
+         references: (other) => !sweptIds.has(other.id),
+         inFlight: request.inFlight?.() ?? [],
+      });
+      if ("unknownCopy" in kept) {
          logger.warn(
             "Keeping the tables of swept runs: a loaded copy cannot say which tables it is bound to",
-            { packageName, copy: unknown.label },
+            { packageName, copy: kept.unknownCopy },
          );
          return;
       }
-      for (const copy of copies) {
-         for (const name of copy.names!) {
-            stillReferenced.add(leafReferenceKey(name));
-         }
-      }
+      const stillReferenced = kept.keep;
       // Past the deadline no drop starts; the one running is awaited.
       const deadline = new AbortController();
       const timer = setTimeout(() => {
@@ -1637,6 +1624,63 @@ export class Reclaimer {
                `again, or delete the run it serves) first.`,
          );
       }
+   }
+
+   /**
+    * The one keep-set every reclaim occasion drops past (dropManifestEntries'
+    * `stillReferenced`), so none can drop a table another occasion keeps:
+    * - a table a committed run of the package names, among the runs
+    *   `references` admits (omitted: the occasion decides run references by
+    *   its own guards, as the renamed-table reclaim does);
+    * - a table a run of the package other than `writer` is writing now: an
+    *   active run's recorded writes and write targets, and `inFlight`;
+    * - a table any loaded copy of any package in the environment is bound
+    *   to, in a database (`boundTableNames`) or a storage destination
+    *   (`boundStorageTableNames`): a host's manifest, an extract generation.
+    *
+    * `unknownCopy` instead when a loaded copy cannot say which tables it is
+    * bound to: the occasion then drops nothing.
+    */
+   private async keepSet(
+      environment: MaterializationEnvironment,
+      environmentId: string,
+      listed: Materialization[],
+      options: {
+         references?: (other: Materialization) => boolean;
+         writer?: string;
+         inFlight?: readonly string[];
+      },
+   ): Promise<{ keep: Set<string> } | { unknownCopy: string }> {
+      const keep = options.references
+         ? tablesStillReferenced(listed, options.references)
+         : new Set<string>();
+      for (const table of [
+         ...listed
+            .filter((m) => m.id !== options.writer && isActiveRun(m.status))
+            .flatMap((m) => [
+               ...tableNamesIn(m.metadata, WRITES_TABLES_KEY),
+               ...writeTargetsIn(m.metadata ?? null).map(
+                  (t) => t.physicalTableName,
+               ),
+            ]),
+         ...(options.inFlight ?? []),
+      ]) {
+         keep.add(leafReferenceKey(table));
+      }
+      const copies = [
+         ...(await this.loadedCopies(environment, environmentId, (pkg) =>
+            boundNames(pkg, "boundTableNames"),
+         )),
+         ...(await this.loadedCopies(environment, environmentId, (pkg) =>
+            boundNames(pkg, "boundStorageTableNames"),
+         )),
+      ];
+      const unknown = copies.find((c) => c.names === undefined);
+      if (unknown) return { unknownCopy: unknown.label };
+      for (const copy of copies) {
+         for (const name of copy.names!) keep.add(leafReferenceKey(name));
+      }
+      return { keep };
    }
 
    /**
@@ -2182,6 +2226,10 @@ export class Reclaimer {
     *    move that kept its name is never dropped: kept,
     *    listed, and logged as `may_be_served`, since it may be the very
     *    table the package serves now.
+    * 6. No run writes it now and no loaded copy of any package is bound to
+    *    it ({@link keepSet}, checked by the drop): left in place and still
+    *    recorded. While a loaded copy cannot say which tables it is bound
+    *    to, nothing is dropped.
     *
     * A table in a storage destination that is no longer configured cannot
     * be reached: kept and listed, `destination_missing`.
@@ -2381,9 +2429,23 @@ export class Reclaimer {
          for (const entry of toDrop) retried.add(entryRenamedKey(entry));
          toDrop.length = 0;
       }
+      // The guards decided the run references; a table a run writes now or
+      // a loaded copy is bound to is kept as every reclaim keeps it.
+      const keeping =
+         toDrop.length > 0
+            ? await this.keepSet(environment, environmentId, runs, {})
+            : { keep: new Set<string>() };
+      if ("unknownCopy" in keeping) {
+         logger.warn(
+            "Keeping the tables readable names replaced: a loaded copy cannot say which tables it is bound to",
+            { packageName, copy: keeping.unknownCopy },
+         );
+         for (const entry of toDrop) retried.add(entryRenamedKey(entry));
+         toDrop.length = 0;
+      }
       let owed: ManifestEntry[] = [];
       const skipped: ManifestEntry[] = [];
-      if (toDrop.length > 0) {
+      if (toDrop.length > 0 && "keep" in keeping) {
          // 3 is checked by the drop, table by table.
          owed = await this.deps.dropManifestEntries(
             environment,
@@ -2392,7 +2454,7 @@ export class Reclaimer {
             runId,
             "reclaim",
             toDrop,
-            new Set(),
+            keeping.keep,
             options.connectionFor,
             skipped,
          );
@@ -2884,31 +2946,21 @@ export class Reclaimer {
       );
       if (runs.length === 0) return;
       const reclaimed = new Set(runs.map((m) => m.id));
-      const stillReferenced = tablesStillReferenced(
-         listed,
-         (other) => !reclaimed.has(other.id),
-      );
-      // A table a loaded copy is bound to (a host's manifest, an extract
-      // generation it serves) is kept as a run's reference is.
-      const copies = await this.loadedCopies(
-         environment,
-         environmentId,
-         (pkg) => boundNames(pkg, "boundStorageTableNames"),
-      );
-      const unknown = copies.find((c) => c.names === undefined);
-      if (unknown) {
+      // A table another run references or writes, or a loaded copy is
+      // bound to (a host's manifest, an extract generation it serves), is
+      // kept.
+      const kept = await this.keepSet(environment, environmentId, listed, {
+         references: (other) => !reclaimed.has(other.id),
+      });
+      if ("unknownCopy" in kept) {
          // Which tables it serves cannot be told: nothing is reclaimed.
          logger.warn(
             "A retired version's tables are kept: a loaded copy cannot say which tables it is bound to",
-            { environmentId, packageName, copy: unknown.label },
+            { environmentId, packageName, copy: kept.unknownCopy },
          );
          return;
       }
-      for (const copy of copies) {
-         for (const name of copy.names!) {
-            stillReferenced.add(leafReferenceKey(name));
-         }
-      }
+      const stillReferenced = kept.keep;
       // Never through getPackage: the version is out of service, and its
       // package-local duckdb went with its unload.
       const connectionFor = await this.connectionResolverFor(

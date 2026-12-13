@@ -5,8 +5,8 @@
  * A manifest bind reads the columns of every table it binds. When that read
  * fails for a transient reason (the database had no session for it), a
  * package that already serves stored tables keeps serving them, as a
- * refresh keeps the stored tables of an upstream it could not read
- * (`upstream_unread`): the bind is not applied, so no table goes live on
+ * refresh keeps the stored tables of an upstream it could not read: the
+ * bind is not applied, so no table goes live on
  * the database that just refused a read.
  *
  * - A bind that may serve on (`serve-live`) reports `bind_failed`, keeps the
