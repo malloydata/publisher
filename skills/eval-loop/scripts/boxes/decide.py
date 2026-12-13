@@ -330,7 +330,10 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
     cmp_ = replay_lists(c, cond["band"], cond["min_delta_ms"])
     aside = (cmp_ or {}).get("set_aside") or []
     slow = [f"{s['qid']} {fmt(s['before_ms'])} -> {fmt(s['after_ms'])} ms" for s in (cmp_ or {}).get("slower") or []]
-    result, reason = decide_rules.latency_keep(cmp_, answered=c.candidate_totals.get("answered"), aimed=aims)
+    t = c.candidate_totals
+    result, reason = decide_rules.latency_keep(cmp_, answered=t.get("answered"), aimed=aims,
+                                               aborted=t.get("status") in ("aborted", "incomplete"),
+                                               simulated=bool(t.get("simulated")))
     named = {"rows_changed": cmp_ and cmp_["rows_changed"], "query_failed": cmp_ and cmp_["broke"],
              "slower": slow, "answers_unchecked": cmp_ and cmp_["missing"] + cmp_["rows_unverifiable"]
              + cmp_["table_unchecked"],

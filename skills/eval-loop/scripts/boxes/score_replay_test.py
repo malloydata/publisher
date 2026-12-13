@@ -132,6 +132,14 @@ class Referee(unittest.TestCase):
         self.assertEqual(([(i["qid"], i["candidate_status"]) for i in c.items], c.candidate_totals["narrowed_to"]),
                          ([("a", "same"), ("b", "same"), ("c", "undecided")], ["a", "b"]))
 
+    def test_a_failed_or_simulated_replay_is_undecided_on_the_box_path_too(self):
+        # The owner's ruling U6: as R measure --confirm decides it.
+        broke = [row(q, None, None, error="HTTP 500") for q in ("a", "b")] + [row("c", 300, source="users", by=T)]
+        self.assertEqual(boxes_outcome(BASE, broke)[0], ("undecided", "aborted"))
+        sim = [{**row("a", 50, by=T), "served_by": {"kind": T, "mode": "simulated", "measuredOn": "live"}},
+               row("b", 200), row("c", 300, source="users")]
+        self.assertEqual(boxes_outcome(BASE, sim)[0], ("undecided", "simulated"))
+
     def test_each_decision_says_why(self):
         reasons = {name: boxes_outcome(*case)[1].reason for name, case in CASES.items()}
         self.assertEqual(reasons["no stored table answered"],

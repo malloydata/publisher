@@ -42,7 +42,8 @@ an item whose answer held and whose time is the query's own (`timed`); None
 otherwise. Each verdict also says what answered the query (`answered`,
 `answered_from`: a stored table, live, or None when the server did not say).
 A set-aside verdict also keeps the kind its rows had (`kind`).
-Totals: `items`, each status's count, `answers` (qid -> the kind, as
+Totals: `items`, each status's count, `status` (measure_rules.run_status
+over the rows) and `simulated` (a table answered in simulated mode), `answers` (qid -> the kind, as
 above, or added, missing, not_run), `compared` (the items an answer was
 compared on (COMPARED); None when the goldens
 hold nothing, so no comparison could be read), `answered` (each query that
@@ -68,7 +69,7 @@ import json
 import math
 from typing import Any
 
-from boxes import compare_rules, values
+from boxes import compare_rules, measure_rules, values
 from boxes.measure_replay import rows_sha
 
 import ledger  # noqa: E402
@@ -272,6 +273,11 @@ def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values
             **{f: summary[f] for f in ("weighted_ms", "total_ms", "p50_ms", "p95_ms", "max_ms", "errors")},
             "goldens_from": froms[0] if len(froms) == 1 else froms,
             "answered": {v["qid"]: v["answered"] for v in verdicts if v["finished"]},
+            # Measure's run status over these rows (too many errors: incomplete),
+            # and whether a table answered in simulated mode (none exists): the
+            # keep rule's first two tests, as R reads them off the run.
+            "status": measure_rules.run_status(stopped=False, moved=False, items=len(rows), void=summary["errors"]),
+            "simulated": any((r.get("served_by") or {}).get("mode") == "simulated" for r in rows),
             "rewritten": [v["qid"] for v in verdicts if v.get("rewritten")]}
 
 
