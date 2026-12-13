@@ -64,7 +64,7 @@ Read the file when you reach the moment, not the summary here.
 | **b. eval** | Judge the answer; score which required entities retrieval delivered | `score` |
 | **c. diagnose** | Why it failed, who owns it | `issue` / `issue_status` in the run's `findings.jsonl`. Do not edit. |
 | **d. improve** | One smallest model edit (`skill:eval-improve`), then the acceptance check | improve writes `candidate`; you write `acceptance_check`. Revert on reject. |
-| **e. checkpoint** | Git commit after the acceptance check kept the edit | `checkpoint` event, then the commit |
+| **e. checkpoint** | Git commit after the acceptance check kept the edit | the commit; a `checkpoint` event only outside `R` ("Checkpoint" below) |
 
 Scrape writes cases; run writes attempts. Do not invent questions and score
 them in one breath. Step d is never a hand edit followed by another full run:
@@ -148,7 +148,10 @@ when the set, the server or the repository changes.
 ## Checkpoint
 
 A checkpoint is a git commit of the model repository after an acceptance
-check accepts. It is not a report and not a remote publish.
+check accepts. It is not a report and not a remote publish. In a workflow run
+(`R`), R records it: `R decide` stores the kept edit with its diff and, once
+committed, its commit, and `R pr` its pull request. Write no `checkpoint`
+event there; the steps below are for a run without `R`.
 
 1. Commit the model files in one commit, with the run's label, `runId` and the
    closed issue ids in the message (`eval.py accept` prints one).
