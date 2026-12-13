@@ -130,7 +130,11 @@ and never to the origin. When the table cannot answer, the query fails with
 here, the extract's own `extract-*` code when it was refused when the package loaded (the message
 says why), and `load-table-expired` past its freshness bound (`freshness.max=`, or twice its
 `freshness.window` when it declares no max). The reason 0.24.x answered (`EXTRACT_AWAITING_BUILD`,
-`EXTRACT_REFUSED`, `EXTRACT_EXPIRED`) is kept on the body's `detail.legacyReason` for one minor; with neither, the last good
+`EXTRACT_REFUSED`, `EXTRACT_EXPIRED`) is kept on the body's `detail.legacyReason` for one minor.
+An extract only has to be fresh enough when the query began: its binding (the generation, the
+last-served fallback and the expiry) is decided once, when the query is pinned, and every
+statement of the query reads the same, so a query that began within the bound finishes, and one
+that began past it is refused before its statement runs; with neither, the last good
 table serves however old. The destination must build into its own `destinationSchema`, never `main` or a schema the
 managed connection reads. In a package that declares extracts, a `.table()` path names an extract target `<t>` as the
 managed connection resolves it in `main`: `<connection>.table('<t>')`, `('main.<t>')`,

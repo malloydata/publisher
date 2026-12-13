@@ -18,7 +18,16 @@ import {
    Runtime,
    type Connection,
 } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setSystemTime,
+   spyOn,
+} from "bun:test";
+import { withPinnedExtracts } from "./extract_pin";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -950,6 +959,110 @@ query: defaulted_extract is pg.table('main.src_orders') -> { select: id }
       expect(
          (await bound.runSQL(`SELECT * FROM credible.extracts.${fresh}`)).rows,
       ).toEqual([{ id: 5 }]);
+   });
+
+   /** Three extracts, one window each, bound with the ages K-D's specs need. */
+   async function pinnedSetUp(name: string) {
+      const dir = writePackage(name, {
+         "p.malloy": `#(extract) into="credible.crossing" freshness.window="30m" freshness.max="1h"
+query: crossing_extract is pg.table('main.src_orders') -> { select: id }
+#(extract) into="credible.late" freshness.window="30m" freshness.max="1h"
+query: late_extract is pg.table('main.src_orders') -> { select: id }
+#(extract) into="credible.flip" freshness.window="1h"
+query: flip_extract is pg.table('main.src_orders') -> { select: id }
+`,
+      });
+      const binder = binderFor(name, dir);
+      const manifest = manifestOf(binder);
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const [crossing, late, flip] = ["crossing", "late", "flip"].map(
+         (t) => [...bound.addresses].find((p) => p.startsWith(`${t}__x`))!,
+      );
+      const start = Date.now();
+      await generation(crossing, 1, `SELECT 1 AS id`);
+      await generation(late, 1, `SELECT 1 AS id`);
+      await generation(flip, 1, `SELECT 1 AS id`);
+      manifest.push(
+         // 59m59s old: 1s inside its 1h bound when the query begins.
+         entryOf(
+            "credible.crossing",
+            crossing,
+            1,
+            new Date(start - 3_599_000).toISOString(),
+         ),
+         // 61m old: past its bound when the query begins.
+         entryOf(
+            "credible.late",
+            late,
+            1,
+            new Date(start - 3_660_000).toISOString(),
+         ),
+         entryOf("credible.flip", flip, 1),
+      );
+      const read = (a: string) =>
+         bound.runSQL(`SELECT * FROM credible.extracts.${a}`);
+      return { manifest, crossing, late, flip, start, read };
+   }
+
+   it("K-D: an extract that crosses its bound between two statements of one query still answers both: it was fresh enough when the query began", async () => {
+      const { manifest, crossing, start, read } =
+         await pinnedSetUp("pinned_cross");
+      try {
+         await withPinnedExtracts([...manifest] as never, async () => {
+            expect((await read(crossing)).rows).toEqual([{ id: 1 }]);
+            setSystemTime(new Date(start + 10_000));
+            expect((await read(crossing)).rows).toEqual([{ id: 1 }]);
+         });
+      } finally {
+         setSystemTime();
+      }
+   });
+
+   it("K-D: an extract past its bound when the query began is refused before its statement runs, whatever the clock reads then", async () => {
+      const { manifest, crossing, late, start, read } =
+         await pinnedSetUp("pinned_late");
+      try {
+         await withPinnedExtracts([...manifest] as never, async () => {
+            expect(errorReason(await failureOf(read(late)))).toBe(
+               "SOURCE_REFUSED",
+            );
+         });
+         // Begun past the bound, then the clock reads earlier: still refused.
+         setSystemTime(new Date(start + 120_000));
+         await withPinnedExtracts([...manifest] as never, async () => {
+            setSystemTime(new Date(start - 120_000));
+            expect(errorReason(await failureOf(read(crossing)))).toBe(
+               "SOURCE_REFUSED",
+            );
+         });
+      } finally {
+         setSystemTime();
+      }
+   });
+
+   it("K-D: every statement of one query reads the generation its first statement read, though the last-served fallback flips mid-query", async () => {
+      const { manifest, flip, read } = await pinnedSetUp("pinned_flip");
+      // Generation 1 serves while the manifest names a generation 2 the
+      // destination does not hold yet.
+      expect((await read(flip)).rows).toEqual([{ id: 1 }]);
+      // It names generation 2 at the snapshot its build will commit next.
+      const next = (await latestSnapshot()) + 1;
+      const two = entryOf("credible.flip", flip, 2);
+      manifest.splice(2, 1, {
+         ...two,
+         extract: { ...two.extract, snapshot: next },
+      });
+      await withPinnedExtracts([...manifest] as never, async () => {
+         expect((await read(flip)).rows).toEqual([{ id: 1 }]);
+         // Generation 2 lands mid-query, at the snapshot the entry names:
+         // a statement deciding afresh would now read it.
+         expect(await generation(flip, 2, `SELECT 2 AS id`)).toBe(next);
+         expect((await read(flip)).rows).toEqual([{ id: 1 }]);
+      });
+      // The next query reads generation 2.
+      await withPinnedExtracts([...manifest] as never, async () => {
+         expect((await read(flip)).rows).toEqual([{ id: 2 }]);
+      });
    });
 
    it("takes a host's freshnessMaxSeconds only as a tightening of the declared bound (divergence 5)", async () => {

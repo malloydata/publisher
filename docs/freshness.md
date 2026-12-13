@@ -70,7 +70,8 @@ Read the cited sections for the rules. In brief:
 - **Extracts** ([extracts](extracts.md#the-build-plan)). `freshness.window` is only a signal that a
   refresh is due. `freshness.max` is the bound, read from the tag only (twice the window when it
   declares none); past it readers answer `409 SOURCE_REFUSED` with `load-table-expired` (§2's rule;
-  `EXTRACT_EXPIRED` before 0.25.0). There is no fallback, since an extract is never live.
+  `EXTRACT_EXPIRED` before 0.25.0). An extract only has to be fresh enough when the query
+  began: its expiry is evaluated once, at the query's pin, and holds for every statement of it. There is no fallback, since an extract is never live.
 - **dbt** ([dbt roadmap S6 and S7](dbt-roadmap.md#the-open-source-primitives)). A finished dbt run
   is the "new data arrived" event, and its dependents rebuild. S7's run-started call, which holds
   dependents' builds while a run is in progress, is open for an external run and needless for a

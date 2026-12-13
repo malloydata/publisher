@@ -77,7 +77,11 @@ import {
    type TableSourceDef,
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
-import { pinnedExtractEntries } from "./extract_pin";
+import {
+   pinnedExtractDecisions,
+   pinnedExtractEntries,
+   pinnedExtractInstant,
+} from "./extract_pin";
 import { createHash } from "crypto";
 import { constants as fsConstants, promises as fsp } from "fs";
 import type { FileHandle } from "fs/promises";
@@ -2271,7 +2275,26 @@ export class ExtractBoundConnection implements Connection {
       const named = [...this.args.targets.values()].filter((t) =>
          sql.toLowerCase().includes(t.address),
       );
-      const states = await this.targetStates(named, destination);
+      // Decided once per query, at its pin: the generation each extract
+      // reads, the last-served fallback and the expiry, so every statement
+      // of one query reads the same generation, and an extract only has to
+      // be fresh enough when the query began (extract_pin.ts).
+      const decided = pinnedExtractDecisions();
+      const at = pinnedExtractInstant() ?? new Date();
+      const keyOf = (t: BoundTarget) => `${this.args.name}\u0000${t.address}`;
+      const undecided = named.filter((t) => !decided?.has(keyOf(t)));
+      const fresh =
+         undecided.length > 0
+            ? await this.targetStates(undecided, destination)
+            : new Map<string, TargetState>();
+      const states = new Map<string, TargetState>();
+      for (const t of named) {
+         const state =
+            (decided?.get(keyOf(t)) as TargetState | undefined) ??
+            fresh.get(t.address)!;
+         decided?.set(keyOf(t), state);
+         states.set(t.address, state);
+      }
       const renames = new Map<string, { table: string; snapshot?: number }>();
       for (const target of named) {
          const state = states.get(target.address)!;
@@ -2307,7 +2330,7 @@ export class ExtractBoundConnection implements Connection {
                   state.served.dataAsOf,
                   this.hostMaxOf(target.declared, state.served.generation),
                ),
-               new Date(),
+               at,
             ) === "expired"
          ) {
             throw new SourceRefusedError(
@@ -2318,7 +2341,7 @@ export class ExtractBoundConnection implements Connection {
                      environment: this.args.env.environmentName,
                      package: this.args.packageName ?? "",
                   },
-                  new Date(),
+                  at,
                ),
                "EXTRACT_EXPIRED",
             );
