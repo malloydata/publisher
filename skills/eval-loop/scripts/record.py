@@ -40,7 +40,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     rule; dropped there, it gets no answer run
   R check [--skip-triage]
                     quality, after run b: classify flips, test validity
-  R judge-check [--run LABEL] [--sample 10] [--repeat 3] [--again] [--max-cost-usd X]
+  R judge-check [--run LABEL] [--sample N (default every answer)] [--repeat 3] [--again] [--max-cost-usd X]
                     judge a sample of a quality run's answers again and store
                     how often a sure verdict changed; once per set version.
                     It prints what it expects to spend (each judgement at
@@ -5446,10 +5446,6 @@ def cmd_candidate(a) -> int:
             raise Refused("a quality candidate names the questions it targets.", "--targets q1,q2")
         if not st.get("baseline_check"):
             raise Refused("there is no VALID baseline check.", "R measure, R measure, R check on the published model")
-        jc = judge_check_refusal(a, st)
-        if jc:
-            past_gate(a, *jc)
-            gates.append(jc[0])
     else:
         if not a.option:
             raise Refused("a latency candidate names the simulated option it writes.", "--option <option>")
@@ -5484,6 +5480,16 @@ def cmd_candidate(a) -> int:
         held = None if skip else search_refusal(ph)
         if held:
             raise Refused(*held)
+        # The judge check guards a paid answer check, so a candidate the free
+        # search check screens goes on without it; and it asks once a workflow
+        # run: a reason stored on an earlier candidate still holds.
+        jc = None if not skip and ph["phase"] == "search" else judge_check_refusal(a, st)
+        if jc and jc[0] in gates_past(a, st):
+            print(f"# {GATE_WORDS[jc[0]]}: an earlier candidate of this workflow run went past it with a reason, "
+                  f"which still holds. {jc[1]}", file=sys.stderr)
+        elif jc:
+            past_gate(a, *jc)
+            gates.append(jc[0])
     paid = answer_checks(st)
     if paid >= a.max_tries:
         raise Refused(f"{paid} candidates that cost an answer check were already tried in this workflow run "
@@ -7720,8 +7726,15 @@ def cmd_judge_check(a) -> int:
               f"--again to run another.", file=sys.stderr)
         return 0
     import check_judge
-    expected, _ = check_judge.estimate(run, len(check_judge.sample_answers(run, a.sample or EVERY_ANSWER)),
-                                       a.repeat)
+    from boxes import measure_rules
+    answers = len(check_judge.sample_answers(run, a.sample or EVERY_ANSWER))
+    expected, default_cap = check_judge.estimate(run, answers, a.repeat)
+    too_much = measure_rules.over_cap(expected, a.max_cost_usd if a.max_cost_usd is not None else default_cap,
+                                      answers, "answer")
+    if too_much:
+        again = "--again " if a.again else ""
+        raise Refused(f"the judge check {too_much[0]}.",
+                      " or ".join(f"R judge-check {again}{f}" for f in too_much[1]))
     budget_refusal(a, st, expected, "the judge check")
     report = run / "judge_check.json"
     rc, _ = call(["SCRIPT", "check_judge.py", "--set", str(a.set_dir), "--from-run", str(run),
@@ -7834,6 +7847,12 @@ def judge_check_refusal(a, st: State) -> tuple[str, str, str] | None:
                 f"problems, not the model's" + (f" ({', '.join(mixed)})" if mixed else "") + ".",
                 "fix their rubrics (R repair --golden, reference/repair-agent.md), then R judge-check --again")
     return None
+
+
+def gates_past(a, st: State) -> set[str]:
+    """The gates an earlier candidate of this workflow run went past with a reason."""
+    return {g for r in stored_rows(a, "candidate") if r.get("workflow_run_id") == st.wf
+            for g in str(r.get("gates") or "").split(",") if g}
 
 
 def why_given(a) -> str:

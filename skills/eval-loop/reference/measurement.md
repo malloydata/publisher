@@ -170,7 +170,8 @@ above, and its cost counts toward the run's spend afterwards.
 
 `R judge-check` and `eval.py diagnose` take `--max-cost-usd` too. With none
 given, each caps itself at `measure_rules.calls_cap`: each judgement, or each
-diagnosing agent and the grouping agent, priced as one answer. At the cap
+diagnosing agent and the grouping agent, priced as one answer. Each refuses to
+start when its estimate passes the cap (`measure_rules.over_cap`). At the cap
 neither starts new work: it names what it did not do, stores no judge check
 and no findings, and exits 1.
 

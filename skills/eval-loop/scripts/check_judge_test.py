@@ -173,8 +173,10 @@ class JudgeSample(unittest.TestCase):
         from unittest import mock
         out, said = self.root / "r.json", io.StringIO()
         judge = lambda *a, **k: {"verdict": "match", "judge_cost_usd": 0.3}  # noqa: E731
+        # The estimate fit the cap; the judge cost more than it said.
         with mock.patch.object(cj.score_answer, "run_judge", judge), \
                 mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                mock.patch.object(cj, "estimate", lambda *a: (0.4, 0.5)), \
                 contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
                           "--out", str(out), "--max-cost-usd", "0.5"])
@@ -185,6 +187,22 @@ class JudgeSample(unittest.TestCase):
         self.assertIn(f"stopped at the cost cap: the judge has cost $0.60, at or over --max-cost-usd 0.5, "
                       f"so 1 answer(s) were not judged again: {left}. Fix: R judge-check --again with a larger "
                       f"--max-cost-usd", said.getvalue())
+
+    def test_it_refuses_before_spending_when_the_estimate_passes_the_cap(self):
+        import contextlib
+        import io
+        from unittest import mock
+        out, said, judged = self.root / "r.json", io.StringIO(), []
+        with mock.patch.object(cj.score_answer, "run_judge", lambda *a, **k: judged.append(1)), \
+                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                mock.patch.object(cj, "estimate", lambda *a: (4.01, 6.03)), \
+                contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--out", str(out),
+                          "--max-cost-usd", "2"])
+        self.assertEqual((rc, judged, out.exists()), (2, [], False))
+        self.assertIn("refused: the judge check expects about $4.01 for 2 answer(s), past its cost cap $2, so it "
+                      "would stop part way and store nothing. Fix: run it again with --max-cost-usd 7",
+                      said.getvalue())
 
     def test_it_prices_each_judgement_at_what_the_runs_judge_spent_per_answer(self):
         from boxes import measure_rules

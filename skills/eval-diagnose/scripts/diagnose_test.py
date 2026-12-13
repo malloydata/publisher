@@ -738,7 +738,9 @@ class CostCap(unittest.TestCase):
             return {"qid": q, "cost_usd": 0.3, "component": "get_context/model", "primary_code": "OTHER",
                     "owner": "model"}
         said = io.StringIO()
+        # The estimate fit the cap; the agents cost more than it said.
         with mock.patch.object(diagnose, "diagnose_one", one), \
+                mock.patch.object(diagnose, "estimate", lambda *a: (0.4, 0.5)), \
                 mock.patch.object(diagnose, "cluster", lambda *a, **k: self.fail("clustered past the cap")), \
                 contextlib.redirect_stdout(said):
             rc = diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
@@ -752,6 +754,20 @@ class CostCap(unittest.TestCase):
                       "--max-cost-usd 0.5, so 1 question(s) were not diagnosed (q3) and the diagnoses were not "
                       "grouped. Fix: eval.py diagnose again with a larger --max-cost-usd; a question already "
                       "diagnosed is read back, not paid for again", said.getvalue())
+
+    def test_it_refuses_before_any_agent_when_the_estimate_passes_the_cap(self):
+        import contextlib
+        import io
+        said = io.StringIO()
+        with mock.patch.object(diagnose, "diagnose_one", lambda *a, **k: self.fail("an agent started")), \
+                contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            rc = diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
+                                "--max-cost-usd", "0.6"])
+        # Three questions and the grouping agent at $0.25 each: $1.00, past $0.6; two calls fit.
+        self.assertEqual(rc, 2)
+        self.assertIn("refused: the diagnosis expects about $1.00 for 4 agent call(s), past its cost cap $0.6, so "
+                      "it would stop part way and store nothing. Fix: run it again with --limit 1 or "
+                      "--max-cost-usd 2", said.getvalue())
 
     def test_it_prices_its_agents_at_what_one_answer_of_the_run_cost(self):
         from boxes import measure_rules

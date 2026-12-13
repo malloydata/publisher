@@ -14,6 +14,8 @@ It never reads a golden and never says right or wrong.
 """
 from __future__ import annotations
 
+import math
+
 from typing import Any, Iterable
 
 # ---------------------------------------------------------------- the answerer's limits
@@ -84,6 +86,21 @@ def paid_calls(calls: int, per_call_usd: float | None = None) -> tuple[float, fl
     The command prints both before it spends."""
     per = per_call_usd if per_call_usd and per_call_usd > 0 else DEFAULT_ANSWER_USD
     return round(calls * per, 2), cost_cap(calls, per)
+
+
+def over_cap(expected: float, cap: float, units: int, unit: str,
+             sample_flag: str = "--sample") -> tuple[str, list[str]] | None:
+    """Why paid work that is not an answer run must not start, and the flags
+    that fix it: its estimate (`expected` dollars for `units` items) passes
+    its cost cap, so it would stop part way, store nothing and still be paid
+    for. The fixes are a sample of items that fits the cap, or a cap that
+    fits the estimate. None when it fits."""
+    if units <= 0 or expected <= cap:
+        return None
+    fits = int(cap // (expected / units))
+    return (f"expects about ${expected:.2f} for {units} {unit}(s), past its cost cap ${cap:g}, so it would stop "
+            f"part way and store nothing",
+            ([f"{sample_flag} {fits}"] if fits else []) + [f"--max-cost-usd {math.ceil(expected * CAP_MARGIN):g}"])
 
 
 # Seconds one get_context call of a search check may take. Chosen by

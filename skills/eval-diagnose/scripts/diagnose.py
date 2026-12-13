@@ -1063,6 +1063,14 @@ def main(argv: list[str] | None = None) -> int:
     cap = a.max_cost_usd if a.max_cost_usd is not None else default
     print(f"  {len(to_diagnose) + 1} agent call(s): expected about ${expected:.2f} at what one answer of this "
           f"run cost; cost cap ${cap:g}")
+    from boxes import measure_rules
+    too_much = measure_rules.over_cap(expected, cap, len(to_diagnose) + 1, "agent call", "--limit")
+    if too_much:
+        # --limit counts questions; the grouping agent is one more call.
+        fixes = [f"--limit {max(int(f.split()[1]) - 1, 0)}" if f.startswith("--limit") else f for f in too_much[1]]
+        fixes = [f for f in fixes if f != "--limit 0"]
+        print(f"refused: the diagnosis {too_much[0]}. Fix: run it again with {' or '.join(fixes)}", file=sys.stderr)
+        return 2
     spent, not_started, gate = [0.0], [], threading.Lock()
 
     def one(q: str) -> dict[str, Any] | None:

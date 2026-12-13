@@ -65,6 +65,16 @@ class Timing(unittest.TestCase):
         self.assertEqual(M.cost_cap(1, 0.25), M.CAP_FLOOR_USD)
 
 
+class OverCap(unittest.TestCase):
+    def test_paid_work_past_its_cap_is_refused_with_a_sample_that_fits_or_a_cap_that_does(self):
+        # The second paid run's judge check: 15 answers, about $4.01, cap $2.
+        why, fixes = M.over_cap(4.01, 2, 15, "answer")
+        self.assertEqual(why, "expects about $4.01 for 15 answer(s), past its cost cap $2, so it would stop part "
+                              "way and store nothing")
+        self.assertEqual(fixes, ["--sample 7", "--max-cost-usd 7"])
+        self.assertIsNone(M.over_cap(4.01, 6.03, 15, "answer"))
+
+
 class OneHome(unittest.TestCase):
     """A second copy of a Measure rule fails here."""
 

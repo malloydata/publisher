@@ -1622,6 +1622,13 @@ class SearchFirstTest(Base):
         self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
         self.assertEqual(self.phase()["phase"], "answer")
 
+    def test_a_candidate_the_free_search_check_screens_needs_no_judge_check(self):
+        record.judge_check_refusal = self._jcr
+        self.baseline()
+        self.R("measure", "--search")
+        self.assertEqual(self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")[0], 0, self.err)
+        self.assertNotIn("judge check", self.err)
+
     def test_the_answer_check_with_search_findings_open_asks_for_a_reason_and_stores_it(self):
         self.baseline()
         wf = self.state()["workflow"]
@@ -6421,6 +6428,31 @@ class JudgeCheckTest(Base):
     def test_refused_before_any_quality_run(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.refused("judge-check")
+
+    def test_it_refuses_before_spending_when_its_estimate_passes_the_cap(self):
+        import check_judge
+        from unittest import mock
+        seen = []
+        record.call = lambda words, env_file, capture=False: seen.append(words) or self.fake(words, env_file, capture)
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        seen.clear()
+        with mock.patch.object(check_judge, "sample_answers", lambda run, n: [{}] * 15), \
+                mock.patch.object(check_judge, "estimate", lambda run, n, k: (4.01, 6.03)):
+            msg = self.refused("judge-check", "--max-cost-usd", "2")
+        self.assertIn("the judge check expects about $4.01 for 15 answer(s), past its cost cap $2", msg)
+        self.assertIn("Fix: R judge-check --sample 7 or R judge-check --max-cost-usd 7", msg)
+        self.assertEqual([w for w in seen if w[:2] == ["SCRIPT", "check_judge.py"]], [])
+
+    def test_going_past_a_missing_judge_check_is_asked_once(self):
+        record.judge_check_refusal = self._jcr
+        self.baseline()
+        why = "No judge model is reachable today; the targets fail the same way on every try."
+        self.assertEqual(self.R("candidate", "--targets", "q1", "--title", "t", "--why", why)[0], 0, self.err)
+        self.R("reject", "--reason", "other")
+        rc, _ = self.R("candidate", "--targets", "q1", "--title", "t2")
+        self.assertEqual(rc, 0, self.err)
+        self.assertIn("an earlier candidate of this workflow run went past it with a reason", self.err)
 
 
 class WrapperTest(unittest.TestCase):

@@ -218,6 +218,11 @@ def judge_sample(a: argparse.Namespace) -> int:
     cap = a.max_cost_usd if a.max_cost_usd is not None else default
     print(f"judge check: {len(todo)} answer(s), {a.repeat} judgement(s) each; expected about ${expected:.2f} "
           f"at what this run's judge spent per answer; cost cap ${cap:g}", file=sys.stderr)
+    too_much = measure_rules.over_cap(expected, cap, len(todo), "answer")
+    if too_much:
+        print(f"refused: the judge check {too_much[0]}. Fix: run it again with "
+              + " or ".join(too_much[1]), file=sys.stderr)
+        return 2
     not_judged: list[str] = []
     for s in todo:
         c = cases[s["qid"]]

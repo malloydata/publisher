@@ -287,8 +287,10 @@ overlap.
 `R decide` applies it. The rule, its numbers and when it asks for your
 judgement: `../reference/keep-rule.md`. Read it before your first `R decide`.
 
-Before the first candidate, run `R judge-check`; `R candidate` refuses while
-too many answers get mixed verdicts. The limit and what to do:
+Before the first candidate that costs an answer check, run `R judge-check`;
+`R candidate` refuses while it is missing or too many answers get mixed
+verdicts. A candidate the free search check screens is not asked, and a
+reason given once holds for the rest of the workflow run. The limit and what to do:
 `../reference/checking-the-judge.md`. Every gate `R` lets you past with
 `--why` stores the reason on the row.
 
