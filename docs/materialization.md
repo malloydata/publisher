@@ -2282,7 +2282,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 | `merge`                         | **yes**              | **yes**            | yes?          | yes?        | no           | no      | no       | no      | no          |
 | `mergeGatedByServerVersion`     | no                   | **yes**            | no            | no          | no           | no      | no       | no      | no          |
 | `mixedBigintKeys`               | **yes**              | no                 | no            | no          | no           | no      | no       | no      | no          |
-| `naiveWatermarkExact`           | yes?                 | yes?               | yes?          | yes?        | no           | no      | no       | **yes** | yes?        |
+| `naiveWatermarkExact`           | yes?                 | yes?               | yes?          | yes?        | yes?         | no      | no       | **yes** | yes?        |
 | `needsQualifiedTable`           | no                   | no                 | yes?          | no          | no           | no      | no       | no      | no          |
 | `nestedColumns`                 | **yes**              | no                 | yes?          | no          | no           | no      | no       | no      | no          |
 | `onlyBigIntegerType`            | none                 | none               | `INT64`?      | none        | none         | none    | none     | none    | none        |
