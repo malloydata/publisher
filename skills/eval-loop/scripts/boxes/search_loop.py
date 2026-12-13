@@ -37,9 +37,14 @@ SETTINGS: dict[str, Any] = dict(loop_rules.SEARCH)
 NEXT_WORDS = {"go_on": "go on", "stop": "stop", "answer_check": "go to the answer check"}
 
 
+def is_working(item: dict[str, Any]) -> bool:
+    """A working item: one not held out (ledger.HELD_OUT_SPLITS)."""
+    return item.get("split") not in ledger.HELD_OUT_SPLITS
+
+
 def working(w: values.Workload) -> set[str]:
-    """The workload's working items: every item not held out (ledger.HELD_OUT_SPLITS)."""
-    return {it["qid"] for it in w.items if it.get("split") not in ledger.HELD_OUT_SPLITS}
+    """The workload's working items."""
+    return {it["qid"] for it in w.items if is_working(it)}
 
 
 def found(sc: values.Scorecard, work: set[str]) -> list[str]:
@@ -105,6 +110,17 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
             "tried": len(tried), **run, "dropped_in_a_row": streak, "before": before, "after": after,
             "gained": gained, "lost": lost, "rise_points": rise, "gain_reached": reached, "next": nxt, "why": why,
             "settings": cfg, "steps": tried}
+
+
+def bar(a: dict[str, Any] | None, kept: bool) -> dict[str, Any]:
+    """What a search decision stores of the loop's standing after it (record
+    `decision` columns): for a change kept at the search check, the loop base's
+    working items found and in all, the base's found items now lost, and
+    whether the gain reached the bar; for any other decision, not reached."""
+    if not (kept and a):
+        return {"loop_base_found": None, "loop_base_items": None, "loop_lost": None, "bar_reached": False}
+    return {"loop_base_found": a["before"]["found"], "loop_base_items": a["before"]["items"],
+            "loop_lost": len(a["lost"]), "bar_reached": bool(a["gain_reached"])}
 
 
 def account_lines(a: dict[str, Any]) -> list[str]:

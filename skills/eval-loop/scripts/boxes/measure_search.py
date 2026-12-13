@@ -159,3 +159,20 @@ def said(items: list[dict[str, Any]]) -> str:
     skip = sum(1 for i in items if measure_rules.skipped(i))
     err = sum(1 for i in items if i.get("error") and not measure_rules.skipped(i))
     return f"{len(items) - skip - err} measured, {skip} skipped ({measure_rules.NO_SEARCH_TARGETS}), {err} errors"
+
+
+# How many of the fields that came back first an item's summary keeps.
+FIRST_HITS = 3
+
+
+def item_summary(request: dict[str, Any] | None, event: dict[str, Any] | None) -> dict[str, Any]:
+    """One item as the history app shows it, stored beside it: the searches it
+    sent ("dimension: origin airport; measure: flights"), how many, and the
+    first FIRST_HITS fields that came back, in rank order. A source card is not
+    a field, so it is left out. None for what the item does not hold."""
+    targets = [t for t in ((request or {}).get("search_targets") or []) if isinstance(t, dict)]
+    sent = [f"{t.get('target_type') or '?'}" + (f": {t['search_text']}" if t.get("search_text") is not None else "")
+            for t in targets]
+    ids = ((event or {}).get("rankedSummary") or {}).get("entityIds") or []
+    hits = [str(i) for i in ids if i is not None and not str(i).startswith("source:")][:FIRST_HITS]
+    return {"searches": "; ".join(sent) or None, "searches_sent": len(sent), "first_hits": ", ".join(hits) or None}

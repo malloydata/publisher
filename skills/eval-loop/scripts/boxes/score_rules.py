@@ -12,7 +12,8 @@ What is here:
   tally, pass_rate      the totals and the one pass rate.
   score_line            the one line that says them, for R and the app.
   delivered             whether search delivered a field the golden needs.
-  search_group          an answer's search split group: found or missed, by outcome.
+  search_group          an answer's search split group: found or missed, by outcome;
+                        answer_search_group reads it from what the record stores.
   rows_close, same_sha  whether two replays of one query gave the same rows.
   the judging numbers   votes, the confidence floors, the code scorer's limit.
   the check's limits    unscored share, doubted goldens, mixed judge verdicts.
@@ -370,14 +371,15 @@ def search_group(recall: float | None, answer_outcome: str | None) -> str:
     return ("found_" if recall >= 1.0 else "missed_") + SEARCH_OUTCOME[answer_outcome]
 
 
-def search_group_sql(found: str, answer_outcome: str) -> str:
-    """`search_group` in SQL. `found` is true when search delivered every need,
-    false when it missed one and null when it was not checked; `answer_outcome`
-    is 'pass', 'fail', 'neither' or null."""
-    return (f"case when coalesce({answer_outcome}, '') not in ('pass', 'fail', 'neither') then '{NOT_SCORED}' "
-            f"when {found} is null then '{NOT_CHECKABLE}' "
-            f"else (case when {found} then 'found_' else 'missed_' end) || "
-            f"(case {answer_outcome} when 'pass' then 'right' when 'fail' then 'wrong' else 'neither' end) end")
+def answer_search_group(retrieval: str | None, outcome: str | None) -> str:
+    """`search_group` from what the record stores of an answer: its retrieval
+    state (`complete`: every need delivered, `short`: one missed, anything
+    else: not checked) and its outcome in the record's words (pass, fail; near
+    and unsure are neither). Score stores it on the verdict, and a person's
+    override stores it again with their outcome."""
+    recall = {"complete": 1.0, "short": 0.0}.get(retrieval or "")
+    said = outcome if outcome in ("pass", "fail") else "neither" if outcome in ("near", "unsure") else None
+    return search_group(recall, said)
 
 
 # Coverage values that were MEASURED and found nothing to surface: the authored

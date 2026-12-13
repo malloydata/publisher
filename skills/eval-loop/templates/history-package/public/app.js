@@ -820,7 +820,7 @@ function candidateSearchBlock(id) {
           : h('p', { class: 'lead2__say', text: 'No question moved: each was found, or missed, before and with it.' }),
         part('The search rule', r.result === 'kept' ? [h('p', { class: 'lead2__say', text: 'Kept at the search check: every part of the rule held.' }), searchBarState(r) ? h('p', { class: 'lead2__say', text: searchBarState(r) }) : null]
           : failed.length > 1 ? [h('p', { class: 'lead2__say', text: `${cap(resultWords(r.result))}. These parts of the rule did not hold:` }), h('ul', { class: 'story' }, failed.map((t) => h('li', { text: `${cap(t)}.` })))]
-          : h('p', { class: 'lead2__say', text: `${cap(resultWords(r.result))}${r.result !== 'kept' && r.reason_words ? `: ${r.reason_words}` : ''}.` }),
+          : h('p', { class: 'lead2__say', text: `${cap(resultWords(r.result))}${r.result !== 'kept' && reasonWords(r.reason_code) ? `: ${reasonWords(r.reason_code)}` : ''}.` }),
           r.explanation ? more('The rule’s own record', h('p', { class: 'text text--prose', text: r.explanation })) : null),
         r.state === 'answer_checked' ? h('p', { class: 'lead2__say' }, 'Its answer check was the answer check of every change kept at search, on every question: see ', link('run', r.workflow_run_id, runName(r.workflow_run_id)), '.') : null)
     },
@@ -1227,7 +1227,7 @@ const qualitySearchPage = detailPage('quality-search', 'Each question at the lat
       put(body, ...ended.map((c) => h('p', { class: 'lead2__say' }, 'The search phase was ended early, at ', link('candidate', c.candidate_id, candidateName(c.candidate_id)), `: ${gateWords(c.gates)}. The reason given: ${withoutMoney(c.why)}`)))
       put(body, plainTable(sortAt(rows), [{ label: 'When', cell: (r) => when(r.started_at) }, { label: 'What it measured', cell: (r) => (isTrue(r.is_base) ? searchWhat(r) : link('candidate', r.candidate_id, candidateName(r.candidate_id))) },
         { label: 'Working questions found', cell: (r) => `${r.working_found} of ${r.working_items}`, num: true }, { label: 'Result', cell: searchResult },
-        { label: 'Why', cell: (r) => (r.result && r.result !== 'kept' && r.reason_words ? cap(r.reason_words) : '') }]))
+        { label: 'Why', cell: (r) => (r.result && r.result !== 'kept' && reasonWords(r.reason_code) ? cap(reasonWords(r.reason_code)) : '') }]))
     },
   }),
 ))

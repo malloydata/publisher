@@ -191,16 +191,12 @@ class SearchSplit(unittest.TestCase):
         self.assertEqual(list(R.SEARCH_SPLIT), ["found_right", "found_wrong", "found_neither",
                                                 "missed_right", "missed_wrong", "missed_neither"])
 
-    def test_the_sql_says_the_same(self):
-        if not shutil.which("duckdb"):
-            self.skipTest("no DuckDB CLI")
-        import subprocess
-        cases = [(f, o) for f in ("true", "false", "null") for o in ("'pass'", "'fail'", "'neither'", "null")]
-        sql = " union all ".join(f"select {i} as i, {R.search_group_sql(f, o)} as g" for i, (f, o) in enumerate(cases))
-        out = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select g from ({sql}) order by i"],
-                             capture_output=True, text=True, check=True).stdout.split()
-        recall = {"true": 1.0, "false": 0.5, "null": None}
-        self.assertEqual(out, [R.search_group(recall[f], None if o == "null" else o.strip("'")) for f, o in cases])
+    def test_the_stored_words_read_as_the_same_group(self):
+        g = R.answer_search_group
+        self.assertEqual([g("complete", "pass"), g("short", "fail"), g("complete", "near"), g("short", "unsure")],
+                         ["found_right", "missed_wrong", "found_neither", "missed_neither"])
+        self.assertEqual([g(None, "pass"), g("", "fail"), g("not_checkable", "near")], ["not_checkable"] * 3)
+        self.assertEqual([g("complete", "none"), g("complete", "not_counted"), g("short", None)], ["not_scored"] * 3)
 
 
 class SameRows(unittest.TestCase):

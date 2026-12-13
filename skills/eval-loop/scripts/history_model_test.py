@@ -761,7 +761,7 @@ BOX_PARTS = {"workload", "workload_item", "subject", "subject_field", "measureme
              "comparison", "comparison_item", "finding", "scorer", "decision", "rule_decision",
              "candidate_target", "model_edit", "measurement_stored", "candidate_stored", "box_runs",
              "tool_call_stored", "search_target_stored", "search_hit_stored", "search_scorecards",
-             "search_comparisons", "search_checks", "search_items", "search_moves"}
+             "search_comparisons", "finding_item"}
 
 
 def every_part(d: pathlib.Path) -> dict[str, str]:

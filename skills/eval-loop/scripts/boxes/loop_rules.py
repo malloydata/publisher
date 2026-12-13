@@ -56,14 +56,6 @@ def search_gain_reached(before_found: int, before_items: int, after_found: int, 
     return rise >= cfg["gain_points"] and after_found - before_found >= cfg["gain_items"] and not lost
 
 
-def search_gain_sql(before_found: str, before_items: str, after_found: str, after_items: str, lost: str) -> str:
-    """search_gain_reached in DuckDB SQL over five column expressions, for the history model."""
-    return (f"(coalesce({before_items}, 0) > 0 and coalesce({after_items}, 0) > 0 "
-            f"and round(100 * ({after_found} * 1.0 / {after_items} - {before_found} * 1.0 / {before_items}), 9) "
-            f">= {SEARCH['gain_points']} and {after_found} - {before_found} >= {SEARCH['gain_items']} "
-            f"and coalesce({lost}, 0) = 0)")
-
-
 # The order of an improve-quality run with a search check (the owner's
 # decision): edits search can test first, each checked by search for free;
 # then one answer check of the edits kept there; then the edits that need an

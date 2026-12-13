@@ -86,6 +86,17 @@ computed again, and every row that names it (set_member, answer, review) is
 pointed at the new hash. Question ids are not changed: a qid is named in run
 folders, notes and commits this script does not own.
 
+What the history model used to work out in SQL, now stored where it is
+decided. A search verdict's `found` (search_loop.FOUND); a workload item's
+`split` and `working` (search_loop.is_working); a search check's item summary
+(measure_search.item_summary: the searches sent and the first fields that came
+back); each item a Finding names as a `finding_item` row; an answer verdict's
+search group (score_rules.answer_search_group), and a person's override's
+group with their outcome; and each search decision's standing of the search
+loop (search_loop.bar): for a change kept at search, its loop's base is the
+newest base search check of its workflow run before it, read as R measure
+--search reads it.
+
 Findings, simulations. issue codes renamed since (COVERAGE, NO-DISAMBIG,
 CONVENTION, PERSIST-NOT-BUILT, PERSIST-REFUSED) take their new names; a code
 no list knows is OTHER. An issue row gets its kind from its component, its
@@ -148,7 +159,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import record  # noqa: E402
 import set_store  # noqa: E402
-from boxes import decide_rules, diagnose_rules  # noqa: E402
+from boxes import decide_rules, diagnose_rules, loop_rules, measure_search, score_rules, search_loop  # noqa: E402
 
 csv.field_size_limit(sys.maxsize)
 
@@ -362,7 +373,97 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
                 pass
     elif table == "set_meta":
         r["set_json"] = convert_set_json(r.get("set_json"), r.get("target") or "")
+    elif table == "verdict":
+        fill_verdict(r)
+    elif table == "workload_item":
+        if r.get("working") in (None, ""):
+            item = json.loads(r.get("item_json") or "{}") or {}
+            r["split"], r["working"] = item.get("split"), search_loop.is_working(item)
+    elif table == "measurement_item":
+        if ctx.get("instruments", {}).get(r.get("run_id")) == measure_search.INSTRUMENT and r.get("searches_sent") in (None, ""):
+            r.update(measure_search.item_summary(json.loads(r.get("request_json") or "null"),
+                                                 json.loads(r.get("event_json") or "null")))
     return r
+
+
+def fill_verdict(r: dict) -> None:
+    """What a verdict stores now that an older one left to the history model:
+    whether search found a search item, and an answer's search group."""
+    if r.get("instrument") == measure_search.INSTRUMENT and r.get("found") in (None, ""):
+        r["found"] = r.get("status") in search_loop.FOUND
+    if r.get("instrument") == "answer":
+        d = json.loads(r.get("detail_json") or "{}") or {}
+        found = d.get("search") if isinstance(d.get("search"), dict) else None
+        if found is not None and "group" not in found:
+            found["group"] = score_rules.answer_search_group(found.get("retrieval"), d.get("outcome"))
+            r["detail_json"] = json.dumps(d, sort_keys=True, ensure_ascii=False)
+
+
+def first_answer_scorecards(meas: list[dict], cards: list[dict]) -> dict[str, str]:
+    """Each run R named: the answer Scorecard the workflow made of it, its first (the history model's rule)."""
+    named = {m.get("measurement_id"): m.get("run_id") for m in meas
+             if m.get("measurement_id") and m.get("measurement_id") != m.get("run_id")}
+    out: dict[str, str] = {}
+    for c in sorted(cards, key=lambda c: (c.get("at") or "", c.get("scorecard_id") or "")):
+        run = named.get(c.get("measurement_id"))
+        if c.get("instrument") == "answer" and run and run not in out:
+            out[run] = c["scorecard_id"]
+    return out
+
+
+def fill_search_values(tables: dict[str, list[dict]]) -> None:
+    """What older rows left to the history model, decided now by the rules
+    that decide it when it is made: each search decision's standing of the
+    search loop (search_loop.bar, from the loop's base, as R measure --search
+    stores it), and a person's override's search group."""
+    rows = lambda t: tables.get(t, [])  # noqa: E731
+    cards = {c["scorecard_id"]: c for c in rows("scorecard")}
+    verdicts: dict[str, list[dict]] = {}
+    for v in rows("verdict"):
+        verdicts.setdefault(v.get("scorecard_id"), []).append(v)
+    work = {(i.get("workload_id"), i.get("qid")): i for i in rows("workload_item")}
+    comps = {c["comparison_id"]: c for c in rows("comparison")}
+    meas = rows("measurement")
+    first: dict[str, dict] = {}
+    for c in sorted(cards.values(), key=lambda c: c.get("at") or ""):
+        if c.get("instrument") == "search":
+            first.setdefault(c.get("measurement_id"), c)
+
+    def standing(sid: str) -> tuple[set[str], set[str]]:
+        """The working items of a Scorecard, and those search found."""
+        wid = (cards.get(sid) or {}).get("workload_id")
+        mine = [v for v in verdicts.get(sid, []) if (work.get((wid, v.get("qid"))) or {}).get("working") not in (False, "false")]
+        return {v["qid"] for v in mine}, {v["qid"] for v in mine if v.get("status") in search_loop.FOUND}
+
+    for d in rows("decision"):
+        if d.get("instrument") != "search" or d.get("bar_reached") not in (None, ""):
+            continue
+        acc = None
+        c = comps.get(d.get("comparison_id")) or {}
+        cand = cards.get(c.get("candidate_scorecard_id")) or {}
+        m = next((x for x in meas if x.get("measurement_id") == cand.get("measurement_id")), None)
+        if d.get("result") == "kept" and m:
+            bases = [x for x in meas if x.get("instrument") == "search" and not x.get("candidate_id")
+                     and x.get("workflow_run_id") == m.get("workflow_run_id")
+                     and (x.get("started_at") or "") <= (m.get("started_at") or "")]
+            base = max(bases, key=lambda x: x.get("started_at") or "", default=None)
+            sc = first.get((base or {}).get("measurement_id"))
+            if sc:
+                items0, found0 = standing(sc["scorecard_id"])
+                items1, found1 = standing(cand["scorecard_id"])
+                lost = found0 - found1
+                acc = {"before": {"found": len(found0), "items": len(items0)}, "lost": sorted(lost),
+                       "gain_reached": loop_rules.search_gain_reached(len(found0), len(items0), len(found1),
+                                                                      len(items1), len(lost))}
+        d.update(search_loop.bar(acc, d.get("result") == "kept"))
+    firsts = first_answer_scorecards(meas, list(cards.values()))
+    by_answer = {(v.get("scorecard_id"), v.get("qid")): v for v in rows("verdict")}
+    for o in rows("answer_override"):
+        if o.get("search_group") not in (None, ""):
+            continue
+        v = by_answer.get((firsts.get(o.get("run_id")), o.get("qid"))) or {}
+        found = (json.loads(v.get("detail_json") or "{}") or {}).get("search") or {}
+        o["search_group"] = score_rules.answer_search_group(found.get("retrieval"), o.get("outcome"))
 
 
 def convert_set_json(text: str | None, target: str) -> str:
@@ -452,7 +553,8 @@ def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) 
                        "retrieval": a.get("retrieval") or None, "retrieval_recall": _num(a.get("retrieval_recall")),
                        "retrieval_recall_exact": _num(a.get("retrieval_recall_exact")),
                        "retrieval_needed": _num(a.get("retrieval_needed"), int),
-                       "retrieval_found": _num(a.get("retrieval_found"), int)},
+                       "retrieval_found": _num(a.get("retrieval_found"), int),
+                       "group": score_rules.answer_search_group(a.get("retrieval") or None, outcome)},
             "need_rows": by_q.get(q, [])})
     ms = values.Measurement(instrument="answer", workload_id="", subject_id="",
                             search_mode=m.get("retrieval_mode") or "", started_at=m.get("started_at") or "",
@@ -757,6 +859,8 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         raise SystemExit(f"Refused: {folder} is already in the go-forward shape: every file has the columns "
                          f"record.SCHEMA names. Nothing to convert.")
     ctx: dict[str, Any] = {"issues": {}, "unsure": {}, "diffs": {}}
+    ctx["instruments"] = {r.get("run_id"): r.get("instrument") for f, (t, _, rows) in data.items()
+                          if t == "measurement" for r in rows}
     for f, (t, _, rows) in [*data.items(), *gone.items()]:
         for r in rows:
             if t == "answer" and r.get("verdict") == "needs_human":
@@ -874,6 +978,21 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         if t == "step":
             fill_commands(new_rows)
         out[f] = (t, new_rows)
+    # Each item a Finding names, as its own row (an older record held them comma-joined only).
+    listed = {r.get("finding_id") for f, (t, rows) in out.items() if t == "finding_item" for r in rows}
+    for f, (t, rows) in list(out.items()):
+        if t != "finding":
+            continue
+        made = [{"finding_id": r["finding_id"], "workflow_run_id": r.get("workflow_run_id") or "",
+                 "target": r.get("target") or "", "qid": q.strip(), "seq": n}
+                for r in rows if r.get("finding_id") not in listed
+                for n, q in enumerate([q for q in (r.get("qids") or "").split(",") if q.strip()], 1)]
+        if made:
+            new_files.setdefault(sibling(f, "finding_item"), ("finding_item", []))[1].extend(made)
+    tables: dict[str, list[dict]] = {}
+    for t, rows in [*out.values(), *new_files.values()]:
+        tables.setdefault(t, []).extend(rows)
+    fill_search_values(tables)
     for f, (t, rows) in out.items():
         for r in rows:
             for col in ("case_sha", "golden_sha"):

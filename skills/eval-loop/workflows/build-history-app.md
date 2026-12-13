@@ -59,7 +59,9 @@ Inside another workflow, rebuild last: after its `R end` and after `R push`
    `<W>` is this workflow run's id (`state.json`'s `workflow`); leave out
    `--run` when this workflow runs on its own. `--schema <name>` builds over
    another schema's keyed tables. `--recording` marks a copy kept only to
-   read (never a live install). It writes `history.malloy`, the app in
+   read (never a live install). It writes `history.malloy`, `record.malloy`
+   (one source per stored table) beside it, copies the template's static
+   model files (`search.malloy`, which `history.malloy` imports), the app in
    `public/` (with the data app kit from the `malloy-html-data-apps` skill in
    `public/kit/`), names this run in `public/index.html`, and bumps the
    copy's version above its own and the highest published one (`--publisher`

@@ -31,7 +31,7 @@ HOMES = {
                     "JUDGE_VOTES", "LOW_CONFIDENCE", "UNSURE_CONFIDENCE", "CODE_SCORE_MAX_VALUES", "states_value",
                     "rejudge_reason", "MAX_UNSCORED_SHARE", "MAX_DOUBTED", "JUDGE_MIXED_MAX", "check_failures",
                     "delivered", "best_route", "SEARCH_SPLIT", "SEARCH_OUTCOME", "search_group",
-                    "search_group_sql", "MEASURED_GAPS", "miss_cause", "ROWS_SHA_DIGITS",
+                    "answer_search_group", "MEASURED_GAPS", "miss_cause", "ROWS_SHA_DIGITS",
                     "FLOAT_REL_TOL", "rows_close", "canon_coarse", "SCORE_LINE", "NONE_DECIDED", "SCORE_TRIES", "TRIES_WORDS", "score_parts",
                     "score_line", "ANSWER_OUTCOMES", "answer_outcome", "SEARCH_STATUS_WORDS"],
     "diagnose_rules": ["OWNERS", "OWNER_WORDS", "OWNERS_BY_KIND", "REVIEW_OWNERS", "REPORTED_ONLY", "ANSWER_OWNER",
@@ -51,7 +51,7 @@ HOMES = {
                      "KEPT_WORDS", "decide_quality", "CONFIRM_DROPS", "confirm_quality", "latency_keep", "app_rules", "band_of",
                      "min_delta_of"],
     "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
-                   "open_owned", "search_gain_reached", "search_gain_sql", "PHASES", "PHASE_WORDS",
+                   "open_owned", "search_gain_reached", "PHASES", "PHASE_WORDS",
                    "search_phase", "QUESTION_STANDINGS", "QUESTION_STANDING_WORDS", "question_standing",
                    "standings_line", "all_right"],
 }

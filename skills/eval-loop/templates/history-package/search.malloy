@@ -1,0 +1,214 @@
+##! experimental.aggregate_order_by
+// The search check, as the history app shows it: the quality loop's free check, run before any paid
+// answer run (eval-loop/reference/boxes.md, "The search check"). Every join, count and status here is
+// Malloy over the stored tables, one source per table (record.malloy). Each result a rule decides is
+// stored by the box that decides it and read here as a column: whether search found an item
+// (verdict.found), whether an item is a working one (workload_item.working), and the search loop's bar
+// (decision.bar_reached). No quality number reads any of it.
+import "record.malloy"
+
+#(doc) Each search Scorecard, with how many of its working items search found. An item the workload does not list counts as working.
+source: search_card is scorecard extend {
+  where: instrument = 'search'
+  join_many: v is verdict on v.scorecard_id = scorecard_id
+  join_one: wi is workload_item on wi.workload_id = workload_id and wi.qid = v.qid
+  #(doc) Working items this Scorecard judged.
+  measure: working_items is v.count() { where: wi.working = true or wi.working is null }
+  #(doc) Working items search found: ready or shaky.
+  measure: working_found is v.count() { where: (wi.working = true or wi.working is null) and v.found = true }
+}
+
+#(doc) Each search Scorecard's counts, one row each.
+source: search_card_counts is search_card -> {
+  group_by: scorecard_id, measurement_id, `at`, items, ready, shaky, miss, undecided, recall_exact
+  aggregate: working_items, working_found
+} extend {
+  primary_key: scorecard_id
+  #(doc) Items search found, every item: ready or shaky.
+  dimension: found is ready + shaky
+  #(doc) The share of working items search found.
+  dimension: working_found_share is pick null when working_items = 0 else working_found / working_items
+}
+
+#(doc) The first search Scorecard made of each Measurement: the one its search check reads.
+source: search_card_first is search_card_counts -> {
+  group_by: scorecard_id, measurement_id, `at`, items, ready, shaky, miss, undecided, recall_exact,
+    working_items, working_found, found, working_found_share
+  calculate: nth is row_number() { partition_by: measurement_id; order_by: `at` asc }
+} -> {
+  where: nth = 1
+  select: scorecard_id, measurement_id, items, ready, shaky, miss, undecided, recall_exact, working_items,
+    working_found, found, working_found_share
+}
+
+#(doc) The newest search Decision made on each Comparison. A search decision and an answer decision share a candidate id, so only decisions of the search instrument are read.
+source: search_decision is decision -> {
+  where: instrument = 'search'
+  group_by: comparison_id, decision_id, `at`, result, reason, explanation, failed_rules, regressions,
+    loop_base_found, loop_base_items, loop_lost, bar_reached
+  calculate: nth is row_number() { partition_by: comparison_id; order_by: `at` desc }
+} -> {
+  where: nth = 1
+  select: comparison_id, decision_id, `at`, result, reason, explanation, failed_rules, regressions,
+    loop_base_found, loop_base_items, loop_lost, bar_reached
+}
+
+#(doc) A full answer measurement the workflow named: an answer check, not a search check.
+source: answer_check is measurement extend {
+  where: kind = 'quality' and (instrument is null or instrument = '' or instrument = 'answer')
+    and (measurement_id is null or measurement_id != run_id)
+}
+
+#(doc) Each change's newest outcome: its newest event, and that event's reason code. A change kept at search may be dropped at its answer check; when both are stored in the same second, the drop came after the keep.
+source: candidate_last_event is candidate_event -> {
+  group_by: candidate_id, `at`, event, reason, drop_first is pick 1 when event = 'dropped' else 0
+  calculate: nth is row_number() { partition_by: candidate_id; order_by: `at` desc, drop_first desc }
+} -> {
+  where: nth = 1
+  select: candidate_id, last_event is event, last_reason is pick null when reason = '' else reason
+}
+
+#(doc) Each search check a workflow measured, with what it compared and what was decided, before its status is read.
+source: search_check_rows is measurement extend {
+  where: instrument = 'search'
+  #(doc) The change this check measured; empty for the base's check.
+  dimension: change_id is pick null when candidate_id = '' else candidate_id
+  join_one: s is search_card_first on s.measurement_id = measurement_id
+  join_one: c is comparison on c.instrument = 'search' and c.candidate_scorecard_id = s.scorecard_id
+    and c.workflow_run_id = workflow_run_id
+  join_one: d is search_decision on d.comparison_id = c.comparison_id
+  join_one: b is search_card_counts on b.scorecard_id = c.base_scorecard_id
+  join_one: le is candidate_last_event on le.candidate_id = change_id
+  // A change's answer runs come after its search check: its own, or the confirm check that names it.
+  join_many: paid is answer_check on paid.candidate_id = change_id
+    or paid.selection_params ~ concat('%"', change_id, '"%')
+}
+
+#(doc) Each search check, one row each, before the newest check of the model in use is marked.
+source: search_check_facts is search_check_rows -> {
+  group_by:
+    run_id, workflow_run_id, target, started_at, candidate_id is change_id, is_base is change_id is null,
+    s.scorecard_id, s.items, s.ready, s.shaky, s.miss, s.undecided, s.found, s.working_items, s.working_found,
+    s.working_found_share, s.recall_exact,
+    c.comparison_id, c.base_scorecard_id, items_gained is c.gained, items_lost is c.lost,
+    base_working_found is b.working_found, base_working_items is b.working_items, base_ready is b.ready,
+    base_shaky is b.shaky, base_miss is b.miss, base_undecided is b.undecided,
+    base_working_found_share is b.working_found_share,
+    d.decision_id, decided_at is d.`at`, d.result, reason_code is d.reason, d.explanation, d.failed_rules,
+    items_lost_list is d.regressions, d.loop_base_found, d.loop_base_items, d.loop_lost,
+    bar_reached is d.bar_reached ?? false, le.last_event, answer_reason_code is le.last_reason
+  aggregate: answer_runs is paid.count()
+} extend {
+  #(doc) An answer check measured this change after its search check.
+  dimension: answer_checked is answer_runs > 0
+  #(doc) Where the check stands: the base's own (base); a change dropped at the search check, with no answer run paid for it (dropped); kept, then dropped at its answer check (answer_dropped); kept and answer checked (answer_checked); kept and waiting for its answer check (waiting); or undecided.
+  dimension: state is
+    pick 'base' when is_base
+    pick 'dropped' when result = 'dropped'
+    pick 'answer_dropped' when result = 'kept' and last_event = 'dropped'
+    pick 'answer_checked' when result = 'kept' and answer_checked
+    pick 'waiting' when result = 'kept'
+    else 'undecided'
+  #(doc) A check of the model in use: the base's, or a change kept at search.
+  dimension: in_use is is_base or result = 'kept'
+  #(doc) The order checks were measured in, newest last.
+  dimension: check_order is concat(started_at::string, '|', run_id)
+}
+
+#(doc) Each target's newest check of the model in use.
+source: search_check_newest is search_check_facts -> {
+  where: in_use
+  group_by: target
+  aggregate: newest is max(check_order)
+}
+
+#(doc) Each search check a workflow measured, the base's or a change's: how many working questions search found, and for a change the check it was compared with and the search rule's decision.
+source: search_checks is search_check_facts extend {
+  primary_key: run_id
+  join_one: n is search_check_newest on n.target = target
+  #(doc) The target's newest search check of the model in use: a base, or a change kept at search.
+  dimension: is_current is in_use and check_order = n.newest
+  #(doc) Changes dropped at the search check with no answer check after them: the answer checks not paid for.
+  measure: dropped_free is count() { where: state = 'dropped' and not answer_checked }
+  #(doc) Changes the search check measured.
+  measure: changes_checked is count(candidate_id)
+  #(doc) Changes kept at the search check that no answer check has measured yet.
+  measure: waiting is count() { where: state = 'waiting' }
+  #(doc) Every search check, oldest first: the points of the found-over-time chart.
+  view: over_time is {
+    select: run_id, workflow_run_id, started_at, candidate_id, is_base, state, is_current, scorecard_id,
+      items, ready, shaky, miss, undecided, found, working_items, working_found, working_found_share, recall_exact,
+      base_scorecard_id, base_working_found, base_working_items, base_ready, base_shaky, base_miss, base_undecided,
+      items_gained, items_lost, items_lost_list, result, reason_code, explanation, failed_rules,
+      decided_at, answer_checked, answer_reason_code, bar_reached, loop_base_found, loop_base_items, loop_lost
+    order_by: started_at, run_id
+    limit: 5000
+  }
+  #(doc) Per workflow run: changes checked, dropped for free, and waiting for their answer check.
+  view: by_run is {
+    group_by: workflow_run_id
+    aggregate: changes_checked, dropped_free, waiting, checks is count()
+    limit: 5000
+  }
+}
+
+#(doc) For each search Scorecard and question, the causes and owners Diagnose named for it.
+source: search_finding_causes is finding_item extend {
+  join_one: f is finding on f.finding_id = finding_id
+} -> {
+  where: f.instrument = 'search'
+  group_by: f.scorecard_id, qid
+  aggregate:
+    causes is string_agg_distinct(f.cause, '; ') { order_by: f.cause }
+    owners is string_agg_distinct(f.owner, ',') { order_by: f.owner }
+}
+
+#(doc) Each question at each search check: found, shaky or missed, the searches sent, what came back first, and for one not found the causes and owners Diagnose named.
+source: search_items is verdict extend {
+  where: instrument = 'search'
+  join_one: k is search_checks on k.scorecard_id = scorecard_id
+  join_one: mi is measurement_item on mi.run_id = k.run_id and mi.qid = qid
+  join_one: fc is search_finding_causes on fc.scorecard_id = scorecard_id and fc.qid = qid
+} -> {
+  where: k.run_id is not null
+  select:
+    `key` is concat(k.run_id, '|', qid), k.run_id, k.workflow_run_id, k.target, k.started_at, k.candidate_id,
+    k.is_base, k.scorecard_id, k.is_current, qid, status, found is found = true, mi.searches,
+    searches_sent is coalesce(mi.searches_sent, 0), mi.first_hits,
+    error is pick null when mi.error = '' else mi.error, fc.causes, fc.owners
+} extend {
+  primary_key: `key`
+  #(doc) Each question at the newest search check of the model in use, missed first.
+  view: current is {
+    where: is_current
+    select: `key`, qid, status, found, searches, searches_sent, first_hits, error, causes, owners, run_id,
+      workflow_run_id, started_at, candidate_id
+    order_by: found, status, qid
+    limit: 5000
+  }
+  #(doc) Each question at every search check, for one question's history (filter by qid).
+  view: by_check is {
+    select: `key`, qid, status, found, searches, first_hits, causes, owners, run_id, workflow_run_id, started_at,
+      candidate_id, is_base
+    order_by: started_at, run_id
+    limit: 5000
+  }
+}
+
+#(doc) Each question a change's search check compared, with its status before and with the change, and whether it was gained, lost or the same.
+source: search_moves is comparison_item extend {
+  join_one: k is search_checks on k.comparison_id = comparison_id
+} -> {
+  where: k.comparison_id is not null
+  select:
+    k.candidate_id, k.workflow_run_id, k.target, k.run_id, `key` is concat(comparison_id, '|', qid), qid,
+    base_status, candidate_status, moved, seq
+} extend {
+  primary_key: `key`
+  #(doc) One change's questions (filter by candidate_id): those that moved first.
+  view: of_candidate is {
+    select: qid, base_status, candidate_status, moved, run_id, seq
+    order_by: moved, seq
+    limit: 5000
+  }
+}

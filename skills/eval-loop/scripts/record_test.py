@@ -1560,15 +1560,13 @@ class SearchFirstTest(Base):
         decisions = {r["candidate_id"]: r["result"] for r in self.rows("opt_decision__")
                      if r.get("instrument") == "search"}
         self.assertEqual(decisions, {f"{wf}_c1": "dropped", f"{wf}_c2": "kept", f"{wf}_c3": "kept"})
-        # The history app's search checks: c1 cost no answer run, c2 and c3 wait for their answer check.
-        checks = {r["run_id"]: r for r in self.view("search_checks")}
-        self.assertEqual({k: (r["state"], r["working_found"], r["is_current"], r["bar_reached"]) for k, r in checks.items()}, {
-            f"s-{wf}-base1": ("base", "6", "false", "false"), f"s-{wf}-c1": ("dropped", "0", "false", "false"),
-            f"s-{wf}-c2": ("waiting", "9", "false", "true"), f"s-{wf}-c3": ("waiting", "10", "true", "true")})
-        self.assertEqual(checks[f"s-{wf}-c1"]["reason_words"],
-                         record.decide_rules.REASON_WORDS[checks[f"s-{wf}-c1"]["reason_code"]])
-        self.assertEqual({(r["qid"], r["moved"]) for r in self.view("search_moves") if r["candidate_id"] == f"{wf}_c2"
-                          and r["moved"] != "same"}, {("q0", "gained"), ("q1", "gained"), ("q2", "gained")})
+        # The search loop's standing is stored on each search decision, decided once (search_loop.bar): the
+        # history app reads it (history_malloy_test checks the app's views through Publisher). c3 is kept past
+        # the bar: the search phase runs on while a search finding is open.
+        loop = {r["candidate_id"]: (r["bar_reached"], r["loop_base_found"], r["loop_base_items"], r["loop_lost"])
+                for r in self.rows("opt_decision__") if r.get("instrument") == "search"}
+        self.assertEqual(loop, {f"{wf}_c1": ("false", "", "", ""), f"{wf}_c2": ("true", "6", "10", "0"),
+                                f"{wf}_c3": ("true", "6", "10", "0")})
 
         # The answer check: the confirm check of the kept edits, on every question. Search found more,
         # and the answers were right before too: net 0, nothing lost. Edits kept at search are kept
@@ -1587,7 +1585,6 @@ class SearchFirstTest(Base):
                           if r["event"] == "kept"}, {f"{wf}_c2": "search_gain_held", f"{wf}_c3": "search_gain_held"})
         self.assertIsNone(st["search"])
         self.assertEqual(st["base_labels"], [f"q-{wf}-2a-k", f"q-{wf}-2b-k"])
-        self.assertEqual({r["run_id"]: r["state"] for r in self.view("search_checks")}[f"s-{wf}-c2"], "answer_checked")
         # Then the answer phase: diagnose the answer check's runs, and edits that need an answer run.
         self.assertIn(f"the answer phase: diagnose again (R exec -- EVAL diagnose --set <set> --run q-{wf}-2a-k", self.err)
         self.assertEqual(self.phase()["phase"], "answer")
@@ -1688,10 +1685,8 @@ class SearchFirstTest(Base):
         self.assertEqual((st["confirm"]["decided"], st["candidates"]["1"]["last"], st["candidates"]["2"]["last"]),
                          ("dropped", "dropped", "dropped"))
         self.assertIn("kept at search but its answer check lost a question that passed before (lost q3)", self.err)
-        checks = {r["run_id"]: r for r in self.view("search_checks")}
-        self.assertEqual(checks[f"s-{wf}-c1"]["state"], "answer_dropped")
-        self.assertEqual(checks[f"s-{wf}-c1"]["answer_reason_words"],
-                         record.decide_rules.REASON_WORDS["lost_at_confirm"])
+        # The history app's search check row says answer_dropped, with this reason: history_malloy_test reads
+        # it through Publisher (test_a_change_kept_at_search_then_dropped_at_its_answer_check_says_so).
         self.assertIn(f"Nothing finds which of {wf}_c1, {wf}_c2 lost q3. They are not confirmed: to find it, confirm "
                       f"them again one at a time or in halves, each with its own answer check (3 of the 3 answer "
                       f"checks a run tries are left)", self.err)
@@ -4685,8 +4680,8 @@ class NamesTest(unittest.TestCase):
         # The boxes name each batch by its value's id (boxes/store.py).
         names += [record.table_name(t, "xx-0123456789abcdef") for t in (
             "workload", "workload_item", "subject", "measurement_item", "scorecard", "verdict",
-            "comparison", "comparison_item", "search_need", "finding", "subject_field", "scorer", "agreement",
-            "agreement_item")]
+            "comparison", "comparison_item", "search_need", "finding", "finding_item", "subject_field", "scorer",
+            "agreement", "agreement_item")]
         for n in names:
             self.assertLessEqual(len(n), 63, n)
         self.assertEqual({n.split("__")[0][4:] for n in names}, set(record.SCHEMA))
@@ -4905,7 +4900,10 @@ class TwoTargetTest(unittest.TestCase):
         for one row, `<field> = ...`, then runs a named view. A source missing
         either column, or the view, fails the query and its block never loads.
         Checked against the SQL each source compiles to in DuckDB and the view
-        and dimension names in history.malloy: Malloy itself needs a server."""
+        and dimension names in history.malloy: Malloy itself needs a server.
+        A source in the template's static Malloy files (history_model.STATIC_MODELS)
+        is checked through a server by history_malloy_test, which runs each of
+        its app queries as app.js writes them."""
         app = (pathlib.Path(__file__).parent.parent / "templates/history-package/public/app.js").read_text()
         calls = re.findall(r"\ball\('(\w+)', '(\w+)'\)", app)
         calls += re.findall(r"\bone\('(\w+)', '(\w+)', '`?(\w+)`?'", app)
@@ -4916,8 +4914,11 @@ class TwoTargetTest(unittest.TestCase):
         shared = history_model.sources(self.parts)
         columns: dict[str, set[str]] = {}
         problems = []
+        static = "\n".join((history_model.PACKAGE_TEMPLATE / n).read_text() for n in history_model.STATIC_MODELS)
         for call in calls:
             source, view, field = call[0], call[1], call[2] if len(call) > 2 else None
+            if re.search(rf"^source: {source} is ", static, re.M):
+                continue
             if source not in decl:
                 problems.append(f"{source}: no source of that name over SQL in history.malloy")
                 continue
@@ -6199,8 +6200,13 @@ class SchemaTest(unittest.TestCase):
         self.assertIn("const all = (source, view) => `run: ${source} -> ${view} ${scope()}`", app)
         self.assertIn("const one = (source, view, field, id) => `run: ${source} -> ${view} ${scope(", app)
 
+    def model(self, db: str, target: str | None = None) -> str:
+        """The whole model's text: history.malloy, then the template's static files it imports."""
+        return "\n".join([history_model.build({t: [] for t in record.SCHEMA}, db, target), *(
+            (history_model.PACKAGE_TEMPLATE / n).read_text() for n in history_model.STATIC_MODELS)])
+
     def test_the_app_views_exist(self):
-        model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb")
+        model = self.model("duckdb")
         views = self.app_views() | self.app_views(filtered=True)
         self.assertIn(("answers", "one"), views)
         self.assertIn(("timeline", "by_time"), views)
@@ -6223,7 +6229,7 @@ class SchemaTest(unittest.TestCase):
         answer's page run filtered to one question. No list the app loads
         whole carries one, so a golden is never fetched for a page that does
         not show it."""
-        model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
+        model = self.model("duckdb", TARGET)
         key_cols = ("value_json", "canonical_query", "verify_query", "golden_json", "record_json", "agreement_note")
         shows = set()
         for source, view in self.app_views() | self.app_views(filtered=True):

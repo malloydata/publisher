@@ -152,7 +152,7 @@ def undecided(qid: str, why: str, item: dict[str, Any]) -> dict[str, Any]:
             "judge_doubt": None, "doubted": False, "must_not_use": [],
             "split": item.get("split"), "tags": list(item.get("tags") or []), "judge": {},
             "outcome": "none", "counts": True, "golden_revision": None, "no_golden": False,
-            "search": dict(NOT_CHECKABLE), "need_rows": []}
+            "search": {**NOT_CHECKABLE, "group": score_rules.answer_search_group(None, "none")}, "need_rows": []}
 
 
 def recorded_scores(run_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
@@ -204,6 +204,8 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
     counts = score_rules.counts(v)
     found, needs = retrieval({**case, **{k: key[k] for k in ("expectedEntities", "coverage") if k in key}},
                              att, v.get("verdict"))
+    found["group"] = score_rules.answer_search_group(found.get("retrieval"), score_rules.answer_outcome(
+        v.get("verdict"), counts))
     return {"qid": qid, "status": status,
             "score": None if status == UNDECIDED else 1.0 if status == "pass" else 0.0,
             "verdict": v.get("verdict"), "reason": v.get("reason"), "judge_doubt": v.get("judge_doubt"),

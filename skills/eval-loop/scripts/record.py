@@ -524,7 +524,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "answer_override": (("run_id", "qid", "attempt"), [
         ("run_id", "varchar", V), ("qid", "varchar", V), ("attempt", "integer", V),
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("at", "timestamp", V),
-        ("outcome", "varchar", ANSWER_OUTCOMES), ("reviewer", "varchar", V), ("reason", "varchar", V)]),
+        ("outcome", "varchar", ANSWER_OUTCOMES), ("reviewer", "varchar", V), ("reason", "varchar", V),
+        # The answer's search group with the person's outcome
+        # (score_rules.answer_search_group), read over the verdict's.
+        ("search_group", "varchar", V)]),
     # One sample of a run's answers judged again (check_judge.py --from-run),
     # once per set version: how often a verdict the judge was sure of came out
     # differently, which says whether its confidence can be trusted.
@@ -683,7 +686,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # the score (DECISION_MOVES), and, when it undoes an earlier kept edit,
         # that edit's candidate id and title (`flip`, `flip_title`). The
         # question's tries on each side are the Comparison's items.
-        ("questions_json", "varchar", V)]),
+        ("questions_json", "varchar", V),
+        # A change kept at the search check: the search loop's standing after
+        # it (boxes/search_loop.account), from the loop's base: the working
+        # items found there and how many, the items it found that are now
+        # lost, and whether the gain reached the bar that sends the loop to
+        # its answer check (loop_rules.search_gain_reached). Empty otherwise.
+        ("loop_base_found", "integer", V), ("loop_base_items", "integer", V), ("loop_lost", "integer", V),
+        ("bar_reached", "boolean", V)]),
     # What a change did to the model's files: a candidate's edit (`edit_id`
     # is its candidate id), or a change the run did not make, such as a flaw
     # planted for a demo (`kind` planted, with the run's caveat). The commit
@@ -923,7 +933,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("seq", "integer", V), ("item_json", "varchar", V),
         # What Measure reads of the item, and what only Score reads, each hashed.
         ("goldens_version", "varchar", V), ("item_sha", "varchar", V), ("golden_sha", "varchar", V),
-        ("set_sha", "varchar", V)]),
+        ("set_sha", "varchar", V),
+        # The item's split, and whether it is a working item: not held out
+        # (boxes/search_loop.working).
+        ("split", "varchar", V), ("working", "boolean", V)]),
     # A Subject: the served model's content hash, the server, and how it searches.
     "subject": (("subject_id",), [
         ("subject_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("content_hash", "varchar", V),
@@ -942,7 +955,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "measurement_item": (("run_id", "qid"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("seq", "integer", V), ("latency_s", "double", V), ("error", "varchar", V),
-        ("request_json", "varchar", V), ("event_json", "varchar", V)]),
+        ("request_json", "varchar", V), ("event_json", "varchar", V),
+        # A search check's item (boxes/measure_search.item_summary): the
+        # searches it sent, how many, and the first fields that came back.
+        ("searches", "varchar", V), ("searches_sent", "integer", V), ("first_hits", "varchar", V)]),
     # A Scorecard: the Measurement and Golden it read, what they measured, and
     # its totals (`totals_json` whole; the search check's as columns too).
     "scorecard": (("scorecard_id",), [
@@ -1019,6 +1035,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("instrument", "varchar", BOX_INSTRUMENTS), ("need", "varchar", V), ("cause", "varchar", V),
         ("code", "varchar", V), ("owner", "varchar", V), ("items", "integer", V), ("qids", "varchar", V),
         ("items_json", "varchar", V), ("model_json", "varchar", V), ("at", "timestamp", V)]),
+    # Each item a Finding names, one row each: what `qids` lists.
+    "finding_item": (("finding_id", "qid"), [
+        ("finding_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V), ("seq", "integer", V)]),
     # One verdict of a Scorecard, for every instrument (boxes/store.py): its
     # status and score (higher is better), its flags (`doubted`: the judge
     # doubts the golden, still counted), its item's two hashes, and the rest of
@@ -1027,7 +1047,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
         ("target", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS), ("qid", "varchar", V),
         ("seq", "integer", V), ("status", "varchar", V), ("score", "double", V), ("flags", "varchar", V),
-        ("item_sha", "varchar", V), ("golden_sha", "varchar", V), ("detail_json", "varchar", V)]),
+        ("item_sha", "varchar", V), ("golden_sha", "varchar", V), ("detail_json", "varchar", V),
+        # A search verdict: whether search found the item (boxes/search_loop.FOUND).
+        ("found", "boolean", V)]),
     # How far two Scorecards of the same items agree (boxes/agree.py): each
     # side's instrument, Scorer and the reading that reduced its verdicts to
     # pass, fail or undecided, the counts, and the share that agree over the
@@ -4161,16 +4183,20 @@ def search_runs(st: State) -> list[str]:
                                *origin.get("a", []), *origin.get("b", [])]))
 
 
-def search_account(a, st: State) -> dict | None:
+def search_account(a, st: State, new: tuple | None = None) -> dict | None:
     """Where this run's search loop stands (boxes/search_loop.account), from
-    the decisions R measure --search made on its base; None with no base."""
+    the decisions R measure --search made on its base, and `new` (a
+    Decision, its Comparison and the candidate's Scorecard) not stored yet;
+    None with no base."""
     sr = st.get("search") or {}
     if not sr.get("base"):
         return None
     from boxes import search_loop, store as box_store
     store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
     steps = [(store.decision(d), store.comparison(c)) for d, c in sr.get("decisions") or []]
-    cards = {c.candidate_scorecard_id: store.scorecard(c.candidate_scorecard_id)
+    made = {new[2].id: new[2]} if new else {}
+    steps += [new[:2]] if new else []
+    cards = {c.candidate_scorecard_id: made.get(c.candidate_scorecard_id) or store.scorecard(c.candidate_scorecard_id)
              for d, c in steps if d.result == "kept"}
     base = store.scorecard(sr["base"])
     return search_loop.account(base, steps, cards, search_loop.working(store.workload(base.workload_id)))
@@ -4397,7 +4423,7 @@ def measure_search(a, st: State) -> int:
     store.write_comparison(c)
     cand = oc[1]
     d = decide_box.decide(c, decide_box.SEARCH_RULE, cand.get("targets") or [], cid, at=now())
-    store.write_decision(d, c)
+    store.write_decision(d, c, loop=search_loop.bar(search_account(a, st, (d, c, sc)), d.result == "kept"))
     sr["decisions"].append([d.id, c.id])
     cand["search"] = {"result": d.result, "decision": d.id, "comparison": c.id, "scorecard": sc.id}
     g, lost = compare_box.moves(c, "gained"), compare_box.moves(c, "lost")

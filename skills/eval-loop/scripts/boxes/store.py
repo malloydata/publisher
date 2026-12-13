@@ -20,7 +20,7 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import instruments, keep_answer, values
+from boxes import instruments, keep_answer, measure_search, search_loop, values
 from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
@@ -132,7 +132,8 @@ class Store:
                                            "item_json": j(it), "goldens_version": w.goldens_version,
                                            "set_sha": w.version,
                                            "item_sha": shas.get(it["qid"], {}).get("item_sha"),
-                                           "golden_sha": shas.get(it["qid"], {}).get("golden_sha")}
+                                           "golden_sha": shas.get(it["qid"], {}).get("golden_sha"),
+                                           "split": it.get("split"), "working": search_loop.is_working(it)}
                                           for n, it in enumerate(w.items, 1)])
         return w.id
 
@@ -179,7 +180,9 @@ class Store:
                                                               "subject_id", "workload_id", "settings_json")}}])
         self.put("measurement_item", rid, [{
             "run_id": rid, "target": self.target, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
-            "error": it["error"], "request_json": j(it["request"]), "event_json": j(it["event"])}
+            "error": it["error"], "request_json": j(it["request"]), "event_json": j(it["event"]),
+            **(measure_search.item_summary(it["request"], it["event"]) if m.instrument == measure_search.INSTRUMENT
+               else {})}
             for n, it in enumerate(m.items, 1)])
         if not searches:
             return m.id
@@ -217,7 +220,8 @@ class Store:
             "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
             "flags": ",".join(f for f in FLAGS if v.get(f)), "item_sha": v.get("item_sha"),
             "golden_sha": v.get("golden_sha"),
-            "detail_json": j({k: x for k, x in inst.detail_out(v).items() if k not in VERDICT_COLUMNS})}
+            "detail_json": j({k: x for k, x in inst.detail_out(v).items() if k not in VERDICT_COLUMNS}),
+            "found": v["status"] in search_loop.FOUND if sc.instrument == measure_search.INSTRUMENT else None}
             for n, v in enumerate(sc.items, 1)])
         for table, rows in inst.extra_rows(sc).items():
             self.put(table, sc.id, [{**r, "target": self.target} for r in rows])
@@ -271,10 +275,11 @@ class Store:
                                            for n, i in enumerate(c.items, 1)])
         return c.id
 
-    def write_decision(self, d: values.Decision, c: values.Comparison) -> str:
+    def write_decision(self, d: values.Decision, c: values.Comparison, loop: dict[str, Any] | None = None) -> str:
         """A boxes Decision as a decision row. Its `reason` is the name of
         the first condition that failed (dropped) or could not be read
-        (undecided), the boxes' code for why."""
+        (undecided), the boxes' code for why. `loop` is the search loop's
+        standing after a change kept at the search check (search_loop.bar)."""
         if not d.candidate_id:
             raise SystemExit("Refused: a decision is stored under the candidate it decides, and none was named.\n"
                              "Fix: record the change with `box.py candidate` and pass --candidate.")
@@ -287,7 +292,7 @@ class Store:
             "net": sum(1 for i in c.items if i["moved"] == "gained") - len(d.lost),
             "regressions": ",".join(d.lost), "explanation": d.reason, "decision_id": d.id,
             "comparison_id": d.comparison_id, "instrument": c.instrument, "rule_json": j(d.rule),
-            "conditions_json": j(d.conditions), "aims_json": j(d.aims)}])
+            "conditions_json": j(d.conditions), "aims_json": j(d.aims), **(loop or {})}])
         return d.id
 
     # A check's numbers, each a column of its row (record.SCHEMA["check"]).
@@ -341,6 +346,8 @@ class Store:
             "measurement_id": f.measurement_id, "instrument": f.instrument, "need": f.need, "cause": f.cause,
             "code": f.code, "owner": f.owner, "items": len(f.items), "qids": ",".join(i["qid"] for i in f.items),
             "items_json": j(f.items), "model_json": j(f.model), "at": f.at} for f in findings])
+        self.put("finding_item", batch or sc_id, [{"finding_id": f.id, "target": self.target, "qid": i["qid"], "seq": n}
+                                                  for f in findings for n, i in enumerate(f.items, 1)])
         return [f.id for f in findings]
 
     # ------------------------------------------------------------ lineage
