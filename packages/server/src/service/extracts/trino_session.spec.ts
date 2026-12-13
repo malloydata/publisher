@@ -325,42 +325,31 @@ describe("trinoPages", () => {
       }
    });
 
-   it("never sends a secret to a next page on another origin", async () => {
-      const page = (nextUri: string) =>
-         (async (url: string, init: RequestInit) => {
-            calls.push(`${init.method} ${url}`);
-            return new Response(JSON.stringify({ nextUri }));
-         }) as unknown as typeof fetch;
-      let calls: string[] = [];
-      const secure = trinoSessionOf(
-         trino({ server: "https://coord:8443", user: "etl", password: "pw" }),
-      );
-      await expect(
-         trinoQuery(secure, "SELECT 1", {
-            fetchImpl: page("https://elsewhere:8443/v1/statement/q/1"),
-         }),
-      ).rejects.toThrow("on another origin (https://elsewhere:8443)");
-      await Promise.resolve();
-      expect(calls).toEqual(["POST https://coord:8443/v1/statement"]);
-      // With no secret to hand over, the page is followed.
-      calls = [];
-      const plain = trinoSessionOf(
-         trino({ server: "http://coord:8080", user: "etl" }),
-      );
-      const answers = [
-         JSON.stringify({ nextUri: "http://other:8080/v1/statement/q/1" }),
-         FINISHED,
-      ];
-      await trinoQuery(plain, "SELECT 1", {
-         fetchImpl: (async (url: string, init: RequestInit) => {
-            calls.push(`${init.method} ${url}`);
-            return new Response(answers.shift());
-         }) as unknown as typeof fetch,
-      });
-      expect(calls).toEqual([
-         "POST http://coord:8080/v1/statement",
-         "GET http://other:8080/v1/statement/q/1",
-      ]);
+   it("never follows a next page to another origin, with or without a secret", async () => {
+      for (const config of [
+         { server: "https://coord:8443", user: "etl", password: "pw" },
+         { server: "http://coord:8080", user: "etl" },
+      ]) {
+         const calls: string[] = [];
+         const s = trinoSessionOf(trino(config));
+         await expect(
+            trinoQuery(s, "SELECT 1", {
+               fetchImpl: (async (url: string, init: RequestInit) => {
+                  calls.push(`${init.method} ${url}`);
+                  return new Response(
+                     JSON.stringify({
+                        nextUri: `${s.base.protocol}//elsewhere:8443/v1/statement/q/1`,
+                     }),
+                  );
+               }) as unknown as typeof fetch,
+            }),
+         ).rejects.toThrow("on another origin");
+         await Promise.resolve();
+         // Neither the page nor its cancel is sent there.
+         expect(calls).toEqual([
+            `POST ${new URL("v1/statement", s.base).href}`,
+         ]);
+      }
    });
 
    it("waits as a 429's Retry-After asks before asking for the page again, and lets go of each refused body", async () => {

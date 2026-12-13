@@ -215,7 +215,13 @@ export function trinoOriginRead(
       const value = inUtc(x, c.type, v);
       // A row is read as the type described, by position, its fields named
       // as the describe read them.
-      return `${holds(c.type, isRow) ? `CAST(${value} AS ${typeText(c.type)})` : value} AS ${q(c.name)}`;
+      if (!holds(c.type, isRow)) return `${value} AS ${q(c.name)}`;
+      // The positional cast of the column as it is checks its shape against
+      // the described type, so a field added or dropped since the describe
+      // fails the read (Trino refuses a row cast of another field count),
+      // while the value itself is rebuilt by name.
+      const t = typeText(c.type);
+      return `CASE WHEN CAST(${x} AS ${t}) IS NULL THEN NULL ELSE CAST(${value} AS ${t}) END AS ${q(c.name)}`;
    });
    // Each check is 0 on a row holding a digit past the microsecond, 1
    // otherwise; its witness is the first such value's text on that row.

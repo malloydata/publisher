@@ -56,8 +56,6 @@ type ApiConnection = components["schemas"]["Connection"];
 export interface TrinoSession {
    readonly base: URL;
    readonly headers: Readonly<Record<string, string>>;
-   /** Whether the headers carry a secret: a password or an extra credential. */
-   readonly secret?: boolean;
 }
 
 /** The core entry keys this session applies; any other is refused. */
@@ -149,11 +147,7 @@ export function trinoSessionOf(config: ApiConnection): TrinoSession {
          .map(([k, v]) => `${k}=${v}`)
          .join(",");
    }
-   return {
-      base,
-      headers,
-      ...(extra || (str("password") ?? "") !== "" ? { secret: true } : {}),
-   };
+   return { base, headers };
 }
 
 /** One page of a statement's results: its columns, once known, and rows. */
@@ -422,15 +416,16 @@ export async function* trinoPages(
          }
          next = body.nextUri;
          // A next page over plain HTTP from an HTTPS session would send its
-         // credentials in the clear, and one on another origin would hand a
-         // secret to it: both refused, and the statement left to Trino's own
+         // credentials in the clear, and one on another origin would send the
+         // session's headers and statement state where the connection never
+         // pointed: both refused, and the statement left to Trino's own
          // timeout rather than cancelled there.
          if (next !== undefined) {
             const url = new URL(next, session.base);
             const refusal =
                session.base.protocol === "https:" && url.protocol !== "https:"
                   ? "over plain HTTP from an HTTPS session"
-                  : session.secret && url.origin !== session.base.origin
+                  : url.origin !== session.base.origin
                     ? `on another origin (${url.origin})`
                     : undefined;
             if (refusal !== undefined) {
