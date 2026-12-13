@@ -259,13 +259,33 @@ class EditChecks(unittest.TestCase):
         others = [{"qid": "customers", "status": "ready", "missing": [], "searched": ["customer count"]},
                   {"qid": "best", "status": "nothing_to_find", "missing": [], "searched": ["best customers"]},
                   {"qid": "late", "status": "undecided", "missing": [], "searched": []}]
-        self.assertEqual(pr.unreached([summer, *others]), [{k: summer[k] for k in ("qid", "missing", "searched")}])
+        self.assertEqual(pr.unreached([summer, *others]),
+                         [{**{k: summer[k] for k in ("qid", "missing", "searched")}, "tries": 1, "of": 1}])
         self.assertIsNone(pr.reach_refusal(others))
         r = pr.reach_refusal([summer, *others])
         self.assertEqual((r["check"], r["passable"], r["qid"]), (pr.SEARCH_REACH_GATE, True, "summer"))
         # It names the question, the field and the searches, and the fix names what moves search.
-        self.assertIn('summer: dimension:order_items:is_summer_season did not come back for the searches '
-                      '"total sales revenue", "order date"', r["said"])
+        self.assertIn('summer: dimension:order_items:is_summer_season did not come back, and no description that '
+                      'came back names it, for the searches "total sales revenue", "order date"', r["said"])
+        # Paid run 7 as it was: each stored try is read on its own. One base try had searched for a season
+        # and reached the new field; the other had not. Its description named total_sales, and the customer
+        # count's description named the new measure: a name in a description that came back is within reach.
+        season = "dimension:order_items:is_summer_season"
+        total, delivered = "measure:order_items:total_sales", "measure:order_items:delivered_customer_count"
+        run7 = [{"qid": "summer", "tries": [
+                    {"status": "miss", "missing": [total], "named": [total],
+                     "searched": ["total sales revenue", "order date", "season"]},
+                    {"status": "miss", "missing": [season, total], "named": [total],
+                     "searched": ["total sales revenue", "order date"]}]},
+                {"qid": "customers", "tries": [
+                    {"status": "miss", "missing": [delivered], "named": [delivered], "searched": ["customer count"]},
+                    {"status": "miss", "missing": [delivered], "named": [delivered], "searched": ["customer count"]}]}]
+        self.assertEqual(pr.unreached(run7), [{"qid": "summer", "missing": [season], "tries": 1, "of": 2,
+                                               "searched": ["total sales revenue", "order date"]}])
+        self.assertIn('summer: dimension:order_items:is_summer_season did not come back, and no description that '
+                      'came back names it, for the searches "total sales revenue", "order date" (1 of the 2 stored '
+                      'tries)', pr.reach_refusal(run7)["said"])
+        self.assertNotIn("customers", pr.reach_refusal(run7)["said"])
         self.assertIn("#(doc)", r["fix"])
         self.assertIn("#(index)", r["fix"])
         self.assertIn("search guide", r["fix"])

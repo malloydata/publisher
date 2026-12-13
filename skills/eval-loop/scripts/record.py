@@ -4707,7 +4707,8 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         raise Refused(f"check {p['n']} was started with --select {p.get('requested', 'all')}, and run a and "
                       f"run b of a check answer the same questions.",
                       f"R measure --select {p.get('requested', 'all')} (or no --select)")
-    if not p and role == "candidate" and not a.confirm:
+    early = not p and role == "candidate" and not a.confirm
+    if early:
         # Before the candidate's check opens: the golden's routes on its edit (GO7), then the free search
         # check of an edit that changed the model's fields (propose_rules.search_reach). A stop here
         # leaves no half-measured check behind and has paid for no answer.
@@ -4742,10 +4743,10 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         len((json.loads(a.set_dir.joinpath("slices.json").read_text()).get(a.slice) or {}).get("qids") or [])
         if a.slice and (a.set_dir / "slices.json").is_file() else count_lines(a.set_dir / "cases.jsonl"))
     budget_refusal(a, st, size * answer_cost(a), f"run {side} of check {p['n']}")
-    if role == "candidate" and not (run / "run.json").is_file():
-        # The golden's routes on the edit, written again where it changed the model's fields (GO7),
-        # before its answers are paid for and scored; and the free search check of an edit served
-        # since the check opened.
+    if role == "candidate" and not early and not (run / "run.json").is_file():
+        # Run b, or a run after the check opened: the golden's routes on the edit as served now, written
+        # again where it changed the model's fields (GO7), before its answers are paid for and scored;
+        # and the free search check of an edit served since the check opened.
         routes_before_answers(a, st, cand)
         search_before_answers(a, st, cand)
     words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
@@ -5572,8 +5573,8 @@ def search_of_answer_candidate(a, st: State, oc: tuple) -> int:
         # The routes of this model version first: run, and written again where the edit asks for it.
         routes_before_answers(a, st, int(n))
     got = reach_check(a, st, int(n), c, server, content, asked=True)
-    r = propose_rules.reach_refusal([q for q in got.get("questions") or [] if q.get("new_route")]) if got.get(
-        "ran") else None
+    r = propose_rules.reach_refusal([reach_question(q) for q in got.get("questions") or []
+                                     if q.get("new_route")]) if got.get("ran") else None
     print(f"# {c['id']}: the search check decides nothing for an answer candidate."
           + (f" R measure will stop on it: {r['fix']}; or R measure --why \"<the reason>\"." if r else
              " Next: its answer check (R measure, R measure, R check, R decide)."), file=sys.stderr)
@@ -5692,6 +5693,11 @@ def search_before_answers(a, st: State, cand: int | None) -> None:
     got = c.get("reach") or {}
     if got.get("model") != content:
         got = reach_check(a, st, int(cand), c, server, content)
+    elif got.get("ran") and not any(q.get("new_route") for q in got.get("questions") or []):
+        # Asked for by hand on this edit (R measure --search): it stops nothing, and the line says why.
+        print(f"# search before {c['id']}'s answer run was read already ({got.get('run')}) and stops nothing: no "
+              f"aimed question's routes were written again on this edit, so there is no new field for the "
+              f"searches to reach.", file=sys.stderr)
     if got.get("ran"):
         reach_gate(a, st, c, got)
 
@@ -5702,8 +5708,10 @@ def reach_check(a, st: State, n: int, c: dict, server, content: str, asked: bool
     Diagnose (chain.search_check), stored like any search check, under the candidate's id, with no
     Comparison and no Decision. It decides nothing: reach_gate reads it for the questions whose routes
     were written again. With `asked` (R measure --search on an open answer candidate) it runs whatever
-    the edit changed. Returns, and keeps on the candidate as `reach`, {"model", "ran", "why", "run",
-    "scorecard", "questions": [{"qid", "status", "missing", "searched", "new_route"}]}."""
+    the edit changed. That stored check sends each question the searches of the first run that searched
+    for it. For the rule, each stored try is then read on its own (reach_tries): answerers do not all
+    search alike. Returns, and keeps on the candidate as `reach`, {"model", "ran", "why", "run",
+    "scorecard", "questions": [{"qid", "status", "missing", "searched", "new_route", "tries"}]}."""
     from boxes import chain, measure_rules, pin, store as box_store
     import run_baseline as rb
     checked = c.get("routes_checked") or {}
@@ -5747,15 +5755,56 @@ def reach_check(a, st: State, n: int, c: dict, server, content: str, asked: bool
     verdicts = {v["qid"]: v for v in sc.items}
     sent = {i["qid"]: [t.get("search_text") or "" for t in (i.get("request") or {}).get("search_targets") or []]
             for i in m.items}
-    got.update(ran=True, run=label, scorecard=sc.id, at=now(), searches_of=runs[:2], questions=[
+    aimed = [q for q in c.get("targets") or [] if q in verdicts]
+    send = lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout)  # noqa: E731
+    tries = reach_tries(a, store, s, runs, aimed, send, timeout)
+    got.update(ran=True, run=label, scorecard=sc.id, at=now(), searches_of=list(runs), questions=[
         {"qid": q, "status": verdicts[q]["status"], "missing": list(verdicts[q].get("missed_needs") or []),
-         "searched": sent.get(q) or [], "why": verdicts[q].get("why") or "", "new_route": q in written}
-        for q in c.get("targets") or [] if q in verdicts])
+         "searched": sent.get(q) or [], "why": verdicts[q].get("why") or "", "new_route": q in written,
+         "tries": tries.get(q) or []}
+        for q in aimed])
     c["reach"], c["reach_n"] = got, k_
     st.save()
-    print(f"# search before {c['id']}'s answer run (free, {label}): the searches answerers sent in "
-          f"{', '.join(runs[:2])}, on the edit. {reach_words(got)}", file=sys.stderr)
+    print(f"# search before {c['id']}'s answer run (free, {label}): the searches each stored try sent "
+          f"({', '.join(runs)}), on the edit. {reach_words(got)}", file=sys.stderr)
     return got
+
+
+def reach_tries(a, store, s, runs: list[str], aimed: list[str], send, timeout: int) -> dict[str, list[dict]]:
+    """Each stored try's own searches for the aimed questions, sent to the served edit and read against
+    its routes (the search instrument's Measure and Score, nothing stored): qid -> one entry for each run
+    that searched for it, {"run", "status", "missing", "named", "searched"}. `named` are the missing
+    needs a description that came back names (the event's docTokens, as Diagnose reads them): the
+    answerer sees that name and can ask for the field."""
+    from boxes import chain, measure_search as measure_search_box, pin, score_rules as sr_, score_search
+    out: dict[str, list[dict]] = {}
+    for lab in runs:
+        try:
+            w, k, where = chain.searched_workload(a.set_dir, [run_dir(a, lab)])
+        except (OSError, ValueError, SystemExit):
+            continue
+        items = [it for it in w.items if it["qid"] in aimed and where.get(it["qid"]) == chain.FROM_RUN]
+        if not items:
+            continue
+        m = measure_search_box.measure(items, s, w.id, send, settings={"timeout": timeout})
+        sc = score_search.score(m, k, w, score_search.scorer(), pin.routes_for(store, w.set_dir, w, s.id))
+        events = {i["qid"]: i for i in m.items}
+        for v in sc.items:
+            item = events.get(v["qid"]) or {}
+            docs = set((((item.get("event") or {}).get("rankedSummary")) or {}).get("docTokens") or [])
+            missing = list(v.get("missed_needs") or [])
+            out.setdefault(v["qid"], []).append({
+                "run": lab, "status": v["status"], "missing": missing,
+                # A joined field's path is named by its last part (customers.customer_id).
+                "named": [n for n in missing if sr_.split_id(n)[2].split(".")[-1] in docs],
+                "searched": [t.get("search_text") or "" for t in (item.get("request") or {}).get("search_targets") or []]})
+    return out
+
+
+def reach_question(q: dict) -> dict:
+    """One aimed question as Propose's rule reads it (propose_rules.unreached): its stored tries, or,
+    when no run's own searches were read for it, the one stored check as its only try."""
+    return {"qid": q["qid"], "tries": q.get("tries") or [q]}
 
 
 def reach_words(got: dict | None) -> str:
@@ -5767,13 +5816,21 @@ def reach_words(got: dict | None) -> str:
     if not got.get("ran"):
         return f"not run: {got.get('why')}"
     label = lambda k: (score_rules.SEARCH_STATUS_WORDS.get(k) or {}).get("label") or k  # noqa: E731
+    quoted = lambda ts: ", ".join(f'"{t}"' for t in ts)  # noqa: E731
     out = []
     for q in got.get("questions") or []:
-        if q["status"] in propose_rules.REACHED_STATUSES:
-            said = f"reached ({label(q['status'])})"
-        elif q["status"] == "miss":
-            said = (f"NOT reached: {', '.join(q['missing']) or 'a need of its route'} did not come back"
-                    + (" for " + ", ".join(f'"{t}"' for t in q["searched"]) if q["searched"] else ""))
+        tries = q.get("tries") or [q]
+        bad = propose_rules.unreached([{"qid": q["qid"], "tries": tries}])
+        leads = sorted({n for t in tries for n in t.get("named") or []})
+        if bad:
+            b = bad[0]
+            said = (f"NOT reached on {b['tries']} of {b['of']} stored tr{'ies' if b['of'] != 1 else 'y'}: "
+                    f"{', '.join(b['missing']) or 'a need of its route'} did not come back, and no description "
+                    f"that came back names it" + (f", for {quoted(b['searched'])}" if b["searched"] else ""))
+        elif any(t.get("status") in (*propose_rules.REACHED_STATUSES, "miss") for t in tries):
+            said = (f"reached on every stored try ({len(tries)})"
+                    + (f": {', '.join(leads)} did not come back, and a description that came back names it"
+                       if leads else ""))
         else:
             said = f"{label(q['status'])}" + (f" ({q['why']})" if q.get("why") else "")
         out.append(f"{q['qid']}: {said}" + ("" if q.get("new_route") else " (its routes were not written again)"))
@@ -5785,7 +5842,7 @@ def reach_gate(a, st: State, c: dict, got: dict) -> None:
     the edit (propose_rules.reach_refusal over reach_check's facts): refused with the field, the
     question, the searches and the fix, or past it with `--why`, once for the candidate, stored on its
     row. Only a question whose routes were written again on this edit is held to it."""
-    r = propose_rules.reach_refusal([q for q in got.get("questions") or [] if q.get("new_route")])
+    r = propose_rules.reach_refusal([reach_question(q) for q in got.get("questions") or [] if q.get("new_route")])
     if not r:
         return
     said = f"{c['id']}, before its answer run: {r['said']}"
@@ -7923,7 +7980,8 @@ def kind_checks_line(c: dict, kind: str, when: str, diff: str | None, got: list[
             elif not reach.get("ran"):
                 said = f"not run: {reach.get('why')}"
             else:
-                bad = propose_rules.unreached([q for q in reach.get("questions") or [] if q.get("new_route")])
+                bad = propose_rules.unreached([reach_question(q) for q in reach.get("questions") or []
+                                               if q.get("new_route")])
                 said = ("pass" if not bad else "NOT passed (" + "; ".join(
                     f"{m['qid']}: {', '.join(m['missing'])}" for m in bad) + ")"
                     + (", went past with a reason" if gate in passed else ""))

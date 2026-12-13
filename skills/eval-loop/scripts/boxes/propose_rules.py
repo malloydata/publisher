@@ -130,6 +130,13 @@ MIN_SOURCE_CHARS = 8
 # search returns will be asked of answerers who never see that field. An edit
 # that changed none (a guide, a convention, words in a description) gets none
 # here: the stored searches have no new field to reach.
+#
+# Each stored try is read on its own (`unreached`): answerers do not all
+# search alike, and paid run 7's edit was reached by the one try that had
+# searched for a season and by none of the others. A field that did not come
+# back is still within reach when a description that did come back names it:
+# the answerer reads that name and can ask for it. A field neither returned
+# nor named is one the answerer never sees.
 SEARCH_REACH_GATE = "search_unreached"
 # The kinds that change the model's fields by what they are: read only when
 # the fields of the model an edit stands on were never stored, so the two
@@ -274,15 +281,31 @@ def search_reach(kind: str | None, fields_changed: bool | None) -> tuple[bool, s
 
 def unreached(questions: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """The aimed questions whose new route the searches already sent do not
-    reach, each {"qid", "missing", "searched"}. `questions` are the aimed
-    questions whose routes were written again on the edit, each {"qid",
-    "status" (Score's search status of it on the served edit), "missing" (the
-    needs of its closest route that did not come back on their source),
-    "searched" (the search texts that were sent)}. Only a `miss` is unreached:
-    a question with nothing to find, or one that could not be judged, is said
-    by its own status."""
-    return [{"qid": q["qid"], "missing": list(q.get("missing") or []), "searched": list(q.get("searched") or [])}
-            for q in questions if q.get("status") == "miss"]
+    reach, each {"qid", "missing", "searched", "tries", "of"}. `questions`
+    are the aimed questions whose routes were written again on the edit, each
+    {"qid", "tries": [one for each stored try that searched for it]}, a try
+    being {"status" (Score's search status of it on the served edit),
+    "missing" (the needs of its closest route that did not come back on their
+    source), "named" (those of them a description that came back names),
+    "searched" (the search texts that were sent)}. A question given as one
+    try (its own `status`, `missing`, `searched`) is read as that try.
+
+    A try does not reach the route when its status is `miss` and a need
+    neither came back nor is named in what came back. The question is
+    unreached when any stored try is; the first such try is the one named,
+    with how many tries of how many. A question with nothing to find, or one
+    that could not be judged, is said by its own status."""
+    out = []
+    for q in questions:
+        tries = q.get("tries") if q.get("tries") is not None else [q]
+        lost = [(t, [n for n in t.get("missing") or [] if n not in (t.get("named") or [])])
+                for t in tries if t.get("status") == "miss"]
+        lost = [(t, ns) for t, ns in lost if ns]
+        if lost:
+            t, ns = lost[0]
+            out.append({"qid": q["qid"], "missing": ns, "searched": list(t.get("searched") or []),
+                        "tries": len(lost), "of": len(tries)})
+    return out
 
 
 def reach_refusal(reach: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
@@ -293,8 +316,10 @@ def reach_refusal(reach: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
     missed = unreached(reach)
     if not missed:
         return None
-    each = "; ".join(f"{m['qid']}: {', '.join(m['missing']) or 'a need of its route'} did not come back"
+    each = "; ".join(f"{m['qid']}: {', '.join(m['missing']) or 'a need of its route'} did not come back, and no "
+                     f"description that came back names it,"
                      + (" for the searches " + ", ".join(f'"{t}"' for t in m["searched"]) if m["searched"] else "")
+                     + (f" ({m['tries']} of the {m['of']} stored tries)" if m["of"] > 1 else "")
                      for m in missed)
     return refusal(SEARCH_REACH_GATE,
                    f"{UNREACHED_WORDS}. {each}. An answerer that searches the same way will not see it, so the answer run would "

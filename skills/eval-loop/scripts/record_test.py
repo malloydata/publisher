@@ -2373,7 +2373,12 @@ class SearchFirstTest(Base):
                       "before its answer run)", self.err)
         self.assertEqual(self.phase()["phase"], "answer")
         returns = {"new": [self.TOTAL], "fixed": [self.TOTAL, SEASON]}
-        run_baseline.mcp_call = lambda url, tool, args, timeout=None: search_response(returns[self.served], args)
+        self.sent_new = []
+
+        def mcp_call(url, tool, args, timeout=None):
+            self.sent_new.append(args)
+            return search_response(returns[self.served], args)
+        run_baseline.mcp_call = mcp_call
         calls = []
         self.served = "new"
         paid = len(self.answer_runs())
@@ -2383,8 +2388,9 @@ class SearchFirstTest(Base):
             said = self.refused("measure")
             # It names the question, the field that did not come back, the searches, and what fixes it.
             self.assertIn(f"{wf}_c1, before its answer run: the searches answerers already sent do not return a "
-                          f"field the edit's new route needs. q3: dimension:s:season did not come back for the "
-                          f'searches "total q3", "city q3"', said)
+                          f"field the edit's new route needs. q3: dimension:s:season did not come back, and no "
+                          f'description that came back names it, for the searches "total q3", "city q3" (2 of the '
+                          f"2 stored tries)", said)
             self.assertIn("add them to its #(doc)", said)
             self.assertIn('--why "<the reason>"', said)
             # Nothing was paid for, and no half-measured check is left behind.
@@ -2400,17 +2406,20 @@ class SearchFirstTest(Base):
             self.assertEqual([(r["instrument"], r["candidate_id"]) for r in stored], [("search", f"{wf}_c1")])
             # R show says so on the candidate's line, and what waits is still its check.
             shown = self.R("show")[1]
-            self.assertIn("search before its answer run: q3: NOT reached: dimension:s:season did not come back for "
-                          '"total q3", "city q3"', shown)
+            self.assertIn("search before its answer run: q3: NOT reached on 2 of 2 stored tries: dimension:s:season "
+                          'did not come back, and no description that came back names it, for "total q3", "city q3"',
+                          shown)
             # Asked again on the same edit, it stops again and measures nothing twice.
+            sent = len(self.sent_new)
             self.refused("measure")
             self.assertEqual(len([c for c in calls if c[0] == "rewrite"]), 1)
             self.assertEqual(len([r for r in self.rows("opt_measurement__") if r["instrument"] == "search"]), 2)
+            self.assertEqual(len(self.sent_new), sent)
 
             # The fix: words in the field's description, so the searches people send return it. Free again.
             self.served = "fixed"
             self.assertEqual(self.R("measure")[0], 0)
-            self.assertIn("q3: reached (found)", self.err)
+            self.assertIn("q3: reached on every stored try (2)", self.err)
             self.assertEqual(len(self.answer_runs()), paid + 1)
             self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "search_first")
             # The change's page names the routes written for it: the candidate's row says for which questions.
@@ -2452,6 +2461,34 @@ class SearchFirstTest(Base):
             self.assertIn("(went past with a reason: the package's search guide now names the season)",
                           self.R("show")[1])
 
+    def test_a_field_a_returned_description_names_is_within_reach(self):
+        """Paid run 7's customer count: no stored search returned delivered_customer_count, the description
+        of the measure that did come back named it, and every answerer asked for it and was right. A name
+        in a description that came back is a lead, so it does not stop the edit."""
+        import run_baseline
+        self.baseline()
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q3", "--title", "define the season", "--edit-kind", "define",
+               "--attested-by", "the finance handbook, s3", "--target-ok", "q3",
+               "--why", "the season is asked for and not defined")
+
+        def mcp_call(url, tool, args, timeout=None):
+            got = search_response([self.TOTAL], args)
+            for src in got["sources"]:
+                src["source_info"]["doc"] = "For a season, filter on sales_season."
+            return got
+        run_baseline.mcp_call = mcp_call
+        self.served = "new"
+        paid = len(self.answer_runs())
+        with contextlib.ExitStack() as stack:
+            for h in self.golden_agent_writes({"q3": [self.TOTAL, "dimension:s:sales_season"]}, []):
+                stack.enter_context(h)
+            self.assertEqual(self.R("measure")[0], 0)
+        self.assertIn("q3: reached on every stored try (2): dimension:s:sales_season did not come back, and a "
+                      "description that came back names it", self.err)
+        self.assertEqual(len(self.answer_runs()), paid + 1)
+        self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "search_first")
+
     def test_an_edit_that_changed_no_field_gets_no_search_check_and_the_script_says_why(self):
         """Paid run 7's c3: guide text only. Skipping is the script's decision, from the edit's kind and the
         model's fields; no flag asks for it. The conductor may still ask for the check, which decides nothing."""
@@ -2469,7 +2506,7 @@ class SearchFirstTest(Base):
             sent = len(self.sent)
             self.assertEqual(self.R("measure", "--search")[0], 0)
             self.assertGreater(len(self.sent), sent)
-            self.assertIn("q4: reached (found) (its routes were not written again)", self.err)
+            self.assertIn("q4: reached on every stored try (2) (its routes were not written again)", self.err)
             self.assertIn("the search check decides nothing for an answer candidate", self.err)
             self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
             self.assertEqual([r for r in self.rows("opt_decision__") if r.get("instrument") == "search"], [])
