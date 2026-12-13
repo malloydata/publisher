@@ -558,7 +558,12 @@ def rubric_number_findings(case: dict[str, Any],
     notes record as an open discrepancy between the rubric and golden.value.
     """
     g = case.get("golden") or {}
-    rubric = golden_rules.rubric_text(g)
+    # A rubric in parts states each reading's value and its tolerance as
+    # data: a reading is checked by its route (golden_routes.py), and a
+    # tolerance is not a figure. Only its prose notes can assert a figure
+    # nothing checks.
+    rubric = (str(g["rubric"].get("notes") or "") if isinstance(g.get("rubric"), dict)
+              else golden_rules.rubric_text(g))
     if not rubric or g.get("kind") == "unanswerable":
         return []
     accepting = accepting_clause(rubric)
@@ -785,7 +790,10 @@ def criteria_figure_findings(case: dict[str, Any]) -> list[str]:
     if g.get("kind") != "criteria":
         return []
     out = []
-    for field, text in (("rubric", golden_rules.rubric_text(g)),
+    # A reading's value in a rubric in parts is checked by its route
+    # (golden_routes.py), so only the prose can quote a figure nothing checks.
+    prose = (g["rubric"].get("notes") if isinstance(g.get("rubric"), dict) else golden_rules.rubric_text(g))
+    for field, text in (("rubric", prose),
                         ("verification.note", (g.get("verification") or {}).get("note"))):
         if not isinstance(text, str):
             continue
