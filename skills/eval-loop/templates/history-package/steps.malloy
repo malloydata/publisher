@@ -51,7 +51,7 @@ source: run_last_seq is step_rows -> {
   aggregate: last_seq is max(seq)
 }
 
-#(doc) One row per step with its status before a retry is read: the ended row's status; else `done` when the run went on past it (a later step began a different task, or, for a command, any later step: its end was not recorded, but the run did not stop there); else `lost` when it started more than two hours ago (history_model.LOST_AFTER_HOURS); else `running`.
+#(doc) One row per step with its status before a retry is read: the ended row's status; else `done` when the run went on past it (a later step began a different task, or, for a command, any later step: its end was not recorded, but the run did not stop there); else `lost` when it started more than two hours ago; else `running`.
 source: step_status0 is step_rows extend {
   join_one: lt is run_last_task on lt.workflow_run_id = workflow_run_id
   join_one: ot is run_other_task on ot.workflow_run_id = workflow_run_id

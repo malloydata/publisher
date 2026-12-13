@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for history_model.py's SQL, run in the DuckDB CLI over rows
-record.py writes. Most of the model's tests live in record_test.py, beside
+"""Tests for history_model.py and the model it lays down: read through a real
+Publisher over rows record.py writes (history_server.model_rows), and the SQL
+it still writes, run in the DuckDB CLI. Most of the model's tests live in record_test.py, beside
 the verbs that write the rows."""
 import contextlib
 import csv

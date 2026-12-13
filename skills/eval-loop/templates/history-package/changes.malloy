@@ -356,7 +356,7 @@ source: candidate_status is candidate_shown extend {
       / nullif((ft.candidate_token_answers ?? 0) + (rt.candidate_token_answers ?? 0), 0)
     #(doc) How much more an answer took in tokens with the edit, as a share.
     token_change is candidate_tokens_per_answer / nullif(baseline_tokens_per_answer, 0) - 1
-    #(doc) An answer took more than a quarter more tokens with the edit (history_model.TOKEN_RISE): a flag only.
+    #(doc) An answer took more than a quarter more tokens with the edit: a flag only.
     token_rise_large is (candidate_tokens_per_answer / nullif(baseline_tokens_per_answer, 0) - 1 > 0.25) ?? false
     confirm_run_id is lv.confirm_run_id
     side_baseline_run_id is lv.side_baseline_run_id

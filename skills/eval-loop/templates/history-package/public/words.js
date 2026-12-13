@@ -343,7 +343,7 @@ export function effectText(c) {
 const replayedOn = (c) => (c.confirm_test_package_words ? ` on ${c.confirm_test_package_words}` : c.status === 'published' ? ' on the published version' : ', replayed here with its tables built')
 /**
  * What an edit did to the answerer's tokens, beside its effect on answers: "tokens per answer 110 → 210 (+91%, a large
- * rise)". The model decides what is large (history_model.py's TOKEN_RISE); the keep rule never reads tokens. Null when
+ * rise)". The model decides what is large (changes.malloy, token_rise_large); the keep rule never reads tokens. Null when
  * either side recorded none.
  */
 export function tokenChangeText(c) {

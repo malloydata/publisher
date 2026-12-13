@@ -430,7 +430,7 @@ function trendChart(body, points, { value, name = 'Value', meaning = '', also = 
 }
 
 // ---- Shared by the three pages ----
-// A replay that measured something: not aborted, and fewer than half its queries failed (history_model.py USABLE_REPLAY).
+// A replay that measured something: not aborted, and fewer than half its queries failed (measured.malloy, usable_replay).
 const usable = (m) => isTrue(m.usable_replay)
 const notMeasured = (m) => (m.queries ? `${m.failed ?? 0} of ${m.queries} queries failed, so this is not a measurement` : 'No query time was recorded, so this is not a measurement')
 const latencyWords = (m) => (m && m.p50_ms != null ? `typical query ${secs(m.p50_ms)}, slowest 5% ${secs(m.p95_ms)}` : null)
@@ -464,7 +464,7 @@ function qualityWords(H) {
   return NO_CHECK
 }
 // ---- What search found ----
-// Each answer with a verdict is in one of six groups (score_rules.SEARCH_SPLIT, history_model.py RETRIEVAL_POINTS):
+// Each answer with a verdict is in one of six groups (score_rules.SEARCH_SPLIT, answers.malloy retrieval_points):
 // whether search returned everything its golden names, and whether it was right, wrong or neither.
 const ANSWERS = 'Every answer'
 const NEEDED = 'What search missed most'
@@ -551,7 +551,7 @@ function builtAfter() {
   return el
 }
 const isKept = (c) => KEPT_STATUSES.includes(c.status) && !waiting.has(c.candidate_id)
-const RECENT_DAYS = 7  // history_model.RECENT_DAYS: the window the recently_asked view reads
+const RECENT_DAYS = 7  // the window questions.malloy's recently_asked reads
 // The recently-asked rows of the checks a quality number counts from: valid, of a model people use (the model's
 // in_use, which counts a kept change's own check and never one that was not kept).
 const recentPoints = (rows) => arr(rows).filter((r) => r.verdict === 'VALID' && r.in_use !== false)
@@ -2117,7 +2117,7 @@ function measurementPage(s) {
           if (!m) return 'This measurement is not in the history.'
           // A voided measurement (R void --run) says so first: the history leaves it out of every number.
           if (voidedWords(m)) return voidedWords(m)
-          // A replay where most queries failed timed the few that ran: no number (history_model.py USABLE_REPLAY).
+          // A replay where most queries failed timed the few that ran: no number (measured.malloy, usable_replay).
           if (m.kind === 'latency' && !usable(m)) return [b(notMeasured(m)), '. Its times, if any, are of the few queries that ran, so no run takes its number. The errors below say why.']
           if (m.kind === 'latency') return m.p50_ms == null ? 'This replay recorded no query time.' : [b(`Typical query ${secs(m.p50_ms)}`), `; the slowest 5% take ${secs(m.p95_ms)} or more, over ${plural(m.queries ?? 0, 'query', 'queries')}${m.failed ? `, ${m.failed} failed` : ''}.`]
           return m.passed == null ? 'No answer in this measurement was scored.' : [b(`${of(m.passed, m.questions)} answers right.`)]

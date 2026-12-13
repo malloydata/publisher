@@ -242,7 +242,7 @@ source: live_checks is checks -> {
   select: workflow_run_id, target, check_n, role, candidate_id, verdict, `at`, in_use
 }
 
-#(doc) The stored questions people asked in the seven days before each check (history_model.RECENT_DAYS), with their asks and users.
+#(doc) The stored questions people asked in the seven days before each check, with their asks and users.
 source: check_asked is live_checks extend {
   join_many: ca is case_ask on ca.target = target and ca.last_seen >= `at` - 7 days and ca.first_seen <= `at`
 } -> {
