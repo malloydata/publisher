@@ -10,6 +10,7 @@
 
 import { databaseBusyMarker } from "../errors";
 import {
+   affirmativeUnreadCode,
    checkIncomplete,
    declaredDrafts,
    type FindingDraft,
@@ -84,13 +85,19 @@ export function applyNativeReadings(
 }
 
 /**
- * `relation` as the check reads it: a read the database turned away for now
- * (busy, out of sessions, its statement timeout, a dropped session) says
- * nothing of the table, so it is incomplete like a read past the deadline,
- * never a refusal (`load-table-unreadable`) of a table that may be fine.
+ * `relation` as the check reads it: a failed read is a refusal only when the
+ * database says the table is not there or the read is not permitted
+ * ({@link affirmativeUnreadCode}). Any other failure (unreachable, busy, out
+ * of sessions, its statement timeout, rate-limited, resuming, or an error
+ * this does not know) says nothing of the table, so it is incomplete like a
+ * read past the deadline, and keeps the verdict the input had.
  */
 export function unreadForNow(relation: LiveRelation): LiveRelation {
-   if (relation.schema !== undefined || !turnedAwayForNow(relation.error)) {
+   if (relation.schema !== undefined) return relation;
+   if (
+      !turnedAwayForNow(relation.error) &&
+      affirmativeUnreadCode(relation.error) !== undefined
+   ) {
       return relation;
    }
    return { incomplete: ["structure"] };
@@ -110,18 +117,28 @@ function turnedAwayForNow(message: string | undefined): boolean {
 }
 
 /**
- * A declared input's problems from its check file as findings. The check
- * file's compile reads the table again, so a problem that is a read the
- * database turned away for now makes the input incomplete, like the first
- * read's (decided item 24), never a refusal of a table that may be fine.
+ * A declared input's problems from its check file as findings. A type
+ * check's own problem (a `user-type-*` code), or a read the database says
+ * found no table or was not permitted, refuses. The check file's compile
+ * reads the table again, so any other problem is a read that said nothing
+ * of the table: the input is incomplete, like the first read's (decided
+ * item 24), never a refusal of a table that may be fine.
  */
 export function declaredFindings(
    input: InputContract,
    problems: readonly { code?: string; message: string }[],
    sources: readonly string[],
 ): FindingDraft[] {
-   if (problems.some((p) => turnedAwayForNow(p.message))) {
-      return checkIncomplete(input, ["structure"], sources);
+   const affirmative = problems.filter(
+      (p) =>
+         !turnedAwayForNow(p.message) &&
+         (p.code?.startsWith("user-type-") === true ||
+            affirmativeUnreadCode(p.message) !== undefined),
+   );
+   if (affirmative.length === 0) {
+      return problems.length > 0
+         ? checkIncomplete(input, ["structure"], sources)
+         : [];
    }
-   return declaredDrafts(input, problems, sources);
+   return declaredDrafts(input, affirmative, sources);
 }

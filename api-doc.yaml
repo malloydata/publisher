@@ -6687,16 +6687,18 @@ components:
           description: >-
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
             `load-type-field-widened`, `load-type-field-precision`,
-            `load-table-missing`, `load-table-unreadable`,
-            `load-connection-unavailable`, `load-contract-large`,
+            `load-table-missing`, `load-table-unreadable` (the read was
+            denied), `load-connection-unavailable` (not reported by the
+            binding check in this release), `load-contract-large`,
             `load-contract-unreadable` (warn: the contract could not be read,
             so the version compiles live and is not checked),
             `load-input-type-unchecked` (warn: the contract was refused because
             a declared input's type holds a column the binding check cannot
             declare, such as `json`; the version runs with no input checks),
             `load-check-incomplete` (warn: the check could not read all of
-            an input by the load's deadline; the source keeps the verdict it
-            had), `load-virtual-type-conflict` (warn: two declarations of one
+            an input by the load's deadline, or its read failed without
+            saying the table is gone or not permitted, such as an
+            unreachable connection; the source keeps the verdict it had), `load-virtual-type-conflict` (warn: two declarations of one
             `virtual()` handle type a column differently, and only the first
             type is checked) or `load-input-columns-added`. An open set.
         severity:

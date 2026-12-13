@@ -903,8 +903,10 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     mode), then stored tables under the contract and the push (I8, I13), with I10 and I11 as their
     own commits in the second.
 24. **A check that could not finish keeps the previous verdict.** An input the check could not
-    fully read by the load's deadline, or whose read the database turned away for now (busy, out of
-    sessions, or its statement timeout), reports the warning `load-check-incomplete`. It never heals a
+    fully read by the load's deadline, or whose read failed without saying the table is gone or not
+    permitted (unreachable, busy, out of sessions, rate-limited, its statement timeout, or an error
+    Publisher does not know), reports the warning `load-check-incomplete`. A failed read refuses only
+    as `load-table-missing` or, on a permission denial, `load-table-unreadable`. It never heals a
     refused handle and never refuses a bound one; on a first load it is bound, with the warning.
 25. **A `table('t')` and a `virtual('t')::T` of one handle are two inputs,** each held to its own
     contract, with one refused flag per handle: a failure under either refuses every reader of the
@@ -956,7 +958,8 @@ code upper-cased.
 | `load-type-field-widened` | warn | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist | the sources on the handle, with dependents |
-| `load-table-unreadable`, `load-connection-unavailable` | error | the bound table, or its connection, cannot be read | the same |
+| `load-table-unreadable` | error | the database refuses to read the bound table: permission denied (a grant revoked, or the table no longer visible to the connection) | the same |
+| `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone or not permitted, an unreachable connection included, is `load-check-incomplete` | the same |
 | `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | an extract or ingest source, with dependents, until a new build lands and passes the check; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal)) |
 | `load-gate-collation-unsafe` | error | a column a gate compares has a non-deterministic collation | the gated source, with dependents |
 | `load-virtual-source-bound-twice` | error | the package provides the handle and the environment binds it too | the load |
@@ -968,7 +971,7 @@ code upper-cased.
 | `load-contract-unreadable` | warn | the version's contract (a recorded location, a stored contract, the store) could not be read; cause `contract`. The version compiles live, unchecked, and is never captured again on its own | nothing |
 | `load-virtual-type-conflict` (name pending: Kyle) | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
 | `load-input-type-unchecked` | warn | a stored or captured contract is refused because a declared input's type holds a column the binding check cannot declare (a `json` column, say); names the input and the columns. The version compiles live and runs with no input checks. Remove the column from the declared type, or cast it to a type a `type:` can declare. A host's placement naming such a contract is refused with 400 | nothing |
-| `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the load's deadline, or the database turned its read away for now (busy, out of sessions, its statement timeout) | nothing: the handle keeps the verdict it had |
+| `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the load's deadline, or its read failed without saying the table is gone or not permitted: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), or the error is one Publisher does not know | nothing: the handle keeps the verdict it had |
 | `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`

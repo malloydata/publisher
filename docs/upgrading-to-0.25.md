@@ -226,7 +226,7 @@ one-time capture load and names the contract it returns as `contractLocation` (b
 | `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it. For either cause, retrying unchanged succeeds only if other queries were holding the memory (for a `memory` from a spill that outgrew its temp space, the spill space); otherwise narrow the query or ask the operator to raise the limit the message names | #2485 |
 | `RefusedSource.reason` | No `cross_connection_location` | `cross_connection_location`: a BigQuery build whose reads span two dataset locations (section 1) | A client that switches over the reason handles the new value | #2452 |
 | A publish's answer and its dry run (`POST …/packages`) | No input contract | Additive: `inferredContracts`, `inputs` (each with `findings`) and, from a load that captured one, `contract` (`contractsMalloy` and `schema`, the machine form). See [inputs.md](inputs.md) | Nothing | #2452 |
-| `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-connection-unavailable`, `load-contract-large`, `load-contract-unreadable`, `load-check-incomplete`, `load-nothing-servable`); an error refuses its input's sources. `degraded`: each version serving with refused sources, those a caller may query named, hidden ones counted | Watch both; alert on `degraded` | #2452, #2501 |
+| `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-contract-large`, `load-contract-unreadable`, `load-check-incomplete`, `load-nothing-servable`); an error refuses its input's sources. `degraded`: each version serving with refused sources, those a caller may query named, hidden ones counted | Watch both; alert on `degraded` | #2452, #2501 |
 | `PackageInput` | Absent | `reason` (`runtime-default`, `refused`, `healed`) and `verdict` (`bound`, `refused`) | Nothing | #2501 |
 | `LoadFinding.cause` | Absent | `model_text`, `origin`, `connection`, `contract` | Nothing | #2501 |
 | A declared input type (`virtual('h')::T`) holding a column the binding check cannot declare, such as `json` | The contract was captured and that column went unchecked | The contract is refused whole: the version compiles live with no input checks and reports the warning `load-input-type-unchecked`, naming the input and the columns, on the load and on `/status`. A host's placement naming such a contract answers 400 | Remove the column from the declared type, or cast it to a type a `type:` can declare, and publish again | #2501 |
@@ -360,8 +360,11 @@ file); with it unset or `0` nothing here changes.
 - **A contract that cannot be read is never captured again on its own.** It reports
   `load-contract-unreadable` and the version compiles live, unchecked; a reload with `strict=true`
   captures it again, a recorded `contractLocation` that cannot be read included.
-- **A check that cannot finish by the load's deadline, or that a busy database turns away,** reports `load-check-incomplete` and keeps
-  the input's verdict: a refused source stays refused until a check completes.
+- **A check that cannot finish by the load's deadline, or whose read fails without saying the table
+  is gone or not permitted** (an unreachable connection, a busy or rate-limited database, a timeout,
+  an error Publisher does not know), reports `load-check-incomplete` and keeps the input's verdict: a
+  refused source stays refused until a check completes. A failed read refuses only when the table is
+  missing (`load-table-missing`) or the read is denied (`load-table-unreadable`).
 - **A query the warehouse rejects** because a column or table it read is gone starts a re-check of
   the version in the background, at most once a minute per version.
 - **New metrics:** `publisher_source_refused_total` (label `queryClass`),
