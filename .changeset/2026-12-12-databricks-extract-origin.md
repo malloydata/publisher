@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": minor
+"@malloy-publisher/server": patch
 ---
 
 Databricks is an extract origin
