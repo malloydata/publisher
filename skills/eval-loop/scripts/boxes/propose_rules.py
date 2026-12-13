@@ -279,12 +279,20 @@ def stated_edit(kind_said: str | None, source_said: str | None, conventions: Any
     return kind, source, out + edit_refusals(kind, **found)
 
 
-def search_reach(kind: str | None, fields_changed: bool | None) -> tuple[bool, str]:
+def search_reach(kind: str | None, fields_changed: bool | None, only_removed: bool = False) -> tuple[bool, str]:
     """(does the free search check run before this edit's answer run, why).
     `fields_changed`: whether the served edit's fields differ from those of
     the model it stands on; None when they were never stored, and then the
-    kind says (FIELD_CHANGING_KINDS). The script decides this; nobody passes
-    a flag to skip it."""
+    kind says (FIELD_CHANGING_KINDS). `only_removed`: they differ, and the
+    edit added none: it took fields out of what the model publishes (a
+    curate edit that publishes fewer sources). Then no route can read a field
+    the old routes could not, so none is written again and there is no new
+    field to reach. The script decides this; nobody passes a flag to skip it."""
+    if only_removed:
+        return False, (f"{'a ' + kind if kind else 'an'} edit that only took fields out of what the model "
+                       f"publishes: it added none, so no route was written again and the searches already sent "
+                       f"have no new field to reach. A stored route that no longer runs is written again, as "
+                       f"after any edit")
     changed = fields_changed if fields_changed is not None else (kind or "") in FIELD_CHANGING_KINDS
     if changed:
         return True, ("the edit changed the model's fields" if fields_changed is not None else

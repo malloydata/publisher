@@ -6213,8 +6213,11 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
     # Whether the edit changed the model's fields is read once, here, by Propose's rule
     # (propose_rules.search_reach): it says whether the routes are written again and whether the free
     # search check runs before the answer run (search_before_answers).
-    changed, why = propose_rules.search_reach(cand.get("edit_kind") or "", (
-        key(before) != key(fields) if before is not None and fields is not None else None))
+    known = before is not None and fields is not None
+    changed, why = propose_rules.search_reach(
+        cand.get("edit_kind") or "", key(before) != key(fields) if known else None,
+        # A curate edit that publishes fewer sources takes fields out and adds none: nothing to write again.
+        only_removed=known and key(before) != key(fields) and not (key(fields) - key(before)))
     sig = hashlib.sha256(json.dumps(sorted(map(list, key(fields)))).encode()).hexdigest()[:16] if fields else ""
     was = cand.get("routes_checked") or {}
     # An edit served again with the same fields as when its routes were last written (a description

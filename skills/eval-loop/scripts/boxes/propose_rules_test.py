@@ -309,6 +309,16 @@ class EditChecks(unittest.TestCase):
         self.assertIn("search_reaches", pr.EDIT_CHECKS["define"])
         self.assertIn("search_reaches", pr.EDIT_CHECKS["structure"])
 
+    def test_an_edit_that_only_took_fields_out_has_no_route_to_write_again(self):
+        # A curate edit that publishes fewer sources: the served fields differ, and it added none. Paying
+        # the golden agent to write the aimed questions' routes again would buy nothing.
+        self.assertEqual(pr.search_reach("curate", True)[0], True)
+        ran, why = pr.search_reach("curate", True, only_removed=True)
+        self.assertFalse(ran)
+        self.assertIn("a curate edit that only took fields out of what the model publishes: it added none", why)
+        # With the fields never stored, the kind still says.
+        self.assertTrue(pr.search_reach("curate", None)[0])
+
     def test_a_curate_edit_is_checked_against_the_reports_and_the_data_app(self):
         # What curation can break that a compile does not show (docs/discovery-and-access.md): a report tile
         # over a source the edit took off the surface, and a data app's model file that answers 404.
