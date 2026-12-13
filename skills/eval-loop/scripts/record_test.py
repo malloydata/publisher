@@ -147,7 +147,9 @@ class FakeEval:
                 # What the boxes read back: each answer's transcript and the judge's saved reply.
                 art = d / "artifacts" / q
                 art.mkdir(parents=True, exist_ok=True)
-                (art / "answerer.jsonl").write_text(answer_fixtures.transcript(f"It is 7 for {q}."))
+                # An answer given again (--recover) is a new answer, so its Measurement is new too.
+                again = " Answered again." if q in self.recovered.get(label, []) else ""
+                (art / "answerer.jsonl").write_text(answer_fixtures.transcript(f"It is 7 for {q}.{again}"))
                 if vs.get(q):
                     doubt = "suspect" if q in self.doubted.get(label, []) else None
                     (art / "judge.md").write_text(answer_fixtures.reply(vs[q], doubt))
@@ -483,8 +485,9 @@ class ImproveQualityTest(Base):
 
     def test_check_prints_the_number_without_repaired_keys(self):
         # q1's key was repaired by an agent and no person has reviewed it.
+        golden = {"kind": "rubric", "rubric": "anything"}
         (self.set / "cases.jsonl").write_text("".join(json.dumps(
-            {"qid": q, "split": "dev", **({"golden": {"status": "repaired"}} if q == "q1" else {})}) + "\n"
+            {"qid": q, "split": "dev", "golden": {**golden, "status": "repaired" if q == "q1" else "verified"}}) + "\n"
             for q in QIDS))
         self.fake.default = {**self.fake.default, "q2": "no_match"}
         self.assertEqual(self.baseline()[0], 0)
@@ -575,6 +578,19 @@ class ImproveQualityTest(Base):
         ck = self.doubted_check(["q1"], matched_in_a=False)
         self.assertEqual((ck["verdict"], ck["doubted"]), ("VALID", "1"))
         self.assertIn("doubted goldens (counted, limit 2): q1", self.err)
+
+    def test_the_judges_doubt_and_a_checks_numbers_are_read_from_the_stored_verdicts(self):
+        self.doubted_check(["q1"], matched_in_a=False)
+        wf = self.state()["workflow"]
+        labels = [f"q-{wf}-1a", f"q-{wf}-1b"]
+        a = argparse.Namespace(out=self.out, set_dir=self.set, env_file=None, workdir=self.work)
+        want = record.with_summary(a, {"label": labels[1]})
+        # The run folders are gone: the record still holds the doubt and the numbers.
+        for lab in labels:
+            shutil.rmtree(self.work / "runs" / lab)
+        self.assertEqual(record.doubted_in(a, labels), {"q1"})
+        self.assertEqual(record.with_summary(a, {"label": labels[1]}), want)
+        self.assertEqual(want["doubted"], ["q1"])
 
     def test_three_counted_doubts_make_the_check_invalid(self):
         ck = self.doubted_check(["q1", "q2", "q3"], matched_in_a=False)
@@ -699,8 +715,9 @@ class ImproveQualityTest(Base):
                          {"a": ("10", "10"), "b": ("10", "10")})
 
     def test_check_stores_a_range_per_run_and_split(self):
-        (self.set / "cases.jsonl").write_text("".join(
-            json.dumps({"qid": q, "split": "holdout" if q in QIDS[7:] else "dev"}) + "\n" for q in QIDS))
+        golden = {"kind": "rubric", "rubric": "anything", "status": "verified"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "split": "holdout" if q in QIDS[7:] else "dev", "golden": golden}) + "\n" for q in QIDS))
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         wf = self.state()["workflow"]
         self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q8": "no_match"}
@@ -3482,7 +3499,7 @@ class ResumeTest(Base):
         shutil.rmtree(self.work / "runs" / f"q-{wf}-1a")
         stored = self.tmp / "stored"
         shutil.copytree(self.out, stored)
-        for f in stored.glob("opt_verdict__*.csv"):
+        for f in [*stored.glob("opt_verdict__*.csv"), *self.out.glob("opt_verdict__*.csv")]:
             f.unlink()  # the run's verdicts never reached storage
         self.R("begin", "--resume", wf, "--target", TARGET, "--rows", str(stored))
         self.R("measure")

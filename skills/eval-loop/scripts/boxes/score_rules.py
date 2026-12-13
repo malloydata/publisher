@@ -89,6 +89,13 @@ def judge_doubt(row: dict[str, Any]) -> str | None:
     return v if v in JUDGE_DOUBTS else None
 
 
+def golden_doubted(row: dict[str, Any]) -> bool:
+    """Is the golden not believed: the judge doubts it (DOUBTED), or the set
+    itself says it is wrong (`golden_status` WRONG_KEY)? A run's
+    `doubtedGoldens` lists these, and a doubted golden is held for repair."""
+    return judge_doubt(row) in DOUBTED or row.get("golden_status") == WRONG_KEY
+
+
 def counts(row: dict[str, Any]) -> bool:
     """Does this scored answer belong in the totals?
 

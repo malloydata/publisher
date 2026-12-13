@@ -2925,11 +2925,9 @@ def main(argv: list[str] | None = None) -> int:
     # next agent to fix a model that is already right, and the whole point of
     # asking the judge was to catch that before anyone acts on the run.
     # The judge's doubts, and the goldens the set itself says are wrong.
-    doubted = sorted([(q, v.get("judge_doubt"), "judge") for q, v in verdicts.items()
-                      if v.get("judge_doubt") in score_rules.DOUBTED]
-                     + [(q, v.get("golden_status"), "set") for q, v in verdicts.items()
-                        if v.get("golden_status") == score_rules.WRONG_KEY
-                        and v.get("judge_doubt") not in score_rules.DOUBTED])
+    doubted = sorted((q, v.get("judge_doubt"), "judge") if v.get("judge_doubt") in score_rules.DOUBTED
+                     else (q, v.get("golden_status"), "set")
+                     for q, v in verdicts.items() if score_rules.golden_doubted(v))
     unknown_doubts = sorted((q, v["judge_doubt_unknown"]) for q, v in verdicts.items()
                             if v.get("judge_doubt_unknown"))
     if unknown_doubts:

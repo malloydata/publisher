@@ -2270,8 +2270,8 @@ def stored_answers(rows_dir: pathlib.Path, run_id: str) -> list[dict]:
     return [{"run_id": run_id, "qid": v["qid"], "split": v.get("split") or "", "verdict": v.get("verdict"),
              "outcome": v.get("outcome"),
              "passed": {"pass": True, "fail": False}.get(v.get("outcome")) if v.get("counts", True) else None,
-             "doubted": bool(v.get("doubted")), "no_golden": bool(v.get("no_golden")),
-             "judge_reason": v.get("reason"), "model_gap": "; ".join((v.get("judge") or {}).get("model_gap") or []),
+             "doubted": score_rules.golden_doubted({**(v.get("judge") or {}), "judge_doubt": v.get("judge_doubt")}),
+             "no_golden": bool(v.get("no_golden")), "judge_reason": v.get("reason"), "model_gap": "; ".join((v.get("judge") or {}).get("model_gap") or []),
              "answer_text": items.get(v["qid"], {}).get("answer_text"),
              "final_query": items.get(v["qid"], {}).get("final_query")} for v in sc.items]
 
@@ -3325,10 +3325,11 @@ def split_counts(rows: list[dict]) -> dict[str, dict[str, int]]:
 
 
 def quality_summary(run: pathlib.Path, set_dir: pathlib.Path) -> dict:
-    """One quality run's answer rows and the numbers a check needs."""
+    """One quality run's answer rows and the numbers a check needs, from its
+    folder: for a run the record does not hold (a judged copy, or improve
+    mode's runs). R reads a stored run from the record (with_summary)."""
     import export_run as ex
     from ledger import read_jsonl
-    meta = json.loads((run / "run.json").read_text())
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
     import set_store
     cases = {c["qid"]: c for c in set_store.read_cases(set_dir)}
@@ -3354,37 +3355,45 @@ def quality_summary(run: pathlib.Path, set_dir: pathlib.Path) -> dict:
             "scored": sum(answer_outcome(r.get("verdict")) != "none" for r in rows),
             "passed": sum(r.get("passed") is True for r in rows),
             "splits": split_counts(rows),
-            "doubted": sorted({d.get("qid") for d in meta.get("doubtedGoldens") or [] if d.get("qid")})}
+            "doubted": sorted({e.get("qid") for e in events if e.get("kind") == "score"
+                               and score_rules.golden_doubted(e)})}
+
+
+def run_answers(a, label: str, rows_dir: str | None = None) -> list[dict]:
+    """A run's stored answers (stored_answers): in the rows a resume read
+    (`rows_dir`), else in this workflow's own record (`a.out`). Empty when
+    neither holds the run: a judged copy (R repair) is never stored."""
+    for d in [pathlib.Path(rows_dir)] if rows_dir else []:
+        rows = stored_answers(d, label)
+        if rows:
+            return rows
+    return stored_answers(a.out, label) if pathlib.Path(a.out).is_dir() else []
 
 
 def with_summary(a, r: dict, rows_dir: str | None = None) -> dict:
     """A run entry of a check, with its numbers read again when state was
-    rebuilt: from its run folder, else from its stored answer rows (`R begin
-    --resume ... --rows DIR`), so a check survives a move to a new machine."""
+    rebuilt: from the run's stored verdicts (the record, or the rows of `R
+    begin --resume ... --rows DIR`), else, for a judged copy the record never
+    holds, from its run folder."""
     if "verdicts" not in r:
+        rows = run_answers(a, r["label"], rows_dir)
         run = run_dir(a, r["label"])
-        if (run / "run.json").is_file() or not rows_dir:
-            q = quality_summary(need_dir(run, "Run"), a.set_dir)
-        else:
-            q = stored_summary(pathlib.Path(rows_dir), r["label"])
+        if not rows and not (run / "run.json").is_file():
+            raise Refused(f"run {r['label']} is in neither the stored rows{' in ' + rows_dir if rows_dir else ''} "
+                          f"nor its run folder.", "fetch its stored answers (pull_set.py --answers <W>), or "
+                          "R check --abandon and measure again")
+        q = stored_summary(rows) if rows else quality_summary(run, a.set_dir)
         r.update({k: v for k, v in q.items() if k != "rows"})
     return r
 
 
-def stored_summary(rows_dir: pathlib.Path, label: str) -> dict:
-    """quality_summary's numbers from a run's stored Scorecard (the CSVs
-    record.py wrote, as a folder): what a check needs when the run folder is
-    on another machine. Refuses when the rows are not there either."""
-    rows = stored_answers(rows_dir, label)
-    if not rows:
-        raise Refused(f"run {label} is in neither its run folder nor the stored rows in {rows_dir}.",
-                      "fetch its stored answers (pull_set.py --answers <W>), or R check --abandon and measure again")
+def stored_summary(rows: list[dict]) -> dict:
+    """quality_summary's numbers from a run's stored answers (stored_answers)."""
     return {"rows": rows, "verdicts": {r["qid"]: r["verdict"] for r in rows},
             "no_golden": sorted(r["qid"] for r in rows if r["no_golden"]),
             "scored": sum(r["verdict"] is not None for r in rows),
             "passed": sum(r["passed"] is True for r in rows),
-            "splits": split_counts(rows), "doubted": sorted(r["qid"] for r in rows if r["doubted"]),
-            "stored": True}
+            "splits": split_counts(rows), "doubted": sorted(r["qid"] for r in rows if r["doubted"])}
 
 
 def total(*costs) -> float | None:
@@ -3513,7 +3522,6 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
     if kind == "quality":
         st["last_quality_run"] = rid
-        q = quality_summary(run, a.set_dir)
         import set_store
         sc = {c["qid"]: c for c in set_store.read_cases(a.set_dir)} \
             if (a.set_dir / "cases.jsonl").is_file() else {}
@@ -3525,7 +3533,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         from boxes import chain, store as box_store
         chain.answer_run(box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf), a.set_dir,
                          run, bookkeeping=row, batch=measurement_batch(rid, role, cand))
-        out.update({k: v for k, v in q.items() if k != "rows"})
+        out.update({k: v for k, v in stored_summary(stored_answers(a.out, rid)).items() if k != "rows"})
     else:
         # The replay as values (boxes/chain.py): each query's row whole in its
         # Measurement, which carries this row, and each checked against the
@@ -5520,13 +5528,12 @@ def event(a, st: State, cid: str, ev: str, target: str | None = None, **cols) ->
         "event": ev, **cols}])
 
 
-def doubted_in(a, labels: list[str]) -> set[str]:
-    """The questions whose golden the judge doubted in any of these runs."""
+def doubted_in(a, labels: list[str], rows_dir: str | None = None) -> set[str]:
+    """The questions whose golden the judge doubted, or the set says is
+    wrong (score_rules.golden_doubted), in any of these runs."""
     out: set[str] = set()
     for label in labels:
-        f = run_dir(a, label) / "run.json"
-        meta = json.loads(f.read_text()) if f.is_file() else {}
-        out |= {d.get("qid") for d in meta.get("doubtedGoldens") or [] if d.get("qid")}
+        out |= run_doubts(a, label, rows_dir)
     return out
 
 
@@ -5544,6 +5551,18 @@ def right_again(a, st: State, targets: list[str]) -> dict[str, str]:
         return {}
     return {q: cid for q, cid in aimed.items()
             if runs and all(score_rules.outcome(r.get(q)) == "pass" for r in runs)}
+
+
+def run_doubts(a, label: str, rows_dir: str | None = None) -> set[str]:
+    """One run's doubted goldens, from its stored verdicts; for a judged copy
+    the record never holds (R repair), from its own score events."""
+    rows = run_answers(a, label, rows_dir)
+    if rows:
+        return {r["qid"] for r in rows if r["doubted"]}
+    f = run_dir(a, label) / "events.jsonl"
+    from ledger import read_jsonl
+    return {e.get("qid") for e in (read_jsonl(f) if f.is_file() else [])
+            if e.get("kind") == "score" and e.get("qid") and score_rules.golden_doubted(e)}
 
 
 def flagged_targets(a, st: State, targets: list[str], doubted: set[str]) -> tuple[list[str], list[str]]:
@@ -5661,7 +5680,8 @@ def cmd_candidate(a) -> int:
             raise Refused(f"targets must be dev questions; {', '.join(not_dev)} is not.",
                           "name only dev questions in --targets")
         ck0 = st["checks"][str(st["baseline_check"])]
-        targets, flagged = flagged_targets(a, st, targets, doubted_in(a, rejudged(st, st.get("base_labels") or ck0["a"] + ck0["b"])))
+        targets, flagged = flagged_targets(a, st, targets, doubted_in(a, rejudged(st, st.get("base_labels") or ck0["a"] + ck0["b"]),
+                                                                  st.get("rows_dir")))
         gates += flagged
         if not targets:
             raise Refused("every target was left out (see above), so the candidate targets nothing.",
@@ -6633,7 +6653,7 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
         r_verb(a, "repair", "--qid", qid, "--hold", "--reason", reason)
         return "held"
     print(f"# {qid}: the repair agent found nothing to repair ({outcome})", file=sys.stderr)
-    if outcome == "nothing" and qid in doubted_in(a, rejudged(st, base_labels_now(st))):
+    if outcome == "nothing" and qid in doubted_in(a, rejudged(st, base_labels_now(st)), st.get("rows_dir")):
         try:
             r_verb(a, "repair", "--qid", qid, "--clear", "--reason", reason)
         except Refused as exc:
@@ -8275,7 +8295,7 @@ def clear_doubt(a, st: State, reason: str) -> int:
         raise Refused(f"candidate {oc[1]['id']} is open, and clearing a doubt changes the base it is compared "
                       f"with.", "R decide or R reject it, then clear the doubt")
     base = rejudged(st, base_labels_now(st))
-    if qid not in doubted_in(a, base):
+    if qid not in doubted_in(a, base, st.get("rows_dir")):
         raise Refused(f"the judge doubted no golden of {qid} in the base's runs, so there is no doubt to clear.",
                       "nothing to do; a doubt raised with a candidate is decided by the keep rule")
     k = int(st.get("repair_rows", 0)) + 1
@@ -8284,14 +8304,14 @@ def clear_doubt(a, st: State, reason: str) -> int:
     for lab in dict.fromkeys(base):
         src = run_dir(a, lab)
         meta = json.loads((src / "run.json").read_text()) if (src / "run.json").is_file() else {}
-        if not any(d.get("qid") == qid for d in meta.get("doubtedGoldens") or []):
+        if qid not in run_doubts(a, lab, st.get("rows_dir")):
             continue
         new = f"{lab}-cl{k}"
         dst = run_dir(a, new)
         if not dst.exists():
             shutil.copytree(src, dst)
             meta.update(runId=new, label=new,
-                        doubtedGoldens=[d for d in meta["doubtedGoldens"] if d.get("qid") != qid],
+                        doubtedGoldens=[d for d in meta.get("doubtedGoldens") or [] if d.get("qid") != qid],
                         doubtsCleared=[*(meta.get("doubtsCleared") or []), {"qid": qid, "reason": reason}])
             (dst / "run.json").write_text(json.dumps(meta, indent=1))
             ev = dst / "events.jsonl"
