@@ -360,6 +360,10 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
             r[new] = r.pop(old)
     if table in ("decision", "candidate_event", "step") and r.get("reason") in OLD_REASONS:
         r["reason"] = OLD_REASONS[r["reason"]]
+    # An older run's normal end stored as a stop (record.NORMAL_END_REASONS): R end now stores it done.
+    if table == "step" and r.get("event") == "ended" and r.get("status") == "stopped" \
+            and r.get("reason") in record.NORMAL_END_REASONS:
+        r["status"] = "done"
     if table == "decision" and r.get("failed_rules"):
         r["failed_rules"] = ",".join(OLD_REASONS.get(c, c) for c in str(r["failed_rules"]).split(","))
     if table == "candidate" and r.get("gates"):

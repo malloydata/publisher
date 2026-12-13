@@ -693,6 +693,12 @@ class ImproveQualityTest(Base):
         self.R("begin", "--task", "measure-quality")
         self.R("end", "--status", "skipped", "--reason", "warehouse_down")
         self.assertEqual([r for r in self.rows("opt_step__") if r["event"] == "ended"][-1]["reason"], "warehouse_down")
+        # A run with nothing to do ended normally: stored done, whatever --status says, so no page counts it as a
+        # run that stopped early (latency run 1 listed one under "Needs a person").
+        self.R("begin", "--task", "measure-latency")
+        self.R("end", "--status", "stopped", "--reason", "nothing_to_do")
+        self.assertEqual([(r["status"], r["reason"]) for r in self.rows("opt_step__") if r["event"] == "ended"][-1],
+                         ("done", "nothing_to_do"))
         # A sentence is still refused, and the refusal names the codes.
         self.R("begin", "--task", "improve-quality")
         msg = self.refused("end", "--status", "stopped", "--reason", "The logs could not be read.")

@@ -38,6 +38,15 @@ def rows(d: pathlib.Path, table: str) -> list[dict]:
     return out
 
 
+class NormalEnd(unittest.TestCase):
+    def test_an_older_stop_with_nothing_to_do_becomes_done(self):
+        """An older run stored a nothing_to_do end as stopped, and Needs a person counted it."""
+        ended = {"workflow_run_id": "w", "seq": "2", "event": "ended", "status": "stopped", "reason": "nothing_to_do"}
+        self.assertEqual(convert_record.convert_row("step", dict(ended), {})["status"], "done")
+        other = {**ended, "reason": "budget_reached"}
+        self.assertEqual(convert_record.convert_row("step", dict(other), {})["status"], "stopped")
+
+
 class Convert(unittest.TestCase):
     def setUp(self):
         need_duckdb(self)

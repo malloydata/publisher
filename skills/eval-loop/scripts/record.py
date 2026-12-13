@@ -276,6 +276,12 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "golden_read": "an agent of the run read a held-out golden",
                      "golden_audit_skipped": "no transcript to audit, so nobody checked the held-out goldens"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
+# The reasons that end a run normally, never a stop: a latency run whose
+# fastest option is the model as it is ends with nothing_to_do (step 3.2).
+# R end stores such an end done, whatever --status says, so no page counts
+# it as a run that stopped early. (convert_record.py turns an older stored
+# stop with one of these reasons into done.)
+NORMAL_END_REASONS = ("nothing_to_do",)
 # The reasons `R reject` takes (decide_rules.REASONS, each a drop).
 REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "trade", "other")
 FLIP_LABEL = {"model_ambiguous": "the model allows two readings", "question_or_rubric": "the question or rubric is open",
@@ -2980,6 +2986,8 @@ def cmd_end(a) -> int:
     status = "stopped" if strong or unaudited else a.status
     reason = ("golden_read" if strong else "golden_audit_failed" if unaudited
               else reason or ("golden_audit_skipped" if st.get("golden_audit_skipped") else ""))
+    if status == "stopped" and reason in NORMAL_END_REASONS:
+        status = "done"
     write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason)
     st["step"] = None
     st.save()
