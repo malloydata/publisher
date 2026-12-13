@@ -297,7 +297,13 @@ let restore: () => void;
 
 beforeAll(async () => {
    restore = installSettings({
-      env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      env: {
+         PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
+         // Each case moves an address by changing a column's type, which an
+         // enforced binding check refuses as drift (docs/inputs.md): these
+         // cases are about the re-plan, so the check observes.
+         PUBLISHER_REFUSE_ON_DRIFT: "false",
+      },
    }).restore;
    await freshLoadPool();
 });
