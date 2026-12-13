@@ -536,15 +536,6 @@ ANSWER_SEARCH_WORDS = {
                               "found what it needed. The routes written for this model version say it missed: they "
                               "are stale, which is a finding against the set and never a search miss"},
 }
-# What the answer page says of each thing a right answer rests on (AP1, AP2):
-# a definition by where it comes from (golden_rules.DEFINITION_SOURCES, by
-# name), and a term the routes say the model lacks (`missing`).
-RESTS_ON_WORDS = {
-    "model": "The model defines it",
-    "attested": "Definition from the question list",
-    "nobody": "Nobody defines this term",
-    "missing": "The model does not define this term",
-}
 SEARCH_OUTCOME = {"pass": "right", "fail": "wrong", "neither": "neither"}
 
 

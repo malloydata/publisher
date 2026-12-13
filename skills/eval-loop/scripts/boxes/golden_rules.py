@@ -455,6 +455,14 @@ DEFINITION_SOURCES = {
     "attested": "A person or a document attested it (`convention` names the set's entry)",
     "nobody": "Nobody defines it",
 }
+# What the answer page says of each thing a right answer rests on (AP1, AP2):
+# a definition by where it comes from (DEFINITION_SOURCES, by name), and a term the routes say the model lacks (`missing`).
+RESTS_ON_WORDS = {
+    "model": "The model defines it",
+    "attested": "Definition from the question list",
+    "nobody": "Nobody defines this term",
+    "missing": "The model does not define this term",
+}
 # One entry of set.json's `conventions`: what a term means, who or which
 # document attested it and when, and the questions whose goldens rest on it.
 # `questions` is written by `import_cases.py --stamp` from the goldens'

@@ -599,7 +599,7 @@ def _framework_words() -> dict[str, Any]:
             "route_states": dict(golden_rules.ROUTE_STATES),
             "route_state_order": list(golden_rules.ROUTE_STATE_ORDER),
             "answer_search": {k: dict(v) for k, v in score_rules.ANSWER_SEARCH_WORDS.items()},
-            "rests_on": dict(score_rules.RESTS_ON_WORDS),
+            "rests_on": dict(golden_rules.RESTS_ON_WORDS),
             "failure_groups": {k: diagnose_rules.FAILURE_GROUPS[k]["words"] for k in diagnose_rules.GROUP_ORDER},
             "kinds_of_edit": named(propose_rules.KINDS_OF_EDIT)}
 

@@ -53,7 +53,7 @@ LABEL_LISTS = {
     "wrong_tags": lambda: dict(_rules("score_rules").WRONG_TAGS),
     "route_checks": lambda: dict(_rules("score_rules").ROUTE_CHECKS),
     "answer_search": lambda: {k: dict(v) for k, v in _rules("score_rules").ANSWER_SEARCH_WORDS.items()},
-    "rests_on": lambda: dict(_rules("score_rules").RESTS_ON_WORDS),
+    "rests_on": lambda: dict(_rules("golden_rules").RESTS_ON_WORDS),
     "series": lambda: {k: v["words"] for k, v in _rules("compare_rules").SERIES_READINGS.items()},
     "overfit": lambda: dict(_rules("compare_rules").OVERFIT_WORDS),
     "awaiting_signoff": lambda: _rules("compare_rules").AWAITING_SIGNOFF,

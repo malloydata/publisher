@@ -51,7 +51,7 @@ source: decided_golden is decided_question extend {
     golden_repaired_at is max(g.`at`) { where: g.status = 'repaired' and g.`at` > base_measured_at and g.`at` <= decided_at }
 }
 
-#(doc) For each candidate and question of its latest decided round: the keep rule's evidence as R decide stored it: failures out of tries on the base and with the candidate (`*_failed` every try that did not pass, `*_fails` the tries that failed; a near match or judges not sure is neither), the question's role (DECISION_ROLES), what it did in the score (`moved`), the earlier kept edit it undoes (`flip`), how it changed (`change`, compare_rules.question_change, decided with the decision), that round's decision, and the candidate's newest wrong answer to it with its judge's reason.
+#(doc) For each candidate and question of its latest decided round: the keep rule's evidence as R decide stored it: failures out of tries on the base and with the candidate (`*_failed` every try that did not pass, `*_fails` the tries that failed; judges not sure is neither), the question's role (DECISION_ROLES), what it did in the score (`moved`), the earlier kept edit it undoes (`flip`), how it changed (`change`, compare_rules.question_change, decided with the decision), that round's decision, and the candidate's newest wrong answer to it with its judge's reason.
 source: candidate_evidence is decision_item extend {
   primary_key: evidence_key
   join_one: lr is latest_decided_round on lr.candidate_id = candidate_id

@@ -281,7 +281,7 @@ class OneHome(unittest.TestCase):
         outcomes its tries had. That is the rule only while the reading depends on which outcomes occurred and
         not on their order or count, so every sequence of up to four tries is held to the table."""
         import itertools
-        from boxes import compare_rules, score_rules
+        from boxes import compare_rules, golden_rules, score_rules
         f = dr.app_rules()["framework"]
         names = [o["name"] for o in score_rules.TRY_OUTCOMES.values()]
         for n in range(1, 5):
@@ -294,7 +294,7 @@ class OneHome(unittest.TestCase):
         self.assertEqual(set(f["answer_search"]), {"complete", "short", "nothing_to_find", "not_checkable",
                                                    "stale_routes"})
         self.assertEqual(f["answer_search"]["nothing_to_find"], score_rules.SEARCH_STATUS_WORDS["nothing_to_find"])
-        self.assertEqual(f["rests_on"], score_rules.RESTS_ON_WORDS)
+        self.assertEqual(f["rests_on"], golden_rules.RESTS_ON_WORDS)
 
     def test_the_app_says_the_search_rule_in_its_homes_words(self):
         from boxes import decide, loop_rules, score_rules, search_loop
