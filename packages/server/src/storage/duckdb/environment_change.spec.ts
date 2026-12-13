@@ -84,6 +84,48 @@ describe("applyEnvironmentChange: one request's change, and nothing else", () =>
       ).toEqual(["lake"]);
    });
 
+   it("a list known to be partial writes its entries and deletes nothing", async () => {
+      await repo.applyEnvironmentChange(envId, {
+         connections: [pg("change", "new")],
+         prune: { connections: false },
+      });
+      expect((await rows()).map((r) => [r.name, r.host])).toEqual([
+         ["change", "new"],
+         ["drop", "d"],
+         ["keep", "k"],
+      ]);
+   });
+
+   it("ensurePackage writes a package's row once and never over one, a versioned package's included", async () => {
+      await repo.ensurePackage(envId, "loose");
+      await repo.ensurePackage(envId, "loose");
+      expect(
+         (await repo.listPackages(envId)).map((p) => p.name).sort(),
+      ).toEqual(["loose"]);
+      await repo.commitPublish(
+         {
+            versionId: "1.0.0",
+            environmentId: envId,
+            packageName: "versioned",
+            dirName: "1.0.0",
+            contentHash: "h",
+            sourceLocation: "/tmp/v",
+            manifestPath: null,
+            description: null,
+         },
+         () => true,
+         { createPackage: true, packageDescription: "set by a request" },
+      );
+      const before = await repo.getPackageByName(envId, "versioned");
+      await repo.ensurePackage(envId, "versioned");
+      const after = await repo.getPackageByName(envId, "versioned");
+      expect([
+         after?.description,
+         after?.latestVersion,
+         after?.revision,
+      ]).toEqual([before?.description, "1.0.0", before?.revision]);
+   });
+
    it("writes all of it or none of it", async () => {
       const before = await rows();
       const err = await repo

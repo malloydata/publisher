@@ -56,7 +56,7 @@ export interface BuiltinEnvironmentHost {
       environment: ApiEnvironment,
       skipInitialization: boolean,
    ): Promise<Environment>;
-   addEnvironmentToDatabase(
+   writeEnvironmentRows(
       environment: Environment,
       options: { syncPath: "boot" },
    ): Promise<void>;
@@ -366,7 +366,7 @@ export async function setUpLogsEnvironment(
       // Loads and records the registered packages. Not addPackageToDatabase:
       // that looks the environment up through the store, which waits for the
       // very initialization this runs inside.
-      await store.addEnvironmentToDatabase(environment, { syncPath: "boot" });
+      await store.writeEnvironmentRows(environment, { syncPath: "boot" });
    } catch (error) {
       // The caller unloads the environment and closes its connection, so
       // nothing writes to it or prunes it again.

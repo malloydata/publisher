@@ -40,6 +40,7 @@ export async function applyEnvironmentChange(
             environmentId,
             change.connections,
             now,
+            change.prune?.connections ?? true,
          );
       }
       if (change.storageDestinations !== undefined) {
@@ -49,6 +50,7 @@ export async function applyEnvironmentChange(
             environmentId,
             change.storageDestinations,
             now,
+            change.prune?.storageDestinations ?? true,
          );
       }
    });
@@ -60,6 +62,7 @@ async function replaceList(
    environmentId: string,
    next: readonly NamedSettings[],
    now: string,
+   prune: boolean,
 ): Promise<void> {
    const rows = await tx.all<{
       id: string;
@@ -70,7 +73,7 @@ async function replaceList(
       environmentId,
    ]);
    const wanted = new Set(next.map((item) => item.name));
-   for (const row of rows) {
+   for (const row of prune ? rows : []) {
       if (!wanted.has(row.name)) {
          await tx.run(`DELETE FROM ${table} WHERE id = ?`, [row.id]);
       }

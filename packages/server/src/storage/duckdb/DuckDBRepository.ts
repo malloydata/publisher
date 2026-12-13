@@ -76,6 +76,8 @@ export function createDuckDBRepository(
          writing(() => environments.deleteEnvironmentCascade(id, within)),
       applyEnvironmentChange: (environmentId, change) =>
          writing(() => applyEnvironmentChange(db, environmentId, change)),
+      ensurePackage: (environmentId, name) =>
+         writing(() => packages.ensurePackage(environmentId, name)),
 
       listPackages: (environmentId) => packages.listPackages(environmentId),
       getPackageById: (id) => packages.getPackageById(id),

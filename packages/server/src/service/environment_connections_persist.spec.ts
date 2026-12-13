@@ -533,7 +533,7 @@ describe("environment connection list persistence", () => {
  * memory has already changed, and an environment whose package rows were
  * never written comes back from a restart with no packages.
  */
-describe("a connection row that fails to save", () => {
+describe("connection and destination lists that fail to save", () => {
    let harness: MetricsHarness;
 
    beforeEach(async () => {
@@ -584,20 +584,20 @@ describe("a connection row that fails to save", () => {
          packages: [{ name: "sales", location: packageDir() }],
       }) as never;
 
-   /** Fail the first write of connection "a"'s row; let every other through. */
-   function failRowOfAOnce(current: EnvironmentStore) {
+   /** Fail the first write of the environment's lists; let every other through. */
+   function failListsOnce(current: EnvironmentStore) {
       const repository = current.storageManager.getRepository();
-      const original = repository.createConnection;
+      const original = repository.applyEnvironmentChange;
       let failed = false;
-      repository.createConnection = (data) => {
-         if (!failed && data.name === "a") {
+      repository.applyEnvironmentChange = (environmentId, change) => {
+         if (!failed) {
             failed = true;
             return Promise.reject(new Error("disk full"));
          }
-         return original.call(repository, data);
+         return original.call(repository, environmentId, change);
       };
       return () => {
-         repository.createConnection = original;
+         repository.applyEnvironmentChange = original;
       };
    }
 
@@ -617,9 +617,9 @@ describe("a connection row that fails to save", () => {
       };
    }
 
-   it("on a request, still writes the other rows, then fails naming the connection", async () => {
+   it("on a create, writes the package rows and none of the lists, then fails naming the connections", async () => {
       const current = await openStore();
-      const restore = failRowOfAOnce(current);
+      const restore = failListsOnce(current);
       try {
          const failure = await current
             .addEnvironment(environmentPayload())
@@ -630,15 +630,17 @@ describe("a connection row that fails to save", () => {
          expect(failure).toBeInstanceOf(ConnectionSaveError);
          expect((failure as ConnectionSaveError).connectionNames).toEqual([
             "a",
+            "b",
          ]);
-         expect((failure as Error).message).toContain('"a"');
+         expect((failure as Error).message).not.toContain("disk full");
       } finally {
          restore();
       }
 
+      // The lists are one transaction: neither half of them is written.
       expect(await storedRows(current)).toEqual({
-         connections: ["b"],
-         destinations: ["lake"],
+         connections: [],
+         destinations: [],
          packages: ["sales"],
       });
       expect(
@@ -657,14 +659,11 @@ describe("a connection row that fails to save", () => {
       } as never);
       // A reload syncs the config's list, which this store has none for:
       // stand in a config that declares "a", and fail the write of its row.
-      const repository = current.storageManager.getRepository();
-      const original = repository.updateConnection;
       const env = await current.getEnvironment(parseEnvironmentName(ENV));
       const originalUpdate = env.update.bind(env);
       env.update = (payload) =>
          originalUpdate({ ...payload, connections: [pg("a")] });
-      repository.updateConnection = () =>
-         Promise.reject(new Error("disk full"));
+      const restore = failListsOnce(current);
       let reloaded: Environment;
       try {
          reloaded = await current.getEnvironment(
@@ -672,7 +671,7 @@ describe("a connection row that fails to save", () => {
             true,
          );
       } finally {
-         repository.updateConnection = original;
+         restore();
          env.update = originalUpdate;
       }
 
@@ -691,9 +690,9 @@ describe("a connection row that fails to save", () => {
       ).toBe(0);
    });
 
-   it("at boot, loads the environment and writes the other rows", async () => {
+   it("at boot, loads the environment and writes the package rows", async () => {
       const current = await openStore();
-      const restore = failRowOfAOnce(current);
+      const restore = failListsOnce(current);
       let loaded: Environment;
       try {
          // The boot paths (config load, database restore) pass
@@ -709,8 +708,8 @@ describe("a connection row that fails to save", () => {
       ]);
       expect(current.getLoadedEnvironments()).toContain(loaded);
       expect(await storedRows(current)).toEqual({
-         connections: ["b"],
-         destinations: ["lake"],
+         connections: [],
+         destinations: [],
          packages: ["sales"],
       });
       expect(

@@ -98,6 +98,16 @@ export class PackageRepository {
       return this.getPackageById(id) as Promise<PackageRecord>;
    }
 
+   async ensurePackage(environmentId: string, name: string): Promise<void> {
+      const now = new Date().toISOString();
+      await this.db.run(
+         `INSERT INTO packages (id, environment_id, name, description, manifest_path, metadata, created_at, updated_at)
+          SELECT ?, ?, ?, NULL, '', '{}', ?, ?
+          WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)`,
+         [newId(), environmentId, name, now, now, environmentId, name],
+      );
+   }
+
    async deletePackage(id: string): Promise<void> {
       await this.db.run("DELETE FROM packages WHERE id = ?", [id]);
    }

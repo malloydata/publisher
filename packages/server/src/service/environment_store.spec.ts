@@ -285,8 +285,9 @@ const storageManager = stubStorageManager({
          );
       },
 
-      // A request's change: a destination list carried is its desired state,
-      // as the repository's transaction applies it.
+      // A request's change: a destination list carried is its desired state
+      // (or, unpruned, entries to write), as the repository's transaction
+      // applies it.
       applyEnvironmentChange: async (
          environmentId: string,
          change: {
@@ -295,12 +296,19 @@ const storageManager = stubStorageManager({
                type: string;
                config: Record<string, unknown>;
             }[];
+            prune?: { storageDestinations?: boolean };
          },
       ): Promise<void> => {
          if (!change.storageDestinations) return;
+         // Unpruned, a list writes its entries over rows of the same name
+         // and deletes none.
+         const prune = change.prune?.storageDestinations ?? true;
+         const listed = new Set(change.storageDestinations.map((e) => e.name));
          mockDbDestinations = [
             ...mockDbDestinations.filter(
-               (row) => row.environmentId !== environmentId,
+               (row) =>
+                  row.environmentId !== environmentId ||
+                  (!prune && !listed.has(row.name)),
             ),
             ...change.storageDestinations.map((entry) => ({
                id: `${environmentId}-${entry.name}`,
@@ -1114,7 +1122,7 @@ describe("EnvironmentStore Service", () => {
       // Stub the prototype before constructing: the constructor starts
       // initialize() immediately, so stubbing the instance would race it.
       sandbox
-         .stub(EnvironmentStore.prototype, "addEnvironmentToDatabase")
+         .stub(EnvironmentStore.prototype, "writeEnvironmentRows")
          .rejects(new Error("database write failed"));
 
       const newEnvironmentStore = startedStore(

@@ -114,6 +114,11 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       environmentId: string,
       change: EnvironmentChange,
    ): Promise<void>;
+   /**
+    * A row for the package if it has none, and nothing otherwise: it never
+    * writes over a row, a versioned package's included.
+    */
+   ensurePackage(environmentId: string, name: string): Promise<void>;
 
    // Packages
    listPackages(environmentId: string): Promise<PackageRecord[]>;
@@ -434,6 +439,13 @@ export interface EnvironmentChange {
    description?: string;
    connections?: readonly NamedSettings[];
    storageDestinations?: readonly NamedSettings[];
+   /**
+    * Whether a list carried is its desired state, deleting the rows it does
+    * not hold (the default), or entries to write over rows of the same name
+    * and nothing more: a list known to be partial, such as the config
+    * standing in for a missing directory, must not delete what it lacks.
+    */
+   prune?: { connections?: boolean; storageDestinations?: boolean };
 }
 
 export interface EnvironmentRecord {

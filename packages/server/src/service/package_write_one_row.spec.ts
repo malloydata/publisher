@@ -64,8 +64,8 @@ describe("a package write reads one row and loads one package", () => {
             calls.push("getEnvironmentByName");
             return { id: "env-1" };
          },
-         createPackage: async (row: { name: string }) => {
-            calls.push(`createPackage:${row.name}`);
+         ensurePackage: async (_environmentId: string, name: string) => {
+            calls.push(`ensurePackage:${name}`);
          },
          listPackages: async () => {
             calls.push("listPackages");
@@ -124,7 +124,7 @@ describe("a package write reads one row and loads one package", () => {
 
       await syncRow(environment, "beta", repository);
 
-      expect(calls).toEqual(["getEnvironmentByName", "createPackage:beta"]);
+      expect(calls).toEqual(["getEnvironmentByName", "ensurePackage:beta"]);
       expect(environment.hasLoadedPackage("beta")).toBe(true);
       expect(environment.hasLoadedPackage("alpha")).toBe(false);
       expect(environment.hasLoadedPackage("gamma")).toBe(false);
