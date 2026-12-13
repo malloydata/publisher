@@ -129,7 +129,7 @@ describe("a bind or commit after the package's files changed", () => {
       expect(env.peekPackage("pkg")).toBe(pkg);
       expect(pkg.getModel("m.malloy")).toBe(before.model);
       expect(sourcesOf(pkg)).toEqual(["base", "summary"]);
-      expect(pkg.getBuildPlan()).toBe(before.plan);
+      expect(pkg.getBuildPlan({ mechanism: "stored" })).toBe(before.plan);
       expect(pkg.getEntities()).toBe(before.entities);
       expect(entitySourcesOf(pkg)).toEqual(["base", "summary"]);
    };
@@ -167,7 +167,7 @@ describe("a bind or commit after the package's files changed", () => {
 
    const snapshot = () => ({
       model: pkg.getModel("m.malloy"),
-      plan: pkg.getBuildPlan(),
+      plan: pkg.getBuildPlan({ mechanism: "stored" }),
       entities: pkg.getEntities(),
    });
 
@@ -280,7 +280,7 @@ describe("a bind or commit after the package's files changed", () => {
 
       expect(pkg.getModel("m.malloy")).not.toBe(before.model);
       expect(sourcesOf(pkg)).toEqual(["base", "summary"]);
-      expect(pkg.getBuildPlan()).toBe(before.plan);
+      expect(pkg.getBuildPlan({ mechanism: "stored" })).toBe(before.plan);
       expect(pkg.getEntities()).toBe(before.entities);
       expect(await total(pkg)).toBe(7);
    });

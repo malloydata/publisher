@@ -1246,7 +1246,7 @@ source: orders is duckdb.sql("""
                );
             }
             // The package serves the worker's plan rather than compiling its own.
-            expect(pkg.getBuildPlan()).toEqual(
+            expect(pkg.getBuildPlan({ mechanism: "stored" })).toEqual(
                workerPlan.packagePlan.plan ?? null,
             );
 
@@ -1295,9 +1295,9 @@ source: orders is duckdb.sql("""
                   tempDir,
                   malloyConfig,
                );
-               expect(derivedHere.getBuildPlan()).toEqual(
-                  workerPlan.packagePlan.plan ?? null,
-               );
+               expect(
+                  derivedHere.getBuildPlan({ mechanism: "stored" }),
+               ).toEqual(workerPlan.packagePlan.plan ?? null);
                expect(durations.mock.calls.map((call) => call[1])).toEqual([
                   "main_thread",
                ]);

@@ -265,15 +265,15 @@ export const RATCHET_DIALECT_LITERALS = {
       step: "table",
    },
    // PASSTHROUGH_SOURCE_TYPES, connection types an extract build reads,
-   // whose `postgres` and `snowflake` share a dialect's spelling.
+   // whose `postgres`, `snowflake` and `mysql` share a dialect's spelling.
    "service/materialization/domain/source_connection_type.ts": {
-      count: 2,
+      count: 3,
       step: "table",
    },
    // The passthrough builds, keyed by a connection type whose `postgres` and
-   // `snowflake` share a dialect's spelling.
+   // `snowflake` and `mysql` share a dialect's spelling.
    "service/materialization/run/passthrough_build.ts": {
-      count: 2,
+      count: 3,
       step: "table",
    },
    // The package-local DuckDB connection, by its connection name.
@@ -324,7 +324,7 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
    },
    // the passthrough builds, keyed by a connection type.
    "service/materialization/run/passthrough_build.ts": {
-      count: 3,
+      count: 4,
       step: "table",
    },
    // the SQL half of the dialect table: comparisons on a dialect that shares a type's spelling.
@@ -338,7 +338,7 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
    "service/materialization/domain/dialect.ts": { count: 15, step: "table" },
    // PASSTHROUGH_SOURCE_TYPES, data the registry agrees with.
    "service/materialization/domain/source_connection_type.ts": {
-      count: 3,
+      count: 4,
       step: "table",
    },
    // the object-storage attachments, the DuckLake lookup and the connection

@@ -145,12 +145,17 @@ const EXTENSIONS = [
 /** Before an S3 credential reaches anything: no ambient AWS_* fallback. */
 const S3_GLOBAL_OFF = "SET GLOBAL enable_global_s3_configuration=false";
 
+/** The cap on DuckDB's sessions to the catalog (`DUCKLAKE_CATALOG_SESSIONS`). */
+const CAP_PREFLIGHT = `FROM postgres_configure_pool(catalog_name = 'lake_fmt_preflight_N', max_connections = 2, acquire_mode = 'wait');`;
+const CAP_METADATA = `FROM postgres_configure_pool(catalog_name = '__ducklake_metadata_lake', max_connections = 2, acquire_mode = 'wait');`;
+
 /** The format preflight: a plain postgres attach that reads the catalog. */
 function preflight(conninfo: string, metadataSchema?: string): string[] {
    const alias = `"lake_fmt_preflight_N"`;
    return [
       PG_SECRET,
       `ATTACH '${conninfo}' AS ${alias} (TYPE postgres, READ_ONLY, SECRET ${PG_SECRET_NAME});`,
+      CAP_PREFLIGHT,
       ...(metadataSchema
          ? [
               `SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'lake_fmt_preflight_N' AND schema_name = '${metadataSchema}' AND table_name = 'ducklake_metadata';`,
@@ -205,6 +210,7 @@ describe("the DuckLake ATTACH text: a Postgres catalog with a metadata schema an
          attach(
             `DATA_PATH 's3://test-bucket/lake', OVERRIDE_DATA_PATH true, METADATA_SCHEMA 'lake_meta', ${META_SECRET}`,
          ),
+         CAP_METADATA,
          // The inlining limit the catalog records (ducklake_inlining.ts): a read.
          'SELECT key, value FROM "__ducklake_metadata_lake"."lake_meta".ducklake_metadata WHERE scope IS NULL',
          ...s3Secret("s3://test-bucket/lake/"),
@@ -221,6 +227,7 @@ describe("the DuckLake ATTACH text: a Postgres catalog with a metadata schema an
          attach(
             `DATA_PATH 's3://test-bucket/lake', OVERRIDE_DATA_PATH true, READ_ONLY true, METADATA_SCHEMA 'lake_meta', ${META_SECRET}`,
          ),
+         CAP_METADATA,
          // The inlining limit the catalog records (ducklake_inlining.ts): a read.
          'SELECT key, value FROM "__ducklake_metadata_lake"."lake_meta".ducklake_metadata WHERE scope IS NULL',
          ...s3Secret("s3://test-bucket/lake/"),
@@ -239,6 +246,7 @@ describe("the DuckLake ATTACH text: a Postgres catalog with a metadata schema an
          attach(
             `DATA_PATH 's3://test-bucket/lake', OVERRIDE_DATA_PATH true, READ_ONLY true, METADATA_SCHEMA 'lake_meta', ${META_SECRET}`,
          ),
+         CAP_METADATA,
          // The inlining limit the catalog records (ducklake_inlining.ts): a read.
          'SELECT key, value FROM "__ducklake_metadata_lake"."lake_meta".ducklake_metadata WHERE scope IS NULL',
          ...s3Secret("s3://test-bucket/lake/"),
@@ -255,6 +263,7 @@ describe("the DuckLake ATTACH text: a Postgres catalog with a metadata schema an
          S3_GLOBAL_OFF,
          PG_SECRET,
          `ATTACH '${CONNINFO_VERIFY_FULL}' AS "lake_fmt_preflight_N" (TYPE postgres, READ_ONLY, SECRET ${PG_SECRET_NAME});`,
+         CAP_PREFLIGHT,
          "SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'lake_fmt_preflight_N' AND schema_name = 'lake_meta' AND table_name = 'ducklake_metadata';",
          'DETACH "lake_fmt_preflight_N";',
       ]);
@@ -274,6 +283,7 @@ describe("the DuckLake ATTACH text: a Postgres catalog with no metadata schema a
          ...EXTENSIONS,
          ...preflight(CONNINFO_VERIFY_FULL),
          `ATTACH OR REPLACE 'ducklake:postgres:${CONNINFO_VERIFY_FULL}' AS "lake" (DATA_PATH 'gs://test-bucket/lake/', OVERRIDE_DATA_PATH true, ${META_SECRET});`,
+         CAP_METADATA,
          'SELECT key, value FROM "__ducklake_metadata_lake".ducklake_metadata WHERE scope IS NULL',
          ...gcsSecret("gs://test-bucket/lake/"),
       ]);
@@ -286,6 +296,7 @@ describe("the DuckLake ATTACH text: a Postgres catalog with no metadata schema a
          ...EXTENSIONS,
          ...preflight(CONNINFO_VERIFY_FULL),
          `ATTACH OR REPLACE 'ducklake:postgres:${CONNINFO_VERIFY_FULL}' AS "lake" (DATA_PATH 'gs://test-bucket/lake/', OVERRIDE_DATA_PATH true, READ_ONLY true, ${META_SECRET});`,
+         CAP_METADATA,
          'SELECT key, value FROM "__ducklake_metadata_lake".ducklake_metadata WHERE scope IS NULL',
          ...gcsSecret("gs://test-bucket/lake/"),
       ]);
@@ -300,6 +311,7 @@ describe("the DuckLake ATTACH text: a Postgres catalog with no metadata schema a
          ...EXTENSIONS,
          ...preflight(CONNINFO_VERIFY_FULL),
          `ATTACH OR REPLACE 'ducklake:postgres:${CONNINFO_VERIFY_FULL}' AS "lake" (DATA_PATH 'gs://test-bucket/lake/', OVERRIDE_DATA_PATH true, READ_ONLY true, ${META_SECRET});`,
+         CAP_METADATA,
          'SELECT key, value FROM "__ducklake_metadata_lake".ducklake_metadata WHERE scope IS NULL',
          ...gcsSecret("gs://test-bucket/lake/"),
       ]);
@@ -316,6 +328,7 @@ describe("the DuckLake ATTACH text: no configured data path", () => {
          ...EXTENSIONS,
          ...preflight(CONNINFO_DISABLE),
          `ATTACH OR REPLACE 'ducklake:postgres:${CONNINFO_DISABLE}' AS "lake" (CREATE_IF_NOT_EXISTS false, ${META_SECRET});`,
+         CAP_METADATA,
          'SELECT key, value FROM "__ducklake_metadata_lake".ducklake_metadata WHERE scope IS NULL',
          // The recorded data path, which the lock allows (duckdb_lockdown.ts).
          `SELECT key, value FROM "__ducklake_metadata_lake".ducklake_metadata WHERE scope IS NULL`,
@@ -331,6 +344,7 @@ describe("the DuckLake ATTACH text: no configured data path", () => {
          ...EXTENSIONS,
          ...preflight(CONNINFO_DISABLE),
          `ATTACH OR REPLACE 'ducklake:postgres:${CONNINFO_DISABLE}' AS "lake" (READ_ONLY true, ${META_SECRET});`,
+         CAP_METADATA,
          'SELECT key, value FROM "__ducklake_metadata_lake".ducklake_metadata WHERE scope IS NULL',
          // The recorded data path, which the lock allows (duckdb_lockdown.ts).
          `SELECT key, value FROM "__ducklake_metadata_lake".ducklake_metadata WHERE scope IS NULL`,
@@ -355,6 +369,7 @@ describe("the DuckLake ATTACH text: no configured data path", () => {
          S3_GLOBAL_OFF,
          ...preflight(CONNINFO_DISABLE, "lake_meta"),
          `ATTACH OR REPLACE 'ducklake:postgres:${CONNINFO_DISABLE}' AS "lake" (CREATE_IF_NOT_EXISTS false, METADATA_SCHEMA 'lake_meta', ${META_SECRET});`,
+         CAP_METADATA,
          'SELECT key, value FROM "__ducklake_metadata_lake"."lake_meta".ducklake_metadata WHERE scope IS NULL',
          'SELECT key, value FROM "__ducklake_metadata_lake"."lake_meta".ducklake_metadata WHERE scope IS NULL',
          ...s3Secret("s3://test-bucket/recorded/"),
@@ -372,8 +387,9 @@ describe("the DuckLake ATTACH text: no configured data path", () => {
             storage: { s3Connection: S3 },
          } as DucklakeConnection),
       ).rejects.toThrow(/No storage secret could be scoped/);
-      expect(r.statements().slice(-4)).toEqual([
+      expect(r.statements().slice(-5)).toEqual([
          `ATTACH OR REPLACE 'ducklake:postgres:${CONNINFO_DISABLE}' AS "lake" (CREATE_IF_NOT_EXISTS false, METADATA_SCHEMA 'lake_meta', ${META_SECRET});`,
+         CAP_METADATA,
          // The inlining limit the catalog records (ducklake_inlining.ts): a read.
          'SELECT key, value FROM "__ducklake_metadata_lake"."lake_meta".ducklake_metadata WHERE scope IS NULL',
          'SELECT key, value FROM "__ducklake_metadata_lake"."lake_meta".ducklake_metadata WHERE scope IS NULL',

@@ -195,6 +195,7 @@ import {
 } from "./extract_target_shape";
 import { extractPhysicalName, scrubPhysicalNames } from "./extract_name";
 import { renameIdentifiers } from "./extract_rename";
+import { databricksNameParts } from "./databricks_names";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import { sqlserverTableParts } from "./sqlserver_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
@@ -235,7 +236,7 @@ import {
 } from "../annotation_reader";
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
 import { runSQLBounded } from "../bounded_sql";
-import { quoteIdentifier, sqlString } from "../quoting";
+import { quoteIdentifier, sqlString, TablePath } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -752,8 +753,6 @@ function partsRequired(type: string | undefined): {
             part: "catalog and schema",
             prefixes: ["<catalog>", "<schema>"],
          };
-      case "mysql":
-         return { parts: 2, part: "database", prefixes: ["<database>"] };
       default:
          return { parts: 2, part: "schema", prefixes: ["<schema>"] };
    }
@@ -765,40 +764,43 @@ function partsRequired(type: string | undefined): {
  * message), or undefined when it does. A file names itself only by URL or
  * absolute path.
  */
-function unqualifiedRead(
+export function unqualifiedRead(
    queryName: string,
    connection: string,
    path: string | undefined,
    type: string | undefined,
    packageRoot: string,
 ): ExtractRefusal | { file: string } | { url: string } | undefined {
-   // A Snowflake table is never a file or a URL, and its parts are split by
-   // its identifier rules: `"my.db".orders` names two parts, not three, and
-   // a quoted part may hold a `/`.
+   if (type === "mysql") return mysqlUnqualified(queryName, connection, path);
+   // A Snowflake or Databricks table is never a file or a URL, and its parts
+   // are split by its identifier rules: `"my.db".orders` names two parts on
+   // Snowflake, not three, `` `my.cat`.s.t `` three on Databricks, and a
+   // quoted part may hold a `/`.
    const snowflake = type === "snowflake";
+   const tableOnly = snowflake || type === "databricks";
    const outside = (): ExtractRefusal => ({
       code: "extract-file-outside-package",
       message: `${queryName} reads the file ${path} on ${connection}, outside the package: an extract reads a file by a path inside the package or by a URL`,
    });
    // A `file://` URL is an absolute path; any other URL names its file by
    // itself (extract_url_identity.ts).
-   if (!snowflake && path !== undefined && /^file:\/\//i.test(path)) {
+   if (!tableOnly && path !== undefined && /^file:\/\//i.test(path)) {
       return outside();
    }
-   if (!snowflake && path !== undefined && URL_SCHEME.test(path)) {
+   if (!tableOnly && path !== undefined && URL_SCHEME.test(path)) {
       return { url: path };
    }
    // An absolute local path is the server's, never the package's: the same
    // path can hold other data on another server, or tomorrow.
    if (
-      !snowflake &&
+      !tableOnly &&
       path !== undefined &&
       /^(?:\/|~|[A-Za-z]:[\\/])/.test(path)
    ) {
       return outside();
    }
    if (
-      !snowflake &&
+      !tableOnly &&
       path !== undefined &&
       (/[/\\*?]/.test(path) ||
          /\.(?:csv|tsv|parquet|json|jsonl|ndjson|xlsx|txt|gz|zst)$/i.test(path))
@@ -815,15 +817,17 @@ function unqualifiedRead(
    const { parts, part, prefixes } = partsRequired(type);
    // A Snowflake path that is not a well-formed name names no table: it is
    // refused as such (an empty part, a character a bare name cannot hold),
-   // never split on its dots.
+   // never split on its dots. A Databricks one names none of its parts.
    const named =
       path === undefined
          ? []
          : snowflake
            ? snowflakeNameParts(path)
-           : type === "sqlserver"
-             ? (sqlserverTableParts(path) ?? [])
-             : path.split(".");
+           : type === "databricks"
+             ? (databricksNameParts(path) ?? [])
+             : type === "sqlserver"
+               ? (sqlserverTableParts(path) ?? [])
+               : path.split(".");
    if (named === undefined) {
       return {
          code: "extract-table-unqualified",
@@ -847,6 +851,42 @@ function unqualifiedRead(
    return {
       code: "extract-table-unqualified",
       message: `${queryName} reads ${shown} on ${connection} without naming its ${part}: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('${qualified}')`,
+   };
+}
+
+/** A bare MySQL identifier: letters, digits, `_` and `$`, not all digits. */
+const MYSQL_BARE = /^[A-Za-z0-9_$]*[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/**
+ * `path`'s parts when each is a bare MySQL identifier, which may begin with a
+ * digit (`sales.2024orders`), unlike the strict reader's; else undefined.
+ */
+function mysqlBareParts(path: string): string[] | undefined {
+   const parts = path.split(".").map((p) => p.trim());
+   return parts.every((p) => MYSQL_BARE.test(p)) ? parts : undefined;
+}
+
+/**
+ * {@link unqualifiedRead} on MySQL, which reads no file: a path names its
+ * database when it is `<database>.<table>`, each part a bare identifier or
+ * backticked (`` `my.db`.orders `` names two parts). A path that does not
+ * read as such a name names no database.
+ */
+function mysqlUnqualified(
+   queryName: string,
+   connection: string,
+   path: string | undefined,
+): ExtractRefusal | undefined {
+   const named =
+      path === undefined
+         ? undefined
+         : (TablePath.parts(path, "mysql", { strict: true }) ??
+           mysqlBareParts(path));
+   if (named !== undefined && named.length >= 2) return undefined;
+   const shown = path ?? "<table>";
+   return {
+      code: "extract-table-unqualified",
+      message: `${queryName} reads ${shown} on ${connection} without naming its database: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('<database>.${shown}')`,
    };
 }
 

@@ -6,13 +6,14 @@ SPDX-License-Identifier: MIT
 # Upgrading to 0.25.0
 
 0.25.0 is a breaking minor: `#@ persist` on a source is read as `#(materialize)`, some
-materialization values change, and a few package shapes build, refuse or fail the load differently.
+materialization values change, a few package shapes build, refuse or fail the load differently, and
+Postgres sessions are budgeted per database, with new statuses and settings.
 This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, materialization values and response fields.
 3. [Operators](#3-operators): configuration that fails at load, the admin listener, materialization
-   metrics and rebuilds, the memory governor, and input contracts.
+   metrics and rebuilds, the memory governor, input contracts, and Postgres sessions.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 Each row cites the pull request that made the change. The release notes on the
@@ -23,9 +24,7 @@ Each row cites the pull request that made the change. The release notes on the
 Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
-the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2493, #2495; and, since 0.24.0, #2472
-the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2493, #2494; and, since 0.24.0, #2472
-the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2492, #2493, #2498; and, since 0.24.0, #2472
+the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2461, #2482, #2485, #2486, #2492, #2493, #2494, #2495, #2498; and, since 0.24.0, #2472
 (released in 0.24.1).
 
 ## 1. Package authors (models)
@@ -100,6 +99,19 @@ with the same answers.
 | A stored source that shares its build (the same build SQL, another `name=`) with a source now refused or left unplanned: a keyed `#@ persist` extension that inherits a given-reading `where:`, a stored source its file's export list leaves out, one under a dot-directory | The source built at an address folded with that one's | **Rebuilds once:** the source moves to its own address (a source with no table is no member of its build's name fold). Its answers do not change | Nothing |
 | A stored source (`#@ persist` or `#(materialize)`) under a dot-directory (`.shared/…`, `..shared/…`) that a model reaches | `#@ persist`: planned; `#(materialize)`: not planned on a server | **Stricter:** not planned under either spelling: a `materialize-not-built` warning ("its file is under a dot-directory"), and the source is answered live. An extension or a persisted view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live, however many files are between; a query-shaped source over it is built from the warehouse. Its lines are still validated as a model's own are: deprecated keys and unparseable lines are reported, and a malformed line (both annotations on one source, an invalid key) fails the load | Move the file out of the dot-directory to store the source |
 
+### A rollup reads only the stored sources its SQL reads (#2480)
+
+A `#(rollup)` built over stored tables records as its upstreams, and needs, only the stored sources
+its build SQL reads. A stored source its base declares (a join, say) that no field of the rollup's
+build reads is no longer one of them. A source the build reads only through its base's `where:` is
+still one. The rollup's own content address does not move: it is computed from its rows' SQL, which
+a join no field reads leaves unchanged, so a rollup table built on 0.24.x keeps serving.
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A rollup over a source that joins a stored source none of its grain, measures or `where:` reads (`source: both is orders extend { join_one: r is regions on … }` with `#(rollup) grain=["cat"]`) | `regions` an upstream of the rollup: the rollup waited on `regions`' table, was rebuilt when `regions` was, and was refused when `regions`' table was missing (or a host's manifest did not carry it) | `orders` its only upstream: the rollup is built from `orders`' table whether or not `regions` has one, and a plan edge, `builtFrom` and the tables a host must carry name `orders` alone | Nothing |
+| A host that reads a rollup's plan edges or `builtFrom` to decide what to build or carry | Named every stored source the rollup's base declares | Names only the stored sources its build SQL reads | Nothing, unless the host relied on an unread source being listed |
+
 ### An incremental extension on a computed watermark of its parent's name (#2486)
 
 An incremental `#(materialize)` extension whose watermark has the name of its incremental parent's
@@ -125,6 +137,18 @@ the parent by delta only when it defines the watermark as the parent does.
 | An extract whose origin cannot describe what its query reads (a missing table or column), with no generation bound at its address | Its declaring file failed to compile at the extract's own line: the load or publish failed (424), and every other extract in the package went unpublished with it | Refused alone: its readers compile against one stand-in column, `extract_refused`, and a reader that compiles against it answers 409 `EXTRACT_REFUSED` with `<origin> could not describe <q>: <the warehouse's error>` (one that names a column of the extract fails its own compile first); the file's other extracts publish and serve. A definition that names one of that extract's columns still fails its file's compile, and the load, as on 0.24.x ([extracts.md](extracts.md)) | Nothing. Create the table, or fix the query, then reload the package; a published version, which a reload answers unchanged, ships the fix as a new version: bump `version` in its `publisher.json` and publish it |
 | A malformed `#(column)` note on an extract query's output field (`compare="bogus"`, a reserved value such as `compare="nocase"`, another key, or a note that does not parse) | Loaded: the note was not read, and nothing said so | **Stricter:** fails the load, as the same note on a dimension always did, with the `#(column)` check's code (`column-invalid`, `column-unknown-key`, `column-unparseable`) and wording, reported as the extract's declaration finding: `<file>:<line>: [column-invalid] #(extract) on <q>: …` | Write `compare="exact"`, the one value `compare=` accepts (`origin`, `nocase`, `noaccent`, `pad` and `icu.<locale>` are reserved and fail the load), or remove the note |
 
+### MySQL as an extract origin (#2290)
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| An `#(extract)` whose query reads a MySQL connection | Refused at load, `extract-origin-unsupported`: never built | Described from a prepared statement on MySQL and built through DuckDB's `mysql` extension, a `string_agg` held whole as Malloy reads it live (`group_concat_max_len` as on Malloy's sessions). It is refused (an `extract-refused` warning) only for a table path without its database (`extract-table-unqualified`) or for what MySQL's describe finds: a type no extract column holds (`TIME`, `JSON`, a `DECIMAL` past 38 digits, `BIT(n)`, `GEOMETRY`, binary strings: `extract-type-unmapped`, with a `CHAR` or `DECIMAL(38,s)` cast where one holds it), or text under a Unicode collation that is not `_bin` or one that ignores trailing spaces (the `utf8mb4_0900_ai_ci` default and `utf8mb4_0900_as_cs` included: `extract-collation-unacknowledged`, until the column declares `compare="exact"`). A build fails, writing nothing, on a zero date (`0000-00-00`) or when the server's global `sql_mode` holds `NO_BACKSLASH_ESCAPES` ([extracts.md](extracts.md#origins)) | Name each table as `<database>.<table>`, apply the fixes the warnings offer, and reload |
+
+### Databricks is an extract origin (#2285)
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| An `#(extract)` whose query reads a Databricks connection | Refused, `extract-origin-unsupported` | Described with `DESCRIBE QUERY` and built: a table read must name its catalog and schema (`extract-table-unqualified` otherwise), a type no extract column holds is refused with the expression that maps it (`extract-type-unmapped`), and a collation that changes equality needs `compare="exact"`. A connection with `setupSQL` has no extract identity, so its extracts are refused: a statement there (a `USE`, `SET TIME ZONE`, an ANSI-mode setting) can change what a query reads without changing the extract's table name. A date or timestamp outside years 1 to 9999 fails the build (`extract-precision-lost`). The build reads on a session of its own, refused unless its time zone reads back as UTC ([extracts.md](extracts.md#origins)) | Nothing, unless a finding names a fix. On a connection with `setupSQL`, set `defaultCatalog` and `defaultSchema` instead, or extract from a connection without it |
+
 ## 2. API clients and hosts
 
 ### HTTP statuses and request shapes
@@ -134,9 +158,14 @@ the parent by delta only when it defines the watermark as the parent does.
 | An admin API request (`PUBLISHER_ADMIN_PORT`) whose `Host` is not `localhost`, an address in `127.0.0.0/8`, `[::1]` or a name in `admin.allowedHosts` (an empty `Host` and `0.0.0.0` included; the name is matched without its port, in any case, and with or without one trailing dot) | Answered | `403 HOST_NOT_ALLOWED`. One exception: a request to `/health*` (or `/metrics` on an admin-only process) with neither `Origin` nor `Sec-Fetch-Site` is answered when its `Host` is an IP literal, `0.0.0.0` included, as a probe or scrape by pod IP sends | #2459 |
 | An admin API request whose `Host` passes the check above, carrying an `Origin` other than the listener's own, or a `Sec-Fetch-Site` other than `same-origin` or `none` (a browser page from another origin, such as a dev server on `localhost:3000`, or a browser request that carries an `Origin` from behind a TLS-terminating proxy) | Answered | `403 CROSS_ORIGIN_REFUSED`. A request with neither header, as `curl`, a script or a control plane sends, passes this check, but the `Host` check in the row above still applies to it | #2459 |
 | An admin table `PUT` that replaces a table, or a load into one, when a materialization build marked the table as its own | Wrote the table, and the package then served what was written | `409 TABLE_OWNED_ELSEWHERE`, nothing written; the message names the package that built it. Write another table. To remove the build's table, follow [Dropping a run's tables](materialization.md#dropping-a-runs-tables) on the serving API, not the admin API's table `DELETE`: its drop route refuses while a run still uses the table, but it sees only this server, so rule out other servers and readers first | #2459 |
-| A query whose timeout (`PUBLISHER_QUERY_TIMEOUT_MS`) fires and whose driver finishes the statement anyway (DuckDB, Postgres, MySQL, Trino) | `200` with the rows, after the deadline | `504`, at the deadline on DuckDB (its statement is now interrupted) and when the statement ends elsewhere. Applies to the model query route, MCP `execute_query`, the report panel, and raw `sqlQuery` on a connection that does not stream (MySQL, Trino); a streaming one (DuckDB, Postgres) already answered `504` there, after the statement ended. On Postgres, MySQL and Trino the statement may have completed: a raw write that answers `504` may have been applied, so check before resending it | #2493 |
+| A query whose timeout (`PUBLISHER_QUERY_TIMEOUT_MS`) fires and whose driver finishes the statement anyway (DuckDB, Postgres, MySQL, Trino) | `200` with the rows, after the deadline | `504`, at the deadline on DuckDB (its statement is now interrupted) and on Postgres (its statement is cancelled on the database, #2461), and when the statement ends on MySQL and Trino. Applies to the model query route, MCP `execute_query`, the report panel, and raw `sqlQuery` on a connection that does not stream (MySQL, Trino); DuckDB already answered `504` there, after the statement ended. On MySQL and Trino the statement may have completed: a raw write that answers `504` may have been applied, so check before resending it | #2493, #2461 |
 | A query whose client went away (a disconnect, a cancelled MCP call) before it answered | Ran to its end; its access record said `ok` when it finished | Cancelled where the driver allows ([which dialects](configuration.md#cancelling-a-running-query)); the access record says `cancelled`, `499`, even when the statement finished anyway. The raw SQL routes `sqlQuery`, `sqlSource` and `sqlTemporaryTable` now cancel on a disconnect too | #2493 |
 | `sqlSource` whose describe outlasts `PUBLISHER_QUERY_TIMEOUT_MS` | Waited for it | `504`, like the other query routes | #2493 |
+| A Postgres statement that finds no free session | Waited up to 30 s, then `503 CONNECTION_POOL_EXHAUSTED` | Waits up to 10 s (`sessions.waitMs`), then `503 CONNECTION_POOL_EXHAUSTED` with a `Retry-After` and a `pool` body field saying why | #2461 |
+| A package load whose schema read waits out every session this server may open on its database | `503 DATABASE_BUSY` | `503 CONNECTION_POOL_EXHAUSTED`; `DATABASE_BUSY` stays for the database's own refusals | #2461 |
+| A Postgres statement whose own login is still running when `sessions.waitMs` runs out | — | `502 CONNECTION_FAILED`, "Connection '…' did not finish logging in to its database within 10 s (sessions.waitMs)" | #2461 |
+| A query Postgres cancelled for its statement timeout (57014) | `400` | `504`, as every other timeout. A query's statement timeout is now 30 s under its timeout, so the database cancels first. A statement timeout that reaches Publisher through a DuckDB attach (`postgres_scanner`) carries no SQLSTATE and still answers `400` | #2461 |
+| A query request (REST body, legacy `/projects/…/query`, or MCP `execute_query`) with `timeoutMs` | — | New, optional: the query's own timeout, up to `query.maxTimeoutMs`. Over the cap, `null`, or not a whole number of milliseconds: `400` (MCP `InvalidParams`) | #2461 |
 
 ### Materialization values (#2395)
 
@@ -161,7 +190,13 @@ the parent by delta only when it defines the watermark as the parent does.
 | `LoadFinding.severity`, and the finding `load-input-columns-added` (on `/status` `inputFindings`, and on each input's `findings` in a publish answer that loads against a kept contract) | `error` or `warn`; a column added to a table or query after publish is reported nowhere | A third value, `info`, carried by `load-input-columns-added`: a table or `.sql()` query an inferred contract reads gained columns since the contract was captured; never for a declared contract (`virtual('h')::T` or `table('t')::T`). It refuses nothing. On the publish answer `detail.columnsAdded` names the columns; `/status` carries the code without `detail`, as for every finding. A reload of a published version answers it unchanged, with no findings | A client that switches over `severity` handles `info`. A host that sees the finding publishes a new version that captures its own contract, which takes the columns in: a publish naming the old version's `contractLocation` reuses that contract and keeps reporting them. In this release a load compiles live, so a source that exposes every column may already answer for one | #2499 |
 | `contractLocation` on a publish body, a manifest bind (`PUT …/versions/{v}/manifest`) and a reload (`GET …/packages/{pkg}?reload=true`); `strict=true` on a reload | Not accepted | Accepted: where a host keeps a version's contract, read in place of a capture; `?reload=true&strict=true` is the one-time capture load of a version with no contract. A location must be under the environment's package storage or a `contractLocationRoots` root, or the request is a 400 | A host that keeps contracts stores the `contract` a capturing load returns and names it as `contractLocation`; nothing otherwise | #2452 |
 | `materializationSummary` (a dry run, a reload, `GET …/packages/{packageName}/status` and its `/status` digest), a dry run's `buildPlan` and `serveVerdicts`, for a package's `#(extract)`s | No extract item; a package whose only stored sources are extracts had a null summary and no `buildPlan` on its dry run | Each extract is an item, `kind` `extract` and `tier` `extract` (new enum values on `MaterializationItem` and the digest's `notServed`); the dry run answers the served build plan, its extracts' entries included (but no `buildPlan` at all when the persist plan could not be derived, even with extracts planned), and a serve verdict, `tier` and `origin` `extract`, per extract its load did not refuse | A client with a closed enum for `MaterializationItem.kind` or `tier` accepts `extract`. **A package with stored sources and extracts:** `materializationSummary.counts`, and the `/status` digest's `counts`, `notServed` and `hiddenNotServed`, now count its extracts too (an extract awaiting its build, or refused, is in `notServed`), so a host that gates on those counts or on `notServed` being empty sees them change on upgrade: filter `notServed` on `kind` `extract` to keep its old view. `counts` (one number per state) and `hiddenNotServed` (a number) carry no breakdown by kind, so they cannot be filtered: a gate on them must allow for the package's extracts (a hidden extract awaiting its build raises `hiddenNotServed`). No existing field changes shape | #2494 |
+| `serveVerdicts` on `GET …/packages/{packageName}/status` (v0 `PackageServingState`), for a package's `#(extract)`s | No extract row: only a dry run's preview judged extracts | One row per extract its load did not refuse, `origin` and `tier` `extract`, `verdict` `serves` or `awaiting_build` (never `live`), the same rows the dry run previews; the `/status` entry's `extracts` is unchanged, as each extract's generation detail | A client that counts `serveVerdicts`, or reads every row as a stored table's, filters on `tier` `extract` to keep its old view. No existing row changes | #2505 |
+| v1 `VersionStatus` (draft spec, `api-doc.v1.yaml`) | `extracts`, one `ExtractStatus` per extract target | `serveVerdicts`, one `ServeVerdict` per planned table of every kind (`address`, `kind`, `mechanism`, `target`, `state`, `reason`, `problem`, `physicalTableName`, `generation`, `manifestGeneration`), each extract's row carrying its `ExtractStatus` as `extract`; `extracts` is gone | A v1 client reads an extract's state from its `serveVerdicts` row (`mechanism` `extract`), and its full status from that row's `extract`. v0 is unchanged | #2505 |
+| A standalone run's `sourceNames` (`POST …/materializations`) on a package whose only tables are extracts | Any name was accepted, and a name it does not declare built nothing | A name the package does not declare is refused 400, as on a package with stored tables: the run checks names against the one build plan, extracts included | Name an extract by its query, as `GET …/build-plan` lists it | #2505 |
 | The `extract-refused` package warning, in a publish's answer, its dry run, a reload and the package's `warnings` | Absent: an extract refused at load (a column whose type no DuckDB type holds, such as `GEOGRAPHY`, `extract-type-unmapped`) showed only on `/status` and its build plan entry's `refusal` | One per refused extract, `warn`, `model` its file, `subject` its query, `reason` the refusal's code in snake_case (`extract_type_unmapped`), the message naming the code and the refusal's message, with the column and its type | Nothing required. A client that lists a publish's problems can show it | #2494 |
+| `GET /api/v0/status` `databases` | — | New: one entry per configured Postgres database, from load, with its sessions, `cap`, the cap in force (`capEffective`, which folds in `sessions.total`), `connections: [{ environment, connection }]`, and `findings` for a refused attach | Read it to size each database ([connections.md](connections.md#sizing-the-session-budget)) | #2461 |
+| A build's `SourceFailure` (and an extract's) that the session broker refused | `code` absent | `code: "connection_pool_exhausted"`, `retryAfterSeconds` and `pool`, `retryable: true` (v1 `reason` `CONNECTION_POOL_EXHAUSTED`) | Retry the build after `retryAfterSeconds` | #2461 |
+| A connection's `sessionLimit`, `pooler` and `buildStatementTimeoutMs` | — | New, optional connection fields | Nothing, unless you need them | #2461 |
 
 ## 3. Operators
 
@@ -187,6 +222,23 @@ the parent by delta only when it defines the watermark as the parent does.
 | --- | --- | --- | --- | --- |
 | Callers reach the admin port by a name other than loopback (a Kubernetes service name, `host.docker.internal`) | Answered | Refused, `403 HOST_NOT_ALLOWED`; startup warns when `PUBLISHER_ADMIN_HOST` is off loopback and `admin.allowedHosts` is empty | Set `admin.allowedHosts` (`PUBLISHER_ADMIN_ALLOWED_HOSTS`, `--admin-allowed-hosts`, comma-separated) to the name in every `Host` the listener receives, without its port or a trailing dot. Behind a proxy that rewrites `Host`, list the rewritten name; the proxy owns the check on the name clients send. Behind a TLS-terminating proxy, a browser request that carries an `Origin` is refused, since its `https` origin never matches the listener's `http` one, and no setting allows it ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)) | #2459 |
 
+### Postgres sessions (#2461)
+
+Every Postgres session now comes from one broker per process, with one budget per database
+(host, port and database name; behind an SSH tunnel, the far end), shared by every connection and
+environment that reaches it ([connections.md](connections.md#sizing-the-session-budget)).
+
+| Configured | 0.24.x | 0.25.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `postgres.poolMax` (`PUBLISHER_POSTGRES_POOL_MAX`, `--postgres-pool-max`) | The most sessions each Postgres connection opened | A deprecated alias of `sessions.perDatabase` (default 5): the most sessions this server opens on one database, shared by every connection and environment that reaches it. Three connections to one database at 5 each used to open up to 15; now they share 5 | Size each database: the cap times the servers that reach it, plus build runners and headroom, under `max_connections` and the role's `CONNECTION LIMIT`. Raise `sessions.perDatabase` to raise it; a connection's `sessionLimit` only lowers it (the lowest of the two, and of `sessions.total`, is the cap) | #2461 |
+| The wait for a free session | 30 s | 10 s (`sessions.waitMs`) | Raise `sessions.waitMs` if callers relied on the longer wait | #2461 |
+| A statement's timeout on the database | The connection's own `statementTimeoutMilliseconds`, if any | A query's is 30 s under its timeout (270 s at the default), a catalog read's 30 s, a build statement's 60 min (`sessions.buildStatementTimeoutMs`, or a connection's `buildStatementTimeoutMs`); a connection's own still wins when lower | Raise `query.timeoutMs`, `query.maxTimeoutMs` or `sessions.queryStatementTimeoutMs` if long queries now time out | #2461 |
+| A DuckDB connection's attached Postgres database | Opened sessions outside any cap | Holds one query session of its database, above the query floor and leaving room for one federated build (one fits from a cap of 5); one past that room is refused at load (`sessions-cap-too-small`, naming the cap that would hold it). The room does not grow with every cap: one attach fits at a cap of 2, none at 3 or 4, so raising a cap from 2 to 3 or 4 refuses an attach that loaded before | Raise `sessions.perDatabase` to the cap the warning names | #2461 |
+| A federated build (an extract or materialization over a Postgres source, read through DuckDB) on a database whose cap is below 4 | Ran | Refused at once, `sessions-cap-too-small` naming the connection and the cap of 4 it needs: the build holds its attach and its own statement beside the floors | Raise whichever limit binds to at least 4: `sessions.perDatabase`, `sessions.total`, and any lower `sessionLimit` on a connection to that database (the cap is the lowest of them; `/status` `databases` shows it as `capEffective`) | #2461 |
+| A connection with `pooler: "transaction"` | — (new field) | Session reuse and every per-session setting off, the connection's own `setupSQL` and statement timeout included; the log says so once | Put what the setup did into the pooler's or the role's settings | #2461 |
+| A statement that sets a custom (dotted) setting (`set_config`, `SET app.x`) | — | Its session is closed instead of reused, so the next caller never reads `''` for an unset setting | Nothing | #2461 |
+| New settings | — | `sessions.perDatabase`, `sessions.total`, `sessions.waitMs`, `sessions.queueMax`, `sessions.idleMs`, `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`, `sessions.loginBurst`, `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.queryStatementTimeoutMs`, `sessions.metadataStatementTimeoutMs`, `sessions.buildStatementTimeoutMs`, `query.maxTimeoutMs` ([configuration.md](configuration.md)) | Nothing; the defaults hold | #2461 |
+
 ### Materialization metrics and rebuilds
 
 - **Metrics.** The `kind` and `origin` labels of a `#@ persist` source's build, refusal and plan
@@ -199,6 +251,10 @@ the parent by delta only when it defines the watermark as the parent does.
   that had no table before (a table-shaped one, or one whose extension was refused with it, in the
   shapes listed in section 1) is built for the first time on the next run. Moving a line to
   `#(materialize)` rebuilds that source once.
+- **Rollups over a joined stored source they do not read** (#2480) keep their content address, so
+  nothing rebuilds on upgrade. A rollup table built on 0.24.x still records the unread source in
+  its `builtFrom`, so if that source is rebuilt before the rollup is, the rollup rebuilds once more
+  with it. Its next build records only what it reads, and it stops following that source.
 - **Full refreshes of a redefined watermark.** An incremental extension whose computed watermark has
   its parent's name but another definition is rebuilt in full over the parent's table whenever that
   table changed, in place of a delta, and warns `materialize-extension-full-refresh` (#2486). Expect
@@ -288,3 +344,10 @@ file); with it unset or `0` nothing here changes.
     Remove a `#(dbt)` or `#(ingest)` note or move it to `#(pipeline)`, rename a bare tag, and run a
     dry-run publish (`POST …/packages?dryRun=true`) against a 0.25.0 server before the cutover
     ([section 1](#dbt-and-ingest-are-retired-for-pipeline-2498)).
+11. **Find Postgres databases several connections or environments reach.** Each now shares one cap
+    of `sessions.perDatabase` (default 5), where each connection had its own `postgres.poolMax`;
+    raise it (a connection's `sessionLimit` can only lower it), so the sum over your servers stays
+    under the database's `max_connections`. At the default cap of 5, one attached Postgres database fits per
+    database ([section 3](#postgres-sessions-2461)).
+12. **Update clients** that read `503 DATABASE_BUSY` from a package load, `400` for a statement
+    timeout, or retried after 30 s ([section 2](#2-api-clients-and-hosts)).

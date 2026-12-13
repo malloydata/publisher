@@ -13,12 +13,22 @@
 
 Every built table uses the same plan entry, instruction, run, manifest, status, scheduler, and
 ownership and reclaim. That holds for a `#(materialize)` source, view or named query, a `#(rollup)`,
-an `#(extract)` generation, an `#(index)`, the v1 `#@ persist`, and the
+an `#(extract)` generation, the v1 `#@ persist`, and the
 [external pipelines](external-pipelines.md) once they land: ingest (dlt) and dbt run by Publisher
 (both proposed), one origin kind with a `runner` of `dlt` or `dbt` (names pending: Kyle).
 Anything kind-specific in one of those runtime contracts is a finding, to be removed or justified;
 a pipeline's runner-specific fields sit under the runner's own key (for dbt, a manifest entry's
 `dbt { relation, runId, manifestHash }`, [dbt §4](dbt.md#4-plan-run-and-manifest)).
+
+A difference that follows from a mechanism, not from a kind, is a stated reason, not a finding:
+where a table lives, write-once generations and their retention, and never being answered live. It
+is written as a property of _generational_ or _never-live_ tables, so an ingest or a dbt
+generations mode that shares the mechanism shares the rule.
+
+An `#(index)` is not a built table: it is derived state in a replica's retrieval store, with no
+address, generation, ownership mark or reclaim. It reaches these contracts only through the plan's
+`indexes[]`, whose `readsSourceEntityIds` names the tables a run could change under it
+([re-embedding dimensional indexes](materialization.md#re-embedding-dimensional-indexes-after-a-run)).
 
 A review of this page is invited from the author of the ingest (dlt) design, whose tables would be
 the next kind to go through these contracts, with dbt beside them.
@@ -75,10 +85,12 @@ What a run built, bound by the replicas that serve it. Defined today by:
 
 What one replica reports about what it serves. Defined today by:
 
-- v0 `PackageStatus` (`serveVerdicts`, `extracts`), v1 `VersionStatus`;
+- v0 `PackageServingState.serveVerdicts`, one verdict per table of every kind (since 0.25.0,
+  extracts included), and the `/status` entry's `extracts`, an extract's generation detail; v1
+  `VersionStatus.serveVerdicts`, the one list, each extract's row carrying its `ExtractStatus`;
 - [the serve verdict](materialization.md#will-it-serve-the-serve-verdict) and
   [extracts per version](extracts.md#status-extracts-per-version);
-- [inputs §7](inputs.md#7-the-read): the proposed `…/inputs` read, of which the `extracts[]` rows
+- [inputs §7](inputs.md#7-the-read): the proposed `…/inputs` read, of which the extract rows
   would be one filter.
 
 ### Serving verdict
@@ -96,62 +108,86 @@ Whether a query is answered from a built table, and why not. Defined today by:
   source);
 - [freshness](freshness.md): the open freshness decisions.
 
-The v1 spec carries no serve verdict today; where it lives in v1 is open.
+In v1 the serve verdict is a row of `VersionStatus.serveVerdicts` (Decision 3).
 
 ## Known divergences
 
-Each is verified on main at the commit this page was written against (`be8cd4e43`), and each is an
-open finding: to be removed, or kept with a stated reason. Paths are under
+Each was verified on main when this page was written (`be8cd4e43`) and audited again for 0.25.0.
+Each is removed, kept with the mechanism as its stated reason, or open. Paths are under
 `packages/server/src/service/`.
 
-1. **Plan: extracts are planned by a separate pipeline.** Every other kind is planned in
-   `materialization/plan/build_plan.ts`; an extract's entries are joined onto that plan when it is
-   served (`materialization/plan_lifecycle.ts:303-304`, `materialization/plan/extract_plan.ts:33`),
-   and `build_plan.ts:2600-2601` says extracts are "bound at load, not yet planned".
-2. **Plan: `neverLive` is set only on extracts** (`materialization/plan/extract_plan.ts:66,90`;
-   false at `materialization/plan/build_plan.ts:2602` and
-   `materialization/plan/eligibility_collect.ts:675`). It follows from an extract never being live;
-   the open question is whether it should be a property of the freshness rule instead of the kind
-   ([freshness](freshness.md), Decision 6).
-3. **Instruction: only an extract carries a generation, a fixed table name, or a destination.**
-   An extract's instruction requires `extract.generation` and the name `<address>__g<n>`; other
-   kinds take the table name the host chooses
-   (`materialization/domain/extract_instructions.ts:147-150,179-181,193-197`). Only an extract's
-   instruction may carry a `destination`: on a stored table it is retired, and refused
-   (`materialization/run/run_instructions.ts:1409-1419`).
-4. **Run: extracts build in a pass of their own** after the stored tables
-   (`materialization/run/materialization_service.ts:1468,2084,2100`), and in auto mode only an
-   extract chooses its generation (`materialization/run/extract_auto_orders.ts:4-8`).
-5. **Manifest: freshness is stamped on every entry but an extract's**
-   (`materialization/run/freshness_stamp.ts:192-198`), so an extract's entry has `dataAsOf` and no
-   window, fallback or max ([extracts](extracts.md#manifest-entries)).
-6. **Binding: extract entries are bound into a map of their own**
-   (`materialization/binding_lifecycle.ts:1225-1226`).
-7. **Status: extracts report in `extracts[]`, not in `serveVerdicts`**
-   (`environment.ts:7404`, `package.ts:2526`).
-8. **Ownership and reclaim: extract generations follow their own retention.** The reclaimer keeps
-   them except when their version is archived or deleted, and expires their snapshots when it drops
-   them (`materialization/domain/table_ledger.ts:138-145`, `materialization/run/reclaimer.ts:357`).
-9. **Index: `#(index)` has no plan entry, instruction or manifest entry.** The plan lists indexes
-   in `indexes[]`, and re-embedding after a run is a step the host follows
-   ([re-embedding dimensional indexes](materialization.md#re-embedding-dimensional-indexes-after-a-run)).
-10. **Index over extracts, possibly a bug.** `planStoresNothing`
-    (`materialization/plan/index_upstreams.ts:105-123`) counts the persist plan, build connections
-    and rollup bases, and not extracts; its own comment (`:100-103`) says an index reading an extract
-    would then list no upstreams and never be re-embedded. Not yet confirmed by a test.
-11. **Serving verdict: a rollup answers live on any store failure, whatever its fallback.** A
-    stored table answers live on a run-time read failure only under `freshness.fallback="live"`,
-    and returns the error otherwise; a rollup always degrades to its base, "since a rollup only
-    accelerates" (`materialization/serve/leg.ts:259-266`;
-    [materialization](materialization.md#freshness-a-window-and-a-fallback)).
+### Removed
+
+- **Divergence 1. Plan: one plan for every kind** (removed in 0.25.0). The extract planner stays where it is,
+  since it needs origin and destination I/O under a bound after the stored plan crosses the load
+  worker, but callers read one plan: `PackageMaterialization.getBuildPlan()` returns stored entries
+  and extracts together (`materialization/package_materialization.ts`, joined by
+  `materialization/plan/extract_plan.ts`). Code that must not see extracts says so, with
+  `getBuildPlan({ mechanism: "stored" })`; the run's freshness index, instruction checks and
+  reclaim targets read it that way. The content addresses are unchanged: neither address function
+  moved, and the materialization goldens read the one plan.
+- **Divergence 7. Status: one verdict list** (removed in 0.25.0). Every planned table has a row in the live
+  `serveVerdicts`, an extract's `serves` or `awaiting_build` and never `live`
+  (`PackageMaterialization.serveVerdicts`). v0 keeps the `/status` entry's `extracts[]` as an
+  extract's generation detail; v1 has `VersionStatus.serveVerdicts` alone, each extract's row
+  carrying its `ExtractStatus`.
+
+### Kept, with the mechanism as the reason
+
+- **Divergence 6. Binding: extract entries are bound into a map of their own**
+  (`materialization/binding_lifecycle.ts`, `extractEntries`). The two mechanisms bind differently:
+  a stored entry is admitted and its served copies recompile over the new snapshot, while a
+  never-live generation needs no served copy, since its readers compile to a stable name and are
+  pinned per query. The query pin is already one: a `Snapshot` holds both.
+- **Divergence 8. Ownership and reclaim: generational tables follow their own retention.** Generations are
+  write-once and may be the host's; an incremental generation shares its base's table; dropping a
+  DuckLake table frees no files until its snapshots expire. So the reclaimer keeps them except when
+  their version is archived or deleted, and expires their snapshots when it drops them. Only an
+  auto run's generations take this path: one a host instructed is the host's to drop, archived
+  version or not ([extracts](extracts.md#manifest-entries))
+  (`materialization/domain/table_ledger.ts`, `materialization/run/reclaimer.ts`). Stored tables
+  take this rule when they move onto generations, and an ingest shares it.
+- **Divergence 9. Index: `#(index)` has no plan entry, instruction or manifest entry**, because it is not a
+  built table (see the principle). The plan lists indexes in `indexes[]`, and re-embedding after a
+  run is a step the host follows
+  ([re-embedding dimensional indexes](materialization.md#re-embedding-dimensional-indexes-after-a-run)).
+
+### Open
+
+- **Divergence 2. Plan: `neverLive` is set only on extracts** (`materialization/plan/extract_plan.ts`;
+  false in `materialization/plan/build_plan.ts` and
+  `materialization/plan/eligibility_collect.ts`). It follows from an extract never being live;
+  the open question is whether it should be a property of the freshness rule instead of the kind
+  ([freshness](freshness.md), Decision 6).
+- **Divergence 3. Instruction: only an extract carries a generation, a fixed table name, or a destination.**
+  An extract's instruction requires `extract.generation` and the name `<address>__g<n>`; other
+  kinds take the table name the host chooses
+  (`materialization/domain/extract_instructions.ts`). Only an extract's instruction may carry a
+  `destination`: on a stored table it is retired, and refused
+  (`materialization/run/run_instructions.ts`).
+- **Divergence 4. Run: extracts build in a pass of their own** after the stored tables
+  (`materialization/run/materialization_service.ts`, `withExtractBuilds`), and in auto mode only an
+  extract chooses its generation (`materialization/run/extract_auto_orders.ts`).
+- **Divergence 5. Manifest: freshness is stamped on every entry but an extract's**
+  (`materialization/run/freshness_stamp.ts`), so an extract's entry has `dataAsOf` and no window,
+  fallback or max ([extracts](extracts.md#manifest-entries)).
+- **Divergence 11. Serving verdict: a rollup answers live on any store failure, whatever its fallback.** A
+  stored table answers live on a run-time read failure only under `freshness.fallback="live"`,
+  and returns the error otherwise; a rollup always degrades to its base, "since a rollup only
+  accelerates" (`materialization/serve/leg.ts`;
+  [materialization](materialization.md#freshness-a-window-and-a-fallback)).
+
+Number 10, an index over extracts listing no upstreams, was a bug, fixed by #2462 before this
+audit (`materialization/plan/index_upstreams.ts` counts the package's extracts).
 
 Checked and not a divergence: the standalone scheduler fires whole-package runs with no
 kind-specific logic (`materialization/run/materialization_scheduler.ts:469-484`).
 
 ## Open decisions
 
-**Decision 1 (open, for the maintainers): which divergences above are removed, and which are kept
-with a reason.**
+**Decision 1 (decided for 0.25.0): which divergences above are removed, and which are kept with a
+reason.** As sorted above: 1 and 7 removed; 6, 8 and 9 kept, each with its mechanism as the reason;
+2, 3, 4, 5 and 11 open, with the freshness rule (2, 5, 11) and one run walk (3, 4) to come.
 
 **Decision 2 (open, for the maintainers): where external pipelines enter these contracts.** Whether
 a pipeline run, an ingest or a dbt run of the [dbt child](dbt.md), is a plan entry of its own
@@ -169,5 +205,8 @@ in the same run as the generation it reads and bound with it in one manifest. A 
 an extract's reader stays refused ([extracts](extracts.md#stored-tables-over-an-extract))
 ([dbt §7](dbt.md#7-stored-tables-over-dbt-outputs)).
 
-**Decision 3 (open, for the maintainers): the serve verdict in v1.** Whether v1 status carries one
-verdict per built table of every kind, extracts included.
+**Decision 3 (decided for 0.25.0): the serve verdict in v1.** v1 status carries one verdict per
+planned table of every kind, extracts included, as `VersionStatus.serveVerdicts`, replacing the
+draft's `extracts`. Each row carries its address, kind, mechanism, target, state, reason and
+problem, the bound `physicalTableName`, and for a generational table its `generation` and
+`manifestGeneration`; an extract's row also carries its `ExtractStatus`. v0 keeps both lists.
