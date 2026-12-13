@@ -1111,6 +1111,27 @@ describe("what a version's binding check reports", () => {
       ).toBeUndefined();
    });
 
+   it("forgets a version's last verdicts when its whole package is deleted", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\n1,a\n",
+      );
+      const env = await newEnvironment();
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(1);
+      const lastVerdicts = (
+         env as unknown as { lastVerdicts: Map<string, unknown> }
+      ).lastVerdicts;
+      expect(lastVerdicts.size).toBe(1);
+      await env.deletePackage(PKG, {
+         removeRecords: async () => {
+            const pkg = await repo.getPackageByName(ENV_ID, PKG);
+            await repo.deletePackage(pkg!.id);
+         },
+      });
+      expect(lastVerdicts.size).toBe(0);
+   });
+
    it("warns load-contract-large on the publish answer, above the setting", async () => {
       await withSettings(
          { env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "2" } },

@@ -3803,6 +3803,16 @@ export class Environment {
          ? last.verdicts
          : undefined;
    }
+   /** Forget every version of `packageName`'s retained verdicts and re-check cooldown. */
+   private forgetInputState(packageName: string): void {
+      for (const map of [this.lastVerdicts, this.queryRecheckAt]) {
+         for (const key of [...map.keys()]) {
+            if ((JSON.parse(key) as string[])[0] === packageName) {
+               map.delete(key);
+            }
+         }
+      }
+   }
    /** The versions whose re-check under way a query's warehouse rejection started. */
    private readonly recheckByQuery = new Set<string>();
    /** A re-check of each version under way, which a second one joins. */
@@ -8014,6 +8024,9 @@ export class Environment {
             }
             if (versioned && this.versionService) {
                this.versionService.forgetPackage(packageName);
+               // As a version delete does: its versions' retained verdicts
+               // and query re-check cooldowns go too.
+               this.forgetInputState(packageName);
                // Its rows went with removeRecords (or before this was called).
                // Until this read lands, /status still lists the versions, as
                // not loaded: the window between a row's write and its read
