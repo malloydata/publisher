@@ -1293,6 +1293,16 @@ class RerunTest(Base):
         row = next(r for r in self.rows("opt_candidate__") if r["n"] == "3")
         self.assertEqual((row["gates"], row["why"]), ("right_target", why))
 
+    def test_r_end_says_what_the_run_ended_with_and_what_comes_next(self):
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("reject", "--reason", "other")
+        self.R("end")
+        self.assertIn("# improve-quality ended done (no transcript to audit, so nobody checked the held-out "
+                      f"goldens). Candidates: dropped 1 ({wf}_c1). Next: R push", self.err)
+        self.assertIn("R publish-recording --package <copy>", self.err)
+
     def test_targets_are_dev_questions(self):
         (self.set / "cases.jsonl").write_text("".join(
             json.dumps({"qid": q, "split": "holdout" if q == "q9" else "dev"}) + "\n" for q in QIDS))

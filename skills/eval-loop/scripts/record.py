@@ -2752,7 +2752,22 @@ def cmd_end(a) -> int:
     if unaudited:
         raise Refused(f"the golden audit could not run, so nothing shows this run left the held-out goldens alone: "
                       f"{unaudited} The step is ended as stopped, golden_audit_failed.", unaudited.fix)
+    print(end_words(st, step["task"], status, reason), file=sys.stderr)
     return 0
+
+
+def end_words(st: State, task: str, status: str, reason: str) -> str:
+    """What `R end` says: how the step ended, what its candidates came to, and what to do next."""
+    by: dict[str, list[str]] = {}
+    for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
+        by.setdefault(c.get("last") or "open", []).append(c["id"])
+    came = "; ".join(f"{k} {len(v)} ({', '.join(v)})" for k, v in by.items()) or "no candidate"
+    kept_pr = [c for c in st.cands().values() if c.get("last") == "kept" and c.get("pr_url")]
+    pr = "" if not by.get("kept") or kept_pr else (
+        " A kept edit has no pull request recorded: open one and run R pr --url <url>, or report where the edits are.")
+    return (f"# {task} ended {status}" + (f" ({STEP_REASON_LABEL.get(reason, reason.replace('_', ' '))})" if reason else "")
+            + f". Candidates: {came}.{pr} Next: R push (R flush where your host loads once a turn), then "
+              f"R publish-recording --package <copy>, then your reply.")
 
 
 # Where a golden read is in the conductor's own transcript, a new run in the same
