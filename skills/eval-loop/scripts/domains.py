@@ -207,9 +207,9 @@ def check(rows: list[dict[str, Any]], preds: list[dict[str, Any]], builds: list[
     `rows`: the replay's queries. `preds`: the option's forecast per query
     (simulate.score's predictions: `qid`, `count`, `predicted_ms`,
     `method`, `ran_on`). `builds`: its stored tables, each with `source` and
-    `per_day`. A query forecast measured (unchanged, or a table a replay
-    timed) is judged on its slowest repeat, `max_ms`; a forecast has one
-    number, its predicted time."""
+    `per_day`. A query measured live in this replay (unchanged) is judged on
+    its slowest repeat, `max_ms`; a table a replay timed, or a forecast, has
+    one number, its predicted time."""
     by_qid = {str(r["qid"]): r for r in rows}
     out: dict[str, dict[str, Any]] = {}
     tiles: dict[str, list[tuple[str, float, str]]] = {}
@@ -222,8 +222,11 @@ def check(rows: list[dict[str, Any]], preds: list[dict[str, Any]], builds: list[
         x["queries"] += 1
         measured = str(p.get("method") or "").startswith("measured")
         x["forecast"] += 0 if measured else 1
+        # The replay's own slowest repeat is this query's only when that replay
+        # is what the forecast measured: not a table timed in another replay.
+        own = measured and not p.get("covered")
         for rep in reports_of(r, reports):
-            slow = max(p["predicted_ms"], r.get("max_ms") or 0) if measured else p["predicted_ms"]
+            slow = max(p["predicted_ms"], r.get("max_ms") or 0) if own else p["predicted_ms"]
             where = "lake" if p.get("ran_on") == rules.LAKE else "warehouse"
             x["tiles"].append((str(p["qid"]), slow, rep))
             tiles.setdefault(rep, []).append((str(p["qid"]), slow, where))
