@@ -57,8 +57,9 @@ simulated time as a table's.
       failed is forecast live rather than "collation unknown".
    2. **Choose** `fastest`. Do not pick a slower option because it builds
       less. When `fastest` is the model as it is, say why for each table
-      (the report does), name what would change it, and stop: `R end
-      --status stopped --reason nothing_to_do`.
+      (the report does), name what would change it, and end: `R end
+      --reason nothing_to_do`. That is a normal end, not a stop that needs a
+      person.
    3. **Open the candidate** before editing: `R candidate --option fastest
       --title "..." --what "..."`. It is aimed at the queries the option is
       forecast to answer from a stored table; name others with `--targets

@@ -166,7 +166,7 @@ test('no word or number format of the app is in dollars', async () => {
 })
 test('a latency effect is said in the numbers the latency goal is in', () => {
   assert.equal(effectText({ effect_kind: 'predicted', effect_unit: 'ms', predicted_metric: 'p95_ms', effect_before: 4167, effect_after: 2100 }), 'predicted slowest 5% of queries 4.17 s → 2.10 s')
-  assert.equal(effectText({ effect_kind: 'measured', effect_from: 'confirm', effect_unit: 'ms', effect_before: 9000, effect_after: 5000, baseline_p50_ms: 1082, confirm_p50_ms: 620, baseline_p95_ms: 4167, confirm_p95_ms: 2100 }),
+  assert.equal(effectText({ effect_kind: 'measured', effect_from: 'confirm', effect_unit: 'ms', status: 'published', effect_before: 9000, effect_after: 5000, baseline_p50_ms: 1082, confirm_p50_ms: 620, baseline_p95_ms: 4167, confirm_p95_ms: 2100 }),
     'typical query 1.08 s → 620 ms, slowest 5% 4.17 s → 2.10 s on the published version')
 })
 test('the headline is never a rate over fewer than ten questions', () => {
@@ -202,7 +202,7 @@ test('what a run found is one plain sentence', async () => {
   // A change not kept says why, from its decision's reason; two with the same reason are one count.
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 3, latency_p50_ms: 26, latency_p95_ms: 823,
     candidates: [{ candidate_id: 'c1', kind: 'latency', status: 'dropped', reason: 'slower' }, { candidate_id: 'c2', kind: 'latency', status: 'kept' }] }),
-    'Typical query 26 ms, slowest 5% 823 ms; one change kept; one change tried, not kept: a call was slower with its tables by more than the band.')
+    'Typical query 26 ms, slowest 5% 823 ms; one change kept; one change tried, not kept: a call was slower with its tables by more than the band and the floor and its own measured noise.')
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1,
     candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'dropped', reason: 'score_rises' }, { candidate_id: 'c2', kind: 'quality', status: 'dropped', reason: 'score_rises' }, { candidate_id: 'c3', kind: 'quality', status: 'dropped' }] }),
     'Nothing kept: before its change: 18.5 of 20 right on average (two tries: 18 and 19); 2 changes tried, not kept: the working questions did not pass more often with it: net was 0 or less; one change tried, not kept.')
@@ -361,7 +361,7 @@ test('a candidate is marked by what was tried and whether it was kept, never by 
   assert.equal(markWords({ kind: 'quality', status: 'kept' }), 'Change kept')
   assert.equal(markWords({ kind: 'quality', status: 'dropped' }), 'Change tried, not kept')
   assert.equal(markWords({ kind: 'quality', status: 'undecided', reason: 'golden_read' }), 'Change not measured: its run was voided')
-  assert.equal(markWords({ kind: 'latency', status: 'kept' }), 'Faster tables kept: a stored table answered the queries it was aimed at, every answer held, and no query got slower than the band')
+  assert.equal(markWords({ kind: 'latency', status: 'kept' }), 'Faster tables kept: a stored table answered the queries it was aimed at, every answer held, and no query got slower beyond the band, the floor and its own measured noise')
   assert.equal(markWords({ kind: 'latency', status: 'dropped', reason: 'rows_changed' }), 'Faster tables tried, not kept: with them a query failed or an answer changed')
   assert.equal(markWords({ kind: 'latency', status: 'dropped', reason: 'slower' }), 'Faster tables tried, not kept: a query was slower with them')
   assert.equal(PLANTED_MARK, 'Flaw planted (demo)')
@@ -742,7 +742,7 @@ test('latency is a before-and-after pair per candidate, in order, and a replay n
     { candidate_id: 'c1', candidate_run_id: 'l-2', query_text: 'run: x -> other', base_ms: 7, candidate_ms: 9, same_rows: true }]
   const { list, waiting: n } = latencyPairs([kept, waiting, refused, { kind: 'quality', candidate_id: 'q1' }], pairs)
   // Oldest first; numbers stored as text are read as numbers.
-  assert.deepEqual(list.map((p) => [p.id, p.label, p.kept]), [['c1', 'not kept: a query was refused', false], ['c2', 'kept: a stored table answered the queries it was aimed at, every answer held, and no query got slower than the band', true]])
+  assert.deepEqual(list.map((p) => [p.id, p.label, p.kept]), [['c1', 'not kept: a query was refused', false], ['c2', 'kept: a stored table answered the queries it was aimed at, every answer held, and no query got slower beyond the band, the floor and its own measured noise', true]])
   assert.deepEqual([list[1].before, list[1].after], [{ p50: 98, p95: 1849 }, { p50: 11, p95: 400 }])
   assert.match(list[0].reason, /^“run: x -> by_state” ran on the base and failed with the new tables/)
   assert.equal(list[1].reason, null)
@@ -823,7 +823,7 @@ test('a candidate that was not kept says why in one plain sentence, not the raw 
 test('each page leads with one plain sentence of at most about 25 words', async () => {
   const { qualitySentence, latencySentence, overviewSentence, recordingLine, LEAD_MAX_WORDS, wordCount } = await import('./words.js')
   const q = (more) => ({ kind: 'quality', base_a: 35, base_b: 33, cand_a: 37, cand_b: 37, out_of: 40, ...more })
-  const pair = (more) => ({ kept: true, label: 'kept: a stored table answered the queries it was aimed at, every answer held, and no query got slower than the band', before: { p50: 98, p95: 1849 }, after: { p50: 11, p95: 400 }, ...more })
+  const pair = (more) => ({ kept: true, label: 'kept: a stored table answered the queries it was aimed at, every answer held, and no query got slower beyond the band, the floor and its own measured noise', before: { p50: 98, p95: 1849 }, after: { p50: 11, p95: 400 }, ...more })
   assert.equal(qualitySentence(q({ status: 'kept' }), 'a fix to one field’s description'), 'A fix to one field’s description took answers right from 33–35 to 37 of 40.')
   assert.equal(qualitySentence(q({ status: 'dropped', screened_on_focus: true, base_a: 12, base_b: 13, cand_a: 13, cand_b: 13, out_of: 15 })), 'Not kept: answers right went from 12–13 to 13 of 15 focus questions.')
   assert.equal(latencySentence(pair()), 'Stored tables made queries faster: typical 98 ms to 11 ms, slowest 5% 1.85 s to 400 ms.')
@@ -907,7 +907,7 @@ test('two times that round to the same seconds show milliseconds, and only diffe
   assert.equal(sameShown(12, 7), false)
   assert.equal(pairWords({ base_ms: 12, candidate_ms: 7, saved_ms: 5, move: 'faster' }), 'Faster, outside the noise: 12 ms → 7 ms')
   assert.equal(pairWords({ base_ms: 7, candidate_ms: 7, saved_ms: 0.001, move: 'within' }), 'Within the noise: 7 ms → 7 ms')
-  const pair = (more) => ({ kept: true, label: 'kept: a stored table answered the queries it was aimed at, every answer held, and no query got slower than the band', before: { p50: 12, p95: 400 }, after: { p50: 7, p95: 333 }, ...more })
+  const pair = (more) => ({ kept: true, label: 'kept: a stored table answered the queries it was aimed at, every answer held, and no query got slower beyond the band, the floor and its own measured noise', before: { p50: 12, p95: 400 }, after: { p50: 7, p95: 333 }, ...more })
   assert.equal(latencySentence(pair()), 'Stored tables kept the same answers, and query times did not change: typical 12 ms to 7 ms, slowest 5% 400 ms to 333 ms.')
   assert.equal(latencySentence(pair({ before: { p50: 7, p95: 333 } })), 'Stored tables kept the same answers, and query times did not change: typical 7 ms to 7 ms, slowest 5% 333 ms to 333 ms.')
   assert.equal(overviewSentence(null, pair()), 'The typical query went from 12 ms to 7 ms.')
@@ -1719,4 +1719,46 @@ test('every name app.js imports from a local module is exported by it, or the ap
     const missing = names.split(',').map((n) => n.trim().split(/\s+as\s+/)[0]).filter((n) => n && !(n in mod))
     assert.deepEqual(missing, [], `${file} does not export: ${missing.join(', ')}`)
   }
+})
+
+// ---- The FeederWatch latency run (latency-run-1) ----
+test('a move a wide band hides is said with its numbers and that the rule did not count it', async () => {
+  const { latencyMoves, latencySentence } = await import('./words.js')
+  // Run 1: band 0.99, typical 566 ms -> 14 ms was printed "stayed about the same".
+  const c = { kind: 'latency', status: 'kept', baseline_p50_ms: 566, confirm_p50_ms: 14, baseline_p95_ms: 25257, confirm_p95_ms: 927, latency_band: 0.99, min_delta_ms: 10 }
+  const said = latencyMoves(c)
+  assert.doesNotMatch(said, /about the same/)
+  assert.equal(said, 'The typical query went from 566 ms to 14 ms and the slowest 5% from 25.3 s to 927 ms: inside this run’s band of 99% of the old time, so the keep rule did not count either as a move.')
+  assert.doesNotMatch(latencySentence({ kept: true, label: 'confirmed', latency_band: 0.99, min_delta_ms: 10, before: { p50: 566, p95: 25257 }, after: { p50: 14, p95: 927 } }), /about the same/)
+})
+
+test('a run opens with the base of the change it then reports', async () => {
+  const { runLead } = await import('./words.js')
+  const l = [{ candidate_id: 'a', kind: 'latency', status: 'dropped', reason: 'slower', baseline_p50_ms: 655, baseline_p95_ms: 8150 },
+    { candidate_id: 'b', kind: 'latency', status: 'kept', baseline_p50_ms: 566, baseline_p95_ms: 25257, confirm_p50_ms: 14, confirm_p95_ms: 927 }]
+  assert.match(runLead(l, (c) => c.candidate_id), /^Before its change the typical query took 566 ms and the slowest 5% 25.3 s\. /)
+})
+
+test('a confirm replay nobody published is not said to be of the published version', async () => {
+  const c = { effect_kind: 'measured', effect_from: 'confirm', effect_unit: 'ms', status: 'kept', baseline_p50_ms: 566, confirm_p50_ms: 14 }
+  assert.equal(effectText(c), 'typical query 566 ms → 14 ms, replayed here with its tables built')
+  assert.equal(effectText({ ...c, status: 'published' }), 'typical query 566 ms → 14 ms on the published version')
+})
+
+test('a stored view is named as the view it stores', async () => {
+  const diff = ['diff --git a/fw/feederwatch.malloy b/fw/feederwatch.malloy', '--- a/fw/feederwatch.malloy', '+++ b/fw/feederwatch.malloy',
+    '@@ -73,6 +75,7 @@ source: observations is observations_base extend {', '   // tiles', '+  #(materialize) freshness.window="24h"',
+    '   #(doc) Each season: birds counted.', '   view: season_summary is {', '     group_by: season'].join('\n')
+  const b = builtTableWords({ kind: 'persist', source: 'observations__season_summary__view' }, tableAnnotations(diff))
+  assert.equal(b.what, 'A stored result of the view season_summary of observations')
+  assert.equal(b.annotation, '#(materialize) freshness.window="24h"')
+  assert.equal(b.from, 'observations, view season_summary (fw/feederwatch.malloy)')
+})
+
+test('the targets by source keep the newest simulation, one row a source', async () => {
+  const { newestSimulation } = await import('./words.js')
+  const rows = [{ domain: 'checklists', simulation_id: 'sim-l-w_x-1', simulated_at: 't' }, { domain: 'checklists', simulation_id: 'sim-l-w_x-5', simulated_at: 't' },
+    { domain: 'sites', simulation_id: 'sim-l-w_x-1', simulated_at: 't' }, { domain: 'sites', simulation_id: 'sim-l-w_x-5', simulated_at: 't' }]
+  assert.deepEqual(newestSimulation(rows).map((r) => [r.domain, r.simulation_id]), [['checklists', 'sim-l-w_x-5'], ['sites', 'sim-l-w_x-5']])
+  assert.deepEqual(newestSimulation([]), [])
 })

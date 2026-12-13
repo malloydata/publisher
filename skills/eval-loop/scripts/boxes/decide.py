@@ -360,7 +360,7 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
     cmp_ = replay_lists(c, cond["band"], cond["min_delta_ms"])
     aside = (cmp_ or {}).get("set_aside") or []
     slow = [f"{s['qid']} {fmt(s['before_ms'])} -> {fmt(s['after_ms'])} ms"
-            + (f" (noise {fmt(s['noise_ms'])} ms)" if s.get("noise_ms") else "")
+            + (f" (noise {s['noise_ms']:g} ms)" if s.get("noise_ms") else "")
             for s in (cmp_ or {}).get("slower") or []]
     t = c.candidate_totals
     result, reason = decide_rules.latency_keep(cmp_, answered=t.get("answered"), aimed=aims,
@@ -377,7 +377,7 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
     measured = bool(noise_of(c))
     bound = f"{cond['band']:.0%} and {cond['min_delta_ms']:g} ms" + (
         " and its noise" if measured else "; noise not measured")
-    within = [f"{s['qid']} {fmt(s['before_ms'])} -> {fmt(s['after_ms'])} ms (noise {fmt(s['noise_ms'])} ms)"
+    within = [f"{s['qid']} {fmt(s['before_ms'])} -> {fmt(s['after_ms'])} ms (noise {s['noise_ms']:g} ms)"
               for s in (cmp_ or {}).get("within_noise") or []]
     if result == "kept":
         return True, (f"no answer changed, every answer checked, no query slower by more than {bound}"

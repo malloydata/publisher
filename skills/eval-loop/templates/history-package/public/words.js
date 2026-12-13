@@ -304,10 +304,15 @@ export function effectText(c) {
   if (c.effect_unit === 'ms') {
     // A replay of the published version, in the numbers the latency goal is in.
     const per = [secsChange(c.baseline_p50_ms, c.confirm_p50_ms) && `typical query ${secsChange(c.baseline_p50_ms, c.confirm_p50_ms)}`, secsChange(c.baseline_p95_ms, c.confirm_p95_ms) && `slowest 5% ${secsChange(c.baseline_p95_ms, c.confirm_p95_ms)}`].filter(Boolean)
-    return `${per.length ? per.join(', ') : `${METRIC_WORDS.total_ms}${t}`} on ${c.confirm_test_package_words || 'the published version'}`
+    return `${per.length ? per.join(', ') : `${METRIC_WORDS.total_ms}${t}`}${replayedOn(c)}`
   }
   return c.effect_from === 'confirm' ? `${t} on ${c.confirm_test_package_words || 'the published version'}` : c.effect_from === 'confirm_check' ? `${t} on every question, with every kept candidate` : t
 }
+/**
+ * Where a latency confirm replayed: a test package, the published version once a person published it, else here, with
+ * its tables built (a local confirm publishes nothing).
+ */
+const replayedOn = (c) => (c.confirm_test_package_words ? ` on ${c.confirm_test_package_words}` : c.status === 'published' ? ' on the published version' : ', replayed here with its tables built')
 /**
  * What an edit did to the answerer's tokens, beside its effect on answers: "tokens per answer 110 → 210 (+91%, a large
  * rise)". The model decides what is large (history_model.py's TOKEN_RISE); the keep rule never reads tokens. Null when
@@ -1202,7 +1207,7 @@ export function tableAnnotations(diff) {
       const next = lines.slice(i + 1).find((x) => !/^\s*#/.test(x.text) && x.text.trim())?.text || ''
       const grain = /grain=\[([^\]]*)\]/.exec(tag[2])?.[1].split(',').map((g) => g.trim().replace(/^"|"$/g, '').trim()).filter(Boolean) || []
       out.push({ kind: tag[1] === 'materialize' ? 'persist' : 'rollup', line: l.text.trim(), source: /^\s*source:\s*(\w+)/.exec(next)?.[1] || inside,
-        field: /^\s*(\w+)\s+is\b/.exec(next)?.[1] || null, grain, file: f.path })
+        field: /^\s*(\w+)\s+is\b/.exec(next)?.[1] || null, view: /^\s*(?:view|query):\s*(\w+)\s+is\b/.exec(next)?.[1] || null, grain, file: f.path })
     })
   }
   return out
@@ -1225,21 +1230,34 @@ function rollupNote(b, notes) {
   return tail ? rollups.find((n) => n.source === src && slug(n).startsWith(tail)) : undefined
 }
 /**
+ * The rows of the newest simulation only, one per source: two simulations of one workflow run share its start time, so
+ * the simulation's own replay number (`sim-<replay label>`, whose label ends in -<n>) breaks the tie.
+ */
+export function newestSimulation(rows) {
+  const n = (r) => Number(/-(\d+)$/.exec(String(r.simulation_id ?? ''))?.[1] ?? 0)
+  const key = (r) => [String(r.simulated_at ?? ''), n(r)]
+  const newest = (rows || []).reduce((best, r) => { const [t, k] = key(r); return !best || t > best[0] || (t === best[0] && k > best[1]) ? [t, k, r.simulation_id] : best }, null)
+  return newest ? rows.filter((r) => r.simulation_id === newest[2]) : []
+}
+/**
  * One built table in words, matched to the annotation that asked for it: "A stored copy of checklists", "Species
  * richness, rolled up by season, species level code and state province". `b` is a built_tables row; `notes` is
  * tableAnnotations(diff). A value not recorded is said as "not recorded", never guessed.
  */
 export function builtTableWords(b, notes = []) {
   const persist = b.kind === 'persist' || b.kind === 'materialize'
-  const note = persist ? notes.find((n) => n.kind === 'persist' && n.source === b.source) : rollupNote(b, notes)
-  const what = persist ? `A stored copy of ${b.source}`
+  // A stored view's table is named <source>__<view>__view by the planner.
+  const [, ofSource, view] = /^(\w+?)__(\w+)__view$/.exec(String(b.source ?? '')) || []
+  const note = !persist ? rollupNote(b, notes) : view ? notes.find((n) => n.kind === 'persist' && n.view === view && (!n.source || n.source === ofSource))
+    : notes.find((n) => n.kind === 'persist' && !n.view && n.source === b.source)
+  const what = view ? `A stored result of the view ${view} of ${ofSource}` : persist ? `A stored copy of ${b.source}`
     : note?.field ? `${cap1(fieldWords(note.field))}, rolled up by ${listWords([...new Set(note.grain)].map(fieldWords))}`
     : `A rolled-up table${b.grain ? ` by ${b.grain}` : ''}`
   const NR = 'not recorded'
   return {
     what,
     annotation: note ? note.line : NR,
-    from: note ? `${note.source || NR}${note.field ? `.${note.field}` : ''} (${note.file})` : NR,
+    from: note ? `${note.source || ofSource || NR}${note.field ? `.${note.field}` : ''}${note.view ? `, view ${note.view}` : ''} (${note.file})` : NR,
     rows: b.rows == null || b.rows === '' ? NR : Number(b.rows).toLocaleString('en-US'),
     size: b.stored_bytes == null || b.stored_bytes === '' ? NR : bytes(b.stored_bytes),
     took: b.build_ms == null || b.build_ms === '' ? NR : secs(b.build_ms),
@@ -1488,6 +1506,20 @@ export function noiseAllowance(row) {
   return { band: n(row?.latency_band) ?? rule('latency_band'), minDelta: n(row?.min_delta_ms) ?? rule('min_delta_ms') }
 }
 /**
+ * The moves a run's own band called the same though the built-in band and floor would not: said with their numbers and
+ * that the keep rule did not count them, never "about the same". "The typical query went from 566 ms to 14 ms: inside
+ * this run’s band of 99% of the old time, so the keep rule did not count it as a move." Null when there is none.
+ * `m` are {name, b, a, move}; `row` the candidate whose replay recorded its band.
+ */
+function bandHid(m, row) {
+  const hid = m.filter((x) => x.move === 'same' && movedBy(x.b, x.a) !== 'same')
+  if (!hid.length) return null
+  const to = (x) => { const t = timesShown(x.b, x.a); return `${t[0]} to ${t[1]}` }
+  const said = hid.map((x, i) => (i ? `${x.name.replace(/^the /, 'the ')} from ${to(x)}` : `${x.name} went from ${to(x)}`))
+  const { band } = noiseAllowance(row)
+  return `${cap1(andList(said))}: inside this run’s band of ${Math.round(band * 100)}% of the old time, so the keep rule did not count ${hid.length > 1 ? 'either' : 'it'} as a move.`
+}
+/**
  * "faster", "slower" or "same": whether a time moved by more than the band and by more than the floor. `row` is the
  * candidate (or latency pair) whose replay recorded the allowance; with none, the defaults.
  */
@@ -1526,11 +1558,14 @@ export function latencySentence(p) {
   const hasSlow = p.before.p95 != null && p.after.p95 != null
   const slow = hasSlow ? `, slowest 5% ${to(p.before.p95, p.after.p95)}` : ''
   const typMove = movedBy(p.before.p50, p.after.p50, p), slowMove = hasSlow ? movedBy(p.before.p95, p.after.p95, p) : 'same'
-  const noFaster = (sameShown(p.before.p50, p.after.p50) || typMove === 'same') && (!hasSlow || sameShown(p.before.p95, p.after.p95) || slowMove === 'same')
+  const noFaster = (sameShown(p.before.p50, p.after.p50) || movedBy(p.before.p50, p.after.p50) === 'same') && (!hasSlow || sameShown(p.before.p95, p.after.p95) || movedBy(p.before.p95, p.after.p95) === 'same')
   if (p.kept && noFaster) return `Stored tables kept the same answers, and query times did not change: typical ${typical}${slow}.`
   // Say faster only of a measure that moved: one inside the noise allowance is "about the same".
   if (p.kept && typMove === 'faster' && (slowMove === 'faster' || !hasSlow)) return `Stored tables made queries faster: typical ${typical}${slow}.`
   if (p.kept) {
+    const hidden = bandHid([['the typical query', p.before.p50, p.after.p50, typMove], ...(hasSlow ? [['the slowest 5%', p.before.p95, p.after.p95, slowMove]] : [])]
+      .map(([name, b, a, move]) => ({ name, b, a, move })), p)
+    if (hidden) return `With the stored tables, ${hidden.charAt(0).toLowerCase()}${hidden.slice(1)}`
     const said = (name, move, b, a) => move === 'same' ? `${name} stayed about the same (${to(b, a)})` : `${name} got ${move}, ${to(b, a)}`
     const parts = [said('the typical query', typMove, p.before.p50, p.after.p50)]
     if (hasSlow) parts.push(said('the slowest 5%', slowMove, p.before.p95, p.after.p95))
@@ -2029,7 +2064,9 @@ export function runLead(cands, name = (c) => c.title || c.candidate_id) {
   const list = (cands || []).filter((c) => c.candidate_id)
   if (!list.length) return null
   const kept = list.filter((c) => KEPT_STATUSES.includes(c.status))
-  const first = list[0]
+  // The base the run is reported from: the kept change's, when one is kept, since its numbers follow. A later
+  // candidate's base is replayed again beside it, so the first one's can differ.
+  const first = kept.length === 1 && kept[0].kind === list[0].kind ? kept[0] : list[0]
   const out = []
   if (first.kind === 'quality' && first.base_a != null) out.push(`Before its change the model got ${rightOnAverage(first.base_a, first.base_b, first.out_of)}.`)
   if (first.kind === 'latency' && first.baseline_p50_ms != null) out.push(`Before its change the typical query took ${secs(first.baseline_p50_ms)}${first.baseline_p95_ms != null ? ` and the slowest 5% ${secs(first.baseline_p95_ms)}` : ''}.`)
@@ -2084,6 +2121,8 @@ export function changeLead(c, { edit = null, built = null, r = null } = {}) {
 export function latencyMoves(c, r = null) {
   const m = [['the typical query', c?.baseline_p50_ms, c?.confirm_p50_ms], ['the slowest 5%', c?.baseline_p95_ms, c?.confirm_p95_ms]]
     .filter(([, b, a]) => b != null && a != null).map(([name, b, a]) => ({ name, b: Number(b), a: Number(a), move: movedBy(Number(b), Number(a), c) }))
+  const hidden = bandHid(m, c)
+  if (hidden) return hidden
   if (!m.length) return null
   const to = (x) => { const t = timesShown(x.b, x.a); return `${t[0]} to ${t[1]}` }
   const arrow = (x) => { const t = timesShown(x.b, x.a); return `${t[0]} → ${t[1]}` }
