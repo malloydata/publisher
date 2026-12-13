@@ -386,11 +386,13 @@ describe("exitStuckProcess: a stuck memory governor's exit", () => {
       const exits: number[] = [];
       let shutdowns = 0;
       const exitCodes: number[] = [];
+      let exitCodesAtShutdown: number[] | undefined;
       health.exitStuckProcess(
          1,
          15,
          async () => {
             shutdowns += 1;
+            exitCodesAtShutdown = [...exitCodes];
          },
          {
             exit: (code) => exits.push(code),
@@ -400,6 +402,7 @@ describe("exitStuckProcess: a stuck memory governor's exit", () => {
       );
       expect(shutdowns).toBe(1);
       // Set before the shutdown starts, so no early exit can read 0.
+      expect(exitCodesAtShutdown).toEqual([1]);
       expect(exitCodes).toEqual([1]);
       expect(exits).toEqual([]);
       expect(timers.map((t) => t.ms)).toEqual([(15 + 60) * 1000]);
