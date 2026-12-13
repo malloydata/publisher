@@ -3,8 +3,7 @@
 
 /**
  * How an extract's rows are read from its origin, beyond the passthrough's
- * own conversion: which origins a build reads ({@link ORIGIN_BUILDS}), and
- * each origin's exact read ({@link originReadFor}), the SQL it runs, the
+ * own conversion: each origin's exact read ({@link originReadFor}), the SQL it runs, the
  * check columns it adds, and the findings those checks fail the build with
  * before anything commits ({@link refuseOnFindings}).
  */
@@ -26,7 +25,6 @@ import type {
    PlannedExtract,
 } from "../domain/extract_generation";
 import { extractTargetFormOf } from "../domain/extract_generation";
-import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { subselectFor } from "../subselect";
 import { resultRows } from "./build_read_cost";
 import { databricksOriginRead } from "./databricks_origin_read";
@@ -41,11 +39,6 @@ import { sqlserverOriginRead } from "./sqlserver_origin_read";
 import { trinoOriginRead } from "./trino_origin_read";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
-
-/** The origin types whose rows a build reads: the passthrough warehouses. */
-export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
-   PASSTHROUGH_SOURCE_TYPES,
-);
 
 /** The prefix of every column a build's read adds beside the query's own. */
 const RESERVED_PREFIX = "__publisher_";

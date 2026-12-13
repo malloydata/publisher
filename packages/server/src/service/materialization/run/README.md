@@ -148,10 +148,12 @@ upstreams name, and the walk builds each before them. No pass is added.
 A warehouse dialect is one table in two halves, keyed by Malloy's
 `dialectName`:
 
-1. A row in `domain/dialect.ts`: its `DialectName`, its capability flags and
-   its leaf budget. The record is total, so a missing capability does not
-   compile; a dialect with no row has no capability, and whatever asks
-   refuses it or rebuilds in full.
+1. A row in `domain/dialect.ts`: its `DialectName`, its capability flags,
+   its leaf budget, and its facts (`readOnly` when its connection cannot
+   create a table, which the registry reports as its connection types'
+   `canPersist`; a `displayName` for messages). The record is total, so a
+   missing capability does not compile; a dialect with no row has no
+   capability, and whatever asks refuses it or rebuilds in full.
 2. Its SQL text in `run/warehouse_sql.ts`. Each function narrows the
    connection's `dialectName` to a `DialectName` and switches over every
    registered dialect, so a new row fails to compile until each switch names
@@ -162,14 +164,13 @@ A warehouse dialect is one table in two halves, keyed by Malloy's
    statements are pinned, and give it a catalog row in
    `database_native_types.spec.ts`.
 3. `quoting.ts`, if its identifier quote is not the double quote.
-4. If its connection cannot create a table: `READ_ONLY_DIALECTS`
-   (`plan/materialization_eligibility.ts`), which must agree with that
-   connection type's `canPersist` (`connection_config.ts`).
-5. If an extract build reads it through a DuckDB passthrough: the
-   connection type's `passthrough` in the registry (`service/dialects/`), and
-   its entry in `run/passthrough_build.ts`. Both are keyed by a connection
-   type (`FederatedSourceType`), not a dialect, though `postgres` and
-   `snowflake` are spelled alike in both.
+4. If an extract build reads it through a DuckDB passthrough: its connection
+   type in `PASSTHROUGH_SOURCE_TYPES` (`domain/source_connection_type.ts`),
+   after which its registry entry (`service/dialects/`) and
+   `run/passthrough_build.ts` do not compile until each carries its
+   passthrough. All three are keyed by a connection type
+   (`FederatedSourceType`), not a dialect, though `postgres` and `snowflake`
+   are spelled alike in both.
 
 The dialect-literal ratchet in `layer_rules.spec.ts` counts, in every module
 here, every string literal that is exactly a registered dialect (quoted any

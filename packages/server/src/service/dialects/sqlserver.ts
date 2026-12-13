@@ -11,25 +11,22 @@ import {
    groupColumnRowsIntoTables,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type NamedConnection,
 } from "./types";
 
-export const SQLSERVER: ConnectionDialect = Object.freeze({
+export const SQLSERVER: ConnectionDialect<"sqlserver"> = Object.freeze({
    type: "sqlserver",
-   // The connector is read-only: it creates no tables and has no
-   // PersistSQLResults, so a database `#@ persist` on a SQL Server source is
-   // refused at load (READ_ONLY_DIALECTS in materialization_eligibility.ts)
-   // rather than failing mid-build.
-   attributes: Object.freeze({
-      dialectName: "sqlserver",
+   // `canPersist` is false: the dialect's row is `readOnly`, since the
+   // connector creates no tables and has no PersistSQLResults.
+   attributes: attributesOf("sqlserver", {
       isPool: true,
-      canPersist: false,
       canStream: true,
    }),
    validateShape: validateSqlServerShape,

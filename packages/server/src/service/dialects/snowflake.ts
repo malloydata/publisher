@@ -23,25 +23,24 @@ import {
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   AttachedDatabase,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   FederatedHandle,
-   FederationConfig,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type AttachedDatabase,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type FederatedHandle,
+   type FederationConfig,
+   type NamedConnection,
 } from "./types";
 import { runSQLBounded } from "../bounded_sql";
 
-export const SNOWFLAKE: ConnectionDialect = Object.freeze({
+export const SNOWFLAKE: ConnectionDialect<"snowflake"> = Object.freeze({
    type: "snowflake",
-   attributes: Object.freeze({
-      dialectName: "snowflake",
+   attributes: attributesOf("snowflake", {
       isPool: true,
-      canPersist: true,
       canStream: true,
    }),
    validateShape: validateSnowflakeShape,

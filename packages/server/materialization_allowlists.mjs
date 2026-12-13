@@ -239,25 +239,14 @@ export const RATCHET_CLOCK_READS = {};
  * grows is reviewed.
  */
 export const RATCHET_DIALECT_LITERALS = {
-   // The dialect table itself: the DialectName union, its rows' keys,
-   // standardsql's display name, and STORAGE_DIALECT.
-   "service/materialization/domain/dialect.ts": { count: 20, step: "table" },
-   // The collation readers, keyed by dialect: one key per reader.
-   "service/materialization/serve/collation/index.ts": {
-      count: 3,
-      step: "table",
-   },
+   // The dialect table itself: the DialectName union, its rows' keys and
+   // STORAGE_DIALECT.
+   "service/materialization/domain/dialect.ts": { count: 19, step: "table" },
    // The SQL half of the dialect table: its comparisons of a narrowed
    // DialectName, CURRENT_SCHEMA_SQL's two keys and type, DuckDB's own
    // literal in duckdbNameMatch, and Snowflake's in its query-tag and cost
    // statements.
    "service/materialization/run/warehouse_sql.ts": { count: 15, step: "table" },
-   // READ_ONLY_DIALECTS: a capability kept as a deny-list, so an unknown
-   // dialect is not refused.
-   "service/materialization/plan/materialization_eligibility.ts": {
-      count: 1,
-      step: "table",
-   },
    // The storage destination types, whose `duckdb` shares a dialect's
    // spelling.
    "service/materialization/run/materialization_build_session.ts": {
@@ -289,17 +278,12 @@ export const RATCHET_DIALECT_LITERALS = {
  * an object key), per file, over materialization and the connection modules
  * the registry (service/dialects/) absorbs: frozen at their count before the
  * branches move, each tagged with the step that moves them. `table`: no
- * branch, frozen: a list of types kept as data (FederatedSourceType,
- * PASSTHROUGH_SOURCE_TYPES, STORAGE_DESTINATION_TYPES), a table keyed by
+ * branch, frozen: a list of types kept as data (PASSTHROUGH_SOURCE_TYPES,
+ * STORAGE_DESTINATION_TYPES), a table keyed by
  * type, a type a refusal's message names, a record's engine label, or the
  * package sandbox's connection name.
  */
 export const RATCHET_CONNECTION_TYPE_LITERALS = {
-   // READ_ONLY_DIALECTS' `sqlserver`.
-   "service/materialization/plan/materialization_eligibility.ts": {
-      count: 1,
-      step: "table",
-   },
    // a managed DuckLake connection's type, which builds its own tables.
    "service/materialization/run/managed_build.ts": { count: 1, step: "table" },
    // the package sandbox's connection name.
@@ -329,14 +313,16 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
    },
    // the SQL half of the dialect table: comparisons on a dialect that shares a type's spelling.
    "service/materialization/run/warehouse_sql.ts": { count: 13, step: "table" },
-   // the same-catalog rule's `ducklake`, data the registry agrees with.
+   // CATALOG_CONNECTION_TYPE, the type whose registry entry carries a
+   // destination.
    "service/materialization/domain/same_catalog_build.ts": {
-      count: 2,
+      count: 1,
       step: "table",
    },
    // the dialect table, whose keys share a type's spelling.
    "service/materialization/domain/dialect.ts": { count: 15, step: "table" },
-   // PASSTHROUGH_SOURCE_TYPES, data the registry agrees with.
+   // PASSTHROUGH_SOURCE_TYPES, the types whose registry entry carries a
+   // passthrough.
    "service/materialization/domain/source_connection_type.ts": {
       count: 4,
       step: "table",
@@ -350,11 +336,6 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
    // the listings whose record members are already read (BigQuery's, a
    // remote Publisher's).
    "service/db_utils.ts": { count: 2, step: "D3" },
-   // the collation readers' table, keyed by dialect.
-   "service/materialization/serve/collation/index.ts": {
-      count: 2,
-      step: "table",
-   },
    // Malloy's SQL Server dialect, looked up by name.
    "service/quoting.ts": { count: 1, step: "table" },
    // the package sandbox's name, a DuckLake table path and a DuckDB

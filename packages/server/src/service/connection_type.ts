@@ -19,6 +19,10 @@
  */
 
 import { assertTestSeam } from "../test_seam";
+import {
+   CONNECTION_TYPE_DIALECTS,
+   type DialectedConnectionType,
+} from "./dialects/types";
 
 const recorded = new WeakMap<object, string>();
 /** The remote connection type of each `publisher` proxy ({@link remoteConnectionTypeOf}). */
@@ -396,29 +400,9 @@ export function resolveRemoteConnectionTypes(
    return types;
 }
 
-/**
- * Malloy's dialect name for each connection type that has one; a `publisher`
- * proxy has none of its own (its dialect is the remote's). Agrees with each
- * registry entry's `attributes.dialectName` (`dialects/registry_agreement.spec.ts`),
- * kept here because the registry imports the modules that read this.
- */
-const CONNECTION_TYPE_DIALECTS: Readonly<Record<string, string>> =
-   Object.freeze({
-      bigquery: "standardsql",
-      databricks: "databricks",
-      duckdb: "duckdb",
-      ducklake: "duckdb",
-      motherduck: "duckdb",
-      mysql: "mysql",
-      postgres: "postgres",
-      snowflake: "snowflake",
-      sqlserver: "sqlserver",
-      trino: "trino",
-   });
-
 /** The Malloy dialect name of connection type `type`, or undefined for one with none. */
 export function dialectOfConnectionType(type: string): string | undefined {
    return Object.hasOwn(CONNECTION_TYPE_DIALECTS, type)
-      ? CONNECTION_TYPE_DIALECTS[type]
+      ? CONNECTION_TYPE_DIALECTS[type as DialectedConnectionType]
       : undefined;
 }

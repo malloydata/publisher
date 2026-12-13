@@ -26,24 +26,23 @@ import {
    type SchemaField,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   AttachedDatabase,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   FederatedHandle,
-   FederationConfig,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type AttachedDatabase,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type FederatedHandle,
+   type FederationConfig,
+   type NamedConnection,
 } from "./types";
 
-export const BIGQUERY: ConnectionDialect = Object.freeze({
+export const BIGQUERY: ConnectionDialect<"bigquery"> = Object.freeze({
    type: "bigquery",
-   attributes: Object.freeze({
-      dialectName: "standardsql",
+   attributes: attributesOf("bigquery", {
       isPool: false,
-      canPersist: true,
       canStream: true,
    }),
    validateShape: validateBigQueryShape,

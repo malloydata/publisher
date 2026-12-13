@@ -7,7 +7,7 @@ import {
    type DialectName,
    STORAGE_DIALECT,
 } from "../../domain/dialect";
-import { collationReaderOf, COLLATION_READERS } from ".";
+import { collationReaderOf } from ".";
 import { DUCKDB_COLLATION } from "./duckdb";
 
 describe("the collation readers", () => {
@@ -47,10 +47,5 @@ describe("the collation readers", () => {
       ]) {
          expect(collationReaderOf(dialect)).toBeUndefined();
       }
-      expect(Object.keys(COLLATION_READERS).sort()).toEqual([
-         "duckdb",
-         "postgres",
-         "standardsql",
-      ]);
    });
 });

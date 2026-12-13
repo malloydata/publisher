@@ -17,23 +17,22 @@ import {
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   FederatedHandle,
-   FederationConfig,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type FederatedHandle,
+   type FederationConfig,
+   type NamedConnection,
 } from "./types";
 
-export const MYSQL: ConnectionDialect = Object.freeze({
+export const MYSQL: ConnectionDialect<"mysql"> = Object.freeze({
    type: "mysql",
-   attributes: Object.freeze({
-      dialectName: "mysql",
+   attributes: attributesOf("mysql", {
       isPool: false,
-      canPersist: true,
       canStream: false,
    }),
    coreEntry: buildMySQLEntry,

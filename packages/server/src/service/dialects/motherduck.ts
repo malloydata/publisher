@@ -12,21 +12,20 @@ import {
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type NamedConnection,
 } from "./types";
 
-export const MOTHERDUCK: ConnectionDialect = Object.freeze({
+export const MOTHERDUCK: ConnectionDialect<"motherduck"> = Object.freeze({
    type: "motherduck",
-   attributes: Object.freeze({
-      dialectName: "duckdb",
+   attributes: attributesOf("motherduck", {
       isPool: false,
-      canPersist: true,
       canStream: true,
    }),
    validateShape: validateMotherDuckShape,

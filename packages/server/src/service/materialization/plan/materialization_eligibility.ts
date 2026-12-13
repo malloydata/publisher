@@ -16,8 +16,7 @@
  * instructions and the instructed build; `gateEnforcedAtRead`, the one
  * question the build, the serve bind and the host-instructed build ask of a
  * gated source; `isAuthorizeAttributedToEntryPoint`, for the build plan's
- * gate classification; and `READ_ONLY_DIALECTS`, shared with the connection
- * attributes and the dialect table.
+ * gate classification.
  *
  * Fails closed throughout: IR it cannot read is a refusal, since the failure
  * it guards against is a stored table served past a gate or to the wrong
@@ -135,15 +134,6 @@ function assertMergeKeyScopeResolvable(
 }
 
 /**
- * Dialects whose connection cannot create a table, so a database CTAS has
- * nowhere to write. Must agree with `canPersist: false` in
- * `getStaticConnectionAttributes` (connection_config.ts), which clients read
- * to decide whether to offer persistence. Refused at load so the author sees a
- * package warning rather than a failed first DDL.
- */
-export const READ_ONLY_DIALECTS: ReadonlySet<string> = new Set(["sqlserver"]);
-
-/**
  * A database `#@ persist` whose given-reading `where:` is inherited from a
  * base is refused: only the declaration carrying its `#@ persist` is
  * re-applied over its table at read, so the source answers live, under the
@@ -214,7 +204,9 @@ export function assertDatabasePersistNotAuthorizeGated(
 ): void {
    const subject = options.subject;
    const source = subject?.label ?? `Source '${sourceName}'`;
-   if (READ_ONLY_DIALECTS.has(persistSource.dialectName)) {
+   // Refused at load, so the author sees a package warning rather than a
+   // failed first DDL.
+   if (capabilitiesOf(persistSource.dialectName).readOnly) {
       const what =
          origin === "rollup"
             ? `Pre-aggregation rollup '${sourceName}'`

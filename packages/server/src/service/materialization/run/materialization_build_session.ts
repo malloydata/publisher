@@ -106,7 +106,10 @@ import {
    destinationSchemaOf,
    storageTablePath,
 } from "../domain/storage_table_path";
-import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
+import {
+   isPassthroughSourceType,
+   PASSTHROUGH_SOURCE_TYPES,
+} from "../domain/source_connection_type";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import { runSQLBounded } from "../../bounded_sql";
 
@@ -190,9 +193,7 @@ export function passthroughSourceType(
    sourceConnection: ApiConnection,
 ): FederatedSourceType {
    const type = sourceConnection.type;
-   if ((PASSTHROUGH_SOURCE_TYPES as readonly string[]).includes(type ?? "")) {
-      return type as FederatedSourceType;
-   }
+   if (isPassthroughSourceType(type)) return type;
    if (isCatalogDestination(sourceConnection)) {
       // Reached only when isSameCatalog said no: say why, not just "unsupported".
       throw new BadRequestError(

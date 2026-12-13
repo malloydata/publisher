@@ -13,21 +13,20 @@ import {
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type NamedConnection,
 } from "./types";
 
-export const DATABRICKS: ConnectionDialect = Object.freeze({
+export const DATABRICKS: ConnectionDialect<"databricks"> = Object.freeze({
    type: "databricks",
-   attributes: Object.freeze({
-      dialectName: "databricks",
+   attributes: attributesOf("databricks", {
       isPool: false,
-      canPersist: true,
       canStream: false,
    }),
    validateShape: validateDatabricksShape,
