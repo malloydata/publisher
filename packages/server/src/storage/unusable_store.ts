@@ -65,8 +65,17 @@ const REASON_BY_CODE: Record<string, UnusableStoreReason> = {
 const UNREADABLE =
    /not a valid DuckDB database file|Could not read enough bytes|Corrupt database file|Corrupt WAL file/;
 
-/** Another process holds the store: never moved from under it. */
-const LOCKED = /Could not set lock on file/;
+/**
+ * Another process holds the store: never moved from under it. DuckDB says so
+ * in its own words off Windows, and passes on the operating system's sharing
+ * violation on Windows, where the file cannot even be opened.
+ */
+const LOCKED = /Could not set lock on file|being used by another process/;
+
+/** Whether DuckDB's `message` says another process holds the file. */
+export function heldByAnotherProcess(message: string): boolean {
+   return LOCKED.test(message);
+}
 
 /**
  * Why `error` means the store itself cannot be used, or undefined when it
@@ -82,7 +91,7 @@ export function unusableStoreReason(
    if (typeof code === "string" && code in REASON_BY_CODE) {
       return REASON_BY_CODE[code];
    }
-   if (LOCKED.test(error.message)) return undefined;
+   if (heldByAnotherProcess(error.message)) return undefined;
    return UNREADABLE.test(error.message) ? "unreadable" : undefined;
 }
 
@@ -169,7 +178,7 @@ async function withRootLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
       release = await acquire();
    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (LOCKED.test(message))
+      if (heldByAnotherProcess(message))
          throw new SetAsideRefusedError("set_aside_busy");
       if (!UNREADABLE.test(message)) throw error;
       await fs.promises.rm(`${lockPath}.wal`, { force: true });
@@ -178,7 +187,7 @@ async function withRootLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
          release = await acquire();
       } catch (retry) {
          const again = retry instanceof Error ? retry.message : String(retry);
-         if (LOCKED.test(again))
+         if (heldByAnotherProcess(again))
             throw new SetAsideRefusedError("set_aside_busy");
          throw retry;
       }
@@ -203,7 +212,11 @@ async function holdStore(root: string): Promise<() => void> {
    try {
       instance = await DuckDBInstance.create(db, { access_mode: "READ_ONLY" });
    } catch (error) {
-      if (LOCKED.test(error instanceof Error ? error.message : String(error))) {
+      if (
+         heldByAnotherProcess(
+            error instanceof Error ? error.message : String(error),
+         )
+      ) {
          throw new SetAsideRefusedError("store_held");
       }
       return () => undefined;
