@@ -1552,7 +1552,9 @@ class SearchFirstTest(Base):
                                                           {"target_type": "dimension", "search_text": "region q0"}])
         # The answerer asked for the region and the city, and search did not return them: two findings search can test.
         self.assertEqual({(r["cause"], r["owner"]) for r in self.rows("opt_finding__")}, {("not returned", "model")})
-        self.assertIn("phase: search. Next: 2 search finding(s) search can test are open", self.err)
+        self.assertIn("phase: search. Next: a search edit for an open search finding", self.err)
+        # The command is whole: the targets are the finding's questions.
+        self.assertIn('R candidate --targets q0,q1,q2 --title "<what the edit does>"', self.err)
         self.assertIn("the base's search check is measured", self.refused("measure", "--search"))
 
         # An edit that loses what search found: dropped for free, no answer run. The search phase needs
@@ -1583,7 +1585,7 @@ class SearchFirstTest(Base):
         self.assertIn("found 6 of 10 working items (60.0%) before, 9 of 10", self.err)
         self.assertIn("gain reached", self.err)
         # The bar does not end the search phase: the city's finding is open, as c1, aimed at it, was dropped.
-        self.assertIn("phase: search. Next: 1 search finding(s) search can test are open", self.err)
+        self.assertIn("phase: search. Next: a search edit for an open search finding", self.err)
         self.assertEqual(self.phase()["phase"], "search")
         # The evidence's command is whole: the record is R's out folder, and it runs.
         shown = self.R("show")[1]
@@ -1592,15 +1594,17 @@ class SearchFirstTest(Base):
         self.assertIn(f"--record {self.out} ", cmd[1])
         ran = subprocess.run(shlex.split(cmd[1]), capture_output=True, text=True)
         self.assertEqual(ran.returncode, 0, ran.stderr)
-        waits = json.loads(self.R("show", "--json")[1])["waiting_for"][0]
-        self.assertIn("a search edit for an open search finding", waits)
-        # Ending the phase early is offered as the command that works: R measure asks for a reason.
-        self.assertIn('R measure --why "<why the open search findings are not worth a search edit>"', waits)
-        self.assertIn("asks for that reason because search findings are still open", waits)
+        waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertIn("a search edit for an open search finding", waits[0])
+        # Every question was right on every try of the base check, so ending the phase early offers the answer
+        # check of the kept edits alone, as the command that works: R measure asks for a reason.
+        self.assertEqual(f'or, to end the search phase now, no question is left to fix: the answer check of the '
+                         f'edits kept at search alone ({wf}_c2): R measure --why "<why the search phase ends with '
+                         f'search findings open>", R measure, R check, R decide', waits[1])
         # Nor does an edit search cannot test go first, unless the conductor says why.
         said = self.refused("candidate", "--targets", "q3", "--title", "x", "--skip-search", "built wrong")
         self.assertIn("the search phase is open: 1 search finding(s)", said)
-        self.assertIn('R measure --why "<why', said)
+        self.assertIn('--why "<the reason>"', said)
         # A second wording aimed at the city's finding: no --why, and kept for free.
         self.served = "good"
         self.R("candidate", "--targets", "q3", "--title", "city, again")
@@ -1611,15 +1615,13 @@ class SearchFirstTest(Base):
         # The search phase ended, and no paid check of the edits kept there is forced: the answer phase is next,
         # and its answer check covers them. With no answer edit wanted, they get that check alone.
         self.assertIn("phase: answer (search finds every working item", self.err)
-        # Every question passed both runs of the base check: nothing to diagnose, so none is asked for.
-        self.assertIn(f"Next: the answer phase: edits", self.err)
-        self.assertIn(f"stacked on the edits kept at search ({wf}_c2, {wf}_c3)", self.err)
+        # Every question passed both runs of the base check: nothing to diagnose and no question to fix, so the
+        # edits kept at search get their answer check alone.
+        self.assertIn(f"Next: no question is left to fix: the answer check of the edits kept at search alone "
+                      f"({wf}_c2, {wf}_c3): R measure, R measure, R check, R decide", self.err)
         self.assertEqual(len(self.answer_runs()), paid)
-        waits = json.loads(self.R("show", "--json")[1])["waiting_for"][0]
-        self.assertIn(f"an answer-phase candidate, whose answer check covers the edits kept at search "
-                      f"({wf}_c2, {wf}_c3)", waits)
-        self.assertIn("with no answer-phase edit, their answer check alone (R measure, R measure, R check, R decide)",
-                      waits)
+        waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertEqual(len(waits), 1)
         decisions = {r["candidate_id"]: r["result"] for r in self.rows("opt_decision__")
                      if r.get("instrument") == "search"}
         self.assertEqual(decisions, {f"{wf}_c1": "dropped", f"{wf}_c2": "kept", f"{wf}_c3": "kept"})
@@ -1661,6 +1663,30 @@ class SearchFirstTest(Base):
         self.R("candidate", "--targets", "q3", "--title", "a definition", "--target-ok", "q3",
                "--why", "search found it, but the answer still reads the wrong total")
         self.assertEqual(self.R("measure")[0], 0)
+
+    def test_past_the_bar_with_a_question_to_fix_the_way_on_is_diagnose_then_one_answer_candidate(self):
+        # Paid run 4: past the bar, with a search finding open and questions still wrong, R show offered the
+        # answer check of the search edits alone, which would have cost about $5.60 for nothing.
+        self.fake.default = {**self.fake.default, "q3": "no_match"}
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "region")
+        self.served = "good"
+        self.R("measure", "--search")
+        self.assertEqual(self.phase()["phase"], "search")
+        waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertEqual(len(waits), 3, waits)
+        self.assertTrue(waits[0].startswith("a search edit for an open search finding"), waits[0])
+        self.assertIn("R candidate --targets q3 --title", waits[0])
+        self.assertIn(f"or, to end the search phase now, diagnose check 1, once: R exec -- EVAL diagnose --set "
+                      f"{self.set} --run", waits[1])
+        self.assertEqual(f'then one answer candidate, a target per failing question, stacked on the edits kept at '
+                         f'search ({wf}_c1), whose answer check it is too: R candidate --skip-search "<why search '
+                         f'cannot test these edits>" --why "<why the search phase ends with search findings open>" '
+                         f'--targets q3 --title "<what the edits do>", edit, R measure, R measure, R check, R decide',
+                         waits[2])
+        self.assertNotIn("alone", " ".join(waits))
 
     def unsearched_field(self):
         """Paid run 4's case: q3 needs a field the answerer never searched for as a dimension, and a returned
@@ -1806,11 +1832,14 @@ class SearchFirstTest(Base):
         self.assertEqual(record.confirm_due(record.State.load(self.out)), [])
         waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
         self.assertNotIn("confirm check", " ".join(waits))
-        self.assertIn("R end", waits[0])
+        # q6 failed one try: the one diagnose first, then one answer candidate aimed at it.
+        self.assertIn("diagnose check 3, once: R exec -- EVAL diagnose", waits[0])
+        self.assertIn('then one answer candidate, a target per failing question: R candidate --skip-search "<why '
+                      'search cannot test these edits>" --targets q6 --title', waits[1])
         # Its runs were not diagnosed: R show says so, and how, instead of printing no cluster line at all.
         shown = self.R("show")[1]
         self.assertIn("failure clusters of check 3, the newest valid check of the base model: none stored", shown)
-        self.assertIn("next: the answer phase: diagnose check 3 (R exec -- EVAL diagnose", shown)
+        self.assertIn("next: diagnose check 3, once: R exec -- EVAL diagnose", shown)
         # Diagnosed once, it is good until an edit is kept: R show and R candidate stop asking.
         (self.work / "runs" / f"q-{wf}-3a" / "clusters.jsonl").write_text("")
         self.assertNotIn("diagnose check 3", self.R("show")[1])
@@ -1998,7 +2027,9 @@ class SearchFirstTest(Base):
             self.served = "bad"
             self.R("measure", "--search")
             self.assertIn("phase: answer (1 dropped in a row", self.err)
-            self.assertIn("Next: undo the edit, then the answer phase", self.err)
+            # Every question was right on every try of the base check: nothing is left to fix.
+            self.assertIn("Next: undo the edit, then every working question is right on every try of check 1, the "
+                          "newest of the current model: R end", self.err)
             # The region is open, but the phase ended: an edit search cannot test opens with no reason.
             self.served = "base"
             self.R("candidate", "--targets", "q0", "--title", "t", "--skip-search", "built wrong")

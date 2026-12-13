@@ -1751,9 +1751,10 @@ def show_report(a, st: State) -> dict:
             "skipped" if st.cands()[k].get("skip_search") else None)
     rep["search"] = search_show(a, st, splits)
     ph = loop_phase(a, st)
-    rep["phase"] = {"phase": ph["phase"], "why": ph["why"], "next": phase_next(ph),
+    steps = next_steps(a, st, ph)
+    rep["phase"] = {"phase": ph["phase"], "why": ph["why"], "next": steps[0] if ph["phase"] and steps else "",
                     "open": [f.id for f in ph["open"]], "waiting": ph["waiting"], "reconfirm": ph["reconfirm"]}
-    rep["waiting_for"] = waiting_for(st, ph["phase"])
+    rep["waiting_for"] = waiting_for(st, steps, ph["phase"])
     jc = judge_checks(a, st) if base else []
     rep["judge_check"] = judge_check_words(st, jc[-1]) if jc else ""
     return rep
@@ -1787,15 +1788,9 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     return out
 
 
-# Ending the search phase while search findings are open: the confirm check's
-# first R measure asks for a reason (confirm_gate), so the command says --why.
-END_SEARCH_EARLY = ('end the search phase with the confirm check of the kept edits: R measure --why "<why the open '
-                    'search findings are not worth a search edit>", then R measure, R check, R decide. R measure asks '
-                    'for that reason because search findings are still open')
-
-
-def waiting_for(st: State, phase: str = "") -> list[str]:
-    """What the keep rule needs next, in words."""
+def waiting_for(st: State, steps: list[str], phase: str = "") -> list[str]:
+    """What the keep rule needs next, in words: an open check or candidate's
+    next command, else `steps` (next_steps)."""
     p = st.get("pending")
     if p:
         missing = [s for s in ("a", "b") if not p.get(s)]
@@ -1813,20 +1808,8 @@ def waiting_for(st: State, phase: str = "") -> list[str]:
         if not c.get("check"):
             return [f"{c['id']}: its check (R measure, R measure, R check)"]
         return [f"{c['id']}: R decide"]
-    due = confirm_due(st)
-    if due and not st.get("confirm"):
-        if phase == "search":
-            # The search phase is open past the bar: more search edits first; R measure ends it.
-            return [f"a search edit for an open search finding (R candidate, edit, R measure --search); or "
-                    f"{END_SEARCH_EARLY}"]
-        search = [c["id"] for _, c in kept_quality(st) if c["id"] in due and c.get("selection") == "search"
-                  and not c.get("reconfirm")]
-        if phase == "answer" and search:
-            return [f"an answer-phase candidate, whose answer check covers the edits kept at search "
-                    f"({', '.join(search)}): R candidate with a target per failing question, edit, R measure, "
-                    f"R measure, R check, R decide; or, with no answer-phase edit, their answer check alone (R "
-                    f"measure, R measure, R check, R decide)"]
-        return ["the confirm check of the kept edits (R measure, R measure, R check, R decide)"]
+    if steps:
+        return steps
     return ["nothing: open a candidate, or R end"] if st.get("step") else ["nothing: the step is ended"]
 
 
@@ -4399,22 +4382,62 @@ def stacked_words(ids: list[str]) -> str:
     return f", stacked on the edits kept at search ({', '.join(ids)}), whose answer check it is too" if ids else ""
 
 
-def phase_next(ph: dict) -> str:
-    """What the conductor does next in this phase, in words."""
-    if ph["phase"] == "search":
-        return (f"{len(ph['open'])} search finding(s) search can test are open "
-                f"({', '.join(f.id for f in ph['open'])}): R candidate aimed at one, edit, R measure --search")
-    if ph["phase"] == "confirm":
-        return (f"the answer check of the edits reopened to be confirmed again ({', '.join(ph['reconfirm'])}): "
-                f"R measure, R measure, R check, R decide")
-    if ph["phase"] == "answer":
-        return ((f"the answer phase: diagnose check {ph['diagnose']} ({ph['diagnose_words']}), then edits"
-                 if ph.get("diagnose") else "the answer phase: edits")
-                + " that need an answer run (a missing definition, a convention, the agent's skills)"
-                + stacked_words(ph.get("waiting") or [])
-                + ": one candidate with a target per failing question, R candidate, edit, R measure, R measure, "
-                  "R check, R decide")
-    return ""
+def next_steps(a, st: State, ph: dict) -> list[str]:
+    """What comes next when no candidate is open and no check is half
+    measured, in the order improve-quality.md (step 2) gives, each command
+    whole: the first is the one to do; each after it is the way on when the
+    one before is not wanted. A search edit while a search finding a search
+    edit can act on is open; else the one diagnose; else one answer
+    candidate, a target per failing question, stacked on the edits kept at
+    search. Their answer check alone only when no question is left to fix.
+    Empty when nothing is due."""
+    phase = ph["phase"]
+    if phase == "confirm":
+        return [f"the answer check of the edits reopened to be confirmed again ({', '.join(ph['reconfirm'])}): "
+                f"R measure, R measure, R check, R decide"]
+    if not st.get("baseline_check"):
+        return []
+    n_now, labels_now = current_check(st)
+    right = standing_report(a, st, labels_now, n_now)["all_right"]
+    out, ended = [], ""
+    if phase == "search":
+        splits = case_splits(a.set_dir)
+        f = ph["open"][0]
+        qids = sorted({i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS})
+        out.append(f"a search edit for an open search finding ({', '.join(x.id for x in ph['open'])}): R candidate "
+                   f"--targets {','.join(qids)} --title \"<what the edit does>\" (aimed at {f.id}), edit, "
+                   f"R measure --search")
+        ended = ' --why "<why the search phase ends with search findings open>"'
+    lead = "or, to end the search phase now, " if out else ""
+    if right and not ph.get("waiting"):
+        return out + [f"{lead}every working question is right on every try of check {n_now}, the newest of the "
+                      f"current model: " + ("R end" if st.get("step") else "the step is ended")]
+    due = [c["id"] for _, c in kept_quality(st) if c["id"] in set(confirm_due(st))]
+    if phase not in ("search", "answer"):
+        # A run with no search check: edits kept on focus get their confirm check.
+        return [f"the confirm check of the kept edits ({', '.join(due)}): R measure, R measure, R check, "
+                f"R decide"] if due and not st.get("confirm") else []
+    n = base_check(st)[0]
+    targets = [] if right else diagnose_plan(a, st, n)["qids"]
+    if targets:
+        diag = undiagnosed_check(a, st)
+        if diag:
+            out.append(f"{lead}diagnose check {diag}, once: {diagnose_words(a, st, diag)}")
+            lead = "then "
+        out.append(f"{lead}one answer candidate, a target per failing question{stacked_words(ph.get('waiting') or [])}"
+                   f": R candidate --skip-search \"<why search cannot test these edits>\"{ended} --targets "
+                   f"{','.join(targets)} --title \"<what the edits do>\", edit, R measure, R measure, R check, "
+                   f"R decide")
+    elif ph.get("waiting"):
+        out.append(f"{lead}no question is left to fix: the answer check of the edits kept at search alone "
+                   f"({', '.join(ph['waiting'])}): R measure{ended}, R measure, R check, R decide")
+    return out
+
+
+def phase_next(a, st: State, ph: dict) -> str:
+    """What the conductor does next in this phase: next_steps' first."""
+    steps = next_steps(a, st, ph)
+    return steps[0] if steps else "nothing is due: open a candidate, or R end"
 
 
 def phase_gate(a, st: State, ph: dict) -> bool:
@@ -4426,8 +4449,6 @@ def phase_gate(a, st: State, ph: dict) -> bool:
         said = (f"the search phase is open: {len(ph['open'])} search finding(s) search can test are open "
                 f"({', '.join(f'{f.id} ({f.cause}: {f.need})' for f in ph['open'][:5])}).")
         fix = "try them first: R candidate aimed at one, without --skip-search, edit, R measure --search"
-        if ph["waiting"]:
-            fix += f"; or {END_SEARCH_EARLY}"
     elif ph["phase"] == "confirm":
         said = (f"the edits reopened to be confirmed again ({', '.join(ph['reconfirm'])}) wait for their own "
                 f"answer check ({ph['why']}).")
@@ -4507,7 +4528,7 @@ def measure_search(a, st: State) -> int:
     if ph["phase"] == "answer":
         raise Refused(f"the search phase of this run ended ({ph['why']}), and one search phase is run.",
                       ("this candidate's answer check: R measure, R measure, R check, R decide" if oc
-                       else phase_next(ph)))
+                       else phase_next(a, st, ph)))
     served_guards(a, st, "candidate" if oc else "baseline")
     wait_for_index(a, st)
     try:
@@ -4568,7 +4589,7 @@ def measure_search(a, st: State) -> int:
                         "decisions": []}
         st.save()
         ph = loop_phase(a, st)
-        print(f"# phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + f". Next: {phase_next(ph)}",
+        print(f"# phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + f". Next: {phase_next(a, st, ph)}",
               file=sys.stderr)
         return 0
     acc0 = search_account(a, st)
@@ -4606,7 +4627,7 @@ def measure_search(a, st: State) -> int:
         print(f"# {line}", file=sys.stderr)
     ph = loop_phase(a, st)
     print(f"# phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + ". Next: "
-          + ("undo the edit, then " if d.result != "kept" else "") + phase_next(ph)
+          + ("undo the edit, then " if d.result != "kept" else "") + phase_next(a, st, ph)
           + ("" if d.result == "kept" else ". No answer run was started for it."), file=sys.stderr)
     return 0
 
