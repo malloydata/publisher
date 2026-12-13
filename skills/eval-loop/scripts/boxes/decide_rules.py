@@ -296,12 +296,14 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
     applies decides:
 
       undecided  aborted (too many calls failed: measure_rules.run_status),
-                 simulated (no table exists),
-                 the server says every aimed query was answered live
-                 (`none_from_storage`), no comparison (`compare_unreadable`)
+                 simulated (no table exists)
       dropped    a query's rows changed (`rows_changed`), a query that
-                 answered before now fails (`query_failed`), a query got
-                 slower by more than the band (`slower`)
+                 answered before now fails (`query_failed`), whatever answered
+                 it and whatever its data did: a wrong or broken answer is
+                 wrong however it was served
+      undecided  the server says every aimed query was answered live
+                 (`none_from_storage`), no comparison (`compare_unreadable`)
+      dropped    a query got slower by more than the band (`slower`)
       undecided  an answer could not be checked: missing, cut off by the row
                  limit, or hashed at another precision (`answers_unchecked`);
                  an aimed query was set aside because its data moved
@@ -314,16 +316,16 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
         return "undecided", "aborted"
     if simulated:
         return "undecided", "simulated"
+    if cmp_ and cmp_.get("rows_changed"):
+        return "dropped", "rows_changed"
+    if cmp_ and cmp_.get("broke"):
+        return "dropped", "query_failed"
     aimed_ = set(aimed)
     pool = {q: k for q, k in (answered or {}).items() if not aimed_ or q in aimed_}
     if answered is not None and pool and all(k == "live" for k in pool.values()):
         return "undecided", "none_from_storage"
     if not cmp_:
         return "undecided", "compare_unreadable"
-    if cmp_.get("rows_changed"):
-        return "dropped", "rows_changed"
-    if cmp_.get("broke"):
-        return "dropped", "query_failed"
     if cmp_.get("slower"):
         return "dropped", "slower"
     if any(cmp_.get(k) for k in UNCHECKED) or cmp_.get("rows_capped"):

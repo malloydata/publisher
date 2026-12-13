@@ -47,6 +47,11 @@ class LatencyKeep(unittest.TestCase):
             (k(self.OK, answered=self.TABLE, aimed=["a"], aborted=True), ("undecided", "aborted")),
             (k(self.OK, answered=self.TABLE, simulated=True), ("undecided", "simulated")),
             (k(self.OK, answered={"a": "live"}, aimed=["a"]), ("undecided", "none_from_storage")),
+            # The owner's ruling L1: changed rows are read first, so an all-live
+            # replay whose answers changed is dropped, not undecided. U5: so is
+            # one where a query now fails, whatever its data did.
+            (k({**self.OK, "rows_changed": ["a"]}, answered={"a": "live"}, aimed=["a"]), ("dropped", "rows_changed")),
+            (k({**self.OK, "broke": ["b"]}, answered={"a": "live"}, aimed=["a", "b"]), ("dropped", "query_failed")),
             (k({}, answered=self.TABLE), ("undecided", "compare_unreadable")),
             (k({**self.OK, "rows_changed": ["a"], "slower": [1]}, answered=self.TABLE), ("dropped", "rows_changed")),
             (k({**self.OK, "broke": ["a"]}, answered=self.TABLE), ("dropped", "query_failed")),

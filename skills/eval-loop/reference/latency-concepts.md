@@ -193,10 +193,11 @@ decides:
 
 | Test | Result (reason) |
 |---|---|
-| Most calls of the replay failed (`measure_rules.run_status`); it ran under simulated materialization; or the host says every query it was aimed at was answered live | undecided (`aborted`, `simulated`, `none_from_storage`) |
+| Most calls of the replay failed (`measure_rules.run_status`), or it ran under simulated materialization | undecided (`aborted`, `simulated`) |
+| A query returned other rows on data that did not move, whatever answered it | dropped (`rows_changed`) |
+| A query that answered before now fails, whatever its data did | dropped (`query_failed`) |
+| The host says every query it was aimed at was answered live | undecided (`none_from_storage`) |
 | No comparison with the baseline could be read | undecided (`compare_unreadable`) |
-| A query returned other rows on data that did not move | dropped (`rows_changed`) |
-| A query that answered before now fails | dropped (`query_failed`) |
 | A query not set aside got slower by more than the band and the floor | dropped (`slower`) |
 | An answer could not be checked: missing, cut off by the row limit, hashed at another precision | undecided (`answers_unchecked`) |
 | A query it was aimed at was set aside (its data moved) | undecided (`data_moved`) |
