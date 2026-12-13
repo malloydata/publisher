@@ -50,9 +50,11 @@ nobody without the original can check it. Do not redact silently.
 **No golden holding a value imports as `verified`.** A provisional golden is not
 scored. `verify_goldens.py --promote` is the way out; tell the user that command
 when you hand over provisional goldens, because until it runs the set scores
-nothing. What "verified" takes, for every kind of golden, is in
-`reference/deriving-a-golden.md`. The statuses are listed in the eval-loop
-skill's `reference/set-states.md`.
+nothing. What "verified" takes depends on who has the authority over the
+answer, and is in `reference/deriving-a-golden.md`, with the authority, the
+definitions and the rubric's parts every golden states. Never guess an
+authority or an attestation: leave it in `toSupply` for a person. The statuses
+are listed in the eval-loop skill's `reference/set-states.md`.
 
 Two goldens hold no value and import `verified` with
 `verifiedBy: authored_criteria`, scored at once, as long as `golden.rubric` says
@@ -194,9 +196,12 @@ python3 scripts/import_cases.py --set evals/<set> --stamp
 ```
 
 It checks the required fields, unique `qid`s, a `split` on every case, an
-allowed golden status, that nothing claims `verified` without the evidence, and
-that no question drifted from its stamp. Exit 0 clean, 1 with a finding, 2 on a
-usage error.
+allowed golden status, that nothing claims `verified` without the evidence, that
+no question drifted from its stamp, and each golden's shape (its authority, its
+definitions against set.json's `conventions`, its rubric's parts); it lists what
+is still to supply, and `--stamp` writes each convention's questions. Exit 0
+clean, 1 with a finding, 2 on a usage error. A set written before goldens stated
+an authority: run `scripts/convert_set.py --set evals/<set> --write` first.
 
 Then tell the user what arrived, in these terms:
 
