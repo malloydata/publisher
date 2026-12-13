@@ -2030,7 +2030,12 @@ test('a question’s tries read as the rule reads them, looked up by the outcome
   assert.equal(seriesTriesLine(s), 'Tried three times on this model version: right, by another route; wrong: another population; no verdict.')
   assert.equal(seriesReadingLine(s), `${FW.series.some_tries} over the two tries with a verdict.`)
   const split = seriesOf([{ key: 'a', model_version: 'm', try_outcome: 'right', measured_at: '2026-12-13T01:00:00Z' }, { key: 'b', model_version: 'm', try_outcome: '', verdict: 'needs_human', outcome: 'judges disagreed', measured_at: '2026-12-13T02:00:00Z' }], { model_version: 'm' })
-  assert.equal(`${seriesTriesLine(split)} ${seriesReadingLine(split)}`, `Tried twice on this model version: right; left for a person to decide. ${FW.series.steady_right} over the one try with a verdict.`)
+  // A try the judges left for a person is a try that is neither right nor wrong: beside a right try the question
+  // is right on some tries, a failure, as R show says (compare_rules.series_reading; paid run 8 read "steady right").
+  assert.deepEqual([split.reading, split.failure, split.unscored], ['some_tries', true, 0])
+  assert.equal(`${seriesTriesLine(split)} ${seriesReadingLine(split)}`, `Tried twice on this model version: right; left for a person to decide. ${FW.series.some_tries}.`)
+  assert.equal(seriesReading(['right', 'right', FW.unsure_try]), 'some_tries')
+  assert.equal(seriesReading([FW.unsure_try]), null)
   const other = seriesOf(rows, rows[2])
   assert.deepEqual([other.reading, other.failure], ['steady_right', false])
   assert.equal(seriesTriesLine(other), 'Tried once on this model version: right.')

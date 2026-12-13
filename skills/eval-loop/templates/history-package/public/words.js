@@ -2226,7 +2226,8 @@ export const staleRoutes = (a) => (isTrue(a?.stale_routes) && framework().answer
 /**
  * A question's reading over its tries (compare_rules.SERIES_READINGS). The rule is compare_rules.series_reading: the
  * app only looks the reading up, by the outcomes the tries had, in the table rules.json holds (`series_of`). A try
- * with no outcome is not a try. Null with no try.
+ * the judges left for a person is a try (`unsure_try`), neither right nor wrong; one with no verdict at all is not
+ * a try. Null with no try, or when every try was left for a person.
  */
 export function seriesReading(outcomes) {
   const had = [...new Set((outcomes || []).filter(Boolean))].sort()
@@ -2235,18 +2236,21 @@ export function seriesReading(outcomes) {
 /**
  * One question's tries on the model version of answer `a`, oldest first, and what they read as: { tries: [{ key,
  * words }], reading, words, failure, unscored }. `rows` are the question's answers (answers -> by_run). Every try on
- * that model version is listed, a rerun too. The reading is over the tries with an outcome (the rule's: a try with
- * none is neither right nor wrong), and `unscored` counts the ones with none, so the line can say what it left out.
- * Null when `a` names no model version or none of its tries has an outcome.
+ * that model version is listed, a rerun too. The reading is the rule's (compare_rules.series_reading): a try the
+ * judges left for a person counts as a try that is neither right nor wrong, so beside a right try the question is
+ * right on some tries. `unscored` counts the tries with no verdict at all, so the line can say what it left out.
+ * Null when `a` names no model version, none of its tries has a verdict, or every one was left for a person.
  */
 export function seriesOf(rows, a) {
   if (!a?.model_version) return null
   const all = (rows || []).filter((x) => x.model_version === a.model_version)
     .sort((x, y) => new Date(x.measured_at) - new Date(y.measured_at))
-  const scored = all.filter((x) => x.try_outcome)
-  const reading = seriesReading(scored.map((x) => x.try_outcome))
-  if (!reading) return null
   const f = framework()
+  // compare_rules.series_try: the try's outcome, or the rule's word for one the judges left for a person.
+  const asTry = (x) => x.try_outcome || (verdictKey(x) === 'human' ? f.unsure_try : null)
+  const scored = all.filter(asTry)
+  const reading = seriesReading(scored.map(asTry))
+  if (!reading) return null
   const words = (x) => (x.try_outcome ? tryOutcomeWords(x) : verdictKey(x) === 'human' ? 'Left for a person to decide' : 'No verdict')
   return { tries: all.map((x) => ({ key: x.key, words: words(x) })), reading, words: f.series?.[reading] ?? reading, failure: (f.series_failures || []).includes(reading), unscored: all.length - scored.length }
 }

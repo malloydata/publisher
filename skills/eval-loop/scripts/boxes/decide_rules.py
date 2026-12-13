@@ -617,9 +617,13 @@ def _framework_words() -> dict[str, Any]:
             # The reading of a question's tries, by the outcomes they had (their names sorted, joined by "+"):
             # compare_rules.series_reading for every set of outcomes, so the app looks a reading up and holds
             # no copy of the rule. The reading depends only on which outcomes occurred (a test holds that).
+            # A try the judges left for a person is a try too (compare_rules.UNSURE_TRY).
             "series_of": {"+".join(sorted(c)): compare_rules.series_reading(c)
-                          for n in range(1, len(score_rules.TRY_OUTCOMES) + 1)
-                          for c in itertools.combinations([o["name"] for o in score_rules.TRY_OUTCOMES.values()], n)},
+                          for n in range(1, len(score_rules.TRY_OUTCOMES) + 2)
+                          for c in itertools.combinations(
+                              [o["name"] for o in score_rules.TRY_OUTCOMES.values()] + [compare_rules.UNSURE_TRY], n)
+                          if compare_rules.series_reading(c) is not None},
+            "unsure_try": compare_rules.UNSURE_TRY,
             "route_checks": dict(score_rules.ROUTE_CHECKS),
             "route_states": dict(golden_rules.ROUTE_STATES),
             "route_state_order": list(golden_rules.ROUTE_STATE_ORDER),

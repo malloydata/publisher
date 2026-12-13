@@ -288,10 +288,13 @@ class OneHome(unittest.TestCase):
         import itertools
         from boxes import compare_rules, golden_rules, score_rules
         f = dr.app_rules()["framework"]
-        names = [o["name"] for o in score_rules.TRY_OUTCOMES.values()]
+        # A try the judges left for a person is a try too; tries that were all left for one have no reading,
+        # and no row in the table.
+        names = [o["name"] for o in score_rules.TRY_OUTCOMES.values()] + [compare_rules.UNSURE_TRY]
+        self.assertEqual(f["unsure_try"], compare_rules.UNSURE_TRY)
         for n in range(1, 5):
             for xs in itertools.product(names, repeat=n):
-                self.assertEqual(f["series_of"]["+".join(sorted(set(xs)))], compare_rules.series_reading(xs), xs)
+                self.assertEqual(f["series_of"].get("+".join(sorted(set(xs)))), compare_rules.series_reading(xs), xs)
         self.assertEqual(set(f["series_of"].values()), set(compare_rules.SERIES_READINGS))
         # Every label the answer page shows has its words here, from its home.
         self.assertEqual(f["awaiting_signoff"], compare_rules.AWAITING_SIGNOFF)
