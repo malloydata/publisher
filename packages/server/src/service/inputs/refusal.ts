@@ -43,14 +43,17 @@ function findingKey(finding: LoadFinding): string | undefined {
 /**
  * A version's verdicts, one per handle its contract holds, from a check's
  * `findings`. An error finding refuses its handle. A handle whose check did
- * not finish keeps its `previous` verdict (bound, when it had none). A
- * handle refused before and passing now is `healed`.
+ * not finish keeps its `previous` verdict (bound, when it had none), and so
+ * does one the check did not read: when `checked` is given, a handle not in
+ * it (by {@link inputKey}). A handle refused before and passing now is
+ * `healed`.
  */
 export function verdictsOf(
    contract: VersionContract,
    findings: readonly LoadFinding[],
    previous: ReadonlyMap<string, InputVerdict> | undefined,
    at: Date,
+   checked?: ReadonlySet<string>,
 ): Map<string, InputVerdict> {
    const errors = new Map<string, LoadFinding[]>();
    const incomplete = new Set<string>();
@@ -70,6 +73,11 @@ export function verdictsOf(
    const handles = new Map<string, InputContract>();
    for (const input of contract.inputs) {
       handles.set(inputKey(input.connectionName, input.handle), input);
+   }
+   if (checked) {
+      for (const key of handles.keys()) {
+         if (!checked.has(key)) incomplete.add(key);
+      }
    }
    for (const [key, input] of handles) {
       const before = previous?.get(key);

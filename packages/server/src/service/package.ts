@@ -702,6 +702,15 @@ function boundedWait<T>(
  * contract (docs/inputs.md, §8): the contract, the check's mode, and the
  * declared check file.
  */
+/** The handle keys of the inputs a check read, as {@link verdictsOf} takes them. */
+function checkedInputsOf(
+   checked: readonly { connectionName: string; handle: string }[] | undefined,
+): ReadonlySet<string> | undefined {
+   return checked
+      ? new Set(checked.map((c) => inputKey(c.connectionName, c.handle)))
+      : undefined;
+}
+
 function contractLoadRequest(
    contract: VersionContract,
 ): NonNullable<LoadPackageRequest["inputs"]> {
@@ -786,6 +795,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * handed its contract, or on a later manifest bind when it captured it.
     */
    private inputsChecked = false;
+   /** The inputs this copy's last check read, by handle key; undefined when it did not say. */
+   private checkedInputs: ReadonlySet<string> | undefined;
    /** The binding check's findings at this load. */
    private inputFindings: LoadFinding[] = [];
    /** The `contractLocation` this load read its contract from, if any. */
@@ -2298,6 +2309,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          : outcome.inputs;
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
       pkg.inputsChecked = !pkg.capturedContract;
+      pkg.checkedInputs = checkedInputsOf(outcome.inputs?.checked);
       // The binding check's findings (docs/inputs.md, §4). Observe mode:
       // reported on the load's answer and /status, never refused.
       const detectedAt = new Date();
@@ -2579,6 +2591,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          this.inputFindings,
          previous ?? this.inputVerdicts,
          at,
+         this.checkedInputs,
       );
       // A refusal a check that did not finish carried over keeps the
       // finding that explains it, which `degraded` names by id.
@@ -5354,6 +5367,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          );
          recordInputCheckIncomplete(incompleteInputCount(this.inputFindings));
          this.inputsChecked = true;
+         this.checkedInputs = checkedInputsOf(outcome.inputs.checked);
          this.applyInputVerdicts(undefined, at);
          this.inputVerdictsChanged?.(this.inputVerdicts);
       }

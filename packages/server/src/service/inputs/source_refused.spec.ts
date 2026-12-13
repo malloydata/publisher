@@ -411,6 +411,24 @@ describe("the verdict rules", () => {
       expect([...stays.values()][0].verdict).toBe("bound");
    });
 
+   it("keeps the verdict of a handle the check did not read, refused or bound", () => {
+      const refused = verdictsOf(
+         one,
+         [finding("load-type-field-missing", "error")],
+         undefined,
+         at,
+      );
+      // The next check read no input (only a kept file reads it): unknown.
+      const unread = verdictsOf(one, [], refused, at, new Set());
+      expect([...unread.values()][0].verdict).toBe("refused");
+      // Read and passing, it heals.
+      const read = verdictsOf(one, [], refused, at, new Set(refused.keys()));
+      expect([...read.values()][0]).toMatchObject({
+         verdict: "bound",
+         reason: "healed",
+      });
+   });
+
    it("refuses nothing on a warning", () => {
       const v = verdictsOf(
          one,
