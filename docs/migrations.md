@@ -224,6 +224,11 @@ hand-edited, and this release's copy has 5a24aefea6c36e8a969874e017334ee34f963f9
    duckdb <root>/publisher.db "UPDATE schema_migrations SET checksum = '<this release's checksum>' WHERE version = 2"
    ```
 
+   For a migration rewritten on purpose (one `MIGRATION_PREVIOUS_CHECKSUMS` in
+   `packages/server/src/storage/migrations/checksums.ts` lists), set the row to its original checksum, the first one
+   listed, not the refusal's "this release's copy": every release since the migration shipped knows the original,
+   so the store still opens after a rollback, while the release before the rewrite would refuse the new one.
+
    If the refusal says the migration was renamed (`0005_old, which this release names 0005_new`), set `name` the
    same way. A server that refused the store stays up, not ready, and has closed `publisher.db`, so this works
    while it runs; on a server that is serving, DuckDB refuses with a lock error, so stop it first.
