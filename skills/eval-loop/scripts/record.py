@@ -6046,7 +6046,7 @@ def cmd_decide(a) -> int:
     result = a.out / "accept" / f"{c['id']}_{rounds}.json"
     words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in cand_dirs for w in ("--run", d)),
              *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none", "--targets", targets,
-             "--no-record", "--result", str(result), *(["--final"] if final else [])]
+             "--no-record", "--rules-only", "--result", str(result), *(["--final"] if final else [])]
     rc, out = call(words, a.env_file, capture=True)
     if rc not in (0, 1, 4, 5):
         raise Refused(f"eval.py accept could not check (exit {rc}); nothing recorded.",
@@ -6667,8 +6667,8 @@ def decide_confirm(a, st: State, cf: dict) -> int:
     result = a.out / "accept" / f"{st.wf}_confirm_{cf['check']}.json"
     words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in run_dirs for w in ("--run", d)),
              *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none",
-             *(["--targets", ",".join(targets)] if targets else []), "--no-record", "--result", str(result),
-             "--final"]
+             *(["--targets", ",".join(targets)] if targets else []), "--no-record", "--rules-only",
+             "--result", str(result), "--final"]
     rc, _ = call(words, a.env_file, capture=True)
     got = read_result(result)
     rules_ = got.get("rules") or {}
@@ -6706,10 +6706,12 @@ def decide_confirm(a, st: State, cf: dict) -> int:
             if d["reason"]:
                 event(a, st, c["id"], "kept", reason=d["reason"])
                 notes(a, c["id"], f"Kept at the confirm check (check {cf['check']}): {why}.")
+        report = ("Report its test split as the improve result." if "test" in case_splits(a.set_dir).values()
+                  else "The set has no test split: report this check's score against the baseline check's as the "
+                       "improve result, and say the set has no test split.")
         print(f"# confirm check {cf['check']}: the kept edits together are kept on every question against the "
               f"baseline check{': ' + why if why else ''} (gained {len(sc.get('gained') or [])}, lost "
-              f"{len(sc.get('lost') or [])}, net {sc.get('net', 0):+d}). "
-              f"Report its test split as the improve result.", file=sys.stderr)
+              f"{len(sc.get('lost') or [])}, net {sc.get('net', 0):+d}). {report}", file=sys.stderr)
     st["confirmed"] = sorted(set(st.get("confirmed") or []) | set(cf["cids"]))
     if st.get("search"):
         # The search loop starts again from the model this check measured,

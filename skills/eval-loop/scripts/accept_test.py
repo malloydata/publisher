@@ -644,6 +644,25 @@ class TestSplitAndRecord(unittest.TestCase):
         self.assertEqual(r["effect"]["targetsFixed"], 1)
         self.assertTrue(r["patchSha"] and "+  #(doc) net" in r["patch"])
 
+    def test_its_closing_line_is_true_for_the_case_it_prints_in(self):
+        good = {"fix": "match", "keep": "match", "held": "match"}
+        for name in "abcde":
+            run(self.runs / name, good)
+        for name in ("base2", "base3", "base4", "base5"):
+            run(self.runs / name, {"fix": "no_match", "keep": "match", "held": "match"})
+        argv = ["--set", str(self.set), "--baseline", "base",
+                *[w for n in ("base2", "base3", "base4", "base5") for w in ("--baseline", n)],
+                *[w for n in "abcde" for w in ("--run", n)], "--no-record"]
+        for extra, said, unsaid in (
+                ([], "commit the edit with a message that says what it does", "<the edit>"),
+                # R decide decides itself, so accept prints the rules and no advice of its own.
+                (["--rules-only"], "acceptance:", "every rule holds")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                accept.main([*argv, *extra])
+            self.assertIn(said, out.getvalue())
+            self.assertNotIn(unsaid, out.getvalue())
+
     def test_a_rejected_edit_is_recorded_with_the_rule_it_failed(self):
         code, rows = self.go({"fix": "match", "keep": "no_match", "held": "match"})
         self.assertEqual((code, rows[0]["outcome"]), (1, "dropped"))

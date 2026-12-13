@@ -331,7 +331,9 @@ def main(argv: list[str] | None = None) -> int:
                          "newest full main-line run")
     ap.add_argument("--targets", default=None, help="comma-separated qids the edit is meant to fix")
     ap.add_argument("--replay", default=None, help="a query replay of the edit, compared with --baseline")
-    ap.add_argument("--what", default="<the edit>", help="one line for the commit message")
+    ap.add_argument("--what", default=None, help="one line for the commit message")
+    ap.add_argument("--rules-only", action="store_true",
+                    help="print the rules, not what to do next: the caller decides (R decide)")
     ap.add_argument("--aa", default=None,
                     help="a second run of the baseline, pooled with it. Default: found by "
                          "itself, the newest other complete run with the baseline's exact pins, "
@@ -440,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  ! --patch {a.patch} could not be read ({e}); the attempt is "
                       f"recorded without its edit", file=sys.stderr)
         where = attempts.append(cfg.set_dir, attempts.row(
-            what=a.what, outcome=r["result"],
+            what=a.what or "", outcome=r["result"],
             baseline=r["baseline"], aa=r["aa"], candidates=r["candidates"],
             targets=r["targets"] + r["setAsideTargets"] + r["heldTargets"] + r["notDevTargets"],
             issue_ids=a.issue,
@@ -450,12 +452,17 @@ def main(argv: list[str] | None = None) -> int:
                     "regressions": r["regressions"], "unstable": len(r["unstable"])},
             diff=diff, lesson=a.lesson))
         print(f"  recorded in {where}")
+    if a.rules_only:
+        return exit_code(r)
     if r["result"] == "kept" and r["explain"]:
         print("\nevery rule holds, and a trigger above fired: write down what the edit changed in "
               "behaviour and why its gains outweigh its losses before you keep it (R decide --explain).")
-    if r["result"] == "kept":
+    if r["result"] == "kept" and a.what:
         print("\nevery rule holds. Checkpoint with:\n")
         print(commit_message(r, a.what))
+    elif r["result"] == "kept":
+        print('\nevery rule holds. Checkpoint: commit the edit with a message that says what it does '
+              '(--what "<one line>" prints one).')
     elif r["reason"] == "more_runs":
         tb, tc = r["rerunTries"]["baseline"], r["rerunTries"]["candidate"]
 
