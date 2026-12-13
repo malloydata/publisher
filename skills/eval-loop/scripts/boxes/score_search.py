@@ -4,7 +4,10 @@ The only box that reads goldens. An item's needs are its routes for this
 model version (Golden's Routes value, golden_routes.py): search is found when
 it returned every need of any ONE route, on that route's source
 (score_rules.route_search). The same name on another source, or a name only
-in a description, is not found. The case's own `expectedEntities` are not read.
+in a description, is not found, with one exception: a published source built
+on the route's source, where the route's own query gives the golden's value
+(a route's copies, which Golden checks). The case's own `expectedEntities`
+are not read.
 
 STATUS of an item, best first (STATUSES):
 
@@ -12,6 +15,11 @@ STATUS of an item, best first (STATUSES):
                    target's first hit is one of that route's needs.
   shaky            search returned every need of one route, but a target's
                    first hit is not one of them. It counts as found.
+  copy             search returned every need of one route, some only on a
+                   copy that gives the same answer ("found on a copy"). It
+                   counts as found, and is no miss of the question's: that
+                   the package publishes such a source is one finding about
+                   the package (diagnose_search).
   nothing_to_find  the routes say the model lacks a definition the question
                    rests on (`missing`), so there is no field to return.
   miss             for every route, a need did not come back.
@@ -40,11 +48,13 @@ import retrieval_replay as rr  # noqa: E402
 import score_retrieval  # noqa: E402
 
 INSTRUMENT = "search"
-STATUSES = ["ready", "shaky", "nothing_to_find", "miss"]
+STATUSES = ["ready", "shaky", "copy", "nothing_to_find", "miss"]
 UNDECIDED = "undecided"
 STATUS_RULE = ("ready: every need of one route returned on its source, and every first hit one of them; shaky: "
-               "every need of one route returned; nothing_to_find: the model lacks a definition the question "
-               "rests on; miss: a need of every route not returned")
+               "every need of one route returned; copy: every need of one route returned, some only on a published "
+               "source built on the route's source where the route's query gives the golden's value; "
+               "nothing_to_find: the model lacks a definition the question rests on; miss: a need of every route "
+               "not returned")
 
 
 def scorer() -> values.Scorer:
@@ -60,7 +70,8 @@ def goldens(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
 def undecided(qid: str, why: str, error: str | None = None) -> dict[str, Any]:
     return {"qid": qid, "status": UNDECIDED, "score": None, "why": why, "error": error,
             "needs": 0, "exact": 0, "missed": 0, "first_hits": 0, "first_hits_ok": 0,
-            "missed_needs": [], "need_rows": [], "recall": None, "targets": [], "route": None}
+            "missed_needs": [], "need_rows": [], "recall": None, "targets": [], "route": None,
+            "on_copy": {}, "hazards": {}}
 
 
 def target_outcome(index: int, t: dict[str, Any], hits: list[str], needs: list[str]) -> dict[str, Any]:
@@ -94,16 +105,23 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
                for i, t in enumerate(sent, 1)]
     picks = [t for t in targets if t["best_pick_ok"] is not None]
     first_ok = sum(1 for t in picks if t["best_pick_ok"])
+    via, hazards = rs.get("on_copy") or {}, rs.get("hazards") or {}
     if rs["status"] == "nothing_to_find":
         status, why = "nothing_to_find", rs["note"]
     elif rs["status"] == "miss":
-        status, why = "miss", "not returned on its source: " + ", ".join(missing)
+        status, why = "miss", "not returned on its source: " + ", ".join(missing) + (
+            "; returned on a copy that does not give the golden's value: "
+            + ", ".join(f"{n} as {h['copy']} ({h['state'] or 'not checked'})" for n, h in sorted(hazards.items()))
+            if hazards else "")
+    elif rs["status"] == "copy":
+        status, why = "copy", ("every need of one route returned, " + str(len(via)) + " only on a copy that gives "
+                               "the golden's value: " + ", ".join(f"{n} as {c}" for n, c in sorted(via.items())))
     elif first_ok < len(picks):
         status, why = "shaky", f"first hit not one of the route's needs on {len(picks) - first_ok} of {len(picks)} targets"
     else:
         status, why = "ready", "every need of one route returned on its source, first"
     need_rows = [{"need": n, "kind": score_rules.split_id(n)[0], "found": n not in missing,
-                  "delivery": "missing" if n in missing else "exact",
+                  "delivery": "missing" if n in missing else "copy" if n in via else "exact",
                   "miss_reason": ("never_asked" if n in missing and score_rules.split_id(n)[0] not in asked
                                   and score_rules.split_id(n)[0] != "field" else ""),
                   "unmeasured": False} for n in needs]
@@ -111,7 +129,10 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
     return {"qid": qid, "status": status, "score": recall, "why": why, "error": None,
             "needs": len(needs), "exact": len(needs) - len(missing), "missed": len(missing),
             "first_hits": len(picks), "first_hits_ok": first_ok, "missed_needs": list(missing),
-            "need_rows": need_rows, "recall": recall, "targets": targets, "route": rs}
+            "need_rows": need_rows, "recall": recall, "targets": targets, "route": rs,
+            # Each need found only on a copy (need -> the copy's id), and each missing need that came back
+            # on a copy that gives another value (need -> the copy and its state): Diagnose reads both.
+            "on_copy": dict(via), "hazards": dict(hazards)}
 
 
 def totals(verdicts: list[dict[str, Any]]) -> dict[str, Any]:
@@ -176,6 +197,7 @@ def line(sc: values.Scorecard) -> str:
     t = sc.totals
     rec = "-" if t["recall_exact"] is None else f"{t['recall_exact']:.3f}"
     return (f"scored {sc.id}: exact recall {rec}; ready {t['ready']}, shaky {t['shaky']}, "
+            f"found on a copy {t.get('copy', 0)}, "
             f"nothing to find {t['nothing_to_find']}, miss {t['miss']}, undecided {t['undecided']} of {t['items']}")
 
 
@@ -192,6 +214,7 @@ def keep_rule(a: Any) -> dict[str, Any]:
 
 
 def _spec():
+    from boxes import search_loop
     from boxes.instruments import Instrument, by_status
     return Instrument(
         name=INSTRUMENT, loop="quality", statuses=tuple(STATUSES), measure=measure_cli, live=True,
@@ -200,10 +223,10 @@ def _spec():
         context_of=lambda sc, w: {"set": w.set_dir, "routes_id": sc.routes_id}, score=score_cli, line=line,
         headline=("exact recall", "recall_exact"), keep_rule=keep_rule,
         rest_totals=lambda vs, t: totals(vs), extra_rows=need_rows, diagnose="boxes.diagnose_search",
-        # Found is ready or shaky (search_loop.FOUND), and a question gained or lost is one that
-        # became found or stopped being found: the words of a search decision agree with the statuses.
-        found=("ready", "shaky"),
-        readings={"found": by_status(("ready", "shaky"), ("miss",))})
+        # Found is ready, shaky or found on a copy (search_loop.FOUND), and a question gained or lost is one
+        # that became found or stopped being found: the words of a search decision agree with the statuses.
+        found=search_loop.FOUND,
+        readings={"found": by_status(search_loop.FOUND, ("miss",))})
 
 
 SPEC = _spec()

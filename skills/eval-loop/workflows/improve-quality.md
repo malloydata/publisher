@@ -106,7 +106,14 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       field some answerer searched for. `R show` lists any other search
       finding as "search cannot fix this", with what would, and says of
       every finding how many questions it still covers, what moves it and
-      which is next: one a description can move comes before one it cannot. A joined
+      which is next: one a description can move comes before one it cannot.
+      One finding is about the package, not a question, and comes before
+      every other: "copies of a published source". The package publishes a
+      source built on another published source, and search returned its
+      copies. A field that came back only on a copy that gives the golden's
+      value is "found on a copy", which counts as found; on a copy that
+      gives another value it is a miss. The fix is one `curate` edit
+      (`eval-improve`, "The curate edit"). A joined
       field that search returns only under its own source (`customers`, not
       the source people query) is not moved by a description: declare a
       dimension for it on the source people query. A column the model reads

@@ -3035,7 +3035,7 @@ export function searchCountLine(r, prefix = '') {
   if (v('working_found') == null || v('working_items') == null) return null
   const n = (k) => Number(v(k) ?? 0)
   // Every status is counted, so the counts add up to the questions: one with nothing to find is neither found nor missed.
-  return `Search found ${v('working_found')} of ${plural(v('working_items'), 'working question')}. Over every question: ${n('ready')} found, ${n('shaky')} shaky, ${n('miss')} missed, ${n('nothing_to_find')} ${searchStatusLabel('nothing_to_find')}, ${n('undecided')} not judged.`
+  return `Search found ${v('working_found')} of ${plural(v('working_items'), 'working question')}. Over every question: ${n('ready')} found, ${n('shaky')} shaky, ${n('copy')} ${searchStatusLabel('copy')}, ${n('miss')} missed, ${n('nothing_to_find')} ${searchStatusLabel('nothing_to_find')}, ${n('undecided')} not judged.`
 }
 /** The answer checks the search check saved: a change dropped there cost no answer run. */
 export function avoidedLine(n) {

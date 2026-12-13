@@ -855,8 +855,8 @@ function candidateSearchBlock(id) {
       body.closest('.block').dataset.guide = 'change-search'
       if (r.state === 'before_answers') return put(body, beforeAnswersParts(r, items, c))
       const count = (side, k) => r[`${side}${k}`] ?? ''
-      const table = plainTable(['ready', 'shaky', 'miss', 'nothing_to_find', 'undecided'],
-        [{ label: 'Every question', cell: (k) => `${cap(searchStatusLabel(k))}${k === 'shaky' ? ' (counted as found)' : ''}` }, { label: 'Before', cell: (k) => String(count('base_', k)), num: true }, { label: 'With it', cell: (k) => String(count('', k)), num: true }])
+      const table = plainTable(['ready', 'shaky', 'copy', 'miss', 'nothing_to_find', 'undecided'],
+        [{ label: 'Every question', cell: (k) => `${cap(searchStatusLabel(k))}${k === 'shaky' || k === 'copy' ? ' (counted as found)' : ''}` }, { label: 'Before', cell: (k) => String(count('base_', k)), num: true }, { label: 'With it', cell: (k) => String(count('', k)), num: true }])
       // A question is listed as moved only when its status changed, so the word never contradicts the statuses beside it
       // (an older record also stored a move for a question whose status stayed the same).
       const moved = arr(moves).filter((m) => (m.moved === 'gained' || m.moved === 'lost') && m.base_status !== m.candidate_status)
@@ -1374,7 +1374,7 @@ const qualitySearchPage = detailPage('quality-search', 'Each question at the lat
       put(body, h('p', { class: 'lead2__say', text: firstSentence(searchCountLine(now))[1] }), h('p', { class: 'lead2__say' }, `From the search check of ${when(now.started_at)}, `, isTrue(now.is_base) ? 'on the model before any change' : ['with ', link('candidate', now.candidate_id, candidateName(now.candidate_id))], ', in ', link('run', now.workflow_run_id, runName(now.workflow_run_id)), '.'),
         h('p', { class: 'lead2__say', text: avoidedLine(avoidedOf(runs)) }),
         plainTable(arr(items), SEARCH_ITEM_COLUMNS, { open: (r) => ['question', r.qid] }),
-        more('What each word means', h('ul', { class: 'story' }, ['ready', 'shaky', 'miss', 'nothing_to_find', 'undecided'].map((x) => h('li', {}, h('strong', { text: cap(searchStatusLabel(x)) }), `: ${searchStatusWords(x)}.`)))))
+        more('What each word means', h('ul', { class: 'story' }, ['ready', 'shaky', 'copy', 'miss', 'nothing_to_find', 'undecided'].map((x) => h('li', {}, h('strong', { text: cap(searchStatusLabel(x)) }), `: ${searchStatusWords(x)}.`)))))
     },
   }),
   block({

@@ -2441,6 +2441,68 @@ class SearchFirstTest(Base):
             self.assertIn("the searches answerers already sent return every field of a route written for it (free, "
                           "before its answer run): pass", self.err)
 
+    def test_a_field_that_came_back_on_a_copy_is_found_and_the_package_is_the_finding(self):
+        """The owner's ruling, 2026-12-13: search goes through the package's published surface. A field
+        that came back only on a published source built on the route's source, where the route's query
+        gives the golden's value, is found on a copy. The finding is about the package, once, and its fix
+        is one curate edit, which R show names first."""
+        import run_baseline
+        COPY = "dimension:view:region"
+        rows = [json.loads(x) for x in (self.set / "routes.jsonl").read_text().splitlines()]
+        for r in rows:
+            if r["qid"] in self.MISSING:
+                # As Golden kept them: the route's query, run on `view`, gives the golden's value.
+                r["routes"][0]["copies"] = [{"source": "view", "model_path": "report.malloy",
+                                             "query": "run: view", "state": "reproduces", "note": ""}]
+        (self.set / "routes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        answer = run_baseline.mcp_call
+        # The base returns the region only as the report source's copy of it.
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None: (
+            search_response([self.TOTAL, COPY], args) if self.served == "base" else answer(url, tool, args, timeout))
+        self.baseline()
+        self.R("measure", "--search")
+        wf = self.state()["workflow"]
+        self.assertIn(f"# s-{wf}-base1: 10 measured, 0 skipped (no search targets), 0 errors; ready 6, shaky 0, "
+                      f"found on a copy 3, nothing to find 0, miss 1, undecided 0 of 10", self.err)
+        (card,) = [r for r in self.rows("opt_scorecard__") if r["instrument"] == "search"]
+        self.assertEqual(json.loads(card["totals_json"])["copy"], 3)
+        found = {r["qid"]: r["found"] for r in self.rows("opt_verdict__") if r["scorecard_id"] == card["scorecard_id"]}
+        self.assertEqual([found[q] for q in self.MISSING], ["true"] * 3)
+        (pkg,) = [r for r in self.rows("opt_finding__") if r["cause"] == "copies of a published source"]
+        self.assertEqual((pkg["code"], pkg["owner"], pkg["failure_group"], pkg["qids"]),
+                         ("REACHABLE-WRONG-ROUTE", "model", "X9", "q0,q1,q2"))
+        # No question has a miss of its own for the region: the only other finding is the city.
+        self.assertEqual({r["cause"] for r in self.rows("opt_finding__") if r["instrument"] == "search"},
+                         {"copies of a published source", "not returned"})
+        shown = self.R("show")[1]
+        self.assertIn("found on a copy (3): q0, q1, q2", shown)
+        (line,) = [x for x in shown.splitlines() if "copies of a published source" in x and x.startswith("  fd-")]
+        self.assertIn(f"  {pkg['finding_id']}: copies of a published source: these published sources are built on s "
+                      f"and return copies of its fields in search: view; 3 questions' fields came back only as copies "
+                      f"(REACHABLE-WRONG-ROUTE, owner model, X9): q0, q1, q2; still open, 3 questions left; the first "
+                      f"to aim an edit at, because one edit moves every question on this line: a description does not "
+                      f"move it, and no per-question edit does: one curate edit moves every question on this line.",
+                      line)
+        # It is named once, and it is what comes next, before the edit for one question.
+        (nxt,) = [x for x in shown.splitlines() if x.startswith("phase: search; next: ")]
+        self.assertIn(f"next: a curate edit for the package's finding ({pkg['finding_id']}: these published sources "
+                      f"are built on s", nxt)
+        self.assertIn("R candidate --targets q0,q1,q2 --title \"<what the edit does>\" --edit-kind curate", nxt)
+        self.assertNotIn("the next to aim an edit at", line)
+        # The curate edit, served: the region comes back on its own source. The search rule keeps it,
+        # because each aimed question improved (found on a copy, then found).
+        # (The checks of its kind ask the model server, and are tested in EditKindTest.)
+        guard = mock.patch.object(record, "kind_refusals", lambda a, kind, diff, has_repo: ([], None))
+        guard.start()
+        self.addCleanup(guard.stop)
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "publish only s", "--edit-kind", "curate")
+        self.served = "good"
+        self.R("measure", "--search")
+        self.assertIn("kept", self.rows("opt_decision__")[-1]["result"])
+        self.assertIn("no aimed item got worse, and 3 of 3 improved: q0, q1, q2", self.err)
+        self.assertNotIn("copies of a published source", "\n".join(
+            x for x in self.R("show")[1].splitlines() if "still open" in x))
+
     def test_r_show_says_a_description_can_move_a_finding_only_when_one_can(self):
         """Paid run 8, items 6 and 7. A column the model reads and does not declare has no #(doc) and cannot
         take one: R show said "a description can move it" and kept naming it as next. A first hit that is

@@ -4,7 +4,9 @@ The owner's decisions (the search-first design, "Decided"):
 
 - Stop on a budget, not a target share: up to `max_candidates` candidates
   tried, and stop early when `dropped_in_a_row` in a row are dropped.
-- An item is found when its status is `ready` or `shaky` (FOUND).
+- An item is found when its status is `ready`, `shaky` or `copy` (FOUND).
+  `copy` is "found on a copy": the field came back on a source built on the
+  route's source that gives the same answer (score_rules.route_search).
 - The bar: the share of working items search finds rose by at least
   `gain_points` points and at least `gain_items` items, with no item found
   on the base lost. The loop says whether it is reached; reaching it does not
@@ -32,7 +34,7 @@ from boxes import loop_rules, values
 
 import ledger  # noqa: E402
 
-FOUND = ("ready", "shaky")
+FOUND = ("ready", "shaky", "copy")
 SETTINGS: dict[str, Any] = dict(loop_rules.SEARCH)
 NEXT_WORDS = {"go_on": "go on", "stop": "stop", "answer_check": "go to the answer check"}
 

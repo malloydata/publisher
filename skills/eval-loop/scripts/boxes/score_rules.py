@@ -479,10 +479,35 @@ def delivered(need: str, returned: Iterable[str]) -> str:
 
 
 # The search status of one question, read off its routes for this model
-# version (`route_search`): search found every need of one route, missed one
-# of every route, had nothing to find (the routes say the model lacks a
-# definition the question rests on), or there are no routes to read.
-ROUTE_SEARCH = ("found", "miss", "nothing_to_find", "no_routes")
+# version (`route_search`): search found every need of one route, found them
+# with some only on a copy (below), missed one of every route, had nothing to
+# find (the routes say the model lacks a definition the question rests on),
+# or there are no routes to read.
+ROUTE_SEARCH = ("found", "copy", "miss", "nothing_to_find", "no_routes")
+# A need that came back only on a COPY: the same field on a published source
+# built on the route's source (`overview is order_items extend {...}`), where
+# Golden ran the route's own query and kept what it gave (a route's `copies`,
+# golden_rules "a route's copies"). On a copy that reproduces the golden's
+# value the need is found on a copy: an answer that queries the copy is
+# right, so calling it a miss is too strict (the owner's ruling, 2026-12-13).
+# On a copy that gives another value, or that was not checked, it is a miss,
+# and the copy is a hazard: the same field gives another answer there. A
+# sibling source that is not built on the route's source is never a copy:
+# the same name on another source is still not delivered (`delivered`).
+COPY_FOUND_STATE = "reproduces"
+
+
+def on_copy(need: str, returned: Iterable[str], copies: Iterable[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """The copy search returned a need on: {"id": the copy's entity id,
+    "source", "state": what the route's query gives there}, or None when it
+    came back on none of the route's copies. A copy that reproduces is taken
+    before one that does not."""
+    kind, _, name = split_id(need)
+    got = list(returned)
+    hits = [{"id": r, "source": c.get("source"), "state": c.get("state") or ""}
+            for c in copies or [] for r in got
+            if same_field(f"{kind}:{c.get('source')}:{name}", r)]
+    return next((h for h in hits if h["state"] == COPY_FOUND_STATE), hits[0] if hits else None)
 
 
 def route_search(routes: dict[str, Any] | None, returned: Iterable[str]) -> dict[str, Any]:
@@ -491,29 +516,46 @@ def route_search(routes: dict[str, Any] | None, returned: Iterable[str]) -> dict
     `returned` is every entity id the searches returned.
 
     `status` is ROUTE_SEARCH. `route` is the route search found whole (its
-    index), else the one with the fewest needs missed; `needs` and `missing`
-    are that route's. Only a route that reproduces the golden's value is read.
-    A question the model lacks a definition for (`lacks`) has no route, so no
-    needs: search has nothing to find."""
+    index), else the one found with the fewest needs on a copy, else the one
+    with the fewest needs missed; `needs` and `missing` are that route's.
+    `on_copy` maps each need found only on a copy that reproduces to the
+    copy's entity id; `hazards` each missing need that came back on a copy
+    that does not, to that copy and its state; `copies` names every published
+    source built on that route's source. Only a route that reproduces
+    the golden's value is read. A question the model lacks a definition for
+    (`lacks`) has no route, so no needs: search has nothing to find."""
     got = list(returned)
+    empty = {"route": None, "needs": [], "missing": [], "on_copy": {}, "hazards": {}, "copies": []}
     if routes is None:
-        return {"status": "no_routes", "route": None, "needs": [], "missing": [], "note": NO_ROUTES}
+        return {**empty, "status": "no_routes", "note": NO_ROUTES}
     terms = lacks(routes)
     if terms:
-        return {"status": "nothing_to_find", "route": None, "needs": [], "missing": [],
+        return {**empty, "status": "nothing_to_find",
                 "note": "the model lacks a definition the question rests on: " + "; ".join(terms)}
     usable = [(i, r) for i, r in enumerate(routes.get("routes") or []) if r.get("state") in ("reproduces", "")]
     best = None
     for i, r in usable:
         needs = list(r.get("needs") or [])
-        miss = [n for n in needs if delivered(n, got) == "missing"]
-        if best is None or len(miss) < len(best[2]):
-            best = (i, needs, miss)
-    i, needs, miss = best if best else (None, [], [])
+        miss, via, hazards = [], {}, {}
+        for n in needs:
+            if delivered(n, got) == "exact":
+                continue
+            c = on_copy(n, got, r.get("copies"))
+            if c and c["state"] == COPY_FOUND_STATE:
+                via[n] = c["id"]
+            else:
+                miss.append(n)
+                if c:
+                    hazards[n] = {"copy": c["id"], "source": c["source"], "state": c["state"]}
+        if best is None or (len(miss), len(via)) < (len(best[2]), len(best[3])):
+            best = (i, needs, miss, via, hazards)
     if best is None:
-        return {"status": "no_routes", "route": None, "needs": [], "missing": [],
-                "note": "no route reproduces on this model version: " + NO_ROUTES}
-    return {"status": "found" if not miss else "miss", "route": i, "needs": needs, "missing": miss, "note": ""}
+        return {**empty, "status": "no_routes", "note": "no route reproduces on this model version: " + NO_ROUTES}
+    i, needs, miss, via, hazards = best
+    return {"status": "miss" if miss else "copy" if via else "found", "route": i, "needs": needs,
+            "missing": miss, "on_copy": via, "hazards": hazards, "note": "",
+            # Every published source built on this route's source, as Golden listed them.
+            "copies": [c.get("source") for c in routes["routes"][i].get("copies") or [] if c.get("source")]}
 
 
 # A stored route is stale when it no longer gives the golden's value on the
@@ -572,16 +614,21 @@ NOT_CHECKABLE = "not_checkable"
 NOT_SCORED = "not_scored"
 # A question's status at the search check (boxes/score_search.py STATUSES and
 # undecided), as the history app names and explains it. Found is ready or
-# shaky (boxes/search_loop.FOUND).
+# shaky, or found on a copy (boxes/search_loop.FOUND).
 SEARCH_STATUS_WORDS = {
     "ready": {"label": "found", "words": "every field of one way to answer it came back on that way's source, "
                                         "and each search's first result was one of them"},
     "shaky": {"label": "shaky", "words": "every field of one way to answer it came back on that way's source, but "
                                         "a search's first result was a field it does not need. It counts as found"},
+    "copy": {"label": "found on a copy", "words": "every field of one way to answer it came back, some only as "
+                                                   "the copy on a source built on that way's source, and the same "
+                                                   "query on that source gives the golden's value. It counts as "
+                                                   "found. The package publishes a source built on another "
+                                                   "published source, which is a finding about the package"},
     "nothing_to_find": {"label": "nothing to find", "words": "the model does not define a term the question rests "
                                                             "on, so there is no field for search to return"},
     "miss": {"label": "missed", "words": "for every way to answer it, a field it needs did not come back on its "
-                                        "source"},
+                                        "source, nor on a copy of that source that gives the same answer"},
     "undecided": {"label": "not judged", "words": "the search failed, or nobody has written how to answer the "
                                                   "question on this model, so search could not be judged"},
 }

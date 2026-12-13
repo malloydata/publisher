@@ -791,6 +791,51 @@ def route_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None)
     return "differs", "the golden holds no value a route can reproduce"
 
 
+# ---------------------------------------------------------------- a route's copies
+# A source built on a route's source (`source: overview is order_items extend
+# {...}`) carries every field of it. When the package publishes both, search
+# returns the copy's field in place of the route's own, and an answer that
+# queries the copy can still be right. So a route that reproduces keeps its
+# COPIES: each published source built on its source, with what the route's
+# own query gives when it is run on that source instead (a route's states,
+# ROUTE_STATES). Score reads them: a field that came back only on a copy that
+# reproduces is found on a copy; on a copy that differs it is a miss, and a
+# hazard, because the same field gives another answer there (a source-level
+# `where:`). A route with no `copies` was never checked for them.
+COPY_KEYS = ("source", "model_path", "query", "state", "note")
+
+
+def built_on(parents: dict[str, str | None], source: str) -> list[str]:
+    """The sources built on `source`, in name order: each one whose chain of
+    parents (`parents`: a source to the source it is declared on, or None)
+    reaches it. A source is not built on itself."""
+    out = []
+    for s in sorted(parents):
+        seen, at = {s}, parents.get(s)
+        while at and at not in seen:
+            if at == source:
+                out.append(s)
+                break
+            seen.add(at)
+            at = parents.get(at)
+    return out
+
+
+_RUN_HEAD = r"^(\s*run:\s*){source}(?=\s*->)"
+
+
+def copy_query(query: str | None, source: str, copy: str) -> str | None:
+    """A route's query with its source swapped for a copy of it: `run:
+    order_items -> {...}` on `overview` is `run: overview -> {...}`. None
+    when the query does not start `run: <source> ->`, so nothing can be said
+    of the copy."""
+    import re
+    q = str(query or "")
+    if not source or not re.search(_RUN_HEAD.format(source=re.escape(source)), q):
+        return None
+    return re.sub(_RUN_HEAD.format(source=re.escape(source)), lambda m: m.group(1) + copy, q, count=1)
+
+
 # ---------------------------------------------------------------- after a model change
 # After a model change a script runs each stored route on the new version
 # (GO7). What then happens to the question, by what the routes did and who

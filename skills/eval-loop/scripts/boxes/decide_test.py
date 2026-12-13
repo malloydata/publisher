@@ -19,7 +19,7 @@ class Outcomes(unittest.TestCase):
         d = decide.decide(c, decide.SEARCH_RULE, ["a"], "cd-1")
         self.assertEqual(d.result, "kept")
         self.assertEqual(d.reason, "kept: every item judged on both sides or neither; no aimed item got "
-                                   "worse, and 1 of 1 improved: a; no item went from ready or shaky to miss; "
+                                   "worse, and 1 of 1 improved: a; no item went from ready or shaky or copy to miss; "
                                    "recall exact held (0.750 -> 1.000)")
         self.assertEqual(d.lost, [])
 
@@ -29,7 +29,7 @@ class Outcomes(unittest.TestCase):
         d = decide.decide(c, decide.SEARCH_RULE, [], "cd-1")
         self.assertEqual(d.result, "dropped")
         self.assertEqual(d.reason, "dropped: no aimed items, so recall exact did not rise (0.833 -> 0.833); "
-                                   "1 item(s) went from ready or shaky to miss; items lost (1): b")
+                                   "1 item(s) went from ready or shaky or copy to miss; items lost (1): b")
         # Lost is a question search found before and misses now: ready to shaky is still found.
         self.assertEqual(d.lost, ["b"])
 

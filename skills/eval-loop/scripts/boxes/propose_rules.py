@@ -152,8 +152,9 @@ SEARCH_REACH_GATE = "search_unreached"
 # versions cannot be compared.
 FIELD_CHANGING_KINDS = ("structure", "define", "curate")
 # The search statuses (score_search.STATUSES) that say the stored searches
-# returned every need of one route on its source.
-REACHED_STATUSES = ("ready", "shaky")
+# returned every need of one route: on its source, or on a copy of it that
+# gives the same answer (score_rules.route_search).
+REACHED_STATUSES = ("ready", "shaky", "copy")
 # How the stop begins, so a caller with nobody to give a reason can tell it from another refusal.
 UNREACHED_WORDS = "the searches answerers already sent do not return a field the edit's new route needs"
 # The kind whose edit is an answer candidate by what it is: a define edit adds business meaning, so its

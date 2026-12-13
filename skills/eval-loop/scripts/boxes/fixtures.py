@@ -91,9 +91,10 @@ def chain(root: pathlib.Path) -> tuple[values.Workload, values.Measurement, valu
 
 def scorecard(items: list[tuple[str, str, float | None]], **over: Any) -> values.Scorecard:
     """A scorecard from (qid, status, score) triples."""
+    from boxes import score_search
     fields = dict(instrument="search", measurement_id="ms-1", golden_id="ky-1", workload_id="wl-1",
                   workload_version="v1", subject_id="sb-1", search_mode="lexical",
-                  statuses=["ready", "shaky", "nothing_to_find", "miss"],
+                  statuses=list(score_search.STATUSES),
                   items=[{"qid": q, "status": s, "score": x} for q, s, x in items],
                   totals={"recall_exact": None})
     fields.update(over)

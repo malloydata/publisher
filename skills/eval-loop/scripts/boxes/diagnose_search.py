@@ -18,6 +18,18 @@ and each Finding stores its failure group (diagnose_rules.group_of):
   only under a sibling source   SCOPE          model     the same name came back on another source only:
                                                          the right field from the wrong source
   first hit not needed          LOW-RANK       model     it came back below a field not needed
+  only on a copy that gives     SCOPE          model     it came back only on a published source built on
+  another answer                                         the route's source, where the route's query gives
+                                                         another value: a hazard, and a miss
+  copies of a published source  REACHABLE-     model     ONE Finding per source, not per question: the
+                                WRONG-ROUTE              package publishes sources built on it, and search
+                                                         returned their copies of its fields
+
+A field that came back only on a copy that gives the golden's value is found,
+on a copy (Score), so it is in no question's Finding. What it shows is about
+the package, and is said once: the sources built on a published source are
+published too. One curate edit (an `index.malloy` that publishes only the
+sources people query) moves every question on that Finding.
 
 `never asked` is owned by whoever chose the searches
 (diagnose_rules.never_asked_owner): `agent-skill` when they are what an
@@ -47,7 +59,7 @@ from __future__ import annotations
 from typing import Any
 
 from boxes import values
-from boxes.diagnose_rules import finding_group, never_asked_owner
+from boxes.diagnose_rules import SEARCH_HAZARD_CAUSE, SEARCH_PACKAGE_CAUSE, finding_group, never_asked_owner
 
 from score_retrieval import KINDS_BY_TARGET, split_entity, target_hits  # noqa: E402
 
@@ -59,7 +71,10 @@ CAUSES = {
     "never asked": ("NEVER-ASKED", "dataset"),  # the set's; diagnose_rules.never_asked_owner for a run's
     "only under a sibling source": ("SCOPE", "model"),
     "first hit not needed": ("LOW-RANK", "model"),
+    SEARCH_HAZARD_CAUSE: ("SCOPE", "model"),
+    SEARCH_PACKAGE_CAUSE: ("REACHABLE-WRONG-ROUTE", "model"),
 }
+HAZARD_CAUSE, PACKAGE_CAUSE = SEARCH_HAZARD_CAUSE, SEARCH_PACKAGE_CAUSE
 NO_FIELD = "no field: the question asks for something the model lacks"
 UNKNOWN_DESCRIPTION = ("unknown: Pin stored no fields for this Subject, and the Measurement keeps the ids "
                        "search returned, not each field's own description")
@@ -169,6 +184,12 @@ def causes(verdict: dict[str, Any], item: dict[str, Any]) -> list[tuple[str, str
     for n in verdict.get("need_rows") or []:
         if n.get("found") is not False:
             continue
+        hazard = (verdict.get("hazards") or {}).get(n["need"])
+        if hazard:
+            # It came back, on a copy of its source where the same query gives another value.
+            out.append((HAZARD_CAUSE, n["need"], {"searches": searches_for(n["need"], item),
+                                                  "siblings": [hazard["copy"]], "copy_state": hazard.get("state") or ""}))
+            continue
         if n.get("miss_reason") == "never_asked":
             cause = "never asked"
         elif siblings(n["need"], event):
@@ -193,9 +214,54 @@ def causes(verdict: dict[str, Any], item: dict[str, Any]) -> list[tuple[str, str
     return out
 
 
+def package_words(source: str, copies: list[str], questions: int) -> str:
+    """The package Finding in one sentence, for R show and the app."""
+    return (f"these published sources are built on {source} and return copies of its fields in search: "
+            f"{', '.join(copies)}; {questions} question{chr(39) + 's' if questions == 1 else 's' + chr(39)} fields "
+            f"came back only as copies")
+
+
+def package_findings(sc: values.Scorecard, m: values.Measurement, at: str = "") -> list[values.Finding]:
+    """One Finding per source the package publishes copies of (PACKAGE_CAUSE): the questions a need of
+    which came back only on a copy of it, whether the copy gives the golden's value (found on a copy)
+    or another (a hazard). Read from the verdicts Score wrote (`on_copy`, `hazards`, and the copies of
+    the route it read). None when no question's fields came back on a copy."""
+    by_source: dict[str, dict[str, Any]] = {}
+    by_qid = {it["qid"]: it for it in m.items}
+    for v in sc.items:
+        via, hazards = v.get("on_copy") or {}, v.get("hazards") or {}
+        for need, copy in [*via.items(), *((n, h["copy"]) for n, h in hazards.items())]:
+            src = split_entity(need)[1]
+            g = by_source.setdefault(src, {"copies": [], "returned": [], "items": {}})
+            g["copies"] += [c for c in (v.get("route") or {}).get("copies") or [] if c not in g["copies"]]
+            if split_entity(copy)[1] not in g["returned"]:
+                g["returned"].append(split_entity(copy)[1])
+            it = g["items"].setdefault(v["qid"], {"qid": v["qid"], "status": v["status"], "siblings": [],
+                                                  "searches": [search_of(t, (by_qid.get(v["qid"]) or {}).get("event"))
+                                                               for t in sent_targets(by_qid.get(v["qid"]) or {})],
+                                                  "on_copy": {}, "hazards": {}})
+            it["siblings"].append(copy)
+            it["hazards" if need in hazards else "on_copy"][need] = copy
+    out = []
+    for src in sorted(by_source, key=lambda s: (-len(by_source[s]["items"]), s)):
+        g = by_source[src]
+        copies = sorted(set(g["copies"]) | set(g["returned"]))
+        items = [g["items"][q] for q in sorted(g["items"])]
+        code, owner = CAUSES[PACKAGE_CAUSE]
+        out.append(values.Finding(
+            instrument=INSTRUMENT, scorecard_id=sc.id, measurement_id=m.id, need=src, cause=PACKAGE_CAUSE,
+            code=code, owner=owner, items=items, at=at, failure_group=finding_group(code),
+            model={"said": package_words(src, copies, len(items)), "built_on": src, "copies": ", ".join(copies),
+                   "returned_in_search": ", ".join(sorted(g["returned"])),
+                   "give_another_answer": ", ".join(sorted({split_entity(c)[1] for it in items
+                                                            for c in it["hazards"].values()})) or "none"}))
+    return out
+
+
 def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
              fields: list[dict[str, Any]] | None = None) -> list[values.Finding]:
-    """One Finding per (needed field, cause), largest first. Every miss and shaky item is in at least one.
+    """The package's Findings first (package_findings: one per source it publishes copies of), then one
+    Finding per (needed field, cause), largest first. Every miss and shaky item is in at least one.
     `fields` are the served model's fields Pin stored for the Subject (Store.subject_fields), or None."""
     if sc.instrument != INSTRUMENT or m.instrument != INSTRUMENT:
         raise ValueError(f"Refused: this Diagnose is for the {INSTRUMENT} instrument, got a {sc.instrument} "
@@ -213,11 +279,12 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
             groups.setdefault((need, cause, owner), []).append({"qid": v["qid"], "status": v["status"], **evidence})
     order = list(CAUSES)
     keys = sorted(groups, key=lambda k: (-len(groups[k]), order.index(k[1]), k[0], k[2]))
-    return [values.Finding(instrument=INSTRUMENT, scorecard_id=sc.id, measurement_id=m.id,
-                           need=need or NO_FIELD, cause=cause, code=CAUSES[cause][0], owner=owner,
-                           items=groups[(need, cause, owner)], model=model_facts(need, m, fields), at=at,
-                           failure_group=finding_group(CAUSES[cause][0]))
-            for need, cause, owner in keys]
+    return package_findings(sc, m, at) + [
+        values.Finding(instrument=INSTRUMENT, scorecard_id=sc.id, measurement_id=m.id,
+                       need=need or NO_FIELD, cause=cause, code=CAUSES[cause][0], owner=owner,
+                       items=groups[(need, cause, owner)], model=model_facts(need, m, fields), at=at,
+                       failure_group=finding_group(CAUSES[cause][0]))
+        for need, cause, owner in keys]
 
 
 def lines(f: values.Finding) -> list[str]:

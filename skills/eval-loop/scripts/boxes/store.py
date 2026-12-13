@@ -201,13 +201,16 @@ class Store:
             routes = it.get("routes") or []
             if not routes:
                 rows.append({**base, "seq": 0, "query": "", "reading": None, "source": "", "view": "",
-                             "joins": "", "fields_json": "[]", "needs_json": "[]", "state": "", "why_state": ""})
+                             "joins": "", "fields_json": "[]", "needs_json": "[]", "state": "", "why_state": "",
+                             "copies_json": ""})
             for n, x in enumerate(routes, 1):
                 rows.append({**base, "seq": n, "query": x.get("query") or "", "reading": x.get("reading"),
                              "source": x.get("source") or "", "view": x.get("view") or "",
                              "joins": ",".join(x.get("joins") or []), "fields_json": j(x.get("fields") or []),
                              "needs_json": j(x.get("needs") or []), "state": x.get("state") or "",
-                             "why_state": x.get("note") or ""})
+                             "why_state": x.get("note") or "",
+                             # Empty when the route was never checked for copies; `[]` when it has none.
+                             "copies_json": "" if x.get("copies") is None else j(x["copies"])})
         self.put("route", r.id, rows)
         return r.id
 
@@ -235,7 +238,8 @@ class Store:
                                      "view": x["view"], "joins": [y for y in (x["joins"] or "").split(",") if y],
                                      "fields": json.loads(x["fields_json"] or "[]"),
                                      "needs": json.loads(x["needs_json"] or "[]"), "state": x["state"],
-                                     "note": x["why_state"]})
+                                     "note": x["why_state"],
+                                     **({"copies": json.loads(x["copies_json"])} if x.get("copies_json") else {})})
         r0 = got[0]
         order = [it["qid"] for it in items.values()]
         return values.Routes(workload_id=r0["workload_id"], subject_id=r0["subject_id"],

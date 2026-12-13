@@ -104,5 +104,95 @@ class NeverAskedOwner(unittest.TestCase):
         self.assertEqual(self.never_asked(None), [("never asked", "NEVER-ASKED", "dataset")])
 
 
+class Copies(unittest.TestCase):
+    """A field that came back only on a published source built on the route's source: found on a copy,
+    for the question; one Finding about the package."""
+    SALES, DATE = "measure:order_items:total_sales", "dimension:order_items:created_at"
+
+    def check(self, returned, copies):
+        """Three questions that each need total_sales and created_at on order_items; search returned
+        `returned[qid]` for each. The route's copies are `copies` (source -> state)."""
+        from boxes import values
+        cases = [{"qid": q, "question": q, "split": "dev",
+                  "searchTargets": [{"target_type": "measure", "search_text": "sales"}]} for q in returned]
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t)
+            (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+            (d / "set.json").write_text('{"name": "tiny"}')
+            w = pin.workload(d)
+            # The request carries the question, which here is the qid.
+            m = measure_search.measure(w.items, fixtures.SUBJECT, w.id, lambda args: fixtures.response(
+                *returned[args["user_prompt"]], text="sales"))
+            items = [{"qid": q, "golden_sha": "", "state": "reproduces", "missing": [], "routes": [{
+                "query": "run: order_items -> { aggregate: total_sales }", "reading": 0, "source": "order_items",
+                "view": "", "joins": [], "fields": ["total_sales", "created_at"], "needs": [self.SALES, self.DATE],
+                "state": "reproduces", "note": "",
+                "copies": [{"source": s, "state": state} for s, state in copies.items()]}]} for q in returned]
+            routes = values.Routes(workload_id=w.id, subject_id=fixtures.SUBJECT.id,
+                                   content_hash=fixtures.SUBJECT.content_hash, items=items)
+            sc = score_search.score(m, score_search.goldens(d, w.id), w, routes=routes)
+        return m, sc
+
+    def test_found_on_a_copy_is_no_question_s_miss_and_one_finding_about_the_package(self):
+        on_overview = ["measure:overview:total_sales", self.DATE]
+        m, sc = self.check({"a": on_overview}, {"overview": "reproduces", "scoped_orders": "reproduces"})
+        [v] = sc.items
+        self.assertEqual((v["status"], v["recall"], v["missed_needs"]), ("copy", 1.0, []))
+        self.assertEqual(v["why"], "every need of one route returned, 1 only on a copy that gives the golden's "
+                                   "value: measure:order_items:total_sales as measure:overview:total_sales")
+        self.assertEqual([(n["need"], n["found"], n["delivery"]) for n in v["need_rows"]],
+                         [(self.SALES, True, "copy"), (self.DATE, True, "exact")])
+        self.assertEqual((sc.totals["copy"], sc.totals["miss"]), (1, 0))
+        [f] = diagnose_search.diagnose(sc, m)
+        self.assertEqual((f.cause, f.code, f.owner, f.failure_group, f.need),
+                         ("copies of a published source", "REACHABLE-WRONG-ROUTE", "model", "X9", "order_items"))
+        # Every published source built on it is named, whether or not search returned its copy this time.
+        self.assertEqual(f.model["said"], "these published sources are built on order_items and return copies of "
+                                          "its fields in search: overview, scoped_orders; 1 question's fields "
+                                          "came back only as copies")
+        self.assertEqual((f.model["returned_in_search"], f.model["give_another_answer"]), ("overview", "none"))
+        self.assertEqual([(i["qid"], i["status"], i["on_copy"]) for i in f.items],
+                         [("a", "copy", {self.SALES: "measure:overview:total_sales"})])
+
+    def test_a_copy_that_gives_another_answer_is_a_miss_and_a_hazard(self):
+        m, sc = self.check({"a": ["measure:scoped_orders:total_sales", self.DATE]}, {"scoped_orders": "differs"})
+        [v] = sc.items
+        self.assertEqual(v["status"], "miss")
+        self.assertIn("returned on a copy that does not give the golden's value: measure:order_items:total_sales as "
+                      "measure:scoped_orders:total_sales (differs)", v["why"])
+        package, hazard = diagnose_search.diagnose(sc, m)
+        self.assertEqual((package.cause, package.model["give_another_answer"]),
+                         ("copies of a published source", "scoped_orders"))
+        self.assertEqual((hazard.cause, hazard.code, hazard.owner, hazard.failure_group, hazard.need),
+                         ("only on a copy that gives another answer", "SCOPE", "model", "X15", self.SALES))
+        self.assertEqual(hazard.items[0]["siblings"], ["measure:scoped_orders:total_sales"])
+
+    def test_the_package_s_finding_is_one_for_every_question_and_comes_first(self):
+        on_overview = ["measure:overview:total_sales", self.DATE]
+        m, sc = self.check({"a": on_overview, "b": on_overview, "c": [self.SALES]}, {"overview": "reproduces"})
+        found = diagnose_search.diagnose(sc, m)
+        self.assertEqual([(f.cause, [i["qid"] for i in f.items]) for f in found],
+                         [("copies of a published source", ["a", "b"]), ("never asked", ["c"])])
+        self.assertIn("2 questions' fields came back only as copies", found[0].model["said"])
+
+
+class WhatMovesACopy(unittest.TestCase):
+    def test_the_package_s_finding_is_aimed_at_first_and_moved_by_one_curate_edit(self):
+        from boxes import diagnose_rules as dr
+        package, hazard = dr.SEARCH_PACKAGE_CAUSE, dr.SEARCH_HAZARD_CAUSE
+        self.assertTrue(dr.search_testable(package) and dr.search_testable(hazard))
+        self.assertEqual(dr.search_fixable(package, [{"qid": "a", "searches": []}]), "")
+        self.assertLess(dr.search_edit_order(package), dr.search_edit_order("not returned", True, True))
+        self.assertFalse(dr.description_moves(package))
+        words = dr.search_edit_words(package)
+        self.assertIn("one curate edit moves every question on this line", words)
+        self.assertIn("`index.malloy`", words)
+        self.assertIn("--edit-kind curate", words)
+        self.assertIn("a hazard to the model's owner", dr.search_edit_words(hazard))
+        self.assertEqual(diagnose_search.CAUSES[package], ("REACHABLE-WRONG-ROUTE", "model"))
+        self.assertEqual(dr.group_of("REACHABLE-WRONG-ROUTE"), "X9")
+        self.assertEqual(dr.FAILURE_GROUPS["X9"]["kinds"], ["K4"])   # a curate edit
+
+
 if __name__ == "__main__":
     unittest.main()

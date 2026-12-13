@@ -497,7 +497,8 @@
   "dropped_in_a_row": 3,
   "found": [
    "ready",
-   "shaky"
+   "shaky",
+   "copy"
   ],
   "max_candidates": 10,
   "phases": {
@@ -528,9 +529,13 @@
    "search_undecided"
   ],
   "statuses": {
+   "copy": {
+    "label": "found on a copy",
+    "words": "every field of one way to answer it came back, some only as the copy on a source built on that way's source, and the same query on that source gives the golden's value. It counts as found. The package publishes a source built on another published source, which is a finding about the package"
+   },
    "miss": {
     "label": "missed",
-    "words": "for every way to answer it, a field it needs did not come back on its source"
+    "words": "for every way to answer it, a field it needs did not come back on its source, nor on a copy of that source that gives the same answer"
    },
    "nothing_to_find": {
     "label": "nothing to find",

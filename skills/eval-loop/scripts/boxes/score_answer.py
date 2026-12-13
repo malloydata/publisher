@@ -130,15 +130,17 @@ def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] 
         rs = {**rs, "status": "found", "needs": needs, "missing": []}
     if rs["status"] == "no_routes" or score_retrieval.unmeasured_calls(events, key) and rs["status"] == "miss":
         return out, []
-    needs, missing = rs["needs"], set(rs["missing"])
+    needs, missing, via = rs["needs"], set(rs["missing"]), rs.get("on_copy") or {}
     out["entities_required"] = ",".join(sorted(needs)) or None
     out["entities_delivered"] = ",".join(sorted(n for n in needs if n not in missing)) or None
     out["retrieval_needed"], out["retrieval_found"] = len(needs), len(needs) - len(missing)
     recall = (len(needs) - len(missing)) / len(needs) if needs else None
     out["retrieval_recall"] = out["retrieval_recall_exact"] = recall
-    out["retrieval"] = {"found": "complete", "miss": "short"}.get(rs["status"], rs["status"])
+    # Found on a copy is found: every need came back, some on a source built on the route's source that
+    # gives the same answer. `route_search` keeps the word, and each such need says so (`delivery`).
+    out["retrieval"] = {"found": "complete", "copy": "complete", "miss": "short"}.get(rs["status"], rs["status"])
     rows = [{"need": n, "kind": score_rules.split_id(n)[0], "found": n not in missing,
-             "delivery": "missing" if n in missing else "exact",
+             "delivery": "missing" if n in missing else "copy" if n in via else "exact",
              "miss_reason": ("" if n not in missing else "never_asked" if score_rules.split_id(n)[0] not in asked
                              and score_rules.split_id(n)[0] != "field" else ""),
              "unmeasured": False} for n in needs]

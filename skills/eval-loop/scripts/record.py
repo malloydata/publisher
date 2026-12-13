@@ -1137,7 +1137,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "search_need": (("scorecard_id", "qid", "need"), [
         ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
         ("target", "varchar", V), ("qid", "varchar", V), ("need", "varchar", V), ("kind", "varchar", V),
-        ("found", "boolean", V), ("delivery", "varchar", ("exact", "alias", "in_docs", "missing", "")),
+        ("found", "boolean", V), ("delivery", "varchar", ("exact", "copy", "alias", "in_docs", "missing", "")),
         ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V)]),
     # A Finding (boxes/diagnose_search.py): items that miss or are shaky on
     # one needed field for one cause, its eval-diagnose code and owner, and
@@ -1244,7 +1244,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("joins", "varchar", V), ("fields_json", "varchar", V), ("needs_json", "varchar", V),
         ("state", "varchar", (*golden_rules.ROUTE_STATES, "")), ("why_state", "varchar", V),
         # The definitions the model lacks, as `term: why` lines, on every row of the question.
-        ("missing_json", "varchar", V), ("at", "timestamp", V)]),
+        ("missing_json", "varchar", V), ("at", "timestamp", V),
+        # The route's copies (golden_rules, "a route's copies"): each published source built on the route's
+        # source, with what the route's query gives there. Empty when nobody checked; `[]` when it has none.
+        ("copies_json", "varchar", V)]),
 }
 
 # The package that holds every target's history in an environment (the history
@@ -2008,17 +2011,22 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
         work = [i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS]
         heldf = len(f.items) - len(work)
         cannot = diagnose_rules.search_fixable(f.cause, f.items)
+        package = f.cause == diagnose_rules.SEARCH_PACKAGE_CAUSE
         by_edit = sorted(cid for cid, aims in kept if aims & set(work))
         left = len(set(work))
         where = (f"search cannot fix this: {cannot}" if cannot else
                  (f"still open, {left} question{'s' if left != 1 else ''} left"
                   + (f" after {', '.join(by_edit)}, kept at search, aimed at it" if by_edit else "")
-                  + ("; the next to aim an edit at" if f.id == still[0] and f.id in movable else
+                  + ("; the first to aim an edit at, because one edit moves every question on this line"
+                     if f.id == still[0] and package else
+                     "; the next to aim an edit at" if f.id == still[0] and f.id in movable else
                      "; no description edit moves an open finding: this one first, by a structure edit, or "
                      "end the search phase with --why" if f.id == still[0] else "")
                   + f": {diagnose_rules.search_edit_words(f.cause, *facts(f.need))}")
                  if f.id in still else "not open: it names no working question")
-        out.append(f"  {f.id}: {f.cause}: {f.need} ({f.code or 'no code'}, owner {f.owner}"
+        # The package's finding is said in its own sentence: the sources, and how many questions.
+        out.append(f"  {f.id}: {f.cause}: {(f.model or {}).get('said') if package else f.need} "
+                   f"({f.code or 'no code'}, owner {f.owner}"
                    + (f", {f.failure_group}" if f.failure_group else "") + "): "
                    f"{', '.join(work) or 'no working question'}" + (f" and {heldf} held out" if heldf else "")
                    + f"; {where}")
@@ -5448,7 +5456,14 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
         facts = need_facts(a, box_store.Store(a.out, st["target"], workflow_run_id=st.wf),
                            ph["account"]["current_scorecard_id"]) if ph.get("account") else (
                                lambda need: (None, None, True))
-        if diagnose_rules.description_moves(f.cause, *facts(f.need)):
+        if f.cause == diagnose_rules.SEARCH_PACKAGE_CAUSE:
+            # One edit for the package, before any edit for one question (the owner's ruling, 2026-12-13).
+            out.append(f"a curate edit for the package's finding ({f.id}: "
+                       f"{(f.model or {}).get('said') or f.need}): R candidate --targets {','.join(qids)} --title "
+                       f"\"<what the edit does>\" --edit-kind curate (aimed at {f.id}), add an index.malloy that "
+                       f"publishes only the sources people should query, reload, R measure --search. One edit "
+                       f"moves every question on that finding, so it comes before an edit for one question")
+        elif diagnose_rules.description_moves(f.cause, *facts(f.need)):
             out.append(f"a search edit for an open search finding ({', '.join(x.id for x in ph['open'])}): R "
                        f"candidate --targets {','.join(qids)} --title \"<what the edit does>\" --edit-kind "
                        f"{KIND_WORDS} (aimed at {f.id}), edit, R measure --search")
@@ -5656,6 +5671,8 @@ def measure_search(a, st: State) -> int:
     if oc:
         # Score reads the edit's routes (SC2), so they are run on the edit before it is scored (GO7).
         golden_routes_after_edit(a, st, store, store.subject(sr["subject"]), s, fields, oc[1])
+    # A field that came back only on a copy of a route's source is read by what the route gives there.
+    route_copies(a, store, s)
     timeout = measure_rules.SEARCH_TIMEOUT_S
     m, sc, found = chain.search_check(
         store, w, k, s, lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout), label,
@@ -5663,7 +5680,8 @@ def measure_search(a, st: State) -> int:
                                     "role": ""},
         batch=label, timeout=timeout)
     t = sc.totals
-    print(f"# {label}: {measure_search_box.said(m.items)}; ready {t['ready']}, shaky {t['shaky']}, miss {t['miss']}, "
+    print(f"# {label}: {measure_search_box.said(m.items)}; ready {t['ready']}, shaky {t['shaky']}, "
+          f"found on a copy {t.get('copy', 0)}, nothing to find {t.get('nothing_to_find', 0)}, miss {t['miss']}, "
           f"undecided {t['undecided']} of {t['items']}; {len(found)} finding(s) (R show, or "
           f"{box_diagnose_words(a, sc.id)})", file=sys.stderr)
     for f in found[:8]:
@@ -6112,6 +6130,41 @@ def golden_routes_routes_for(set_dir: pathlib.Path, content_hash: str) -> dict:
     """The set's routes lines for one model version (golden_routes.routes_for)."""
     import golden_routes
     return golden_routes.routes_for(set_dir, content_hash)
+
+
+def route_copies(a, store, s) -> None:
+    """Before the routes of a served model version are read: each route's copies, when the package
+    publishes a source built on a route's source and the route's line has none yet
+    (golden_routes.fill_copies). Free: it runs each such route once on each copy and asks no agent. The
+    record then keeps the Routes value again (keep_routes), so Score reads the copies. Best effort: a
+    check that cannot run says so, and the copies are then not read (a field on a copy is a miss)."""
+    import golden_routes
+    try:
+        server = golden_routes.Server(a.set_dir, s.publisher)
+        # Read from the model's files first, which asks no server: with no source built on another,
+        # nothing can be a copy.
+        if not any(d.get("parent") for d in golden_routes.declared_sources(server).values()):
+            return
+    except (SystemExit, OSError, ValueError, KeyError):
+        return   # no [model] to read: the routes are then read as they are
+    try:
+        if server.content_hash() != s.content_hash:
+            return
+        res = golden_routes.fill_copies(a.set_dir, server)
+    except (SystemExit, OSError, ValueError, KeyError) as exc:
+        print(f"# the routes were not run on the copies of their sources: {str(exc).splitlines()[0]}",
+              file=sys.stderr)
+        return
+    if not res["checked"]:
+        return
+    keep_routes(a, store, s)
+    built = "; ".join(f"{src}: {', '.join(c)}" for src, c in sorted(res["sources"].items()))
+    print(f"# the package publishes sources built on a route's source ({built}): the routes of "
+          f"{len(res['checked'])} question(s) were run on each (free), so a field search returns only on such "
+          f"a copy is read by what the route gives there"
+          + (f". {len(res['differs'])} do not give the golden's value there: {'; '.join(res['differs'][:3])}"
+             + (f"; and {len(res['differs']) - 3} more" if len(res["differs"]) > 3 else "")
+             if res["differs"] else ""), file=sys.stderr)
 
 
 def keep_routes(a, store, s):
@@ -8187,7 +8240,7 @@ def kind_refusals(a, kind: str, diff: str | None, has_repo: bool) -> tuple[list[
     Nothing is asked of the server before there is an edit to check."""
     if kind not in propose_rules.EDIT_CHECKS:
         return [], None
-    errors = workload = found = None
+    errors = workload = found = reports = apps = None
     if "package_compiles" in propose_rules.EDIT_CHECKS[kind] and ((diff or "").strip() or not has_repo):
         import edit_checks as on_server
         errors, workload = on_server.check(a.set_dir, getattr(a, "workload", None))

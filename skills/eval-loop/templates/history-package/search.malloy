@@ -14,20 +14,22 @@ source: search_card is scorecard extend {
   join_one: wi is workload_item on wi.workload_id = workload_id and wi.qid = v.qid
   #(doc) Working items this Scorecard judged.
   measure: working_items is v.count() { where: wi.working = true or wi.working is null }
-  #(doc) Working items search found: ready or shaky.
+  #(doc) Working items search found: ready, shaky or found on a copy.
   measure: working_found is v.count() { where: (wi.working = true or wi.working is null) and v.found = true }
   #(doc) Items the model has nothing to find for: it does not define a term the question rests on. Neither found nor missed, and counted on their own so the statuses add up to the items.
   measure: nothing_to_find is v.count() { where: v.status = 'nothing_to_find' }
+  #(doc) Items found on a copy: a field came back only on a published source built on the route's source, where the route's query gives the golden's value. Counted as found.
+  measure: copy is v.count() { where: v.status = 'copy' }
 }
 
 #(doc) Each search Scorecard's counts, one row each.
 source: search_card_counts is search_card -> {
   group_by: scorecard_id, measurement_id, `at`, items, ready, shaky, miss, undecided, recall_exact
-  aggregate: working_items, working_found, nothing_to_find
+  aggregate: working_items, working_found, nothing_to_find, copy
 } extend {
   primary_key: scorecard_id
-  #(doc) Items search found, every item: ready or shaky.
-  dimension: found is ready + shaky
+  #(doc) Items search found, every item: ready, shaky or found on a copy.
+  dimension: found is ready + shaky + copy
   #(doc) The share of working items search found.
   dimension: working_found_share is pick null when working_items = 0 else working_found / working_items
 }
@@ -35,12 +37,12 @@ source: search_card_counts is search_card -> {
 #(doc) The first search Scorecard made of each Measurement: the one its search check reads.
 source: search_card_first is search_card_counts -> {
   group_by: scorecard_id, measurement_id, `at`, items, ready, shaky, miss, undecided, recall_exact,
-    working_items, working_found, nothing_to_find, found, working_found_share
+    working_items, working_found, nothing_to_find, copy, found, working_found_share
   calculate: nth is row_number() { partition_by: measurement_id; order_by: `at` asc }
 } -> {
   where: nth = 1
   select: scorecard_id, measurement_id, items, ready, shaky, miss, undecided, recall_exact, working_items,
-    working_found, nothing_to_find, found, working_found_share
+    working_found, nothing_to_find, copy, found, working_found_share
 }
 
 #(doc) The newest search Decision made on each Comparison. A search decision and an answer decision share a candidate id, so only decisions of the search instrument are read.
@@ -90,12 +92,13 @@ source: search_check_rows is measurement extend {
 source: search_check_facts is search_check_rows -> {
   group_by:
     run_id, workflow_run_id, target, started_at, candidate_id is change_id, is_base is change_id is null,
-    s.scorecard_id, s.items, s.ready, s.shaky, s.miss, s.undecided, s.nothing_to_find, s.found, s.working_items,
+    s.scorecard_id, s.items, s.ready, s.shaky, s.miss, s.undecided, s.nothing_to_find, s.copy, s.found,
+    s.working_items,
     s.working_found, s.working_found_share, s.recall_exact,
     c.comparison_id, c.base_scorecard_id, items_gained is c.gained, items_lost is c.lost,
     base_working_found is b.working_found, base_working_items is b.working_items, base_ready is b.ready,
     base_shaky is b.shaky, base_miss is b.miss, base_undecided is b.undecided,
-    base_nothing_to_find is b.nothing_to_find,
+    base_nothing_to_find is b.nothing_to_find, base_copy is b.copy,
     base_working_found_share is b.working_found_share,
     d.decision_id, decided_at is d.`at`, d.result, reason_code is d.reason, d.explanation, d.failed_rules,
     items_lost_list is d.regressions, d.loop_base_found, d.loop_base_items, d.loop_lost,
@@ -147,10 +150,10 @@ source: search_checks is search_check_facts extend {
   #(doc) Every search check, oldest first: the points of the found-over-time chart.
   view: over_time is {
     select: run_id, workflow_run_id, started_at, candidate_id, is_base, state, is_current, in_use, last_event,
-      scorecard_id, items, ready, shaky, miss, undecided, nothing_to_find, found, working_items, working_found,
-      working_found_share, recall_exact,
+      scorecard_id, items, ready, shaky, miss, undecided, nothing_to_find, copy, found, working_items,
+      working_found, working_found_share, recall_exact,
       base_scorecard_id, base_working_found, base_working_items, base_ready, base_shaky, base_miss, base_undecided,
-      base_nothing_to_find,
+      base_nothing_to_find, base_copy,
       items_gained, items_lost, items_lost_list, result, reason_code, explanation, failed_rules,
       decided_at, answer_checked, answer_reason_code, bar_reached, loop_base_found, loop_base_items, loop_lost
     order_by: started_at, run_id

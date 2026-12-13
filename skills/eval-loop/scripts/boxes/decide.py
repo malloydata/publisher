@@ -73,7 +73,7 @@ SEARCH_RULE: dict[str, Any] = {
         {"name": "every_item_judged", "check": "all_judged", "required": True},
         {"name": "aimed_items_improve", "check": "aimed_scores",
          "otherwise": {"total": "recall_exact", "op": "rose"}},
-        {"name": "no_found_item_lost", "check": "no_move", "from": ["ready", "shaky"], "to": ["miss"]},
+        {"name": "no_found_item_lost", "check": "no_move", "from": ["ready", "shaky", "copy"], "to": ["miss"]},
         {"name": "exact_recall_holds", "check": "total", "total": "recall_exact", "op": "held"},
     ],
 }

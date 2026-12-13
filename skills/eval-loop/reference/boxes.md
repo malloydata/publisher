@@ -126,16 +126,20 @@ and that script now calls them there. It refuses an item that carries a golden.
 
 Score reads each item's routes for the Subject's model version (`pin.routes_for`) and gives it a status
 (`score_rules.route_search`): `ready` (every need of one route returned on that route's source, and every
-target's first hit one of them), `shaky` (the same, but a first hit was not), `nothing_to_find` (the routes
-say the model lacks a definition the question rests on), `miss` (a need of every route did not come back),
-or `undecided` (the request failed, or this model version has no routes: the golden agent writes them).
-The same name on another source, or a name only in a description, is not found. An undecided item still
+target's first hit one of them), `shaky` (the same, but a first hit was not), `copy` (found on a copy:
+see below), `nothing_to_find` (the routes say the model lacks a definition the question rests on), `miss`
+(a need of every route did not come back), or `undecided` (the request failed, or this model version has
+no routes: the golden agent writes them). The same name on another source, or a name only in a
+description, is not found. One exception: a published source built on the route's source (`overview is
+order_items extend {...}`). Golden runs each route's query on each such source and keeps what it gives (a
+route's `copies`, `golden_routes.py copies`). A need that came back only on a copy that gives the golden's
+value is found on a copy; on a copy that gives another value it is a miss. An undecided item still
 counts in `items`. `recall_exact` is the share of the closest route's needs returned.
 
 The keep rule is `decide.SEARCH_RULE`, written as data: every item is judged on
 both sides or neither (else the decision is undecided); no aimed item got
 worse and at least one improved, as Compare moved them (with none named,
-exact recall rises); no `ready` or `shaky` item becomes a `miss`; and exact
+exact recall rises); no `ready`, `shaky` or `copy` item becomes a `miss`; and exact
 recall does not fall. An aimed item that stays the same, because it needs a
 second field the candidate did not address, does not block a real gain.
 
@@ -176,6 +180,8 @@ field and a cause into one Finding:
 | not returned | NOT-RETURNED | model |
 | never asked (the workload sends no search of its kind) | NEVER-ASKED | agent-skill when the searches are an answer run's; dataset when the set's |
 | only under a sibling source | SCOPE | model |
+| only on a copy that gives another answer | SCOPE | model |
+| copies of a published source (one Finding for the package, listed first: its fix is one curate edit) | REACHABLE-WRONG-ROUTE | model |
 | first hit not needed (the field came back, with no other cause) | LOW-RANK | model |
 
 Per item it gives the searches that could return the field, the first three
@@ -190,7 +196,7 @@ before Pin kept the fields says "unknown".
 `boxes/search_loop.py` is the loop's accounting, as the owner decided it:
 
 - up to 10 candidates tried, stopping early at three dropped in a row;
-- `ready` or `shaky` is found;
+- `ready`, `shaky` or `copy` is found;
 - the bar: the found share of working items (not held out) rose by at
   least 5 points and 2 items, with none lost. It is reported; the search
   phase runs on while a finding search can test is open;
@@ -348,7 +354,7 @@ side to pass, fail or undecided by a reading its instrument declares:
 
 | Instrument | Reading | Pass | Fail |
 | --- | --- | --- | --- |
-| search | `found` (default) | ready, shaky | miss |
+| search | `found` (default) | ready, shaky, copy | miss |
 | answer | `passed` (default) | pass | unsure, fail |
 | replay | `answer_held` (default) | same | changed, failed, missing |
 | replay | `stored` | a stored table answered it | it ran live |

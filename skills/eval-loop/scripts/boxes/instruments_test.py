@@ -45,12 +45,13 @@ class Registry(unittest.TestCase):
                 return code, out.getvalue()
             # With no routes for this model version, nothing can be judged; with Golden's routes stored, it can.
             _, a = box("score", "--set", str(set_dir), "--measurement", m.id)
-            self.assertTrue(a.endswith(": exact recall -; ready 0, shaky 0, nothing to find 0, miss 0, "
-                                       "undecided 4 of 4\n"), a)
+            self.assertTrue(a.endswith(": exact recall -; ready 0, shaky 0, found on a copy 0, nothing to find 0, "
+                                       "miss 0, undecided 4 of 4\n"), a)
             st.write_routes(fixtures.routes(w))
             _, b = box("score", "--set", str(set_dir), "--measurement", m.id)
-            self.assertTrue(b.startswith("scored sc-") and b.endswith(": exact recall 0.500; ready 1, shaky 0, "
-                                                                     "nothing to find 0, miss 1, undecided 2 of 4\n"), b)
+            self.assertTrue(b.startswith("scored sc-") and b.endswith(": exact recall 0.500; ready 1, shaky 0, found "
+                                                                     "on a copy 0, nothing to find 0, miss 1, "
+                                                                     "undecided 2 of 4\n"), b)
             sa, sb = a.split()[1].rstrip(":"), b.split()[1].rstrip(":")
             self.assertNotEqual(sa, sb)
             code, said = box("compare", "--base", sa, "--candidate", sb)

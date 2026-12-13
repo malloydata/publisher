@@ -242,15 +242,20 @@ ENTITY_NEEDS = """select n.target, n.qid, n.entity, coalesce(f.kind, n.kind) as 
 # The search loop (boxes/, reference/boxes.md). Its measurements are left out
 # of every quality number (measurements.malloy measurement_named); these read them on their own.
 #
-# Each search Scorecard with its found share: `ready` or `shaky` is found
-# (boxes/search_loop.FOUND), over every item and over the working items, the
-# ones not held out (a workload item's split).
-SEARCH_SCORECARDS = """select s.*, s.ready + s.shaky as found, (s.ready + s.shaky) * 1.0 / nullif(s.items, 0) as found_share,
+# Each search Scorecard with its found share: `ready`, `shaky` or `copy`
+# (found on a copy) is found (boxes/search_loop.FOUND), over every item and
+# over the working items, the ones not held out (a workload item's split).
+# A Scorecard has no column for the items found on a copy: they are counted
+# from its verdicts.
+SEARCH_SCORECARDS = """select s.*, s.ready + s.shaky + coalesce(a.on_copy, 0) as found,
+      (s.ready + s.shaky + coalesce(a.on_copy, 0)) * 1.0 / nullif(s.items, 0) as found_share,
       w.working_items, w.working_found, w.working_found * 1.0 / nullif(w.working_items, 0) as working_found_share,
       b.content_hash
     from ({scorecard}) s
+    left join (select scorecard_id, count(*) filter (where status = 'copy') as on_copy
+               from ({verdict}) where instrument = 'search' group by scorecard_id) a using (scorecard_id)
     left join (select v.scorecard_id, count(*) as working_items,
-                      count(*) filter (where v.status in ('ready', 'shaky')) as working_found
+                      count(*) filter (where v.status in ('ready', 'shaky', 'copy')) as working_found
                from (select * from ({verdict}) where instrument = 'search') v
                join (select scorecard_id, workload_id from ({scorecard})) k using (scorecard_id)
                left join ({workload_item}) i on i.workload_id = k.workload_id and i.qid = v.qid

@@ -1836,17 +1836,20 @@ test('the search check is said from rules.json and the stored rows, and a record
   const rules = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
   assert.equal(NO_SEARCH_CHECK, 'No search check was recorded for this run.')
   assert.match(LOOPS_LINE, /quick, free check and a full check, and the quick one comes first/)
-  assert.deepEqual(['ready', 'shaky', 'miss', 'undecided'].map(searchStatusLabel), ['found', 'shaky', 'missed', 'not judged'])
+  assert.deepEqual(['ready', 'shaky', 'copy', 'miss', 'undecided'].map(searchStatusLabel), ['found', 'shaky', 'found on a copy', 'missed', 'not judged'])
   assert.equal(searchStatusWords('miss'), rules.search.statuses.miss.words)
-  assert.deepEqual(['ready', 'shaky', 'miss', 'undecided'].map(searchFound), [true, true, false, false])
+  assert.deepEqual(['ready', 'shaky', 'copy', 'miss', 'undecided'].map(searchFound), [true, true, true, false, false])
   // The bar's numbers are rules.json's, never retyped.
   assert.ok(searchBarLine().includes(`${rules.search.bar.gain_points} points`))
   assert.ok(searchBarLine().includes(`${rules.search.bar.gain_items} more questions`))
   const base = { working_found: 9, working_items: 12, ready: 9, shaky: 0, miss: 2, undecided: 1 }
-  assert.equal(searchCountLine(base), 'Search found 9 of 12 working questions. Over every question: 9 found, 0 shaky, 2 missed, 0 nothing to find, 1 not judged.')
+  assert.equal(searchCountLine(base), 'Search found 9 of 12 working questions. Over every question: 9 found, 0 shaky, 0 found on a copy, 2 missed, 0 nothing to find, 1 not judged.')
   // Every status is counted, so the counts add up to the questions (paid run 6: 2 + 6 + 4 + 3 + 0 = 15).
   assert.equal(searchCountLine({ working_found: 8, working_items: 15, ready: 2, shaky: 6, miss: 4, nothing_to_find: 3, undecided: 0 }),
-    'Search found 8 of 15 working questions. Over every question: 2 found, 6 shaky, 4 missed, 3 nothing to find, 0 not judged.')
+    'Search found 8 of 15 working questions. Over every question: 2 found, 6 shaky, 0 found on a copy, 4 missed, 3 nothing to find, 0 not judged.')
+  // A field that came back only on a copy of its source that gives the same answer: counted, and counted as found.
+  assert.equal(searchCountLine({ working_found: 3, working_items: 15, ready: 1, shaky: 0, copy: 2, miss: 9, nothing_to_find: 3, undecided: 0 }),
+    'Search found 3 of 15 working questions. Over every question: 1 found, 0 shaky, 2 found on a copy, 9 missed, 3 nothing to find, 0 not judged.')
   assert.equal(searchCountLine({}), null)
   assert.equal(avoidedLine(3), '3 changes were dropped at the search check, so 3 answer checks were not paid for.')
   assert.equal(avoidedLine(1), '1 change was dropped at the search check, so 1 answer check was not paid for.')

@@ -330,5 +330,29 @@ class Conventions(unittest.TestCase):
         self.assertIn("Fix: import_cases.py --stamp", k.convention_findings([{**conv[0], "questions": []}], cases)[0])
 
 
+class Copies(unittest.TestCase):
+    """A route's copies: the sources built on its source, and its query run on one."""
+    PARENTS = {"order_items": None, "overview": "order_items", "scoped_orders": "order_items",
+               "tiles": "overview", "customers": None, "loop": "loop"}
+
+    def test_the_sources_built_on_a_source_are_those_whose_parents_reach_it(self):
+        self.assertEqual(k.built_on(self.PARENTS, "order_items"), ["overview", "scoped_orders", "tiles"])
+        self.assertEqual(k.built_on(self.PARENTS, "overview"), ["tiles"])
+        self.assertEqual(k.built_on(self.PARENTS, "customers"), [])
+        self.assertEqual(k.built_on(self.PARENTS, "loop"), [])   # a source is not built on itself
+
+    def test_a_route_s_query_runs_on_a_copy_by_swapping_its_source(self):
+        q = "run: order_items -> { aggregate: revenue is total_sales }"
+        self.assertEqual(k.copy_query(q, "order_items", "overview"), "run: overview -> { aggregate: revenue is total_sales }")
+        self.assertEqual(k.copy_query("  run:  order_items\n  -> by_month", "order_items", "overview"),
+                         "  run:  overview\n  -> by_month")
+        # Only the source it starts from is swapped, never the same word later in the query.
+        self.assertEqual(k.copy_query("run: a -> { where: a_flag; aggregate: n is count() }", "a", "b"),
+                         "run: b -> { where: a_flag; aggregate: n is count() }")
+        # A query that does not start from the route's source says nothing of the copy.
+        self.assertIsNone(k.copy_query("run: order_items_big -> { aggregate: n }", "order_items", "overview"))
+        self.assertIsNone(k.copy_query("run: top_brands", "order_items", "overview"))
+
+
 if __name__ == "__main__":
     unittest.main()

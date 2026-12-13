@@ -85,11 +85,14 @@ def never_asked_owner(searches_from: str | None) -> str:
 
 # The search check's causes an edit can be checked against by search
 # (boxes/diagnose_search.CAUSES): the field was asked for and did not come
-# back, came back ranked low, came back only under a sibling source, or only
-# in a description. The others need an answer run: "never asked" (the agent
+# back, came back ranked low, came back only under a sibling source, only on
+# a copy of its source (one that gives another answer; or, said once for the
+# package, on copies at all), or only in a description. The others need an
+# answer run: "never asked" (the agent
 # or the set sent no such search) and "a not-found target returned
 # something" (the model lacks the field, so the edit defines it).
-SEARCH_TESTABLE_CAUSES = ("not returned", "first hit not needed", "only under a sibling source")
+SEARCH_TESTABLE_CAUSES = ("not returned", "first hit not needed", "only under a sibling source",
+                          "only on a copy that gives another answer", "copies of a published source")
 
 
 def search_testable(cause: str | None) -> bool:
@@ -195,11 +198,41 @@ SEARCH_EDIT_COPY = ("a description does not move it: search returned the same fi
                     "package's search guide naming the source to query, which an answer run tests")
 
 
+# The package's finding (diagnose_search.PACKAGE_CAUSE): the package publishes sources built on another
+# published source, so search returns the copy of a field in place of the field. It is one finding for
+# the package, and the first to aim an edit at while the search phase is open: one curate edit moves
+# every question on it (the owner's ruling, 2026-12-13: searching and answering go through the package's
+# published surface, its `index.malloy` when it has one). It is the failure group "a wrong route is
+# reachable", whose owner is the model and whose fix is a curate edit.
+SEARCH_PACKAGE_CAUSE = "copies of a published source"
+SEARCH_EDIT_PACKAGE = ("a description does not move it, and no per-question edit does: one curate edit moves "
+                       "every question on this line. Publish only the sources people should query, with an "
+                       "`index.malloy` at the package root that imports the model files and exports those "
+                       "sources (--edit-kind curate). A report's own source built on a published one still "
+                       "works; a plain model file's source that is not exported answers 404, so a data app "
+                       "that queries one needs it exported, or its query moved to a published source")
+# A field that came back only on a copy where the route's own query gives another value
+# (diagnose_search.HAZARD_CAUSE): the copy filters or redefines, so the same field gives another answer
+# there. A miss, and a hazard to the model's owner whether or not this question is fixed.
+SEARCH_HAZARD_CAUSE = "only on a copy that gives another answer"
+SEARCH_EDIT_HAZARD = ("a description does not move it: the field came back only on a source built on this one, "
+                      "where the same query gives another answer (that source filters or redefines it). That "
+                      "is a hazard to the model's owner: an answerer who queries the copy gets another number, "
+                      "and nothing in the field's name says why. What would: taking that source out of what the "
+                      "package publishes (`index.malloy`, --edit-kind curate), or saying on it which rows it "
+                      "holds")
+
+
 def search_edit_words(cause: str | None, described: bool | None = None, declared: bool | None = None,
                       joined: bool = True) -> str:
     """What moves an open search finding: SEARCH_EDIT_WORDS by its cause; for a field search could
     return here that has no #(doc) of its own, SEARCH_EDIT_UNDESCRIBED; for a field returned only under
-    another source that is not reached through a join (`joined` False), SEARCH_EDIT_COPY."""
+    another source that is not reached through a join (`joined` False), SEARCH_EDIT_COPY; for the
+    package's finding SEARCH_EDIT_PACKAGE, and for a copy that gives another answer SEARCH_EDIT_HAZARD."""
+    if cause == SEARCH_PACKAGE_CAUSE:
+        return SEARCH_EDIT_PACKAGE
+    if cause == SEARCH_HAZARD_CAUSE:
+        return SEARCH_EDIT_HAZARD
     if cause == "only under a sibling source":
         return SEARCH_EDIT_WORDS[cause] if joined else SEARCH_EDIT_COPY
     key = undescribed(described, declared)
@@ -215,9 +248,12 @@ def description_moves(cause: str | None, described: bool | None = None, declared
 
 def search_edit_order(cause: str | None, described: bool | None = None, declared: bool | None = None,
                       joined: bool = True) -> int:
-    """Where a search finding stands in the order to aim an edit at: those a description can move
-    first, by cause (SEARCH_EDIT_WORDS); then one whose field may or may not be declared; then those a
-    description does not move."""
+    """Where a search finding stands in the order to aim an edit at: the package's finding before
+    every other, because one edit moves all its questions; then those a description can move, by cause
+    (SEARCH_EDIT_WORDS); then one whose field may or may not be declared; then those a description
+    does not move."""
+    if cause == SEARCH_PACKAGE_CAUSE:
+        return -1
     order = list(SEARCH_EDIT_WORDS)
     at = order.index(cause) if cause in order else len(order)
     if not description_moves(cause, described, declared):
@@ -232,6 +268,8 @@ def search_fixable(cause: str | None, items: Iterable[dict[str, Any]]) -> str:
     items = list(items)
     if not search_testable(cause):
         return SEARCH_UNFIXABLE_WORDS["cause"].format(cause=cause or "no cause")
+    if cause == SEARCH_PACKAGE_CAUSE:
+        return ""    # the copies came back in search, and the search check reads the package without them
     if not any(it.get("searches") for it in items):
         return SEARCH_UNFIXABLE_WORDS["unsearched"]
     if cause == "first hit not needed" and all(first_hit_fits(s) for it in items for s in it.get("searches") or []):

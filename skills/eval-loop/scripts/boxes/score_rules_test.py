@@ -341,5 +341,53 @@ class TheRowsAJudgeIsShown(unittest.TestCase):
         self.assertIsNone(R.rerun_is_another_query("267422.53", None, self.OTHER))
 
 
+class FoundOnACopy(unittest.TestCase):
+    """A field that came back only on a published source built on the route's source."""
+    SALES, DATE = "measure:order_items:total_sales", "dimension:order_items:created_at"
+
+    def routes(self, *copies):
+        return {"routes": [{"state": "reproduces", "needs": [self.SALES, self.DATE],
+                            "copies": [{"source": s, "state": state} for s, state in copies]}]}
+
+    def test_on_a_copy_that_gives_the_golden_s_value_it_is_found_on_a_copy(self):
+        got = ["measure:overview:total_sales", self.DATE]
+        rs = R.route_search(self.routes(("overview", "reproduces"), ("scoped", "differs")), got)
+        self.assertEqual((rs["status"], rs["missing"]), ("copy", []))
+        self.assertEqual(rs["on_copy"], {self.SALES: "measure:overview:total_sales"})
+        self.assertEqual(rs["copies"], ["overview", "scoped"])
+        # Back on both, the copy that reproduces is the one read.
+        both = R.route_search(self.routes(("scoped", "differs"), ("overview", "reproduces")),
+                              ["measure:scoped:total_sales", "measure:overview:total_sales", self.DATE])
+        self.assertEqual(both["on_copy"], {self.SALES: "measure:overview:total_sales"})
+
+    def test_on_a_copy_that_gives_another_value_it_is_a_miss_and_a_hazard(self):
+        rs = R.route_search(self.routes(("scoped", "differs")), ["measure:scoped:total_sales", self.DATE])
+        self.assertEqual((rs["status"], rs["missing"], rs["on_copy"]), ("miss", [self.SALES], {}))
+        self.assertEqual(rs["hazards"], {self.SALES: {"copy": "measure:scoped:total_sales", "source": "scoped",
+                                                     "state": "differs"}})
+
+    def test_the_same_name_on_a_source_that_is_no_copy_is_still_a_miss(self):
+        # SC2 stands: `customers` is not built on `order_items`, so its total_sales is another field.
+        rs = R.route_search(self.routes(("overview", "reproduces")), ["measure:customers:total_sales", self.DATE])
+        self.assertEqual((rs["status"], rs["on_copy"], rs["hazards"]), ("miss", {}, {}))
+        # A route nobody checked for copies reads as before.
+        old = {"routes": [{"state": "reproduces", "needs": [self.SALES]}]}
+        self.assertEqual(R.route_search(old, ["measure:overview:total_sales"])["status"], "miss")
+
+    def test_a_route_found_whole_is_taken_before_one_found_on_a_copy(self):
+        routes = {"routes": [{"state": "reproduces", "needs": [self.SALES],
+                              "copies": [{"source": "overview", "state": "reproduces"}]},
+                             {"state": "reproduces", "needs": [self.DATE]}]}
+        rs = R.route_search(routes, ["measure:overview:total_sales", self.DATE])
+        self.assertEqual((rs["status"], rs["route"]), ("found", 1))
+
+    def test_the_status_has_its_words_and_counts_as_found(self):
+        from boxes import score_search, search_loop
+        self.assertEqual(R.SEARCH_STATUS_WORDS["copy"]["label"], "found on a copy")
+        self.assertIn("copy", search_loop.FOUND)
+        self.assertEqual(score_search.STATUSES, ["ready", "shaky", "copy", "nothing_to_find", "miss"])
+        self.assertIn("copy", R.ROUTE_SEARCH)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -540,5 +540,79 @@ class PinKeepsTheRoutes(Base):
         self.assertEqual(pin.routes(self.set, w, values.Subject(**{**s.__dict__, "content_hash": "other"})).items, [])
 
 
+class Copies(Base):
+    """A route keeps what its own query gives on each published source built on its source."""
+    Q = "run: order_items -> { aggregate: revenue is total_sales }"
+    DEFS = {"order_items": {"parent": None, "file": "m.malloy", "where": False},
+            "overview": {"parent": "order_items", "file": "overview.malloy", "where": False},
+            "scoped": {"parent": "order_items", "file": "app.malloy", "where": True},
+            "hidden": {"parent": "order_items", "file": "internal.malloy", "where": False}}
+
+    def setUp(self):
+        super().setUp()
+        self.sent: list[tuple] = []
+        published = {**ENTITIES, "overview": {"measure:total_sales"}, "scoped": {"measure:total_sales"}}
+
+        def send(*a):
+            self.sent.append(a)
+            return self.answers[a[-1]]
+        for patch in (mock.patch.object(gr, "SEND", side_effect=send),
+                      mock.patch.object(gr, "ENTITIES", lambda *a: published),
+                      mock.patch.object(gr, "SOURCES", lambda repo: self.DEFS)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.answers[self.Q] = answer([{"revenue": 10.0}], measures=["total_sales"])
+        self.answers[self.Q.replace("order_items", "overview")] = answer([{"revenue": 10.0}], source="overview")
+        # The data app's source filters, so the same query gives another value there.
+        self.answers[self.Q.replace("order_items", "scoped")] = answer([{"revenue": 7.5}], source="scoped")
+
+    def test_check_runs_a_reproducing_route_on_each_published_copy_in_the_file_that_declares_it(self):
+        gr.check(self.set, self.reply(rev=[self.Q]), self.server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        copies = line["routes"][0]["copies"]
+        # `hidden` is built on order_items too, and the served model does not publish it: not a copy.
+        self.assertEqual([(c["source"], c["model_path"], c["state"]) for c in copies],
+                         [("overview", "overview.malloy", "reproduces"), ("scoped", "app.malloy", "differs")])
+        self.assertEqual(copies[0]["query"], "run: overview -> { aggregate: revenue is total_sales }")
+        self.assertEqual([a[3] for a in self.sent], ["m.malloy", "overview.malloy", "app.malloy"])
+
+    def test_a_package_that_publishes_no_copy_keeps_an_empty_list_and_runs_nothing_more(self):
+        with mock.patch.object(gr, "SOURCES", lambda repo: {"order_items": self.DEFS["order_items"]}):
+            gr.check(self.set, self.reply(rev=[self.Q]), self.server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual(line["routes"][0]["copies"], [])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_routes_stored_before_copies_were_kept_are_filled_in_once_and_free(self):
+        with mock.patch.object(gr, "SOURCES", lambda repo: {}):
+            gr.check(self.set, self.reply(rev=[self.Q], count={"missing": [{"term": "customer", "why": "w"}]}),
+                     self.server)
+        lines = {x["qid"]: x for x in ledger.read_jsonl(self.set / "routes.jsonl")}
+        lines["rev"]["routes"][0].pop("copies")     # as a line written before this round
+        (self.set / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines.values()))
+        self.sent.clear()
+        res = gr.fill_copies(self.set, self.server)
+        self.assertEqual((res["checked"], res["sources"]), (["rev"], {"order_items": ["overview", "scoped"]}))
+        self.assertEqual(res["differs"], ["rev: on scoped the route differs (revenue differ)"])
+        line = gr.routes_for(self.set, "hash-1")["rev"]
+        self.assertEqual([c["state"] for c in line["routes"][0]["copies"]], ["reproduces", "differs"])
+        self.assertEqual(len(self.sent), 2)
+        # Asked again, it runs nothing: the copies are on the line.
+        self.sent.clear()
+        self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], [])
+        self.assertEqual(self.sent, [])
+
+    def test_pin_and_the_record_keep_a_route_s_copies(self):
+        gr.check(self.set, self.reply(rev=[self.Q]), self.server)
+        w = pin.workload(self.set)
+        s = values.Subject(content_hash="hash-1", environment="e", package="p", model_path="m.malloy",
+                           mcp_url="", publisher="", search_mode="lexical")
+        r = pin.routes(self.set, w, s)
+        self.assertEqual([c["source"] for c in r.items[0]["routes"][0]["copies"]], ["overview", "scoped"])
+        st = store.Store(self.root / "record", "p")
+        st.write_routes(r)
+        self.assertEqual(st.routes(r.id), r)
+
+
 if __name__ == "__main__":
     unittest.main()

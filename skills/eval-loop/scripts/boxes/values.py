@@ -118,8 +118,9 @@ class Routes(Value):
     """The routes and needs of a workload's questions on one model version
     (Golden; golden_routes.py, golden_rules "Routes"). Per item: `qid`,
     `golden_sha` (the fixed part the routes were checked against), `routes`
-    (each its `query`, `reading`, `source`, `view`, `joins`, `fields`, `needs`
-    and `state`), `missing` (the definitions the model lacks, so search has
+    (each its `query`, `reading`, `source`, `view`, `joins`, `fields`, `needs`,
+    `state` and `copies`: the published sources built on its source, with
+    what its query gives there), `missing` (the definitions the model lacks, so search has
     nothing to find for them) and `state` (the best route's, or
     `nothing_to_find`, or `none`).
 
