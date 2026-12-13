@@ -7767,7 +7767,8 @@ components:
 
     ManifestEntry:
       description: "One source a run built, and the table it landed in. An external manifest, the file
-        `manifestLocation` names, is a JSON array of these with the read-only fields left out: each entry carries the
+        `manifestLocation` names, is a JSON array of these with the read-only fields left out (`lateRows` and
+        `mergeKeyNotUnique` are not read-only: a host passes them through exactly as Publisher wrote them): each entry carries the
         table's address (`tableName`, and `connectionName` or `destinationName`), `sourceEntityId` and `sourceName`,
         and may carry `modelPath`, `kind`, `columns`, `rowCount`, `callerTableId`, `dataAsOf` and
         `extract`, so the file validates against this schema. An extract's entry (one with `extract`) must carry
@@ -7872,7 +7873,6 @@ components:
                 `incremental` stays in force). Present exactly when the source refreshes incrementally.'
             lateRows:
               type: object
-              readOnly: true
               required:
                 - count
                 - from
@@ -7886,7 +7886,9 @@ components:
                 source is rebuilt in full: a later delta or skip reports what earlier ones found, with its own findings
                 added to `count` and `to` moved up, so `count` is a lower bound. Absent when nothing was found since the
                 last full rebuild. Best-effort: not run for a pair table or a string watermark, and a check that fails or runs past 60 seconds leaves what was carried. While the manifest is
-                bound, the version warns with code `incremental-late-rows`. The same field as v0's."
+                bound, the version warns with code `incremental-late-rows`. Not read-only: an external manifest
+                carries it, and a host passes it through exactly as Publisher wrote it, never computing or editing it;
+                one the host leaves out drops the warning. The same field as v0's."
               properties:
                 count:
                   type: integer
@@ -7902,7 +7904,6 @@ components:
                     value itself, so no row at it is counted."
             mergeKeyNotUnique:
               type: object
-              readOnly: true
               required:
                 - mergeKeys
               description: "For a source refreshed incrementally with `merge_key=`: present when this run's newest check
@@ -7911,8 +7912,12 @@ components:
                 recorded (`incremental` is absent) and the next refresh rebuilds in full again; on Snowflake, a delta
                 that committed and left a key repeated reports it beside `refreshed: delta`. The finding the version's
                 warning `incremental-merge-key-not-unique` names, carried on the run so a host reads it on any
-                replica. Absent when the key held, when the check could not run, and for a source with no `merge_key=`.
-                The same field as v0's."
+                replica. On an entry the run carried without building the source, it is the earlier build's finding,
+                carried as it was, not a check this run made. Not read-only: every replica builds the warning from the
+                bound manifest's field, so an external manifest carries it, and a host passes it through exactly as
+                Publisher wrote it, never computing or editing it; one the host leaves out drops the warning. Absent
+                when the key held, when the check could not run, and for a source with no `merge_key=`. The same field
+                as v0's."
               properties:
                 mergeKeys:
                   type: array
@@ -11058,7 +11063,8 @@ components:
         manifestLocation:
           type: string
           description: "The location of an externally computed manifest bound to this version: a JSON array of `ManifestEntry`
-            with its read-only fields left out. Absent when none is bound, and the version serves from the warehouse.
+            with its read-only fields left out, `lateRows` and `mergeKeyNotUnique` passed through exactly as Publisher
+            wrote them. Absent when none is bound, and the version serves from the warehouse.
             Set with `PATCH`; `null` clears it, and a version a host has bound stays live after a clear, a reload or
             a restart."
         gitCommitSha:

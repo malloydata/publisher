@@ -15804,9 +15804,13 @@ components:
             beside `refresh: delta`. It is the finding the package warning
             `incremental-merge-key-not-unique` names, carried here so
             a host reads it from the run, on any replica, rather than from a
-            log. Absent when the key held, when the check could not run
-            (`incremental-check-failed`), and for a source with no
-            `merge_key=`.
+            log. On an entry the run carried without building the source, it
+            is the earlier build's finding, carried as it was, not a check
+            this run made. Every replica builds the warning from the bound
+            manifest's field, so a host that stores and serves manifests
+            keeps it as written. Absent when the key held, when the check
+            could not run (`incremental-check-failed`), and for a source with
+            no `merge_key=`.
           properties:
             mergeKeys:
               type: array
