@@ -123,6 +123,13 @@ import {
 } from "./request_overlay";
 
 /**
+ * The warning a `/compile` with `includeSql` carries when it withholds the
+ * SQL: no model in the package to govern the query with (rule K-1). Name
+ * pending: Kyle.
+ */
+export const COMPILE_SQL_WITHHELD_CODE = "compile-sql-withheld";
+
+/**
  * Append-scope compile refusals, by reason.
  *
  * Labelled so a dependency outage is distinguishable from a caller sending
@@ -1632,8 +1639,19 @@ async function compileVirtualFile(
          ctx.callerRegion,
       );
       // Policy over data (K-1): SQL only from the runnable governance
-      // returned. With no gate model (a package that serves no model) there
-      // is nothing to govern with, so there is no SQL either.
+      // returned. With no gate model (a package that serves no model yet)
+      // there is nothing to govern with, so the SQL is withheld, and said so.
+      const sqlWithheld: LogMessage[] =
+         includeSql && queryMaterializer && hasRunnable && !governed
+            ? ([
+                 {
+                    severity: "warn",
+                    code: COMPILE_SQL_WITHHELD_CODE,
+                    message:
+                       "sql is withheld: the package serves no model yet, so there is no model to decide this query's gates with. Publish or reload a model in the package, then compile again.",
+                 },
+              ] as LogMessage[])
+            : [];
       if (includeSql && governed && hasRunnable) {
          try {
             sql = await compiledSQL(governed, { givens });
@@ -1700,6 +1718,7 @@ async function compileVirtualFile(
             ...nearMissProblems,
             ...parameterDefaultProblems,
             ...loadCheckProblems,
+            ...sqlWithheld,
          ]),
          sql,
       };

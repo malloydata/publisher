@@ -31,7 +31,7 @@ import type {
 } from "@malloydata/malloy";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { computeSqlFingerprint } from "./entities/dim_index_entity_id";
-import { unfinalizedPostgresSQL } from "./materialization";
+import { unfinalizedPostgresSQL } from "./materialization/domain/collation";
 import type { GeneratedDescription } from "./extracts/storage_rewrite";
 
 declare const PROBE: unique symbol;

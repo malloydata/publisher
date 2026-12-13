@@ -111,10 +111,20 @@ interface Site {
    line: number;
 }
 
-/** Every read of a SQL member of something that compiles a query. */
+/**
+ * Every read of a SQL member of something that compiles a query: a property
+ * access (`x.getSQL`), an element access by a literal (`x["getSQL"]`), or a
+ * destructuring (`const { getSQL } = x`, `{ getSQL: f }`).
+ */
 function sqlSites(): Site[] {
    const sites: Site[] = [];
    for (const sf of files) {
+      const at = (node: ts.Node, member: string) =>
+         sites.push({
+            file: rel(sf.fileName),
+            member,
+            line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+         });
       const visit = (node: ts.Node): void => {
          if (
             ts.isPropertyAccessExpression(node) &&
@@ -124,11 +134,35 @@ function sqlSites(): Site[] {
                node.name.text,
             )
          ) {
-            sites.push({
-               file: rel(sf.fileName),
-               member: node.name.text,
-               line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1,
-            });
+            at(node, node.name.text);
+         }
+         if (
+            ts.isElementAccessExpression(node) &&
+            ts.isStringLiteralLike(node.argumentExpression) &&
+            SQL_MEMBERS.has(node.argumentExpression.text) &&
+            compilesOrAny(
+               checker.getTypeAtLocation(node.expression),
+               node.argumentExpression.text,
+            )
+         ) {
+            at(node, node.argumentExpression.text);
+         }
+         if (ts.isObjectBindingPattern(node)) {
+            const from = checker.getTypeAtLocation(node);
+            for (const element of node.elements) {
+               const key = element.propertyName ?? element.name;
+               const member =
+                  ts.isIdentifier(key) || ts.isStringLiteralLike(key)
+                     ? key.text
+                     : undefined;
+               if (
+                  member !== undefined &&
+                  SQL_MEMBERS.has(member) &&
+                  compilesOrAny(from, member)
+               ) {
+                  at(element, member);
+               }
+            }
          }
          ts.forEachChild(node, visit);
       };

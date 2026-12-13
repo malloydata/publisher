@@ -17,7 +17,8 @@ import {
 import { captureDatabaseContract } from "../../run/column_contract_capture";
 import { type Binding, makeSnapshot } from "../../domain/binding";
 import { DUCKDB_COLLATION } from "./duckdb";
-import { POSTGRES_COLLATION, unfinalizedPostgresSQL } from "./postgres";
+import { POSTGRES_COLLATION } from "./postgres";
+import { unfinalizedPostgresSQL } from "../../domain/collation";
 
 /** The reads over a connection, through the I/O `collation/catalog_io.ts` builds. */
 const duckdbCollation = (c: Connection, sql: string) =>
