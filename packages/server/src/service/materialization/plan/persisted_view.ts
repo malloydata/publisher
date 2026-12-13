@@ -115,6 +115,7 @@ import { persistedViewCompanionHref } from "../text/read_text";
 import {
    type PersistedQueryPlan,
    type PersistedViewPlan,
+   viewSubject,
 } from "../domain/table_plans";
 import {
    declaredPersistQueries,
@@ -398,7 +399,7 @@ export function persistedViewRefusalFinding(
 ): PackageAnnotationFinding {
    const on = `${spellingText(refusal.spelling)} on view "${refusal.viewName}" of source "${refusal.sourceName}"`;
    const route = refusal.spelling ?? "@";
-   const subject = `${refusal.sourceName} -> ${refusal.viewName}`;
+   const subject = viewSubject(refusal);
    const { outcome } = refusal;
    if ("malformed" in outcome) {
       return {

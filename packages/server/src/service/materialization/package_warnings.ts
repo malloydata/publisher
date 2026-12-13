@@ -41,6 +41,8 @@ import {
    isPersistedQuerySourceID,
    isRollupOrigin,
    type MaterializePlan,
+   persistedQueryName,
+   viewSubject,
 } from "./domain/table_plans";
 import type {
    BuildPlan,
@@ -642,10 +644,8 @@ function authoredSubject(
    >,
 ): string {
    const view = persistedViews[sourceID];
-   if (view) return `${view.sourceName} -> ${view.viewName}`;
-   return isPersistedQuerySourceID(sourceID)
-      ? name.replace(/__query$/, "")
-      : name;
+   if (view) return viewSubject(view);
+   return isPersistedQuerySourceID(sourceID) ? persistedQueryName(name) : name;
 }
 
 /**
@@ -686,7 +686,7 @@ export function asOfBuildWarnings(
       const view = persistedViews[sourceID];
       const query =
          view === undefined && isPersistedQuerySourceID(sourceID)
-            ? table.name.replace(/__query$/, "")
+            ? persistedQueryName(table.name)
             : undefined;
       const subject = authoredSubject(sourceID, table.name, persistedViews);
       const what = view

@@ -80,6 +80,7 @@ import {
    isPersistedQuerySourceID,
    type PersistedQueryPlan,
    type PersistedViewPlan,
+   viewSubject,
 } from "../domain/table_plans";
 import { SourceMap } from "../text/source_map";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
@@ -440,7 +441,7 @@ export class PersistedViewServe extends PersistedResultLeg<
          variant,
          table,
          modelPath: this.host.modelPath(),
-         subject: `${plan.sourceName} -> ${plan.viewName}`,
+         subject: viewSubject(plan),
          cacheScope: variant.cacheScope,
          compilerKey: this.compilerKeyOf(plan.buildSourceID),
       });

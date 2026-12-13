@@ -51,6 +51,7 @@ import {
    isPersistedResultSourceID,
    type PersistSourceGateOutcome,
    type TablePlan,
+   persistedQueryName,
 } from "../domain/table_plans";
 import {
    buildReadsCurrentTime,
@@ -741,7 +742,7 @@ export function persistedResultSubject(
    if (isPersistedQuerySourceID(source.sourceID)) {
       const name =
          plan?.persistedQueries?.[source.sourceID]?.queryName ??
-         source.name.replace(/__query$/, "");
+         persistedQueryName(source.name);
       return {
          label: `${sigil} query '${name}'`,
          ...(spelling ? { spelling } : {}),

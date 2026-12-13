@@ -78,6 +78,19 @@ export function isPersistedResultSourceID(sourceID: string): boolean {
    );
 }
 
+/** A persisted view as its author names it: `<source> -> <view>`. */
+export function viewSubject(view: {
+   sourceName: string;
+   viewName: string;
+}): string {
+   return `${view.sourceName} -> ${view.viewName}`;
+}
+
+/** A persisted named query's name, from its build source's (`<query>__query`). */
+export function persistedQueryName(buildSourceName: string): string {
+   return buildSourceName.replace(/__query$/, "");
+}
+
 /**
  * Whether `sourceID` is a persisted named query's generated build source
  * (`<query>__query`), not a persisted view's: how it is reported, and its
