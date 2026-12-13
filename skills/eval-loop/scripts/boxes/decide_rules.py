@@ -43,7 +43,7 @@ OUTCOMES = ("kept", "dropped", "undecided")
 # latency_band) and is read from there.
 LATENCY_BAND: float = config.BUILTIN[("performance", "latency_band")]
 # The latency floor: and by more than this many ms ([performance]
-# min_delta_ms). Below it a 2 ms query doubling is jitter.
+# min_delta_ms). Below it a fast query's timed runs differ by noise alone.
 MIN_DELTA_MS: float = config.BUILTIN[("performance", "min_delta_ms")]
 
 # Tries of each target on each side before the targets' rate is read, and
@@ -102,11 +102,10 @@ MOVES = ("faster", "slower", "within")
 def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
           min_delta_ms: float = MIN_DELTA_MS) -> str:
     """`faster`, `slower` or `within`: a query's typical time moved by more
-    than `band` of the old time AND more than `min_delta_ms`. A zero old
-    time cannot be compared and is within."""
+    than `band` of the old time AND more than `min_delta_ms`. An old time of
+    0 has no share to move by, so the floor decides alone."""
     delta = after_ms - before_ms
-    ratio = after_ms / before_ms if before_ms else None
-    if abs(delta) <= min_delta_ms or ratio is None or abs(ratio - 1) <= band:
+    if abs(delta) <= min_delta_ms or (before_ms and abs(after_ms / before_ms - 1) <= band):
         return "within"
     return "faster" if delta < 0 else "slower"
 

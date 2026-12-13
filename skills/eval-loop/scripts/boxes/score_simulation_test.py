@@ -50,7 +50,7 @@ class KeepRule(unittest.TestCase):
     def test_kept_when_the_aimed_queries_would_be_stored_within_budget(self):
         _, d = run(OBJ, ["by_category"])
         self.assertEqual((d.result, d.reason), ("kept", "kept: every aimed item improved (1); no aimed item slower "
-                                                        "by more than 20% and 10 ms; build within budget held (True "
+                                                        "by more than 20% and 30 ms; build within budget held (True "
                                                         "-> True); cost within budget held (True -> True)"))
 
     def test_dropped_when_the_stored_table_would_be_slower_than_the_query_runs_live(self):

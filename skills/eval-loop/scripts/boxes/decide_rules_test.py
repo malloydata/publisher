@@ -65,8 +65,14 @@ class LatencyKeep(unittest.TestCase):
             self.assertEqual(got, want)
 
     def test_the_speed_test(self):
-        self.assertEqual([dr.speed(100, 125), dr.speed(100, 115), dr.speed(25, 30), dr.speed(100, 70)],
+        # Beyond the band (20%) and the floor (30 ms, the owner's ruling L4) both.
+        self.assertEqual(dr.MIN_DELTA_MS, 30.0)
+        self.assertEqual([dr.speed(200, 250), dr.speed(100, 125), dr.speed(200, 230), dr.speed(200, 150)],
                          ["slower", "within", "within", "faster"])
+        # An old time of 0 has no share to move by: the floor decides alone.
+        self.assertEqual([dr.speed(0, 5000), dr.speed(0, 30), dr.speed(0, 0)], ["slower", "within", "within"])
+        # A set may set its own floor: 100 ms suits a warehouse.
+        self.assertEqual(dr.speed(200, 290, min_delta_ms=100), "within")
 
 
 class DecideQuality(unittest.TestCase):

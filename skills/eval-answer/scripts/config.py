@@ -23,7 +23,7 @@ the servers and paths every step of a run needs:
     budget_ms    = 2000        # a query slower than this is marked slow
     repeats      = 3           # timed calls per query, after one warm-up
     latency_band = 0.2         # a change under 20% is noise, not faster or slower
-    min_delta_ms = 10          # and so is a change under 10 ms, whatever its share
+    min_delta_ms = 30          # and so is a change under 30 ms, whatever its share
     table_storage = "warehouse"  # where a materialized table may live: warehouse, lake, either
 
 A value is taken from a flag first, then this file, then `set.json`, then a
@@ -232,11 +232,14 @@ BUILTIN: dict[tuple[str, str], Any] = {
     ("performance", "repeats"): 3,
     # The latency keep rule's band and floor (eval-loop's boxes/decide_rules.py
     # reads them here): a query moved only when its time changed by more than
-    # 20% AND by more than 10 ms. 20%: one unchanged package replayed twice
-    # on a loaded machine measured 11 to 24% apart. 10 ms: below it a 2 ms
-    # query doubling is jitter. Set both from the environment's own noise.
+    # 20% AND by more than 30 ms. 20%: one unchanged package replayed twice
+    # on a loaded machine measured 11 to 24% apart. 30 ms: the three timed
+    # runs of one fast query on FeederWatch usually differed by 3 to 4 ms and
+    # by 25 ms in the worst tenth, so 30 ms is just above that noise. A
+    # warehouse is noisier: 100 ms suits one. Set both from the environment's
+    # own noise.
     ("performance", "latency_band"): 0.2,
-    ("performance", "min_delta_ms"): 10.0,
+    ("performance", "min_delta_ms"): 30.0,
     # The cheapest option that meets every domain's targets (eval-loop's
     # domains.py): fast first, then cheap.
     ("performance", "objective"): "targets",

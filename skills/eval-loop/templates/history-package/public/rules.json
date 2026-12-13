@@ -52,7 +52,7 @@
   "latency_band": 0.2,
   "max_candidates": 3,
   "max_rerun_rounds": 2,
-  "min_delta_ms": 10.0,
+  "min_delta_ms": 30.0,
   "min_tries": 3,
   "min_tries_one_target": 5,
   "regression_fails": 2,

@@ -176,8 +176,8 @@ is never chosen.
   `query-performance.md` section 1.
 - **The band.** A query is faster or slower only when its time moved by more
   than the band (`[performance] latency_band`, default 0.2 of the old time)
-  AND by more than the floor (`[performance] min_delta_ms`, default 10 ms); a
-  smaller change is noise. Set both from the environment: replay the
+  AND by more than the floor (`[performance] min_delta_ms`, default 30 ms); a
+  smaller change is noise. A query at 0 ms before is slower once it passes the floor. Set both from the environment: replay the
   unchanged package twice and look at the largest move (`query-performance.md`
   section 2). The defaults live in `../scripts/boxes/decide_rules.py`.
 - **Compare like with like.** A confirm run counts only against a baseline

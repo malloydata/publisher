@@ -122,7 +122,7 @@ Set it in `eval.toml`. It is not part of the set, so it does not move
 budget_ms    = 2000   # a query slower than this is marked slow; unset, nothing is
 repeats      = 3      # timed calls per query, after one warm-up
 latency_band = 0.2    # see latency-concepts.md, "The keep rule"
-min_delta_ms = 10
+min_delta_ms = 30    # 100 suits a warehouse, whose timings are noisier
 serving      = "lake"       # where stored tables live: "lake" or "warehouse"
 freshness_hours = 24  # how old any domain's data may be
 tail_ms      = 1000   # how slow any domain's slowest runs, tiles and reports may be
