@@ -200,6 +200,10 @@ export function parseBindingRecord(
    return { generation: generation as number, handles };
 }
 
+/** An RFC 3339 date-time with a zone (`date-time` in the API). */
+const ISO_DATE_TIME =
+   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
 /** One pushed finding: an error in the shared finding shape, about `handle`. */
 function parseFinding(
    value: unknown,
@@ -231,6 +235,15 @@ function parseFinding(
    if (severity !== "error") {
       return refuse(
          `has ${at} whose \`severity\` is not \`error\`: only an error refuses.`,
+      );
+   }
+   // A date-time, as `LoadFinding.detectedAt` answers it on `GET …/inputs`.
+   if (
+      !ISO_DATE_TIME.test(detectedAt) ||
+      Number.isNaN(Date.parse(detectedAt))
+   ) {
+      return refuse(
+         `has ${at} whose \`detectedAt\` is not an RFC 3339 date-time, such as 2026-12-12T00:00:00.000Z.`,
       );
    }
    const location = isObj(value.location) ? value.location : undefined;

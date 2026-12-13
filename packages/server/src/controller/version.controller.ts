@@ -258,6 +258,7 @@ export class VersionController {
          row.versionId,
          record,
          loaded.loaded,
+         row,
       );
       return {
          inputs: served.inputsAnswer().inputs ?? [],

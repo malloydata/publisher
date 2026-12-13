@@ -198,6 +198,19 @@ export interface VersionHost<P> {
       record: BindingRecord,
    ): void;
    /**
+    * Check the binding record a placement or a manifest bind carries against
+    * `loaded`'s contract, applying nothing: throws the 400
+    * {@link applyBindingRecord} would, so a record that would be refused is
+    * refused before the manifest changes. A record no newer than the one
+    * applied is passed over, as applying it would be.
+    */
+   checkBindingRecord?(
+      packageName: string,
+      versionId: string,
+      loaded: P,
+      record: BindingRecord,
+   ): void;
+   /**
     * Forget the binding record a publish refused before its row was written
     * applied (its generation and verdicts), so a retry applies it again.
     */
@@ -1005,6 +1018,18 @@ export class VersionService<P = unknown> {
       // One fetch of the manifest for the binds below: a bind that failed
       // reports no bound manifest, so the second would read it again.
       const loaded = await this.sharingManifestFetches(async () => {
+         // A binding record the placement would refuse changes nothing: it
+         // is checked against the version's contract before the manifest is
+         // written or bound (docs/inputs.md, §3: an invalid record binds
+         // nothing).
+         if (newManifest && options.bindingRecord && host.checkBindingRecord) {
+            host.checkBindingRecord(
+               packageName,
+               versionId,
+               await this.cache.get(packageName, versionId),
+               options.bindingRecord,
+            );
+         }
          if (newManifest) {
             version = await this.registry.setVersionManifestPath(
                this.environmentId,
@@ -1616,6 +1641,19 @@ export class VersionService<P = unknown> {
       const resident = this.cache.peek(packageName, versionId);
       let loaded = resident;
       try {
+         // A binding record the bind would refuse binds nothing: checked
+         // against the version's contract, on a copy loaded under the
+         // manifest it serves now, before the new one is written, so no
+         // read reaches the proposed manifest (docs/inputs.md, §3).
+         if (bindingRecord && host.checkBindingRecord) {
+            loaded ??= await this.loadOrRefuse(packageName, versionId);
+            host.checkBindingRecord(
+               packageName,
+               versionId,
+               loaded,
+               bindingRecord,
+            );
+         }
          await this.registry.setVersionManifestPath(
             this.environmentId,
             packageName,

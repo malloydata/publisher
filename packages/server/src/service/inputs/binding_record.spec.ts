@@ -191,6 +191,32 @@ describe("a binding record's body", () => {
       });
    });
 
+   it("refuses a finding whose detectedAt is not a date-time, and keeps Publisher's own", () => {
+      const body = (detectedAt: string) => ({
+         generation: 1,
+         handles: [
+            {
+               connectionName: "duckdb",
+               handle: "t",
+               verdict: "refused",
+               reason: "refused",
+               findings: [{ ...finding(), detectedAt }],
+            },
+         ],
+      });
+      for (const bad of ["unknown", "2026-12-12", "2026-13-40T00:00:00Z"]) {
+         expect(() => parseBindingRecord(body(bad))).toThrow(/detectedAt/);
+      }
+      for (const good of [
+         new Date().toISOString(),
+         "2026-12-12T00:00:00+01:00",
+      ]) {
+         expect(
+            parseBindingRecord(body(good)).handles[0].findings?.[0].detectedAt,
+         ).toBe(good);
+      }
+   });
+
    it("refuses a handle under the prefix reserved for built tables", () => {
       const built = {
          connectionName: "duckdb",
@@ -373,6 +399,71 @@ describe("a host's push of a version's binding record", () => {
    });
 });
 
+describe("a push that waited for the version's lock", () => {
+   it("applies nothing to a version archived, or published again, while it waited", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const versions = env.getVersionService()!;
+      const row = await versions.getVersion(PKG, "1.0.0");
+      // A different instance of the version: the push resolved an older row.
+      const error = await env
+         .pushBindingRecord(
+            PKG,
+            "1.0.0",
+            record(1, connectionName, handle, "refused"),
+            loaded,
+            { ...row, createdAt: new Date(row.createdAt.getTime() - 1000) },
+         )
+         .catch((e: unknown) => e);
+      expect(error).toMatchObject({ reason: "VERSION_CONFLICT" });
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBeNull();
+      expect(loaded.refusedInputCount()).toBe(0);
+      // Archived once another version is latest: refused, applying nothing.
+      await publish(env, csvSource("1.1.0"));
+      await versions.setArchived(PKG, "1.0.0", true);
+      const archived = await env
+         .pushBindingRecord(
+            PKG,
+            "1.0.0",
+            record(1, connectionName, handle, "refused"),
+            loaded,
+            row,
+         )
+         .catch((e: unknown) => e);
+      expect(archived).toMatchObject({ reason: "VERSION_ARCHIVED" });
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBeNull();
+      expect(loaded.refusedInputCount()).toBe(0);
+   });
+});
+
+describe("a package delete", () => {
+   it("forgets its versions' binding records, so the same version published again starts at no generation", async () => {
+      const { env, connectionName, handle } = await served();
+      await env.pushBindingRecord(
+         PKG,
+         "1.0.0",
+         record(9, connectionName, handle, "bound"),
+         await version(env, "1.0.0"),
+      );
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(9);
+      await env.deletePackage(PKG, {
+         removeRecords: async () => {
+            const row = await repo.getPackageByName(ENV_ID, PKG);
+            return repo.deletePackage(row!.id);
+         },
+      });
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBeNull();
+      await publish(env, csvSource("1.0.0"));
+      const again = await version(env, "1.0.0");
+      await env.pushBindingRecord(
+         PKG,
+         "1.0.0",
+         record(1, connectionName, handle, "refused"),
+         again,
+      );
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(1);
+   });
+});
+
 describe("a push while a load finishes", () => {
    it("reaches the copy a load accepted before it is cached", async () => {
       const { env, loaded, connectionName, handle } = await served();
@@ -521,6 +612,64 @@ describe("a binding record on a placement and a manifest bind (I16)", () => {
       const placed = await place(env, location, refused);
       expect(placed.refusedInputCount()).toBe(1);
       expect(env.appliedGenerationOf(PKG, "1.3.0")).toBe(1);
+   });
+
+   it("refuses a placement or a bind whose record names an unknown handle before its manifest is written", async () => {
+      const { env, connectionName } = await served();
+      const versions = env.getVersionService()!;
+      const manifest = path.join(root, "manifest.json");
+      fs.writeFileSync(
+         manifest,
+         JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
+      );
+      const registry = (
+         versions as unknown as {
+            registry: { setVersionManifestPath: (...a: unknown[]) => unknown };
+         }
+      ).registry;
+      const writes = spyOn(registry, "setVersionManifestPath");
+      const unknown = record(1, connectionName, "no_such_table", "refused");
+      try {
+         // A placement of the version already published.
+         await expect(
+            versions.publish(
+               PKG,
+               async (stagingPath) => {
+                  await fs.promises.cp(
+                     path.join(root, "sources", "csv-1.0.0"),
+                     stagingPath,
+                     { recursive: true },
+                  );
+               },
+               {
+                  sourceLocation: path.join(root, "sources", "csv-1.0.0"),
+                  promotion: "on-publish",
+                  manifestLocation: manifest,
+                  bindingRecord: unknown,
+               },
+            ),
+         ).rejects.toThrow(/reads no handle no_such_table/);
+         expect((await versions.getVersion(PKG, "1.0.0")).manifestPath).toBe(
+            null,
+         );
+         // A manifest bind of a version not loaded.
+         versions.cache.evict(PKG, "1.0.0");
+         await expect(
+            controllerFor(env).setManifest(ENV_NAME, PKG, "1.0.0", {
+               manifestLocation: manifest,
+               bindingRecord: unknown,
+            }),
+         ).rejects.toThrow(/reads no handle no_such_table/);
+         // Never written, so no read reached the proposed manifest.
+         expect(
+            writes.mock.calls.filter((call) => call.includes(manifest)),
+         ).toEqual([]);
+         expect((await versions.getVersion(PKG, "1.0.0")).manifestPath).toBe(
+            null,
+         );
+      } finally {
+         writes.mockRestore();
+      }
    });
 
    it("applies on a manifest bind, beside a null manifestLocation", async () => {

@@ -3721,6 +3721,8 @@ export class Environment {
                   "placement",
                   loaded,
                ),
+            checkBindingRecord: (packageName, versionId, loaded, record) =>
+               this.checkBindingRecord(packageName, versionId, record, loaded),
             discardBindingRecord: (packageName, versionId) =>
                this.forgetBindingRecord(packageName, versionId),
             recordContractLocation: (packageName, version, location) =>
@@ -3941,6 +3943,12 @@ export class Environment {
       versionId: string,
       record: BindingRecord,
       loaded: Package,
+      /**
+       * The version row the caller resolved `loaded` from: under the lock,
+       * the push applies only to that same published instance, never to
+       * one archived, deleted or published again while it waited.
+       */
+      resolved?: { contentHash: string; createdAt: Date },
    ): Promise<Package> {
       const versions = this.versionService;
       if (!versions) {
@@ -3949,6 +3957,23 @@ export class Environment {
          );
       }
       return versions.withVersionLock(packageName, versionId, async () => {
+         const now = await versions.getVersion(packageName, versionId);
+         if (now.archived) {
+            throw new PackageVersionError(
+               "VERSION_ARCHIVED",
+               `Version ${versionId} of package ${packageName} was archived; its binding record was not applied.`,
+            );
+         }
+         if (
+            resolved &&
+            (now.contentHash !== resolved.contentHash ||
+               now.createdAt.getTime() !== resolved.createdAt.getTime())
+         ) {
+            throw new PackageVersionError(
+               "VERSION_CONFLICT",
+               `Version ${versionId} of package ${packageName} was published again while the push waited; push the record again.`,
+            );
+         }
          this.applyBindingRecord(
             packageName,
             versionId,
@@ -4037,6 +4062,24 @@ export class Environment {
    }
 
    /**
+    * Check a placement's or a manifest bind's binding record against
+    * `loaded`'s contract, applying nothing ({@link applyBindingRecord}'s
+    * 400s). A record no newer than the applied generation is passed over.
+    */
+   private checkBindingRecord(
+      packageName: string,
+      versionId: string,
+      record: BindingRecord,
+      loaded: Package,
+   ): void {
+      const applied = this.appliedGenerations.get(
+         versionInputsKey(packageName, versionId),
+      );
+      if (applied !== undefined && record.generation <= applied) return;
+      recordVerdicts(record, loaded.getInputContract(), new Date());
+   }
+
+   /**
     * Forget what this server holds of a version's binding record: its
     * applied generation, the verdicts a later load keeps, and its compiled
     * copy. For a version whose row is gone, or a publish refused before its
@@ -4047,6 +4090,21 @@ export class Environment {
       this.appliedGenerations.delete(key);
       this.lastVerdicts.delete(key);
       this.compiledCopies.delete(key);
+   }
+
+   /** {@link forgetBindingRecord} for every version of `packageName`. */
+   private forgetPackageBindingRecords(packageName: string): void {
+      for (const map of [
+         this.appliedGenerations,
+         this.lastVerdicts,
+         this.compiledCopies,
+      ] as Map<string, unknown>[]) {
+         for (const key of [...map.keys()]) {
+            if ((JSON.parse(key) as string[])[0] === packageName) {
+               map.delete(key);
+            }
+         }
+      }
    }
 
    /** `/status` `degraded` for this environment's loaded versions (docs/inputs.md, §6). */
@@ -8119,6 +8177,9 @@ export class Environment {
             }
             if (versioned && this.versionService) {
                this.versionService.forgetPackage(packageName);
+               // A version published again under one of these ids starts with
+               // no binding record applied, as after a version's own delete.
+               this.forgetPackageBindingRecords(packageName);
                // Its rows went with removeRecords (or before this was called).
                // Until this read lands, /status still lists the versions, as
                // not loaded: the window between a row's write and its read

@@ -9,6 +9,7 @@ import { requestContractLocation } from "../service/inputs/contract_location";
 import {
    type BindingRecord,
    parseBindingRecord,
+   recordVerdicts,
 } from "../service/inputs/binding_record";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
@@ -665,7 +666,7 @@ export class PackageController {
       );
       requireVersionRules(environmentName, environment.getVersionService());
       // The request's own fields, refused as a versioned publish refuses them.
-      const { contractLocation } = versionedPublishFields(body);
+      const { contractLocation, bindingRecord } = versionedPublishFields(body);
       // A host's contract, loaded with as the publish would (docs/inputs.md,
       // §2): one that holds no contract fails the dry run as it fails the
       // publish.
@@ -690,6 +691,16 @@ export class PackageController {
                readVersion: true,
                ...(contract ? { inputs: { contract } } : {}),
                describe: async (pkg, versionId) => {
+                  // A binding record the publish would refuse (a handle the
+                  // version does not read, a binding-target change) fails
+                  // the dry run too; nothing of it is applied.
+                  if (bindingRecord) {
+                     recordVerdicts(
+                        bindingRecord,
+                        pkg.getInputContract(),
+                        new Date(),
+                     );
+                  }
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.
                   const mz = pkg.materialization();

@@ -1559,6 +1559,36 @@ describe("PackageController.dryRunPackage", () => {
       expect(seen[0].readVersion).toBe(true);
    });
 
+   it("refuses a binding record the publish would refuse, and applies none", async () => {
+      const contract = {
+         inputs: [{ connectionName: "lake", handle: "orders", kind: "table" }],
+      };
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            { ...loadedPackage, getInputContract: () => contract },
+            undefined,
+         ),
+      );
+      const withRecord = (handle: string) => ({
+         ...body,
+         bindingRecord: {
+            generation: 1,
+            handles: [
+               {
+                  connectionName: "lake",
+                  handle,
+                  verdict: "bound",
+                  reason: "healed",
+               },
+            ],
+         },
+      });
+      await expect(
+         controller.dryRunPackage("env", withRecord("absent") as never),
+      ).rejects.toThrow(/reads no handle absent/);
+      await controller.dryRunPackage("env", withRecord("orders") as never);
+   });
+
    it("forwards the input contract a dry run's load captured", async () => {
       const inputs = {
          inferredContracts: [{ connectionName: "lake", table: "orders" }],
