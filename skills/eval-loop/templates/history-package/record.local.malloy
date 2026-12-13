@@ -1,0 +1,279 @@
+// The stored record: one source per table record.py stores (record.SCHEMA), named for the table,
+// with its key. Nothing else: every other model file imports this one, and is the same local and hosted.
+// Two forms ship, record.local.malloy (each table a Parquet file in the package's rows/ folder) and
+// record.hosted.malloy (each a keyed table in the hosted record database). They differ only in each
+// source's table line. history_model.py lays one down as record.malloy, by the set's [storage] kind.
+
+#(doc) Every stored workflow row: one per workflow_run_id.
+source: workflow is duckdb.table('rows/workflow.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored step row: one per workflow_run_id, seq and event.
+source: step is duckdb.table('rows/step.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored measurement row: one per run_id.
+source: measurement is duckdb.table('rows/measurement.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored measurement_void row: one per run_id.
+source: measurement_void is duckdb.table('rows/measurement_void.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored answer_override row: one per run_id, qid and attempt.
+source: answer_override is duckdb.table('rows/answer_override.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored judge_check row: one per workflow_run_id and run_id.
+source: judge_check is duckdb.table('rows/judge_check.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored tool_call row: one per run_id, qid, attempt and seq.
+source: tool_call is duckdb.table('rows/tool_call.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored search_target row: one per run_id, qid, attempt, seq and target_index.
+source: search_target is duckdb.table('rows/search_target.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored search_hit row: one per run_id, qid, attempt, seq, target_index and entity_id.
+source: search_hit is duckdb.table('rows/search_hit.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored host_build row: one per run_id and build_id.
+source: host_build is duckdb.table('rows/host_build.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored host_build_unit row: one per run_id, build_id, unit_kind and name.
+source: host_build_unit is duckdb.table('rows/host_build_unit.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored message row: one per run_id, qid, attempt, seq and part.
+source: message is duckdb.table('rows/message.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored issue row: one per run_id, issue_id and qid.
+source: issue is duckdb.table('rows/issue.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored check row: one per workflow_run_id and check_n.
+source: check is duckdb.table('rows/check.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored check_try_run row: one per workflow_run_id, check_n and run_id.
+source: check_try_run is duckdb.table('rows/check_try_run.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored check_try_split row: one per workflow_run_id, check_n, side and split.
+source: check_try_split is duckdb.table('rows/check_try_split.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored candidate row: one per candidate_id.
+source: candidate is duckdb.table('rows/candidate.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored candidate_run row: one per candidate_id and run_id.
+source: candidate_run is duckdb.table('rows/candidate_run.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored candidate_target row: one per candidate_id and qid.
+source: candidate_target is duckdb.table('rows/candidate_target.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored candidate_event row: one per candidate_id and event.
+source: candidate_event is duckdb.table('rows/candidate_event.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored decision row: one per candidate_id and round.
+source: decision is duckdb.table('rows/decision.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored model_edit row: one per edit_id.
+source: model_edit is duckdb.table('rows/model_edit.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored log_sample row: one per sample_id.
+source: log_sample is duckdb.table('rows/log_sample.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored option row: one per simulation_id and option.
+source: option is duckdb.table('rows/option.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored option_query row: one per simulation_id, option and query_id.
+source: option_query is duckdb.table('rows/option_query.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored domain_result row: one per simulation_id, option, domain and recorded_from.
+source: domain_result is duckdb.table('rows/domain_result.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored build row: one per build_id.
+source: build is duckdb.table('rows/build.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored source_size row: one per target, source, kind, grain and measured_at.
+source: source_size is duckdb.table('rows/source_size.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored price_card row: one per workflow_run_id.
+source: price_card is duckdb.table('rows/price_card.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored set_version row: one per target and set_sha.
+source: set_version is duckdb.table('rows/set_version.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored set_member row: one per target, set_sha and qid.
+source: set_member is duckdb.table('rows/set_member.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored set_audit row: one per workflow_run_id.
+source: set_audit is duckdb.table('rows/set_audit.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored case row: one per target, qid, content_sha and revision, every revision kept.
+source: case_row is duckdb.table('rows/case.parquet') extend {
+  dimension: row_key is concat(`key`, '|', revision::string)
+  primary_key: row_key
+}
+
+#(doc) Every stored golden row: one per target, qid, content_sha and revision, every revision kept.
+source: golden is duckdb.table('rows/golden.parquet') extend {
+  dimension: row_key is concat(`key`, '|', revision::string)
+  primary_key: row_key
+}
+
+#(doc) Every stored review row: one per target, qid and revision, every revision kept.
+source: review is duckdb.table('rows/review.parquet') extend {
+  dimension: row_key is concat(`key`, '|', revision::string)
+  primary_key: row_key
+}
+
+#(doc) Every stored case_ask row: one per target, qid and sample_id.
+source: case_ask is duckdb.table('rows/case_ask.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored set_meta row: one per target and revision, every revision kept.
+source: set_meta is duckdb.table('rows/set_meta.parquet') extend {
+  dimension: row_key is concat(`key`, '|', revision::string)
+  primary_key: row_key
+}
+
+#(doc) Every stored target row: one per environment, target and revision, every revision kept.
+source: target is duckdb.table('rows/target.parquet') extend {
+  dimension: row_key is concat(`key`, '|', revision::string)
+  primary_key: row_key
+}
+
+#(doc) Every stored workload row: one per workload_id and set_sha.
+source: workload is duckdb.table('rows/workload.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored workload_item row: one per workload_id, set_sha and qid.
+source: workload_item is duckdb.table('rows/workload_item.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored subject row: one per subject_id.
+source: subject is duckdb.table('rows/subject.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored measurement_item row: one per run_id and qid.
+source: measurement_item is duckdb.table('rows/measurement_item.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored scorecard row: one per scorecard_id.
+source: scorecard is duckdb.table('rows/scorecard.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored comparison row: one per comparison_id.
+source: comparison is duckdb.table('rows/comparison.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored comparison_item row: one per comparison_id and qid.
+source: comparison_item is duckdb.table('rows/comparison_item.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored search_need row: one per scorecard_id, qid and need.
+source: search_need is duckdb.table('rows/search_need.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored finding row: one per finding_id.
+source: finding is duckdb.table('rows/finding.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored finding_item row: one per finding_id and qid.
+source: finding_item is duckdb.table('rows/finding_item.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored verdict row: one per scorecard_id and qid.
+source: verdict is duckdb.table('rows/verdict.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored agreement row: one per agreement_id.
+source: agreement is duckdb.table('rows/agreement.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored agreement_item row: one per agreement_id and qid.
+source: agreement_item is duckdb.table('rows/agreement_item.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored scorer row: one per target and scorer_id.
+source: scorer is duckdb.table('rows/scorer.parquet') extend {
+  primary_key: `key`
+}
+
+#(doc) Every stored subject_field row: one per subject_id, source and name.
+source: subject_field is duckdb.table('rows/subject_field.parquet') extend {
+  primary_key: `key`
+}
+
+// Not a stored table, and the one exception to the rule above: two constant rows, because Malloy has
+// no union. measurement_splits (answers.malloy) counts an answer once in its own split and once in `all`.
+source: split_levels is duckdb.sql("""select 'split' as level union all select 'all' as level""")
