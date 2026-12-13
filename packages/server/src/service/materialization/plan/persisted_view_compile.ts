@@ -474,7 +474,7 @@ async function persistedQueryRefusalReason(
    // has no value at build, so the companion that declares the query's build
    // source would not compile, leaving out every persisted view and query of
    // the model. One with a default is refused by the build target's own
-   // check (build_plan.ts, `withoutGivenReadingTargets`).
+   // check (build_plan.ts, `companionBuilds`).
    const declared = (modelDef as { givens?: Record<string, unknown> } | null)
       ?.givens;
    const unvalued = (givens ?? []).some(

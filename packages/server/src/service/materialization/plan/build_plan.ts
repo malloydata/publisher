@@ -153,6 +153,7 @@ import {
    originOfNotBuiltCode,
    refusalCodesOf,
    refusalFinding,
+   type PlanRefusal,
    type QueryRefusal,
    type ViewRefusal,
 } from "./refusal";
@@ -620,28 +621,61 @@ function addCompanionOutcome(
 }
 
 /**
- * `all` less every target whose build reads a given, each of whose sources
- * is handed to `refuse`: a table would hold one given value's rows, served
- * to every caller.
+ * A companion leg as the plan reads its builds back: its plans by their
+ * generated build source's name, unique within the companion (a persisted
+ * query's by its build source's sourceID), and, where one table would hold
+ * one given value's rows, the refusal of a build that reads a given
+ * (`#(materialize)` judges those while planning).
  */
-function withoutGivenReadingTargets<
-   T extends {
-      connections: {
-         targets: { readsGivens?: boolean; sources: PersistSource[] }[];
-      }[];
-   },
->(all: T, refuse: (source: PersistSource) => void): T {
-   for (const target of all.connections.flatMap((c) => c.targets)) {
-      if (!target.readsGivens) continue;
-      for (const source of target.sources) refuse(source);
-   }
-   return {
-      ...all,
-      connections: all.connections.map((c) => ({
-         ...c,
-         targets: c.targets.filter((t) => !t.readsGivens),
-      })),
+interface CompanionLeg<P> {
+   planByName: ReadonlyMap<string, P>;
+   planByID?: ReadonlyMap<string, P>;
+   readsGiven?(plan: P, source: PersistSource): PlanRefusal;
+}
+
+/**
+ * A compiled companion's build targets less each that reads a given (refused
+ * under `modelPath`), and the leg's planned sources with their plans.
+ */
+async function companionBuilds<P>(
+   parts: BuildPlanParts,
+   generated: { runtime: Runtime; model: MalloyModel },
+   leg: CompanionLeg<P>,
+   modelPath: string,
+) {
+   const { planByName, planByID, readsGiven } = leg;
+   const planOf = (source: PersistSource): P | undefined => {
+      if (planByID?.has(source.sourceID)) return planByID.get(source.sourceID);
+      const plan = planByName.get(source.name);
+      return plan;
    };
+   let targets = await generated.runtime.getBuildTargets(generated.model);
+   if (readsGiven) {
+      // A table would hold one given value's rows, served to every caller.
+      for (const target of targets.connections.flatMap((c) => c.targets)) {
+         if (!target.readsGivens) continue;
+         for (const source of target.sources) {
+            const plan = planOf(source);
+            if (plan === undefined) continue;
+            addAnnotationFinding(
+               parts,
+               refusalFinding(readsGiven(plan, source), modelPath),
+            );
+         }
+      }
+      targets = {
+         ...targets,
+         connections: targets.connections.map((c) => ({
+            ...c,
+            targets: c.targets.filter((t) => !t.readsGivens),
+         })),
+      };
+   }
+   const kept = plannedSources(targets).flatMap((source) => {
+      const plan = planOf(source);
+      return plan === undefined ? [] : [{ source, plan }];
+   });
+   return { targets, kept };
 }
 
 /** The gate classification's deps over `model`'s givens, for `modelPath`. */
@@ -744,9 +778,14 @@ async function collectGeneratedMaterialize(
       const keeps = extensionKeepsMovedRowsFinding(plan, args.modelPath);
       if (keeps) addAnnotationFinding(parts, keeps);
    }
-   const targets = await generated.runtime.getBuildTargets(generated.model);
    const planByName = new Map(
       generated.plans.map((p) => [p.buildSourceName, p]),
+   );
+   const { targets, kept } = await companionBuilds(
+      parts,
+      generated,
+      { planByName },
+      args.modelPath,
    );
    // Each generated source is presented as the author's source it builds: its
    // name and sourceID are the author's everywhere past this point, and
@@ -762,10 +801,8 @@ async function collectGeneratedMaterialize(
    for (const [from, to] of generated.renames) {
       if (!ownIDs.has(to)) rename.set(from, to);
    }
-   for (const source of plannedSources(targets)) {
+   for (const { source, plan } of kept) {
       if (rename.has(source.sourceID)) continue;
-      const plan = planByName.get(source.name);
-      if (!plan) continue;
       generatedPlans.set(source, plan);
       rename.set(source.sourceID, plan.sourceID);
    }
@@ -909,25 +946,15 @@ async function collectGeneratedRollups(
    const planByName = new Map(
       generated.plans.map((p) => [p.rollupSourceName, p]),
    );
-   const targets = withoutGivenReadingTargets(
-      await generated.runtime.getBuildTargets(generated.model),
-      (source) => {
-         const plan = planByName.get(source.name);
-         if (!plan) return;
-         addAnnotationFinding(
-            parts,
-            refusalFinding(
-               rollupReadsGivenRefusal(plan, source),
-               args.modelPath,
-            ),
-         );
+   const { targets, kept } = await companionBuilds(
+      parts,
+      generated,
+      {
+         planByName,
+         readsGiven: (plan, source) => rollupReadsGivenRefusal(plan, source),
       },
+      args.modelPath,
    );
-   const kept: { source: PersistSource; plan: RollupPlan }[] = [];
-   for (const source of plannedSources(targets)) {
-      const plan = planByName.get(source.name);
-      if (plan) kept.push({ source, plan });
-   }
    parts.builds.push(...sourceBuildsOf(targets));
    if (kept.length === 0) return;
    const deps = gateDepsFor(generated.model, `${args.modelPath}#preaggregate`);
@@ -1218,35 +1245,23 @@ async function collectGeneratedPersistedViews(
    );
    recordPersistedResultNames(parts, refused, refusedQueries, generated);
    if (!generated) return;
-   const planByName = new Map(
-      generated.plans.map((p) => [p.buildSourceName, p]),
-   );
-   const queryByID = new Map(
-      generated.queries.map((p) => [p.buildSourceID, p]),
-   );
-   const targets = withoutGivenReadingTargets(
-      await generated.runtime.getBuildTargets(generated.model),
-      (source) => {
-         const plan = planByName.get(source.name);
-         const query = queryByID.get(source.sourceID);
-         if (plan) {
-            addAnnotationFinding(
-               parts,
-               refusalFinding(
-                  viewRefusal(plan, READS_A_GIVEN, { refused: "reads_given" }),
-                  args.modelPath,
-               ),
-            );
-         } else if (query) {
-            addAnnotationFinding(
-               parts,
-               refusalFinding(
-                  queryRefusal(query, READS_A_GIVEN, "reads_given"),
-                  args.modelPath,
-               ),
-            );
-         }
+   type Planned = { plan?: PersistedViewPlan; query?: PersistedQueryPlan };
+   const { targets, kept: planned } = await companionBuilds<Planned>(
+      parts,
+      generated,
+      {
+         planByName: new Map(
+            generated.plans.map((plan) => [plan.buildSourceName, { plan }]),
+         ),
+         planByID: new Map(
+            generated.queries.map((query) => [query.buildSourceID, { query }]),
+         ),
+         readsGiven: ({ query, plan }) =>
+            plan
+               ? viewRefusal(plan, READS_A_GIVEN, { refused: "reads_given" })
+               : queryRefusal(query!, READS_A_GIVEN, "reads_given"),
       },
+      args.modelPath,
    );
    const ctx = {
       authorDef,
@@ -1255,10 +1270,10 @@ async function collectGeneratedPersistedViews(
       modelPath: args.modelPath,
    };
    let kept = 0;
-   for (const source of plannedSources(targets)) {
-      const query = queryByID.get(source.sourceID);
-      const plan = planByName.get(source.name);
-      if (!query && !plan) continue;
+   for (const {
+      source,
+      plan: { query, plan },
+   } of planned) {
       // Offered a build over its upstreams' tables: decided here, once,
       // and recorded. A compile that is not the planned table refuses it:
       // a downstream is never built by recomputing its upstreams from raw.
