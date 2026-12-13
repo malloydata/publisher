@@ -6,9 +6,10 @@
 // with the Appendix A codes, and refuses nothing.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { logger } from "../../logger";
 import { Package } from "../package";
 import {
    usePackageLoadPool,
@@ -165,6 +166,217 @@ describe("the binding check, observe mode", () => {
          await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s");
          await parquet("gone", "SELECT 1 AS k");
       }
+   });
+});
+
+describe("a column the table gained after publish", () => {
+   it("is reported as info, naming the column, on the load's answer", async () => {
+      await parquet(
+         "orders",
+         "SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount, 'x' AS region, 1.5::DOUBLE AS rate, 'n' AS note",
+      );
+      // A declared contract names its columns on purpose: a column outside
+      // its type is never one.
+      await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s, 2 AS extra");
+      const warn = spyOn(logger, "warn");
+      try {
+         const pkg = await load({ contract });
+         const findings = pkg.getInputFindings();
+         expect(
+            findings.map((f) => [
+               f.code,
+               f.severity,
+               f.cause,
+               f.detail?.virtualName,
+               f.detail?.columnsAdded,
+            ]),
+         ).toEqual([
+            ["load-input-columns-added", "info", "origin", ORDERS, ["note"]],
+         ]);
+         expect(findings[0].why).toContain("publish a new version to serve it");
+         expect(findings[0].why).toContain("note");
+         // Not a mismatch: the load's warning counts no info finding.
+         expect(
+            warn.mock.calls.filter((c) =>
+               String(c[0]).includes("do not match its contract"),
+            ),
+         ).toEqual([]);
+         const row = pkg
+            .inputsAnswer()
+            .inputs?.find((r) => r.handle === ORDERS);
+         expect(row?.findings?.map((f) => f.detail?.columnsAdded)).toEqual([
+            ["note"],
+         ]);
+      } finally {
+         warn.mockRestore();
+         await parquet(
+            "orders",
+            "SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount, 'x' AS region, 1.5::DOUBLE AS rate",
+         );
+         await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s");
+      }
+   });
+
+   it("is never reported to a source that reads the table through a declared type", async () => {
+      const typed = writeTempPackage(
+         {
+            "t.malloy": `##! experimental.virtual_source
+type: ItemT is { id :: number }
+source: typed is duckdb.table('data/items.parquet')::ItemT
+source: plain is duckdb.table('data/stock.parquet')
+`,
+         },
+         { name: "typed" },
+      );
+      const dir = path.join(typed.dir, "data");
+      fs.mkdirSync(dir, { recursive: true });
+      const write = (name: string, select: string) =>
+         writer.runSQL(
+            `COPY (${select}) TO '${path.join(dir, `${name}.parquet`)}' (FORMAT PARQUET)`,
+         );
+      const create = (inputs?: PackageLoadInputs) =>
+         Package.create(
+            "env",
+            "typed",
+            typed.dir,
+            new MalloyConfig({ connections: {} }),
+            false,
+            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
+         ).then((p) => {
+            loaded.push(p);
+            return p;
+         });
+      try {
+         await write("items", "SELECT 1::INTEGER AS id, 'x' AS label");
+         await write("stock", "SELECT 1::INTEGER AS id");
+         const captured = (await create()).getInputContract()!;
+         await write(
+            "items",
+            "SELECT 1::INTEGER AS id, 'x' AS label, 2 AS qty",
+         );
+         await write("stock", "SELECT 1::INTEGER AS id, 2 AS qty");
+         const findings = (
+            await create({ contract: captured })
+         ).getInputFindings();
+         expect(
+            findings.map((f) => [
+               f.code,
+               f.location?.sourceName,
+               f.detail?.columnsAdded,
+            ]),
+         ).toEqual([["load-input-columns-added", "plain", ["qty"]]]);
+      } finally {
+         typed.cleanup();
+      }
+   });
+
+   it("is still reported to a source that also reads the table plainly, by the same name in another file", async () => {
+      // `items` is read through `::ItemT` in one file and plainly in
+      // another, by a source named `items` in both.
+      const pkg = writeTempPackage(
+         {
+            "a.malloy": `##! experimental.virtual_source
+type: ItemT is { id :: number }
+source: items is duckdb.table('data/items.parquet')::ItemT
+`,
+            "b.malloy": "source: items is duckdb.table('data/items.parquet')\n",
+         },
+         { name: "twice" },
+      );
+      const dir = path.join(pkg.dir, "data");
+      fs.mkdirSync(dir, { recursive: true });
+      const write = (select: string) =>
+         writer.runSQL(
+            `COPY (${select}) TO '${path.join(dir, "items.parquet")}' (FORMAT PARQUET)`,
+         );
+      const create = (inputs?: PackageLoadInputs) =>
+         Package.create(
+            "env",
+            "twice",
+            pkg.dir,
+            new MalloyConfig({ connections: {} }),
+            false,
+            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
+         ).then((p) => {
+            loaded.push(p);
+            return p;
+         });
+      try {
+         await write("SELECT 1::INTEGER AS id, 'x' AS label");
+         const captured = (await create()).getInputContract()!;
+         await write("SELECT 1::INTEGER AS id, 'x' AS label, 2 AS qty");
+         const findings = (
+            await create({ contract: captured })
+         ).getInputFindings();
+         expect(
+            findings.map((f) => [
+               f.code,
+               f.location?.sourceName,
+               f.detail?.columnsAdded,
+            ]),
+         ).toEqual([["load-input-columns-added", "items", ["qty"]]]);
+      } finally {
+         pkg.cleanup();
+      }
+   });
+
+   const input = {
+      connectionName: "wh",
+      handle: "orders",
+      kind: "table" as const,
+      origin: "inferred" as const,
+      // The version reads only `id`; the table had `memo` too at capture.
+      columns: [{ name: "id", type: "string" }],
+      schema: {
+         fields: [
+            { name: "id", type: "string" },
+            { name: "memo", type: "string" },
+         ],
+      },
+   };
+   const live = (...names: string[]) => ({
+      schema: { fields: names.map((name) => ({ name, type: "string" })) },
+   });
+
+   it("is nothing when the table is as captured, columns the version never read included", () => {
+      expect(checkInferred(input, live("id", "memo"), ["s"])).toEqual([]);
+   });
+
+   it("is each column the captured schema did not have, in the table's order", () => {
+      const [finding, ...rest] = checkInferred(
+         input,
+         live("zeta", "id", "memo", "alpha"),
+         ["s"],
+      );
+      expect(rest).toEqual([]);
+      expect(finding.code).toBe("load-input-columns-added");
+      expect(finding.detail?.columnsAdded).toEqual(["zeta", "alpha"]);
+      // Its contract columns are untouched.
+      expect(finding.detail?.tableColumns).toBeUndefined();
+   });
+
+   it("leaves a dropped column to load-type-field-missing", () => {
+      expect(
+         checkInferred(input, live("memo"), ["s"]).map((f) => [
+            f.code,
+            f.detail?.tableColumns,
+         ]),
+      ).toEqual([["load-type-field-missing", ["id"]]]);
+      // A column the version never read, dropped: nothing.
+      expect(checkInferred(input, live("id"), ["s"])).toEqual([]);
+   });
+
+   it("is not a column whose name only changed case", () => {
+      expect(checkInferred(input, live("ID", "Memo"), ["s"])).toEqual([]);
+   });
+
+   it("is a column that differs only in case from one still there", () => {
+      expect(
+         checkInferred(input, live("id", "Id", "memo"), ["s"]).map((f) => [
+            f.code,
+            f.detail?.columnsAdded,
+         ]),
+      ).toEqual([["load-input-columns-added", ["Id"]]]);
    });
 });
 
@@ -484,12 +696,16 @@ describe("case-variant column names", () => {
          ],
          schema: { fields: [field("Id"), field("id")] },
       };
-      // Only `ID` is left: neither `Id` nor `id` may take it.
+      // Only `ID` is left: neither `Id` nor `id` may take it, so it is a
+      // column the table gained.
       expect(
          checkInferred(input, { schema: { fields: [field("ID")] } }, ["s"]).map(
-            (f) => [f.code, f.detail?.tableColumns],
+            (f) => [f.code, f.detail?.tableColumns ?? f.detail?.columnsAdded],
          ),
-      ).toEqual([["load-type-field-missing", ["Id", "id"]]]);
+      ).toEqual([
+         ["load-type-field-missing", ["Id", "id"]],
+         ["load-input-columns-added", ["ID"]],
+      ]);
    });
 });
 

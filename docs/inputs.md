@@ -27,6 +27,7 @@ database is put back, those sources serve again, with no republish and no reload
 | A column a model reads is dropped | every file that reads it fails to compile, and the version stops serving or keeps an old model | only the sources on that table, and what depends on them, answer `409 SOURCE_REFUSED` |
 | A column changes type | adopted silently | detected by the next check and refused; a widening warns (`load-type-field-widened`), as does a declared `number` over a bigint (`load-type-field-precision`) |
 | A column nothing in the version depends on changes | unaffected, until an ad-hoc query names it | not drift: nothing happens |
+| A column is added to a table or query the version reads | picked up by the next compile, if a source exposes it | outside the version's contract; reported as `load-input-columns-added` (info), naming the column: publish a new version to serve it. While the check observes, a load still compiles live, so a source that exposes every column may already answer for it |
 | The column comes back | a republish | the source serves again on the next passing check |
 | An author's model | untouched | untouched: the contract is inferred and stored by Publisher, unless the author declares one |
 
@@ -133,7 +134,8 @@ fetches live schemas), then reads which columns it depends on:
 The contract holds those columns, in the names and case the connection reports, each with its
 Malloy type (number kind included: integer, float or bigint) and its **native type**
 (`DECIMAL(18,2)`, `BIGINT`), since Malloy has no decimal kind and no raw type on an ordinary column.
-A column outside the contract can be added, dropped or retyped without effect.
+A column outside the contract can be added, dropped or retyped without effect on what is served;
+an added one is reported, as `load-input-columns-added` ([§6](#6-drift-and-recovery)).
 
 **Two cases are opaque.** A `.sql()` source gets a whole-output input contract: its SQL's output columns
 as of publish. A table read through raw SQL expressions or a `%{}` embed widens to all of its
@@ -345,7 +347,18 @@ live schema once, then:
   columns, which it leaves out today. One compile reports every problem at its `chk_<n>`, which
   maps back to the handles and sources behind it.
 
-Only contract columns are compared. The check reads the catalog, not the data. Its cost is one
+Only contract columns are compared. One thing more is reported, for an inferred contract only: the
+columns the live table or `.sql()` query has that its schema did not have when the contract was
+captured, `load-input-columns-added` (info), with the columns in `detail.columnsAdded`. It is
+compared with the whole captured schema, not the contract's columns, so a column the table always
+had and the version never read is not one. A declared contract (`virtual('h')::T`, or
+`table('t')::T`) names its columns on purpose, so a column outside `T` is never reported: a source
+that reads a table through `::T` is not told, though another source reading the same table plainly
+is. A source that marks one of the table's own columns `internal:` (the experimental
+`access_modifiers` flag) reads as `::T` too, so it is not told either: the advisory errs toward
+saying less. In the observe-mode release a load still
+compiles live, so a source that exposes every column may already answer for an added one; publishing
+a new version is what takes it into the contract. The check reads the catalog, not the data. Its cost is one
 schema fetch per distinct bound path, batched per connection (what a `table()` compile costs today,
 and the compile itself now fetches nothing), plus one small compile per load with declared
 contracts. On Snowflake each check is a `DESCRIBE` of the bound path, plus a sampling query where
@@ -574,7 +587,8 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 | A table or view is dropped | `load-table-missing`: the same, for every source on it |
 | A contract column changes Malloy type | `load-type-field-mismatch`, for declared and inferred contracts alike |
 | A column widens under an inferred contract (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | the warning `load-type-field-widened`; the input is accepted. A narrowing change, or a change of kind, is a mismatch |
-| A column outside the contract changes, or a column is added | nothing |
+| A column outside the contract changes | nothing |
+| A column is added to a table or query an inferred contract reads | the information finding `load-input-columns-added`, naming each column in `detail.columnsAdded`. Nothing is refused: the version's contract, fixed at publish, does not hold the column. Publish a new version to serve it. Never for a declared contract (`virtual('h')::T` or `table('t')::T`), whose type names its columns on purpose |
 | A field is added inside a record the contract covers | refused, until Malloy compares records by subset |
 | A column a gate compares loses its deterministic collation | `load-gate-collation-unsafe`, at once; collation is read per column where the warehouse exposes it (Postgres, Snowflake) and from the dataset's catalog on BigQuery, and an unreadable catalog is `load-table-unreadable` |
 | A grant is revoked, or a table is no longer visible to the connection | the handles read through it are refused, with `cause: connection`; if that is every part, the version is degraded, serving nothing |
@@ -891,6 +905,7 @@ code upper-cased.
 | `load-import-refused`, `load-curation-refused` | error | an imported file, or `index.malloy`, is refused; a file is refused only for a compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)), never for drift | the importer (`MODEL_REFUSED`); the whole version for curation |
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
+| `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, the existing `409 EXTRACT_AWAITING_BUILD`
 and `409 EXTRACT_REFUSED`, and a gate's own 403. An extract or ingest source past its
