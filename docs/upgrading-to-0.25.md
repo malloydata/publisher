@@ -24,6 +24,7 @@ Every change below has merged to `main` and ships in 0.25.0. This guide is fille
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
 the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2493, #2494; and, since 0.24.0, #2472
+the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2492, #2493, #2498; and, since 0.24.0, #2472
 (released in 0.24.1).
 
 ## 1. Package authors (models)
@@ -35,6 +36,26 @@ at publish; a source under a dot-directory (`.shared/…`) that a model reaches,
 declaration in a model's own file always did (remove one of the two annotations before upgrading);
 and a malformed `#(column)` note on an extract query's output field, which now fails the load as the
 same note on a dimension always did (write `compare="exact"`, the one value `compare=` accepts, or remove the note).
+Nothing that loads on 0.24.x fails the load on 0.25.0, except these cases: two `#@ persist` sources
+that write one `name=` on a connection, which 0.24.x already refused at publish; a source under a
+dot-directory (`.shared/…`) that a model reaches, written with both `#@ persist` and
+`#(materialize)`, which now fails the load (`materialize-invalid`) as the same declaration in a
+model's own file always did (remove one of the two annotations before upgrading; see the
+`#@ persist` table below); and a note on the retired `#(dbt)` or `#(ingest)` route, or a bare tag
+opening with the newly reserved word `pipeline` (`# pipeline …`), each of which now fails the load
+(see [below](#dbt-and-ingest-are-retired-for-pipeline-2498)).
+
+### `#(dbt)` and `#(ingest)` are retired for `#(pipeline)` (#2498)
+
+dbt and dlt share one reserved route, `#(pipeline)`, each tool by its own key. Nothing read either
+retired route, so removing a note on one changes nothing a package does.
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A note on `#(dbt)` or `#(ingest)`, anywhere, in any bracket and any case (`#(dbt) unique_id="…"`, `##(ingest) …`, `#[dbt]`, `#|(dbt)`, `#(DBT)`) | Loaded: a reserved route, read by nothing and not checked | **Stricter:** fails the load, `dbt-retired` or `ingest-retired`, with the rewrite `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | Remove the note, or write it on `#(pipeline)`, which is reserved and read by nothing yet |
+| A bare tag opening with `dbt` or `ingest` (`# dbt …`, `## ingest …`) | Failed the load, `dbt-invalid` or `ingest-invalid` | Fails the load, `dbt-retired` or `ingest-retired`, with the same rewrite | Rename the tag |
+| A bracketed note on `#(pipeline)` | Read by nothing | Reserved: read by nothing and not checked | Nothing |
+| A bare tag opening with `pipeline` (`# pipeline …`, `## pipeline …`) | Loaded: a render tag nothing reads | **Stricter:** fails the load, `pipeline-invalid`, as a bare tag named for any owned route does | Rename the tag |
 
 ### `#@ persist` on a source is `#(materialize)` (#2395)
 
@@ -111,10 +132,12 @@ the parent by delta only when it defines the watermark as the parent does.
 
 | Field | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
+| The `incremental-merge-key-not-unique` package warning | Held in the memory of the server that ran the build: another replica, or the same server after a restart, did not show it | Read from the bound manifest's `mergeKeyNotUnique`, so every replica that binds the version's manifest shows it, and a restart keeps it; a run that does not build the source carries the field (unless the host's reference carries another `builtAt`, another table or connection, or a `ledger` whose `advancedBy` is missing or differs), and one whose check finds the key held clears it; under a host, a replica's warning changes when the host binds the run's manifest. Its code, wording and shape are unchanged. `incremental-check-failed` is still held in the building server's memory | Nothing. A host that stores and serves manifests passes `mergeKeyNotUnique` (and `lateRows`) through exactly as Publisher wrote them, or the warning is absent wherever it binds them. In the v1 spec neither is read-only, so a v1 external manifest carries both | #2492 |
 | `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it. For either cause, retrying unchanged succeeds only if other queries were holding the memory (for a `memory` from a spill that outgrew its temp space, the spill space); otherwise narrow the query or ask the operator to raise the limit the message names | #2485 |
 | `RefusedSource.reason` | No `cross_connection_location` | `cross_connection_location`: a BigQuery build whose reads span two dataset locations (section 1) | A client that switches over the reason handles the new value | #2452 |
 | A publish's answer and its dry run (`POST …/packages`) | No input contract | Additive: `inferredContracts`, `inputs` (each with `findings`) and, from a load that captured one, `contract` (`contractsMalloy` and `schema`, the machine form). See [inputs.md](inputs.md) | Nothing | #2452 |
 | `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-connection-unavailable`, `load-contract-large`), reported only: in this release nothing is refused | Nothing; watch it for a version whose inputs drifted | #2452 |
+| `LoadFinding.severity`, and the finding `load-input-columns-added` (on `/status` `inputFindings`, and on each input's `findings` in a publish answer that loads against a kept contract) | `error` or `warn`; a column added to a table or query after publish is reported nowhere | A third value, `info`, carried by `load-input-columns-added`: a table or `.sql()` query an inferred contract reads gained columns since the contract was captured; never for a declared contract (`virtual('h')::T` or `table('t')::T`). It refuses nothing. On the publish answer `detail.columnsAdded` names the columns; `/status` carries the code without `detail`, as for every finding. A reload of a published version answers it unchanged, with no findings | A client that switches over `severity` handles `info`. A host that sees the finding publishes a new version that captures its own contract, which takes the columns in: a publish naming the old version's `contractLocation` reuses that contract and keeps reporting them. In this release a load compiles live, so a source that exposes every column may already answer for one | #2499 |
 | `contractLocation` on a publish body, a manifest bind (`PUT …/versions/{v}/manifest`) and a reload (`GET …/packages/{pkg}?reload=true`); `strict=true` on a reload | Not accepted | Accepted: where a host keeps a version's contract, read in place of a capture; `?reload=true&strict=true` is the one-time capture load of a version with no contract. A location must be under the environment's package storage or a `contractLocationRoots` root, or the request is a 400 | A host that keeps contracts stores the `contract` a capturing load returns and names it as `contractLocation`; nothing otherwise | #2452 |
 | `materializationSummary` (a dry run, a reload, `GET …/packages/{packageName}/status` and its `/status` digest), a dry run's `buildPlan` and `serveVerdicts`, for a package's `#(extract)`s | No extract item; a package whose only stored sources are extracts had a null summary and no `buildPlan` on its dry run | Each extract is an item, `kind` `extract` and `tier` `extract` (new enum values on `MaterializationItem` and the digest's `notServed`); the dry run answers the served build plan, its extracts' entries included (but no `buildPlan` at all when the persist plan could not be derived, even with extracts planned), and a serve verdict, `tier` and `origin` `extract`, per extract its load did not refuse | A client with a closed enum for `MaterializationItem.kind` or `tier` accepts `extract`. **A package with stored sources and extracts:** `materializationSummary.counts`, and the `/status` digest's `counts`, `notServed` and `hiddenNotServed`, now count its extracts too (an extract awaiting its build, or refused, is in `notServed`), so a host that gates on those counts or on `notServed` being empty sees them change on upgrade: filter `notServed` on `kind` `extract` to keep its old view. `counts` (one number per state) and `hiddenNotServed` (a number) carry no breakdown by kind, so they cannot be filtered: a gate on them must allow for the package's extracts (a hidden extract awaiting its build raises `hiddenNotServed`). No existing field changes shape | #2494 |
 | The `extract-refused` package warning, in a publish's answer, its dry run, a reload and the package's `warnings` | Absent: an extract refused at load (a column whose type no DuckDB type holds, such as `GEOGRAPHY`, `extract-type-unmapped`) showed only on `/status` and its build plan entry's `refusal` | One per refused extract, `warn`, `model` its file, `subject` its query, `reason` the refusal's code in snake_case (`extract_type_unmapped`), the message naming the code and the refusal's message, with the column and its type | Nothing required. A client that lists a publish's problems can show it | #2494 |
@@ -238,3 +261,9 @@ file); with it unset or `0` nothing here changes.
    tables, `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`
    (which also rebuilds in full the incremental sources it is built over); a host sets
    `BuildInstruction.reseed` on that source alone.
+10. **Find notes on `#(dbt)` or `#(ingest)`, and bare tags opening with `dbt`, `ingest` or
+    `pipeline`**, in every bracket and block form
+    (`grep -rniE '##?\|?[[({<](dbt|ingest)[])}>]|##?\|? *(dbt|ingest|pipeline)\b' --include='*.malloy' --include='*.malloynb'`; `-i`, since `#(DBT)` fails too).
+    Remove a `#(dbt)` or `#(ingest)` note or move it to `#(pipeline)`, rename a bare tag, and run a
+    dry-run publish (`POST …/packages?dryRun=true`) against a 0.25.0 server before the cutover
+    ([section 1](#dbt-and-ingest-are-retired-for-pipeline-2498)).

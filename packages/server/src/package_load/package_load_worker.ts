@@ -2328,6 +2328,16 @@ async function checkInputs(
          );
          return read ? [...read.sources].sort() : [];
       };
+      // The sources told of a column the table or query gained: those with
+      // a plain read of it, not one that reads it only through a declared
+      // type, `table('t')::T`. A `.sql()` read is always plain.
+      const untypedSourcesOf = (input: InputContract): string[] => {
+         const read = jobInputs.reads.inputs.get(
+            inputKey(input.connectionName, input.handle),
+         );
+         if (read?.kind !== "table") return sourcesOf(input);
+         return sourcesOf(input).filter((s) => read.plainSources?.has(s));
+      };
       const findings: FindingDraft[] = [];
       const declared: InputContract[] = [];
       for (const input of contract.inputs) {
@@ -2341,7 +2351,9 @@ async function checkInputs(
             findings.push(...checkDeclaredPrecision(input, relation, sources));
             continue;
          }
-         findings.push(...checkInferred(input, relation, sources));
+         findings.push(
+            ...checkInferred(input, relation, sources, untypedSourcesOf(input)),
+         );
       }
       findings.push(...(await checkDeclared(job, declared, sourcesOf)));
       const large = contractLarge(

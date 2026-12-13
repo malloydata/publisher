@@ -66,6 +66,7 @@ import {
    MalformedLedgerEntry,
    ManifestEntry,
    ManifestReference,
+   MergeKeyNotUnique,
    RefusedSource,
    SourceFailure,
 } from "../domain/types";
@@ -1410,20 +1411,8 @@ export class MaterializationService {
                   : {}),
             },
          );
-         // What earlier deltas found missing, from the manifest bound now;
-         // a delta or skip carries it until a rebuild.
          if (incremental) {
-            const bound = pkg.boundTables?.();
-            incremental.priorLateRows = bound?.boundLateRows();
-            incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
-               pkg.noteIncrementalCheck?.(sourceEntityId, finding);
-            incremental.boundEntries = bound?.boundIncrementalEntries();
-            // Standalone only: which build of its parent's table each
-            // incremental extension last read, when the local ledger store
-            // cannot say. A caller's ledger carries it (incremental_build.ts).
-            if (opts.ledger === undefined) {
-               incremental.boundParentReads = bound?.boundParentReads();
-            }
+            withBoundTables(incremental, pkg, opts.ledger === undefined);
          }
 
          const derived = await this.withUntouchedCarried(
@@ -2942,4 +2931,51 @@ function untouchedEntries(
          ([address]) => !touched.has(address) && planned.has(address),
       ),
    );
+}
+
+/**
+ * Each bound `mergeKeyNotUnique` with the run that advanced the build it is
+ * of, read off the same bound snapshot (IncrementalRunContext,
+ * `priorMergeKeysNotUnique`).
+ */
+function priorMergeKeysOf(
+   findings: ReadonlyMap<string, MergeKeyNotUnique> | undefined,
+   entries: ReadonlyMap<string, Pick<ManifestEntry, "ledger">> | undefined,
+): Map<string, { finding: MergeKeyNotUnique; advancedBy?: string }> {
+   const out = new Map<
+      string,
+      { finding: MergeKeyNotUnique; advancedBy?: string }
+   >();
+   for (const [id, finding] of findings ?? []) {
+      const advancedBy = entries?.get(id)?.ledger?.advancedBy;
+      out.set(id, { finding, ...(advancedBy ? { advancedBy } : {}) });
+   }
+   return out;
+}
+
+/**
+ * Hand an incremental run what the package binds now, and where it notes
+ * its checks: what earlier deltas found missing (a delta or skip carries it
+ * until a rebuild), each bound entry's build, each repeated merge key with
+ * the build it is of (from this one snapshot: `boundEntries` is later
+ * merged with newer store entries) and, for a standalone run, which build
+ * of its parent's table each incremental extension last read, when the
+ * local ledger store cannot say (a caller's ledger carries it,
+ * incremental_build.ts).
+ */
+function withBoundTables(
+   incremental: IncrementalRunContext,
+   pkg: Pick<MaterializationPackage, "boundTables" | "noteIncrementalCheck">,
+   standalone: boolean,
+): void {
+   const bound = pkg.boundTables?.();
+   incremental.priorLateRows = bound?.boundLateRows();
+   incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
+      pkg.noteIncrementalCheck?.(sourceEntityId, finding);
+   incremental.boundEntries = bound?.boundIncrementalEntries();
+   incremental.priorMergeKeysNotUnique = priorMergeKeysOf(
+      bound?.boundMergeKeysNotUnique(),
+      incremental.boundEntries,
+   );
+   if (standalone) incremental.boundParentReads = bound?.boundParentReads();
 }
