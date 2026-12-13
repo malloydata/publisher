@@ -210,3 +210,34 @@ describe("SchemaRefetches", () => {
       expect(reads).toBe(0);
    });
 });
+
+describe("SchemaRefetches, a sharer of a read whose owner stopped", () => {
+   it("reads again as soon as the owner is cancelled, without waiting for the owner's read", async () => {
+      const conn = connection();
+      const time = clock();
+      const refetches = new SchemaRefetches<string>(60_000, time.now);
+      const owner = new AbortController();
+      let reads = 0;
+      // The owner's read ignores its cancel and never settles.
+      const read = async () => {
+         reads += 1;
+         if (reads === 1) return new Promise<Map<string, string>>(() => {});
+         return new Map([["t", "fresh"]]);
+      };
+      void withSessionScope({ signal: owner.signal }, () =>
+         refetches.fetch(conn, ["t"], 0, read),
+      ).catch(() => undefined);
+      const sharing = withSessionScope(
+         { signal: new AbortController().signal },
+         () => refetches.fetch(conn, ["t"], 0, read),
+      );
+      expect(reads).toBe(1);
+      owner.abort(new Error("deadline"));
+      const answer = await Promise.race([
+         sharing.then((m) => m.get("t")),
+         new Promise((r) => setTimeout(() => r("still waiting"), 500)),
+      ]);
+      expect(answer).toBe("fresh");
+      expect(reads).toBe(2);
+   });
+});

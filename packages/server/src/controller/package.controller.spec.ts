@@ -967,6 +967,7 @@ describe("PackageController.reloadPackage", () => {
       const environmentStore = fakeOf<PackageAdmin>({
          getEnvironment: sinon.stub().resolves({
             getVersionService: () => null,
+            peekPackage: () => cached,
             getPackage,
             installPackage,
          }),

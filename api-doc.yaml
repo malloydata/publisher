@@ -2165,7 +2165,11 @@ paths:
             before (fetching from its location, waiting for the package's
             lock) reports nothing there. The message names the phase it was
             in. A client that disconnects from
-            a reload cancels it the same way, and is answered nothing.
+            a reload cancels it the same way, and is answered nothing. For a
+            published version not loaded yet, the 504 (or the disconnect)
+            stops only this request's wait: the version's shared first load
+            runs on under its own deadline, from its own start, and if it
+            finishes serves later requests.
           content:
             application/json:
               schema:
@@ -2286,28 +2290,15 @@ paths:
         "500":
           description: >-
             The `manifestLocation` could not be fetched or bound (`reason`
-            `MANIFEST_UNAVAILABLE`; nothing of it was applied), or another
-            internal error.
+            `MANIFEST_UNAVAILABLE`; nothing of it was applied), a bind whose
+            recompile ran out of time (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS)
+            included, or another internal error.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
-        "504":
-          description: |
-            The edit's recompile did not finish within
-            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, counted from when a
-            package-load worker takes its job, or its compile ran past twice
-            PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
-            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). The recompile was
-            cancelled and the package keeps serving the model it served
-            before. A client that disconnects does not cancel it. The message
-            names the phase it was in.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
     delete:
       tags:
         - packages
@@ -2640,8 +2631,8 @@ paths:
         "500":
           description: >-
             The manifest could not be fetched or bound (`reason`
-            `MANIFEST_UNAVAILABLE`; nothing of it was applied), or another
-            internal error.
+            `MANIFEST_UNAVAILABLE`; nothing of it was applied), a bind whose
+            recompile ran out of time included, or another internal error.
           content:
             application/json:
               schema:
@@ -2650,14 +2641,13 @@ paths:
           $ref: "#/components/responses/ServiceUnavailable"
         "504":
           description: |
-            The manifest edit's recompile did not finish within
-            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, counted from when a
-            package-load worker takes its job, or its compile ran past twice
+            The version was not loaded, and its load did not finish within
+            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, counted from that load's own
+            start, or its compile ran past twice
             PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
-            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). The recompile was
-            cancelled and the package keeps serving the model it served
-            before. A client that disconnects does not cancel it. The message
-            names the phase it was in.
+            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). The manifest row is put
+            back. A bind of a loaded version that runs out of time is a failed
+            bind (`MANIFEST_UNAVAILABLE`, above), not this.
           content:
             application/json:
               schema:
@@ -2981,23 +2971,17 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "500":
-          $ref: "#/components/responses/InternalServerError"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-        "504":
-          description: |
-            The report write's recompile did not finish within
-            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, counted from when a
-            package-load worker takes its job, or its compile ran past twice
-            PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
-            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). The recompile was
-            cancelled and the package keeps serving the model it served
-            before. A client that disconnects does not cancel it. The message
-            names the phase it was in.
+          description: >-
+            The package did not reload with the new text, its reload's
+            recompile running out of time (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS)
+            included, so the previous text was put back (a rolled-back
+            write), or another internal error.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /environments/{environmentName}/packages/{packageName}/models/{path}/query:
     post:

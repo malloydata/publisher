@@ -131,3 +131,66 @@ describe("the reload metric", () => {
       expect(env.getFailedPackages().has("fresh")).toBe(false);
    }, 30_000);
 });
+
+describe("a reload of a package not loaded yet", () => {
+   let rootDir: string;
+   let env: Environment;
+   let controller: PackageController;
+
+   beforeEach(async () => {
+      rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "reload-cold-"));
+      const envPath = path.join(rootDir, "env");
+      await fs.mkdir(envPath, { recursive: true });
+      env = await Environment.create("testEnv", envPath, []);
+      // On disk, not loaded: the reload's lookup loads it first.
+      writePackageFiles(
+         path.join(envPath, "cold"),
+         { "model.malloy": `source: ones is duckdb.sql("SELECT 1 as x")\n` },
+         { manifest: { name: "cold" } },
+      );
+      controller = new PackageController(
+         {
+            getEnvironment: async () => env,
+         } as unknown as ConstructorParameters<typeof PackageController>[0],
+         {} as ConstructorParameters<typeof PackageController>[1],
+      );
+   });
+
+   afterEach(async () => {
+      await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
+   });
+
+   it("keeps the request's disconnect over the reload after the first load", async () => {
+      expect(env.peekPackage("cold")).toBeUndefined();
+      const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
+      const proto = Package.prototype as unknown as {
+         discoverReports: (...args: unknown[]) => Promise<unknown>;
+      };
+      const original = proto.discoverReports;
+      let calls = 0;
+      // The client goes during the reload proper, after the first load.
+      const spy = spyOn(proto, "discoverReports").mockImplementation(
+         async function (this: unknown, ...args: unknown[]) {
+            calls += 1;
+            if (calls === 2) disconnect.abort(gone);
+            return original.apply(this, args);
+         },
+      );
+      let outcome: unknown;
+      try {
+         outcome = await withPackageLoadDeadline(
+            "cold",
+            () => controller.reloadPackage("testEnv", "cold", "rest"),
+            { disconnect: disconnect.signal, startedAt: performance.now() },
+         ).then(
+            () => "reloaded",
+            (error: unknown) => error,
+         );
+      } finally {
+         spy.mockRestore();
+      }
+      expect(calls).toBe(2);
+      expect(outcome).toBe(gone);
+   }, 30_000);
+});

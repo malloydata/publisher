@@ -943,6 +943,7 @@ export class VersionService<P = unknown> {
               options.contractLocation,
            )
          : undefined;
+      const wasResident = this.cache.peek(packageName, versionId) !== undefined;
       try {
          return await this.placeExistingLocked(
             packageName,
@@ -958,6 +959,9 @@ export class VersionService<P = unknown> {
                { packageName, versionId, error: restoreError },
             ),
          );
+         if (restoreContractLocation && !wasResident) {
+            this.forgetLoadOfRestoredContract(packageName, versionId);
+         }
          throw error;
       }
    }
@@ -1636,6 +1640,9 @@ export class VersionService<P = unknown> {
                { packageName, versionId, error: restoreError },
             ),
          );
+         if (restoreContractLocation && resident === undefined && !loaded) {
+            this.forgetLoadOfRestoredContract(packageName, versionId);
+         }
          // A copy this request loaded bound the row's new manifest as it
          // loaded. It is cached, and other requests may hold it already (one
          // that joined the load, or read it since), so it is not evicted
@@ -1655,6 +1662,21 @@ export class VersionService<P = unknown> {
          }
          throw error;
       }
+   }
+
+   /**
+    * A request that recorded a contract location stopped (its client left, or
+    * its deadline passed) while the version's shared load, started for it,
+    * ran on with that location. The location was put back, so that load's
+    * result is not cached: it is evicted, and the next read loads the
+    * version against the restored location. A waiter on the overtaken load
+    * retries (VersionEvictedDuringLoadError).
+    */
+   private forgetLoadOfRestoredContract(
+      packageName: string,
+      versionId: string,
+   ): void {
+      this.cache.evict(packageName, versionId);
    }
 
    /** Run `fn` with one fetch per build manifest (VersionHost.shareManifestFetches). */

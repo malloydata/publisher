@@ -80,14 +80,42 @@ export class SchemaRefetches<A> {
        * once for every load that shared it: the first to find it cancelled
        * reads it, and the others join that read.
        */
-      const share = (key: string, entry: Refetch<A>): Promise<A | undefined> =>
-         entry.answer.then(
-            (answer) => (cancelledElsewhere(entry) ? readAgain(key) : answer),
-            (error: unknown) => {
-               if (cancelledElsewhere(entry)) return readAgain(key);
-               throw error;
-            },
+      const share = (
+         key: string,
+         entry: Refetch<A>,
+      ): Promise<A | undefined> => {
+         const settled = entry.answer.then(
+            (answer) => ({ answer }),
+            (error: unknown) => ({ error }),
          );
+         // The owner's cancel is seen when it happens, not when its read
+         // settles: a read that ignores its cancel (or a statement still
+         // running) would otherwise hold this load to the owner's read.
+         const owner = entry.signal;
+         const ownerStopped =
+            owner !== undefined && owner !== signal
+               ? new Promise<"stopped">((resolve) => {
+                    if (owner.aborted) resolve("stopped");
+                    else
+                       owner.addEventListener(
+                          "abort",
+                          () => resolve("stopped"),
+                          {
+                             once: true,
+                          },
+                       );
+                 })
+               : undefined;
+         return (
+            ownerStopped ? Promise.race([settled, ownerStopped]) : settled
+         ).then((outcome) => {
+            if (outcome === "stopped" || cancelledElsewhere(entry)) {
+               return readAgain(key);
+            }
+            if ("error" in outcome) throw outcome.error;
+            return outcome.answer;
+         });
+      };
       /** `key` read again for this load, or a read again another load began. */
       const readAgain = (key: string): Promise<A | undefined> => {
          // This load was cancelled too: it answers its cancel, rather than

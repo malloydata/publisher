@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { requestContractLocation } from "../service/inputs/contract_location";
-import { loadCancelledByClient } from "../service/package_load_deadline";
+import {
+   loadCancelledByClient,
+   outsideAnyLoad,
+   throwIfLoadAborted,
+   waitUnlessAborted,
+   withPackageLoadDeadline,
+} from "../service/package_load_deadline";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
@@ -562,13 +568,32 @@ export class PackageController {
       // otherwise reload the on-disk tree in place.
       let resident: ApiPackage | undefined;
       try {
-         const cached = await environment.getPackage(
-            parsePackageName(packageName),
-            false,
-         );
+         // A package not loaded yet is loaded first, as a load of its own
+         // with its own deadline: it commits that load, never the reload's,
+         // so the reload that follows stays under the request's deadline
+         // and its disconnect. The request stops waiting if it is cancelled.
+         const cached =
+            environment.peekPackage(packageName) ??
+            (await waitUnlessAborted(
+               undefined,
+               outsideAnyLoad(() =>
+                  withPackageLoadDeadline(
+                     packageName,
+                     () =>
+                        environment.getPackage(
+                           parsePackageName(packageName),
+                           false,
+                        ),
+                     { startedAt: performance.now() },
+                  ),
+               ),
+               () => undefined,
+            ));
          resident = cached.getPackageMetadata();
       } catch {
-         // Not previously loaded, so there is nothing to reinstall from.
+         // A cancelled request stops here; otherwise the package was not
+         // loaded before, so there is nothing to reinstall from.
+         throwIfLoadAborted();
       }
       const location = resident?.location;
       if (resident && location) {
