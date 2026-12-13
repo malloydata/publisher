@@ -690,7 +690,8 @@ class PiecesTest(record_test.Base):
         self.assertIn("q2: check 1 fail fail", out)
         self.assertNotIn("q9", out)
         self.assertIn("i1 MISSING owner model: q1, q2", out)
-        self.assertIn("waiting for: nothing: open a candidate", out)
+        # The workflow's next step after the baseline check (a judge check is stored here): the free search check.
+        self.assertIn("waiting for: the free search check of the base: R measure --search", out)
         self.R("candidate", "--targets", "q2", "--title", "t")
         rep = json.loads(self.R("show", "--json")[1])
         self.assertEqual(rep["waiting_for"], [f"{wf}_c1: its check (R measure, R measure, R check)"])

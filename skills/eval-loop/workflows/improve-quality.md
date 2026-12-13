@@ -15,7 +15,8 @@ step by step.
 **Read the run through `R show`**: each check's scores per group, each
 working question's verdicts, the failure clusters of the base check (once
 `R exec -- EVAL diagnose` diagnosed its runs; until then it says how), each
-candidate, and what the keep rule is waiting for. It never prints a holdout answer or a golden.
+candidate, and what comes next in this file's order, each command whole. It never prints a holdout
+answer or a golden.
 Never open a run's folder, `held-out/`, or the stored golden or answer rows
 (`concepts.md`, "Who reads which golden").
 

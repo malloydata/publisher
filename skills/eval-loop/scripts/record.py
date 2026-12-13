@@ -1789,28 +1789,8 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
 
 
 def waiting_for(st: State, steps: list[str], phase: str = "") -> list[str]:
-    """What the keep rule needs next, in words: an open check or candidate's
-    next command, else `steps` (next_steps)."""
-    p = st.get("pending")
-    if p:
-        missing = [s for s in ("a", "b") if not p.get(s)]
-        return [f"check {p['n']}: " + (f"run {missing[0]} (R measure)" if missing else "R check")]
-    oc = st.open_candidate()
-    if oc:
-        n, c = oc
-        nxt = next_rerun(c)
-        if nxt:
-            return [f"{c['id']}: rerun {nxt[1]} of {rerun_count(c['plan'], nxt[0])} on the "
-                    f"{'candidate' if nxt[0] == 'candidate' else 'base'}, "
-                    f"round {c['plan']['round']} (R decide runs them itself when it can serve each model)"]
-        if phase == "search" and not c.get("skip_search") and not c.get("search"):
-            return [f"{c['id']}: its search check, free (R measure --search)"]
-        if not c.get("check"):
-            return [f"{c['id']}: its check (R measure, R measure, R check)"]
-        return [f"{c['id']}: R decide"]
-    if steps:
-        return steps
-    return ["nothing: open a candidate, or R end"] if st.get("step") else ["nothing: the step is ended"]
+    """What R show's "waiting for" lines say: next_steps, or that nothing is."""
+    return steps or (["nothing: open a candidate, or R end"] if st.get("step") else ["nothing: the step is ended"])
 
 
 def cmd_show(a) -> int:
@@ -4383,21 +4363,200 @@ def stacked_words(ids: list[str]) -> str:
     return f", stacked on the edits kept at search ({', '.join(ids)}), whose answer check it is too" if ids else ""
 
 
+def open_step(a, st: State, phase: str) -> list[str]:
+    """The next command of a half-measured check or an open candidate; empty
+    with neither."""
+    p = st.get("pending")
+    if p:
+        missing = [s for s in ("a", "b") if not p.get(s)]
+        return [f"check {p['n']}: " + (f"run {missing[0]} (R measure)" if missing else "R check")]
+    oc = st.open_candidate()
+    if not oc:
+        return []
+    n, c = oc
+    nxt = next_rerun(c)
+    if nxt:
+        return [f"{c['id']}: rerun {nxt[1]} of {rerun_count(c['plan'], nxt[0])} on the "
+                f"{'candidate' if nxt[0] == 'candidate' else 'base'}, "
+                f"round {c['plan']['round']} (R decide runs them itself when it can serve each model)"]
+    if phase == "search" and not c.get("skip_search") and not c.get("search"):
+        return [f"{c['id']}: its search check, free (R measure --search)"]
+    if not c.get("check"):
+        return [f"{c['id']}: its check (R measure, R measure, R check)"]
+    return [f"{c['id']}: R decide"]
+
+
+def after_end_words(a, st: State) -> str:
+    """What comes after R end, each command as it works typed: R push, then
+    the history app, then the reply."""
+    return (f"R push (R flush where your host loads once a turn), then {publish_words(a)}, then your reply")
+
+
+def publish_words(a) -> str:
+    """The R publish-recording command that builds into the right package:
+    no flag when the rows sit inside a history package, else --package."""
+    return "R publish-recording" if held_package(a) else ("R publish-recording --package <an editable copy of the "
+                                                         "history package>")
+
+
+def held_package(a) -> pathlib.Path | None:
+    """The history package that holds the set's local rows ([storage] dir
+    inside it), which R publish-recording builds into with no flag."""
+    try:
+        store = storage(a)
+    except Refused:
+        return None
+    held = pathlib.Path(store["dir"]).parent if store.get("kind") == "local" and store.get("dir") else None
+    return held if held and (held / "publisher.json").is_file() else None
+
+
+def settled_repairs(st: State) -> set[str]:
+    """The questions a repair of this run settled: repaired, held for a
+    person, or the doubt cleared."""
+    return ({*(st.get("repaired") or []), *(st.get("held") or [])}
+            | {r.get("qid") for r in st.get("repairs") or [] if r.get("qid")})
+
+
+def doubted_unsettled(a, st: State) -> tuple[list[str], int]:
+    """(working questions, held-out count) whose golden the judge doubted in
+    the baseline check, counted as R check counts them (split_doubts: a doubt
+    is not counted where a run of the check matched that golden), and that
+    no repair of this run settled yet."""
+    from boxes import score_rules
+    o = st.get("origin") or {}
+    labels = rejudged(st, list(o.get("a") or []) + list(o.get("b") or []))
+    if not labels:
+        return [], 0
+    try:
+        doubted = doubted_in(a, labels, st.get("rows_dir"))
+        runs = [side_verdicts(a, [lab], st.get("rows_dir")) for lab in labels]
+    except (Refused, SystemExit):
+        return [], 0
+    matched = {q for r in runs for q, v in r.items() if score_rules.outcome(v) == "pass"}
+    left = sorted(doubted - matched - settled_repairs(st))
+    splits = case_splits(a.set_dir)
+    work = [q for q in left if splits.get(q, "") in WORKING_SPLITS]
+    return work, len(left) - len(work)
+
+
+def held_unsettled(a, st: State) -> dict[str, str]:
+    """qid -> the candidate whose last decision held its golden for repair,
+    for each one no repair of this run settled yet."""
+    out: dict[str, str] = {}
+    done = settled_repairs(st)
+    for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
+        if c.get("kind") != "quality" or c.get("last") == "open" or not c.get("rounds") and not c.get("check"):
+            continue
+        r = read_result(a.out / "accept" / f"{c['id']}_{int(c.get('rounds') or 0)}.json")
+        for q in held_goldens(r):
+            if q not in done:
+                out.setdefault(q, c["id"])
+    return out
+
+
+def repair_dir(a, qid: str) -> pathlib.Path:
+    """Where the repair agent for one question writes its files (the new
+    golden, the derivation record): inside R's out folder, one per question."""
+    return a.out / "repair" / slug(qid)
+
+
+def repair_request(a, qids: list[str]) -> str:
+    """What the conductor hands the repair agent for each question: its id
+    and the folder for its files (reference/repair-agent.md)."""
+    return "; ".join(f"{q}, files in {repair_dir(a, q)}" for q in qids)
+
+
+def repair_steps(a, st: State) -> list[str]:
+    """The repair agent for each golden the judge doubted in the baseline
+    check, or a decision held for repair, that no repair settled yet. Started,
+    it runs while the conductor carries on with the next step."""
+    out = []
+    work, held_out = doubted_unsettled(a, st)
+    if work or held_out:
+        out.append(f"the repair agent for each golden the judge doubted in the baseline check, not settled yet ("
+                   + ", ".join(work + ([f"{held_out} held out, named by R check"] if held_out else []))
+                   + f"): start it if it is not running (reference/repair-agent.md), handing it "
+                   + (repair_request(a, work) if work else "each question's id and its folder under "
+                      f"{a.out / 'repair'}") + ", then carry on")
+    held = held_unsettled(a, st)
+    for c in dict.fromkeys(held.values()):
+        qs = [q for q, x in held.items() if x == c]
+        out.append(f"the repair agent for each golden {c}'s decision held for repair ({', '.join(qs)}): start it if "
+                   f"R decide did not (reference/repair-agent.md), handing it {repair_request(a, qs)}, then carry on")
+    return out
+
+
+def baseline_steps(a, st: State) -> list[str]:
+    """Before the base has a VALID check: the baseline check, or what to do
+    after an INVALID one (improve-quality.md, step 1)."""
+    tried = [(int(n), ck) for n, ck in (st.get("checks") or {}).items() if ck.get("role") == "baseline"]
+    if not tried:
+        return ["the baseline check of the published model: R measure, R measure, R check (no --select)"]
+    n, ck = max(tried, key=lambda x: x[0])
+    failed = ck.get("failed") or []
+    why = ", ".join(TEST_LABEL.get(f, f) for f in failed) or "INVALID"
+    if failed and set(failed) <= set(RECOVERABLE_TESTS) and "voided" in failed:
+        return [f"check {n} is INVALID ({why}): R check --recover answers the voided answers again and checks again"]
+    return [f"check {n} is INVALID ({why}): find and clear the cause (concepts.md, \"When something is stuck\"), then "
+            f"R measure, R measure, R check again; after a second INVALID with no cause you know, R end --status "
+            f"stopped --reason check_invalid"]
+
+
+def end_steps(a, st: State, why: str) -> list[str]:
+    """The way to R end once nothing is left to fix (improve-quality.md,
+    steps 4 and 5): a pull request of the kept edits first, when one is
+    kept and none is recorded."""
+    kept = [c["id"] for _, c in kept_quality(st)]
+    if kept and not any(c.get("pr_url") for _, c in kept_quality(st)):
+        return [f"{why}: a pull request of the kept edits ({', '.join(kept)}), opened from the copy, then R pr --url "
+                f"<url>; where none is allowed, report where the edits are and skip R pr. Then R end"]
+    return [f"{why}: R end"]
+
+
 def next_steps(a, st: State, ph: dict) -> list[str]:
-    """What comes next when no candidate is open and no check is half
-    measured, in the order improve-quality.md (step 2) gives, each command
+    """What comes next, in the order improve-quality.md gives, each command
     whole: the first is the one to do; each after it is the way on when the
-    one before is not wanted. A search edit while a search finding a search
-    edit can act on is open; else the one diagnose; else one answer
-    candidate, a target per failing question, stacked on the edits kept at
-    search. Their answer check alone only when no question is left to fix.
-    Empty when nothing is due."""
+    one before is not wanted, or the step after one that runs on its own (a
+    repair agent). A half-measured check or an open candidate first. Before
+    the base has a VALID check, the baseline check. Then the repair agent for
+    each golden the judge doubted or a decision held, R judge-check, the free
+    search check of the base, and the phases: a search edit while a search
+    finding a search edit can act on is open; else the one diagnose; else one
+    answer candidate, a target per failing question, stacked on the edits
+    kept at search; their answer check alone only when no question is left
+    to fix. Once every working question is right on every try, the pull
+    request and R end; after R end, R push and the history app."""
+    phase = ph["phase"]
+    if not st.get("step"):
+        return [f"the step is ended: {after_end_words(a, st)}"] if st.get("workflow") else []
+    first = open_step(a, st, phase)
+    if first:
+        return first
+    task = st.task()
+    if task != "improve-quality":
+        return []
+    if not st.get("baseline_check"):
+        return baseline_steps(a, st)
+    out = repair_steps(a, st)
+    if not st.cands() and judge_check_refusal(a, st):
+        gate, said, fix = judge_check_refusal(a, st)
+        if gate == "no_judge_check":
+            return out + [f"R judge-check: about ${measure_rules.JUDGE_CHECK_USD:.0f}, the judge check of this set "
+                          f"version and judge"]
+        return out + [f"{said} Fix: {fix}; or go ahead with R candidate --why \"<the reason>\", which leaves those "
+                      f"questions out of its targets"]
+    if not phase and not st.get("search_none") and not (st.get("search") or {}).get("base"):
+        return out + ["the free search check of the base: R measure --search"]
+    return out + phase_steps(a, st, ph)
+
+
+def phase_steps(a, st: State, ph: dict) -> list[str]:
+    """The search, answer and confirm phases' next steps (improve-quality.md,
+    step 2 and 3), and the way to R end once nothing is left to fix."""
     phase = ph["phase"]
     if phase == "confirm":
         return [f"the answer check of the edits reopened to be confirmed again ({', '.join(ph['reconfirm'])}): "
                 f"R measure, R measure, R check, R decide"]
-    if not st.get("baseline_check"):
-        return []
     n_now, labels_now = current_check(st)
     right = standing_report(a, st, labels_now, n_now)["all_right"]
     out, ended = [], ""
@@ -4410,14 +4569,22 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
                    f"R measure --search")
         ended = ' --why "<why the search phase ends with search findings open>"'
     lead = "or, to end the search phase now, " if out else ""
+    reopen = [f"{lead}{c['id']} can be decided again ({'; '.join(reopen_changes(a, st, c))}): R candidate --reopen "
+              f"{c['id']} --why \"<why>\", serve its edit, R decide"
+              for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])) if reopen_changes(a, st, c)]
+    if reopen:
+        out += reopen
+        lead = "or " if out else ""
     if right and not ph.get("waiting"):
-        return out + [f"{lead}every working question is right on every try of check {n_now}, the newest of the "
-                      f"current model: " + ("R end" if st.get("step") else "the step is ended")]
+        why = (f"{lead}every working question is right on every try of check {n_now}, the newest of the current "
+               f"model")
+        return out + end_steps(a, st, why)
     due = [c["id"] for _, c in kept_quality(st) if c["id"] in set(confirm_due(st))]
-    if phase not in ("search", "answer"):
+    searched = phase in ("search", "answer")
+    if not searched and due and not st.get("confirm"):
         # A run with no search check: edits kept on focus get their confirm check.
-        return [f"the confirm check of the kept edits ({', '.join(due)}): R measure, R measure, R check, "
-                f"R decide"] if due and not st.get("confirm") else []
+        return out + [f"the confirm check of the kept edits ({', '.join(due)}): R measure, R measure, R check, "
+                      f"R decide"]
     n = base_check(st)[0]
     targets = [] if right else diagnose_plan(a, st, n)["qids"]
     if targets:
@@ -4425,10 +4592,10 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
         if diag:
             out.append(f"{lead}diagnose check {diag}, once: {diagnose_words(a, st, diag)}")
             lead = "then "
+        skip = f' --skip-search "<why search cannot test these edits>"{ended}' if searched else ""
         out.append(f"{lead}one answer candidate, a target per failing question{stacked_words(ph.get('waiting') or [])}"
-                   f": R candidate --skip-search \"<why search cannot test these edits>\"{ended} --targets "
-                   f"{','.join(targets)} --title \"<what the edits do>\", edit, R measure, R measure, R check, "
-                   f"R decide")
+                   f": R candidate{skip} --targets {','.join(targets)} --title \"<what the edits do>\", edit, "
+                   f"R measure, R measure, R check, R decide")
     elif ph.get("waiting"):
         out.append(f"{lead}no question is left to fix: the answer check of the edits kept at search alone "
                    f"({', '.join(ph['waiting'])}): R measure{ended}, R measure, R check, R decide")
@@ -4569,6 +4736,10 @@ def measure_search(a, st: State) -> int:
               + f"; {n['set']} from the set's own searchTargets (the runs held no search for them); {n['none']} "
                 f"with none (skipped)", file=sys.stderr)
         if not n["run"] and not n["set"]:
+            # Stored, so R show stops offering a search check this run cannot make.
+            st["search_n"] -= 1
+            st["search_none"] = True
+            st.save()
             raise Refused("no question has a search to send: the base check's runs hold no get_context call, "
                           "and the set has no searchTargets.", "measure as before (R candidate, edit, R measure)")
     label = f"s-{st.wf}-{who}"

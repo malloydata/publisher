@@ -86,6 +86,7 @@ class FakeEval:
         self.accept_rules: dict = {}  # the `rules` accept writes into its result
         self.accept_score: dict | None = None  # its `score`, when not the default below
         self.accept_explain: dict = {}  # the `explain` triggers accept writes into its result
+        self.accept_extra: dict = {}  # other fields of its result (heldForRepair, say)
         self.accept_questions: list | None = None  # the `questions` it writes; None: q1 gained, q3 regressed
         self.covered: list[dict] = []  # sample_logs.py's covered.jsonl: groups the set already holds
         self.accept_rc = 0
@@ -239,7 +240,7 @@ class FakeEval:
                                            "explain": self.accept_explain,
                                            "ruleVersion": self.rule_version or accept_py.KEEP_RULE_VERSION,
                                            "questions": questions,
-                                           "comparison": fake_comparison(questions)}))
+                                           "comparison": fake_comparison(questions), **self.accept_extra}))
             return self.accept_rc, self.accept_out
         if words[:2] == ["SCRIPT", "sample_logs.py"]:
             d = pathlib.Path(flag("--out"))
@@ -1871,6 +1872,102 @@ class SearchFirstTest(Base):
         self.assertNotIn("was not diagnosed", self.err)
         self.R("reject", "--reason", "other")
         self.assertEqual(self.R("pr", "--url", "https://x/pull/9")[0], 0)
+
+    def first_next(self) -> str:
+        """R show's first "waiting for" line, and its phase line's next, which must agree."""
+        rep = json.loads(self.R("show", "--json")[1])
+        if rep["phase"]["phase"]:
+            self.assertEqual(rep["phase"]["next"], rep["waiting_for"][0])
+        return rep["waiting_for"][0]
+
+    def test_r_show_names_the_step_the_workflow_takes_at_every_state(self):
+        # Paid run 5: after the baseline check R show said "waiting for: nothing: open a candidate, or R end", and
+        # left out the repair agent, R judge-check and R measure --search. Walked here from R begin to R end, in
+        # improve-quality.md's order.
+        record.judge_check_refusal = self._jcr
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        # q4 is wrong on both runs; q5 too, and the judge doubts its golden in run a.
+        self.fake.verdicts[f"q-{wf}-1a"] = {**self.fake.default, "q4": "no_match", "q5": "no_match"}
+        self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q4": "no_match", "q5": "no_match"}
+        self.fake.doubted[f"q-{wf}-1a"] = ["q5"]
+        self.assertEqual(self.first_next(), "the baseline check of the published model: R measure, R measure, "
+                                            "R check (no --select)")
+        self.R("measure")
+        self.assertEqual(self.first_next(), "check 1: run b (R measure)")
+        self.R("measure")
+        self.assertEqual(self.first_next(), "check 1: R check")
+        self.R("check")
+        # 1.1: the repair agent for the doubted golden, with its folder, and the steps after it, as it runs alone.
+        waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertTrue(waits[0].startswith("the repair agent for each golden the judge doubted in the baseline "
+                                            "check, not settled yet (q5): start it if it is not running"), waits[0])
+        self.assertIn(f"handing it q5, files in {self.out / 'repair' / 'q5'}, then carry on", waits[0])
+        self.assertTrue(waits[1].startswith("R judge-check: about $1"), waits)
+        self.R("repair", "--qid", "q5", "--clear", "--reason", "the golden, its rubric and the question all agree; "
+               "the answers were wrong")
+        self.assertTrue(self.first_next().startswith("R judge-check: about $1"))
+        self.judged()
+        self.assertEqual(self.first_next(), "the free search check of the base: R measure --search")
+        # 2.1, the search phase: a search edit for each open finding, each checked for free.
+        self.R("measure", "--search")
+        self.assertTrue(self.first_next().startswith("a search edit for an open search finding"))
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "region")
+        self.assertEqual(self.first_next(), f"{wf}_c1: its search check, free (R measure --search)")
+        self.served = "good"
+        self.R("measure", "--search")
+        self.assertTrue(self.first_next().startswith("a search edit for an open search finding"))
+        self.R("candidate", "--targets", "q3", "--title", "city")
+        self.served = "best"
+        self.R("measure", "--search")
+        # 2.2, the answer phase: diagnose once, then one answer candidate.
+        self.assertTrue(self.first_next().startswith("diagnose check 1, once: R exec -- EVAL diagnose"))
+        self.R("exec", "--", *self.first_next().split(": ", 1)[1].split(";")[0].split()[3:])
+        nxt = self.first_next()
+        self.assertTrue(nxt.startswith("one answer candidate, a target per failing question"), nxt)
+        self.assertIn("--targets q4,q5 ", nxt)
+        # The fake diagnosis finds q1 and q2, so the targets go past that check with a reason.
+        self.R("candidate", "--skip-search", "an answer run tests a definition", "--targets", "q4,q5",
+               "--title", "definitions", "--target-ok", "q4,q5", "--why", "both wrong on every try")
+        self.served = "c3"
+        self.assertEqual(self.first_next(), f"{wf}_c3: its check (R measure, R measure, R check)")
+        self.R("measure")
+        self.assertEqual(self.first_next(), "check 2: run b (R measure)")
+        self.R("measure")
+        self.assertEqual(self.first_next(), "check 2: R check")
+        self.R("check")
+        self.assertEqual(self.first_next(), f"{wf}_c3: R decide")
+        # Kept, with q6's golden held for repair: its repair agent comes first.
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +2"}, "no held-out question broke": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.2, "gained": ["q4", "q5"], "lost": [], "net": 2}
+        self.fake.accept_extra = {"heldForRepair": ["q6"]}
+        self.R("decide")
+        self.assertEqual(self.state()["candidates"]["3"]["last"], "kept")
+        self.assertTrue(self.first_next().startswith(f"the repair agent for each golden {wf}_c3's decision held for "
+                                                     f"repair (q6): start it if R decide did not"))
+        self.R("repair", "--qid", "q6", "--hold", "--reason", "the evidence picks no reading of the question, so a "
+               "person decides")
+        # 4 and 5: every working question right on every try, so the pull request, then R end.
+        nxt = self.first_next()
+        self.assertTrue(nxt.startswith("every working question is right on every try of check 2, the newest of the "
+                                       f"current model: a pull request of the kept edits ({wf}_c1, {wf}_c2, {wf}_c3)"),
+                        nxt)
+        self.R("pr", "--url", "https://x/pull/9")
+        self.assertTrue(self.first_next().endswith(": R end"))
+        self.R("end")
+        self.assertEqual(self.first_next(), "the step is ended: R push (R flush where your host loads once a turn), "
+                                            "then R publish-recording --package <an editable copy of the history "
+                                            "package>, then your reply")
+
+    def test_an_invalid_baseline_check_names_its_way_on(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.verdicts[f"q-{wf}-1a"] = {**self.fake.default, "q3": None}
+        self.R("measure"), self.R("measure"), self.R("check")
+        nxt = self.first_next()
+        self.assertTrue(nxt.startswith("check 1 is INVALID (too many answers had no verdict): find and clear the "
+                                       "cause"), nxt)
+        self.assertIn("R end --status stopped --reason check_invalid", nxt)
 
     def kept_at_search(self) -> str:
         """The base checked, then two edits kept at search; the search phase ends when search finds every item."""
