@@ -1156,12 +1156,17 @@ test('How it works tells the story first, and every step of both loops opens a p
     assert.ok(pages.has(s.page[0]), `${s.say} opens ${s.page[0]}, which is no page`)
   }
   assert.equal(QUALITY_LOOP.length, 8)
-  // The quality loop's free check sits where the latency loop's does: after the change, before the full check.
-  const at = QUALITY_LOOP.findIndex((x) => x.say === 'Check search first, for free')
-  assert.equal(QUALITY_LOOP[at - 1].say, 'Try a change to the model')
-  assert.equal(QUALITY_LOOP[at + 1].say, 'Ask again')
+  // The ring follows the loop's real order: the free search check and its edits come before the paid diagnose,
+  // the edits that need an answer run, and the one answer check that covers them all.
+  const says = QUALITY_LOOP.map((x) => x.say)
+  const at = says.indexOf('Check what search returned, for free')
+  assert.equal(says[at - 1], 'Each answer is scored')
+  assert.equal(says[at + 1], 'Fix search: edit a description, check again, repeat')
+  assert.equal(says[at + 2], 'Find why the rest were wrong')
+  assert.equal(says.at(-1), 'Ask again, and keep only what holds up')
   assert.equal(QUALITY_LOOP[at].page[0], 'quality-search')
-  assert.match(QUALITY_LOOP[at].more, /answer run/)
+  assert.match(QUALITY_LOOP[at + 1].more, /No answer run is paid/)
+  assert.match(QUALITY_LOOP.at(-1).more, /search fix stays if no answer got worse/)
   assert.equal(LATENCY_LOOP.length, 5)
 })
 // The rings never move by themselves: a ring shows the step under the pointer, and falls back to the picked one.
