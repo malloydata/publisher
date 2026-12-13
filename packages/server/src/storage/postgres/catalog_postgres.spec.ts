@@ -16,6 +16,7 @@ import * as path from "path";
 import { Client } from "pg";
 import { isRemoteCatalogFailure, StorageManager } from "../StorageManager";
 import { unusableStoreReason } from "../unusable_store";
+import { isConnectionFailure } from "./catalog_health";
 import { PostgresCatalogDriver } from "./PostgresCatalogDriver";
 import { readLedger } from "../migrations/runner";
 import { MIGRATIONS } from "../migrations/index";
@@ -238,6 +239,35 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
          ]);
          expect(driver.reachability.reachable).toBe(true);
       } finally {
+         await driver.close();
+      }
+   });
+
+   it("survives the server dropping a session mid-transaction: the transaction fails, the process does not", async () => {
+      const driver = new PostgresCatalogDriver(catalogUrl, {
+         maxConnections: 1,
+      });
+      let down = false;
+      try {
+         const err = await driver
+            .transaction(async (tx) => {
+               await tx.run("SELECT 1");
+               // The server goes away while the transaction is open.
+               await proxy.close();
+               down = true;
+               await new Promise((r) => setTimeout(r, 200));
+               await tx.run("SELECT 1");
+            })
+            .catch((e: unknown) => e);
+         expect(isConnectionFailure(err)).toBe(true);
+         expect(driver.reachability.reachable).toBe(false);
+         await proxy.open();
+         down = false;
+         expect(await driver.all<{ one: number }>("SELECT 1 AS one")).toEqual([
+            { one: 1 },
+         ]);
+      } finally {
+         if (down) await proxy.open();
          await driver.close();
       }
    });

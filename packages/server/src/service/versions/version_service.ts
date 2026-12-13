@@ -730,6 +730,8 @@ export class VersionService<P = unknown> {
          let held: Awaited<ReturnType<VersionStore["holdLegacy"]>> = null;
          let loaded: P | undefined;
          let committed: { version: Version; promoted: boolean };
+         // Set when the commit itself lost its connection, and only then.
+         let commitOutcomeUnknown = false;
          try {
             held = first ? await store.holdLegacy(packageName) : null;
             await this.withFilesLock(packageName, dirName, async () => {
@@ -777,39 +779,46 @@ export class VersionService<P = unknown> {
             // is a no-op), and a package deleted before the lock was taken is
             // a first version of an empty name again.
             // The request's description is written by the same commit.
-            committed = await this.registry.commitPublish(
-               {
-                  versionId,
-                  environmentId: this.environmentId,
-                  packageName,
-                  dirName,
-                  contentHash: staged.contentHash,
-                  sourceLocation: options.sourceLocation,
-                  manifestPath: options.manifestLocation || null,
-                  description: staged.description,
-                  // Its load bound the host manifest it names (not one whose
-                  // fetch failed): the row is marked in the same insert.
-                  hostOwned: host.hostMarked?.(loaded) ?? false,
-               },
-               promoteOnPublish(versionId, options.promotion),
-               {
-                  createPackage: holdingPackageLock,
-                  // The package's own description is one a request set. A
-                  // package that was unversioned may carry one synced from
-                  // its old tree's publisher.json: its first version clears
-                  // it, so the package reads as its latest version's until a
-                  // request sets one. Written by the commit itself, so a
-                  // crash cannot keep the old one beside the new version.
-                  ...(first || options.description !== undefined
-                     ? { packageDescription: options.description ?? null }
-                     : {}),
-               },
-            );
+            try {
+               committed = await this.registry.commitPublish(
+                  {
+                     versionId,
+                     environmentId: this.environmentId,
+                     packageName,
+                     dirName,
+                     contentHash: staged.contentHash,
+                     sourceLocation: options.sourceLocation,
+                     manifestPath: options.manifestLocation || null,
+                     description: staged.description,
+                     // Its load bound the host manifest it names (not one whose
+                     // fetch failed): the row is marked in the same insert.
+                     hostOwned: host.hostMarked?.(loaded) ?? false,
+                  },
+                  promoteOnPublish(versionId, options.promotion),
+                  {
+                     createPackage: holdingPackageLock,
+                     // The package's own description is one a request set. A
+                     // package that was unversioned may carry one synced from
+                     // its old tree's publisher.json: its first version clears
+                     // it, so the package reads as its latest version's until a
+                     // request sets one. Written by the commit itself, so a
+                     // crash cannot keep the old one beside the new version.
+                     ...(first || options.description !== undefined
+                        ? { packageDescription: options.description ?? null }
+                        : {}),
+                  },
+               );
+            } catch (commitError) {
+               // A commit that lost its connection may have committed: the
+               // catalog's answer, not the COMMIT, is what failed.
+               commitOutcomeUnknown = isConnectionFailure(commitError);
+               throw commitError;
+            }
          } catch (err) {
             if (loaded !== undefined) {
                host.releaseVersion(packageName, versionId, loaded);
             }
-            if (isConnectionFailure(err)) {
+            if (commitOutcomeUnknown) {
                // The catalog stopped answering mid-commit (a Postgres
                // catalog whose COMMIT went through but whose answer was
                // lost): the version may be committed, so its files, its

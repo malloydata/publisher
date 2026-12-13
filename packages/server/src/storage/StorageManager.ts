@@ -234,18 +234,18 @@ export class StorageManager {
       }
    }
 
-   /**
-    * Whether the catalog's records share publisher.db with the derived data
-    * (retrieval, caches), so one transaction can hold both. False on a
-    * Postgres catalog.
-    */
    /** Whether catalog.url is set: the catalog's records live in Postgres. */
    usesRemoteCatalog(): boolean {
       return Boolean(this.config.catalogUrl);
    }
 
+   /**
+    * Whether the catalog's records share publisher.db with the derived data
+    * (retrieval, caches), so one transaction can hold both. False on a
+    * Postgres catalog, from the configuration, so before it opens too.
+    */
    catalogIsEmbedded(): boolean {
-      return this.catalog === null || this.catalog === this.connection;
+      return !this.usesRemoteCatalog();
    }
 
    /** Whether the catalog answers: always, for the DuckDB file; for Postgres, its last query or ping. */
@@ -529,13 +529,18 @@ export class StorageManager {
       this.stopCatalogPing = null;
       const remote = this.catalog !== this.connection ? this.catalog : null;
       this.catalog = null;
-      if (remote) {
-         await (remote as PostgresCatalogDriver).close();
-      }
-      if (this.connection) {
-         await this.connection.close();
-         this.connection = null;
-         this.repository = null;
+      try {
+         if (remote) {
+            await (remote as PostgresCatalogDriver).close();
+         }
+      } finally {
+         // publisher.db closes even when the Postgres pool's close fails, so
+         // its file lock and log are released for the next boot.
+         if (this.connection) {
+            await this.connection.close();
+            this.connection = null;
+            this.repository = null;
+         }
       }
    }
 

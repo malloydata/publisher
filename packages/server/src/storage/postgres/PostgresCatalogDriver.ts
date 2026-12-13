@@ -195,6 +195,14 @@ export class PostgresCatalogDriver implements CatalogDriver {
             },
          };
          let broken: Error | undefined;
+         // A checked-out session that the server drops (a restart, a
+         // failover) emits 'error' on the client, which the pool listens for
+         // only while the session is idle: unheard, it would end the process.
+         const onClientError = (error: Error) => {
+            broken = error;
+            this.reachability.failed(error);
+         };
+         client.on("error", onClientError);
          try {
             await client.query("BEGIN");
             const result = await fn(tx);
@@ -202,15 +210,19 @@ export class PostgresCatalogDriver implements CatalogDriver {
             this.reachability.succeeded();
             return result;
          } catch (error) {
-            if (isConnectionFailure(error)) {
+            if (broken || isConnectionFailure(error)) {
                // A session that timed out or dropped is closed, not reused.
-               broken = error as Error;
+               broken ??= error as Error;
                this.reachability.failed(error);
             } else {
-               await client.query("ROLLBACK").catch(() => undefined);
+               await client.query("ROLLBACK").catch((rollbackError: Error) => {
+                  // Still inside the failed transaction: close it.
+                  broken = rollbackError;
+               });
             }
             throw error;
          } finally {
+            client.off("error", onClientError);
             client.release(broken);
          }
       });
