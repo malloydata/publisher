@@ -32,6 +32,17 @@ export function isTableNotFound(err: unknown): boolean {
 }
 
 /**
+ * Whether `message` says the read was not permitted: a grant the connection
+ * lacks, in each warehouse's words. Read after {@link
+ * isConnectionLevelFailure}, which a refused login also matches.
+ */
+export function isPermissionDenied(message: string): boolean {
+   return /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS/i.test(
+      message,
+   );
+}
+
+/**
  * Whether a DuckDB describe failed because the relation it names does not
  * exist ("Catalog Error: Table with name t does not exist!"). Narrow on
  * purpose: unlike {@link isTableNotFound} it never reads "not found", so an

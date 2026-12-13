@@ -43,6 +43,7 @@ import {
 import { contractColumnOf, nativeTypeOf } from "./contract";
 import {
    isConnectionLevelFailure,
+   isPermissionDenied,
    isPostgresSchemaUnread,
    isTableNotFound,
 } from "../../relation_errors";
@@ -377,14 +378,7 @@ export function affirmativeUnreadCode(
    ) {
       return "load-table-missing";
    }
-   if (
-      /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS/i.test(
-         error,
-      )
-   ) {
-      return "load-table-unreadable";
-   }
-   return undefined;
+   return isPermissionDenied(error) ? "load-table-unreadable" : undefined;
 }
 
 /** A draft per `sources` reading the input, one per code. */
