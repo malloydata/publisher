@@ -279,6 +279,29 @@ class StoredSources(unittest.TestCase):
         self.assertEqual((opt["covered"], opt["p95_after_ms"]), (2, 10.0))
         self.assertEqual({p["method"] for p in preds}, {"small table (400,000 rows)"})
 
+    def test_a_read_speed_says_where_it_comes_from(self):
+        # FeederWatch run 3 labelled the built-in default "measured on a hosted deployment", as if this
+        # target's copy had been read there. The words come from one place, for each source of the speed.
+        import tempfile
+        plain = row("sum", ["category"], ["total_sales"], 3000)
+        copy = copy_of("order_items", 64_000_000)
+        toml = {**LATENCY, "stored_scan_rows_per_second": 32_000_000}
+        self.assertTrue(sim.costmodel.read_forecast(copy, plain, toml)["method"].endswith(
+            "32,000,000 rows a second, stored_scan_rows_per_second in eval.toml"))
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, d, ignore_errors=True)
+        check = d / "check-l-3.json"
+        check.write_text(json.dumps({"against": "l-3", "calibration": {
+            "stored_scan_rows_per_second": 16_000_000, "read_speeds_from": {"replay": "l-3", "threads": 4}}}))
+        cal = sim.calibrate(LATENCY, check)
+        self.assertTrue(sim.costmodel.read_forecast(copy, plain, cal)["method"].endswith(
+            "16,000,000 rows a second, measured in replay l-3 (the calibration check-l-3.json)"))
+        # The report's assumptions say the same for each speed.
+        said = " ".join(sim.assumptions(cal, "warehouse"))
+        self.assertIn("rows a second: measured in replay l-3 (the calibration check-l-3.json); for a distinct "
+                      "count: the built-in default (measured once on a hosted deployment, not on this target)", said)
+        self.assertNotIn("speeds measured on a hosted deployment", said)
+
     def test_a_large_copy_is_forecast_from_its_rows_and_a_measured_read_speed(self):
         plain = row("sum", ["category"], ["total_sales"], 3000)
         copy = copy_of("order_items", 64_000_000)
@@ -286,7 +309,8 @@ class StoredSources(unittest.TestCase):
         # 64 million rows at 64 million rows a second, plus a table read.
         self.assertEqual((f["ms"], f["low"], f["high"]), (1010.0, 252.5, 4040.0))
         self.assertEqual(f["method"], "stored copy, from its size: 64,000,000 rows at 64,000,000 rows a "
-                                      "second, measured on a hosted deployment")
+                                      "second, the built-in default (measured once on a hosted deployment, "
+                                      "not on this target)")
         self.assertEqual(sim.choose([plain], [copy], LATENCY)[0], [copy])
         # A distinct count reads far slower: forecast slower than live, so not chosen.
         d = self.distinct("d", 3000)
@@ -988,7 +1012,8 @@ class Calibrate(unittest.TestCase):
         self.assertEqual((obj["stored_scan_rows_per_second"], obj["stored_distinct_rows_per_second"]),
                          (100_000_000, 5_000_000))
         self.assertEqual(err.getvalue(), "")
-        self.assertIn("100,000,000 rows a second, stored_scan_rows_per_second in eval.toml",
+        # Said as the calibration's measurement, not as eval.toml's (FeederWatch run 3).
+        self.assertIn("100,000,000 rows a second, measured in replay perf-02 (the calibration check.json)",
                       sim.costmodel.stored_read_ms(copy, rows[0], obj)[1])
         # A thread count the run records is kept.
         got = sim.check(s, replay, replay="perf-02",

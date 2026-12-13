@@ -3132,8 +3132,12 @@ def calibrate(obj: dict[str, Any], path: pathlib.Path,
             v = got["read_speeds"][key]
             print(f"  ! {key}: the reads in {src.get('replay') or against} disagree widely "
                   f"({v['low']:,} to {v['high']:,} rows a second); the median is used", file=sys.stderr)
+    # Where each read speed it sets was measured (costmodel.read_speed_source says it).
+    sources = {**(obj.get("read_speed_sources") or {}),
+               **{k: f"measured in replay {src.get('replay') or against} (the calibration {path.name})"
+                  for k in ("stored_scan_rows_per_second", "stored_distinct_rows_per_second") if cal.get(k)}}
     return {**obj, **{k: v for k, v in cal.items() if v is not None},
-            "calibratedFrom": str(path)}
+            "calibratedFrom": str(path), **({"read_speed_sources": sources} if sources else {})}
 
 
 # ------------------------------------------------------------------ output
@@ -3646,7 +3650,9 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
          f"{obj.get('stored_scan_rows_per_second') or costmodel.STORED_SCAN_ROWS_PER_SECOND:,.0f} rows a "
          "second, or "
          f"{obj.get('stored_distinct_rows_per_second') or costmodel.STORED_DISTINCT_ROWS_PER_SECOND:,.0f} "
-         "for a distinct count, within 4 times either way (speeds measured on a hosted deployment; set "
+         "for a distinct count, within 4 times either way (rows a second: "
+         f"{costmodel.read_speed_source(obj, 'stored_scan_rows_per_second')}; for a distinct count: "
+         f"{costmodel.read_speed_source(obj, 'stored_distinct_rows_per_second')}; set "
          "stored_scan_rows_per_second and stored_distinct_rows_per_second once this target's copy is "
          "measured); any other large table, unmeasured, at its live time (no gain)"),
         ("Publisher cannot simulate a read of a stored source: its dry run says whether the table "
