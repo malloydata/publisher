@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { isMissingRelation } from "./relation_errors";
+import { isDuckDBRelationMissing, isMissingRelation } from "./relation_errors";
 
 describe("isMissingRelation: a stored read's drift trigger and an input re-check's", () => {
    it("recognizes each warehouse's missing table or column, and nothing else", () => {
@@ -41,6 +41,22 @@ describe("isMissingRelation: a stored read's drift trigger and an input re-check
          "Binder Error: No function matches the given name and argument types 'abs(STRING_LITERAL, INTEGER_LITERAL)'.",
       ]) {
          expect(isMissingRelation(new Error(message))).toBe(false);
+      }
+   });
+});
+
+describe("isDuckDBRelationMissing: a DuckDB describe's missing relation", () => {
+   it("reads DuckDB's missing table, and never a failed extension or a remote file's Not Found", () => {
+      expect(
+         isDuckDBRelationMissing(
+            new Error("Catalog Error: Table with name t does not exist!"),
+         ),
+      ).toBe(true);
+      for (const message of [
+         "IO Error: Extension httpfs not found",
+         "HTTP Error: HTTP GET error on 'https://x/y.parquet' (HTTP 404 Not Found)",
+      ]) {
+         expect(isDuckDBRelationMissing(new Error(message))).toBe(false);
       }
    });
 });

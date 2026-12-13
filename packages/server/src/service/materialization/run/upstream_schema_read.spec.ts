@@ -327,6 +327,16 @@ describe("R-13: what the catalog holds, read as a stable reading", () => {
       expect(reading).toMatchObject({ unread: "catalog_query_failed" });
       expect(calls).toBeGreaterThan(1);
    });
+
+   it("reads a DuckDB describe that fails to load an extension or a remote file as catalog_query_failed, never not_found", async () => {
+      for (const message of [
+         "IO Error: Extension httpfs not found",
+         "HTTP Error: HTTP GET error on 'https://x/y.parquet' (HTTP 404 Not Found)",
+      ]) {
+         const { reading } = await readingOf("duckdb", "t", new Error(message));
+         expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+      }
+   });
 });
 
 describe("R-13: the read's one budget", () => {
