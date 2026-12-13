@@ -1535,7 +1535,8 @@ Publisher enforces these rules identically at **publish** (strict — rejected),
 4. **`schedule` must be a valid 5-field UNIX cron** (`minute hour day-of-month month day-of-week`), evaluated in **UTC**. Extensions (`L`, `W`, `#`, `?`) are rejected, so a garbage cron can't pass publish and then silently never fire.
 
 `materialization.freshness` reads `window` and `fallback`. Any other key in it, `max` included, and
-any other key in `materialization`, is not read and not reported.
+any key in `materialization` other than `scope`, `schedule`, `freshness` and `queryMetadata`, is
+not read and not reported.
 
 > **Planned (freshness design v1).** A schedule no longer requires `scope: version`. A schedule
 > beside any window (the package default, or a window on any source, rollup or index) fails the

@@ -110,7 +110,7 @@ Whether a query is answered from a built table, and why not. Defined today by:
   contract, live (a warehouse-backed source under `live`, with a healthy upstream) or refused (a
   warehouse-backed source under `refuse` or with a broken upstream, and an extract or ingest
   source);
-- [freshness](freshness.md): the open freshness decisions.
+- [freshness](freshness.md): freshness in 0.25.0, and the planned freshness design v1.
 
 In v1 the serve verdict is a row of `VersionStatus.serveVerdicts` (Decision 3).
 

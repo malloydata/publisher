@@ -28,7 +28,7 @@ has none. Every annotation that carries a freshness or a schedule today:
   `h`, `d` or `w`. Age counts from the table's `dataAsOf`, the start of the run that built it.
 - **`freshness.max`** is the bound. With none, the bound is twice the window. It is read from the
   table's own declaration only, never from the model file or `publisher.json`. One shorter than the
-  window fails the load.
+  window the same declaration gives fails the load.
 - **`freshness.fallback`** is what the source answers once no stored table can serve it: `live`
   (the default) or `refuse`. `stale_ok` is retired: it is read as `refuse`, with the load warning
   `freshness-stale-ok-retired`. `fail` is retired and fails the load.
@@ -65,11 +65,13 @@ A run refreshes tables. It is started on demand, by the opt-in
 a table the moment its window passes.
 
 - A run carries forward a table whose definition is unchanged and which is inside its window. It
-  rebuilds a table past its window, and a table whose entry has no `dataAsOf`.
+  rebuilds a table past its window, and a table that declares a window and whose entry has no
+  `dataAsOf`. It also rebuilds a carried table when the run rebuilds a stored table it was built
+  from.
 - A run does not check whether a table's inputs have new data. A scheduled fire rebuilds every
   table, carrying none forward (an incremental table still takes its delta).
-- When a host drives builds, the host's manifest supplies each table's freshness facts, and the
-  host decides when to build.
+- When a host drives builds, the host's manifest supplies each table's `dataAsOf`; the declaration
+  decides its freshness, and the host decides when to build.
 
 ### 2.4 The package schedule
 
@@ -208,7 +210,7 @@ embeds only the new ones.
 
 ### 3.6 Load failures
 
-Each is checked at publish and when a published version loads, and each warns for one release
+Each is checked at publish and when a published version loads. Each new one warns for one release
 before it fails.
 
 1. A schedule together with any window in the package: the package default, or a window on any
@@ -258,7 +260,8 @@ In order:
 - A cron per source, a cron beside a window, and crons combined across sources. (The earlier
   `refresh.*` draft that proposed them is not adopted.)
 - Folding: the narrowest window and strictest fallback across sources that share a table.
-- A host tightening an input's window, or overriding freshness through the build manifest.
+- A host tightening an input's window.
+- A host overriding freshness through the build manifest, already removed in 0.25.0.
 - `freshness.fallback` and `refresh` on `#(index)`.
 - `stale_ok`, already retired in 0.25.0.
 
@@ -273,12 +276,15 @@ In order:
 | `freshness.max` in `publisher.json` | not read, and not reported | fails the load |
 | Unknown key in `materialization.freshness` | not read, and not reported | fails the load |
 | Schedule beside a window | fails a publish; a published version loads with a warning, and the scheduler skips it | fails the load; an index window counts too |
+| Schedule beside `freshness.fallback` (no window) | fails a publish | allowed |
+| `freshness.max` shorter than the window | fails the load only against the window the same declaration gives | fails the load against the resolved window, the package default included |
+| Under a schedule, `freshness.max` shorter than the gap between firings | nothing checks it | fails the load |
 | Schedule and `scope` | a schedule requires `"scope": "version"` | no longer required |
 | Reader fresher than its input | loads; anchored at the input's age (§2.5) | fails the load |
-| Table built only from stored tables, inputs unchanged | rebuilt when past its window, or on every scheduled fire | skipped |
-| `#(index)` `freshness.fallback`, `refresh` | accepted, checked, reported; nothing acts on them | `fallback` fails the load; `refresh` removed |
-| `#(index)` window | reported; nothing acts on it | over a live source: refreshes the index; over a stored table: fails the load |
-| Live-source index values | re-read at an index build once the read is 24 hours old | its window, else the package default window, else the package schedule |
+| Table built only from stored tables, inputs unchanged | rebuilt when past its window, when it declares a window and has no `dataAsOf`, when the run rebuilds an input, or on every scheduled fire | skipped |
+| `#(index)` `freshness.fallback`, `refresh` | accepted, checked, reported; Publisher acts on none of them | `fallback` fails the load; `refresh` removed |
+| `#(index)` window | reported; Publisher does not act on it | over a live source: refreshes the index; over a stored table: fails the load |
+| Live-source index values | re-read at an index build once the read is 24 hours old or its definition or bound data changed | its window, else the package default window, else the package schedule |
 | Status | `stale` on the path report; no next-due or skip reason | window and origin, state, next due, why a refresh was skipped |
 
 ## 5. Open decisions
@@ -313,19 +319,22 @@ read by Publisher's standalone scheduler when Publisher runs dbt in its
 `freshness.*` keys still set the dependents' tolerance.
 
 **Decision 3 (settled by v1, planned): ingest cadence.** A `#(pipeline) dlt=` source's
-`freshness.window` is both its tolerance and its cadence: in windows mode it is refreshed before its
-window passes. `#(pipeline)` is reserved and read by nothing in 0.25.0.
+`freshness.window` is both its tolerance and its cadence: in windows mode a host refreshes it before
+its window passes, and open-source Publisher refreshes it on a run. `#(pipeline)` is reserved and
+read by nothing in 0.25.0.
 
 **Decision 6 (decided, built): `freshness.fallback="live"` survives for warehouse-backed stored
 tables, and `refuse` opts out.** Within the window a source answers from its table; past the window
 and within the bound, from its table marked stale. When no stored table satisfies the contract (none
-built, past its bound, or failing its check), a warehouse-backed source under `live` answers live
+built, past its bound, or failing its check), a warehouse-backed source (`#(materialize)`, a
+rollup, `#@ persist`) under `live` answers live
 if its upstream is healthy, and is refused if the upstream is broken. An extract or ingest source is
 refused, since it has no warehouse to fall back to. A rollup falls to its base source, which follows
 the same rule. During a dbt run, past the bound, a warehouse-backed source under `live` answers
 live, marked `upstream_rebuilding`; an extract or ingest source is refused
 ([inputs §5](inputs.md#5-serving-and-refusal), [S6 and S7](dbt-roadmap.md#the-open-source-primitives)).
-`refuse` changes only the case past the bound: within it the table still answers.
+`refuse` changes only the case past the bound: within it the table still answers. `refuse` is a
+new value, its name signed off; the retired `fail` stays retired.
 
 **Decision 10 (decided): S6's `asOf` is the run's start.** `dataAsOf` is the run's start, never a
 later time. A run of the [dbt child](dbt.md#4-plan-run-and-manifest) uses the time Publisher started
@@ -343,8 +352,11 @@ exactly as past an explicit one, by Decision 6. The default applies to dbt-provi
 `freshness.*` keys on its `#(pipeline) dbt=` injection point, with Decision 12's default. In place
 there is no past-bound question: a plain source over an in-place dbt relation reads it live while
 its contract check passes, and is refused when the check fails
-([inputs §5](inputs.md#5-serving-and-refusal)). In the opt-in generations mode, a plain source over
-a generation, past its bound, could:
+([inputs §5](inputs.md#5-serving-and-refusal)); a stored table over it follows Decision 6. In the
+opt-in generations mode, a source over a dbt relation reads only a bound generation, so the question
+is what "live" means there. Decision 6 stands either way: a warehouse-backed stored table over a
+bound generation can still answer live, on that generation, under `live`. A plain source over a
+generation, past its bound, could:
 (a) keep answering from the bound generation, marked stale, since the generation is the data
 itself;
 (b) be refused, as an extract or ingest source is;

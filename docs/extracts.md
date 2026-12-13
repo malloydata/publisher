@@ -1120,8 +1120,8 @@ then the model file's `## freshness.window`, then `publisher.json`'s
 layer sets one; an extract with no window anywhere is never late.
 
 > **Planned (freshness design v1).** An extract's window is its tag's, else the package default:
-> the model file's layer is no longer read. In windows mode the window is also the cadence: the
-> extract is refreshed before it passes. A stored table built on an extract needs a window at least
+> the model file's layer is no longer read. In windows mode the window is also the cadence: a
+> host refreshes the extract before it passes, and open-source Publisher refreshes it on a run. A stored table built on an extract needs a window at least
 > as long as the extract's, or the load fails, and it is skipped when the extract's copy has not
 > changed. A `freshness.fallback=` on `#(extract)` keeps failing the load. None of the new rules is
 > built; see [freshness §3](freshness.md#3-planned-freshness-design-v1).
