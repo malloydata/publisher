@@ -25,6 +25,7 @@ import type { QueryMetadata } from "../../query_metadata";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
+   StagedOriginRefusedError,
    StagedReadShortError,
    StagedValueNotUnicodeError,
    stagingDirectory,
@@ -101,7 +102,8 @@ export async function buildStagedGeneration(
       }).catch((error: unknown) => {
          // The stream, not the data, ended early: a retry is not the fix.
          throw error instanceof StagedReadShortError ||
-            error instanceof StagedValueNotUnicodeError
+            error instanceof StagedValueNotUnicodeError ||
+            error instanceof StagedOriginRefusedError
             ? new ExtractBuildRefusedError(error.message)
             : error;
       });

@@ -17,6 +17,7 @@ import {
    databricksSessionStatements,
    streamDatabricksRows,
 } from "./databricks_build_session";
+import { StagedOriginRefusedError } from "./staged_origin_refusal";
 import {
    ORIGIN_STREAMS,
    stageOriginRead,
@@ -133,8 +134,53 @@ describe("the Databricks build session", () => {
       ).rejects.toThrow(
          "the build's Databricks session is in the time zone America/New_York, not UTC",
       );
+      // A refusal, never retryable: every attempt meets the same setupSQL.
+      await expect(
+         drain(streamDatabricksRows(config, "SELECT a", undefined, d.connect)),
+      ).rejects.toBeInstanceOf(StagedOriginRefusedError);
       expect(d.log).not.toContain("SELECT a");
       expect(d.open()).toBe(0);
+   });
+
+   it("cancels a setup statement the abort finds running", async () => {
+      const abort = new AbortController();
+      const log: string[] = [];
+      const connect: DatabricksConnect = async () => ({
+         session: {
+            async executeStatement(sql: string) {
+               log.push(sql);
+               let fail: (e: Error) => void = () => undefined;
+               const pending = new Promise<object[]>((_, reject) => {
+                  fail = reject;
+               });
+               return {
+                  // The setup statement is still running when the build
+                  // is cancelled.
+                  fetchAll: () => {
+                     if (sql !== "USE SCHEMA sales") return Promise.resolve([]);
+                     queueMicrotask(() => abort.abort());
+                     return pending;
+                  },
+                  fetchChunk: async () => [],
+                  hasMoreRows: async () => false,
+                  async cancel() {
+                     log.push(`cancel ${sql}`);
+                     fail(new Error("cancelled"));
+                  },
+                  async close() {
+                     log.push(`close ${sql}`);
+                  },
+               };
+            },
+            close: async () => undefined,
+         },
+         close: async () => undefined,
+      });
+      await expect(
+         drain(streamDatabricksRows(config, "SELECT a", abort.signal, connect)),
+      ).rejects.toThrow("cancelled");
+      expect(log).toContain("cancel USE SCHEMA sales");
+      expect(log).not.toContain("SELECT a");
    });
 
    it("closes everything when a statement fails", async () => {
@@ -178,6 +224,9 @@ describe("the staged read of a Databricks origin", () => {
          "databricks",
       );
       expect(ORIGIN_STREAMS.get("databricks")).toBe(databricksRowStream);
+      // The driver ends a read only on the server's last page, so the read
+      // is not counted (an unpartitioned window would run on one task).
+      expect(ORIGIN_STREAMS.get("databricks")?.endsExplicitly).toBe(true);
       const dir = await stagingDirectory();
       try {
          await expect(

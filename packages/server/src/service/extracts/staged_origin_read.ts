@@ -36,6 +36,8 @@ import type { QueryMetadata } from "../query_metadata";
 import { quoteIdentifier, sqlString } from "../quoting";
 import { databricksRowStream } from "./databricks_build_session";
 
+export { StagedOriginRefusedError } from "./staged_origin_refusal";
+
 /** One column a staged read loads, and the DuckDB type it is stored as. */
 export interface StagedColumn {
    readonly name: string;
@@ -163,19 +165,33 @@ export interface StagedOrigin {
 }
 
 /** How a staged read streams the rows of `sql` from an origin. */
-export type OriginRowStream = (
-   connection: Connection,
-   sql: string,
-   signal?: AbortSignal,
-   queryMetadata?: QueryMetadata,
-) => AsyncIterable<Record<string, unknown>>;
+export type OriginRowStream = {
+   (
+      connection: Connection,
+      sql: string,
+      signal?: AbortSignal,
+      queryMetadata?: QueryMetadata,
+   ): AsyncIterable<Record<string, unknown>>;
+   /**
+    * Whether the streamer's protocol makes every end explicit: it ends only
+    * once the origin says the statement finished, and fails otherwise. Such
+    * a read is not counted ({@link stageOriginRead}): the count's
+    * unpartitioned window would send every row to one task, which on Trino,
+    * with spill off by default, fails a large extract on its memory limit.
+    */
+   readonly endsExplicitly?: boolean;
+};
 
 /**
  * The row streamers of origin types whose Malloy connection does not stream
  * (`runSQLStream`), by connection type. Each registers here with one entry.
  */
 export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map([
-   ["databricks", databricksRowStream],
+   // The driver waits for the statement to finish before its first page,
+   // throws on a failed, cancelled or timed-out statement, and ends only on
+   // the server's last page (`hasMoreRows` false); a cancel of our own is
+   // the build's abort, which fails the stage.
+   ["databricks", Object.assign(databricksRowStream, { endsExplicitly: true })],
 ]);
 
 /**
@@ -311,7 +327,11 @@ export async function stageOriginRead(
       sql,
       "__publisher_read",
    );
-   const counted = `${nested.with}SELECT __publisher_read.*, COUNT(*) OVER () AS ${TOTAL_COLUMN} ${nested.from}`;
+   // A streamer whose protocol makes its end explicit reads the SQL as it
+   // is; any other carries its own total, to catch a stream cut short.
+   const counted = stream.endsExplicitly
+      ? sql
+      : `${nested.with}SELECT __publisher_read.*, COUNT(*) OVER () AS ${TOTAL_COLUMN} ${nested.from}`;
    let total: unknown;
    async function* withTotal(
       rows: AsyncIterable<Record<string, unknown>>,
@@ -333,7 +353,7 @@ export async function stageOriginRead(
       signal,
    );
    // An empty read has no row to carry its total, and nothing to miss.
-   if (rows > 0 && Number(total) !== rows) {
+   if (!stream.endsExplicitly && rows > 0 && Number(total) !== rows) {
       throw new StagedReadShortError(origin.connection.name, rows, total);
    }
    return { select: stagedSelect(file, columns), rows };

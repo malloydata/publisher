@@ -20,6 +20,7 @@
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { connectionConfigOf } from "../connection_type";
+import { StagedOriginRefusedError } from "./staged_origin_refusal";
 import type { QueryMetadata } from "../query_metadata";
 
 type DatabricksConfig = NonNullable<
@@ -119,14 +120,32 @@ export async function* streamDatabricksRows(
    connect: DatabricksConnect = driverConnect,
 ): AsyncGenerator<Record<string, unknown>> {
    const { session, close } = await connect(config);
+   // The statement running now, setup included, which an abort cancels.
+   let active: DatabricksOperation | undefined;
    let operation: DatabricksOperation | undefined;
-   const onAbort = () => void operation?.cancel().catch(() => undefined);
+   const onAbort = () => void active?.cancel().catch(() => undefined);
    signal?.addEventListener("abort", onAbort, { once: true });
-   const run = async (statement: string) => {
+   const cancelled = () => new Error("the build was cancelled");
+   // A statement submitted while the abort fired is cancelled once its
+   // handle arrives.
+   const submit = async (statement: string) => {
+      if (signal?.aborted) throw cancelled();
       const op = await session.executeStatement(statement);
+      active = op;
+      if (signal?.aborted) {
+         await op.cancel().catch(() => undefined);
+         await op.close().catch(() => undefined);
+         active = undefined;
+         throw cancelled();
+      }
+      return op;
+   };
+   const run = async (statement: string) => {
+      const op = await submit(statement);
       try {
          return await op.fetchAll();
       } finally {
+         active = undefined;
          await op.close().catch(() => undefined);
       }
    };
@@ -139,14 +158,13 @@ export async function* streamDatabricksRows(
       }[];
       const tz = String(zone?.tz ?? "");
       if (!UTC.has(tz.toLowerCase())) {
-         throw new Error(
+         throw new StagedOriginRefusedError(
             `the build's Databricks session is in the time zone ${tz || "(not reported)"}, not UTC, after the connection's setupSQL: its timestamps and day buckets would differ from live's`,
          );
       }
-      if (signal?.aborted) throw new Error("the build was cancelled");
-      operation = await session.executeStatement(sql);
+      operation = await submit(sql);
       for (;;) {
-         if (signal?.aborted) throw new Error("the build was cancelled");
+         if (signal?.aborted) throw cancelled();
          const rows = await operation.fetchChunk({ maxRows: PAGE_ROWS });
          for (const row of rows) yield row as Record<string, unknown>;
          if (!(await operation.hasMoreRows())) break;

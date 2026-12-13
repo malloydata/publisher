@@ -19,7 +19,7 @@
  * | bigquery   | the data project: `defaultProjectId`, else the key's `project_id` |
  * | postgres   | host, port, database (a connection string's, its userinfo and query dropped) |
  * | trino      | server, port, catalog, schema                                   |
- * | databricks | host, defaultCatalog, defaultSchema                             |
+ * | databricks | host, defaultCatalog, defaultSchema. One with any `setupSQL` has none |
  * | mysql      | host, port, database                                            |
  * | sqlserver  | server and port, or instance; database                          |
  * | ducklake   | the data path (bucketUrl), metadataSchema, the catalog database's host, port and name |
@@ -48,7 +48,10 @@
  * carry a secret (`CREATE SECRET … KEY_ID …`) and sets session state, not
  * which dataset a fully named table is. On DuckDB it can also attach or
  * select the data a name reads, and it is not read yet, so a DuckDB
- * connection with any `setupSQL` has no identity.
+ * connection with any `setupSQL` has no identity. Nor has a Databricks one:
+ * a `USE SCHEMA` in it changes which table an unqualified name in a
+ * `.sql()` read is, which the full-name check (`.table()` reads only) does
+ * not see.
  *
  * Refused, with the field to set, rather than guessed: a connection whose
  * identity would not tell one dataset from another (BigQuery with neither a
@@ -378,6 +381,15 @@ function locatingFields(
       }
       case "databricks": {
          const d = config.databricksConnection;
+         // A `USE SCHEMA` (or `USE CATALOG`) in setupSQL changes which table
+         // an unqualified name in a `.sql()` read is, with no change to the
+         // fields below: only a blank setupSQL leaves the identity readable.
+         const setupSQL = d?.setupSQL;
+         if (typeof setupSQL === "string" && setupSQL.trim()) {
+            return {
+               unread: `whose setupSQL is not read for an extract's identity yet: an extract cannot read a Databricks connection that has setupSQL, since a USE statement in it changes which table an unqualified name reads; set defaultCatalog and defaultSchema instead, or extract from a connection without setupSQL`,
+            };
+         }
          // As Databricks resolves them, so two spellings of one dataset
          // (`https://ADB-1.net/` and `adb-1.net`; `Sales` and `sales`)
          // name one extract.
