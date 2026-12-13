@@ -13,7 +13,11 @@ A PR's title sets how it releases. Write a conventional title (`fix(server): …
 
 ## CodeRabbit
 
-CodeRabbit reviews a PR into `main` once, when it opens ready or is marked ready, then pauses: later pushes are not reviewed ([.coderabbit.yaml](.coderabbit.yaml)). A person can comment `@coderabbitai review` for one more review, `@coderabbitai full review` for the whole PR again, or `@coderabbitai resume` to review the next push. Asking is a person's call: an agent never posts an `@coderabbitai` command on a PR or issue. When a review has run, answer each of its comments like any other reviewer's: fix it, or reply with why not.
+CodeRabbit reviews a PR into `main` once, when it opens ready or is marked ready, and raises everything it finds in that review, nits included; then it pauses, and later pushes are not reviewed on their own ([.coderabbit.yaml](.coderabbit.yaml), [REVIEW.md](REVIEW.md#one-complete-review-then-checks-of-the-fixes)).
+
+- **Answer every comment on its thread**, like any other reviewer's: fix it and say where (`Fixed in <sha>: …`), or say why not (`Not taking this: …`). CodeRabbit reads replies under its own comments without a mention, so a reason it accepts becomes a learning and the same finding stops coming back. Resolve the thread once it is answered.
+- **Ask for another review only when it is worth one**, after the last fix is pushed, never on every commit: `@coderabbitai review` checks the commits since its last review, on the changed lines only. Asked with no new commit, it answers "Already reviewed the last commit". `@coderabbitai full review` reads the whole PR again and raises new findings on lines it already read, so keep it for a PR whose diff has mostly changed since the first review. `@coderabbitai resume` turns automatic reviews back on until the next pause; it is rarely what you want.
+- **An agent** may post these commands, and chat with CodeRabbit on its threads, only on a PR it opened for the person it works for. Never on someone else's PR, and never the commands that push commits (`fix comments`, `autofix`, `fix-ci`, `local commit`).
 
 ## Adding or changing a setting
 
