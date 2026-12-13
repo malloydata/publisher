@@ -7,7 +7,8 @@
 // DuckDB schema. A read that fails refuses nothing.
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { logger } from "../../../logger";
 import {
    type TargetContainerConnection,
    targetContainerKey,
@@ -30,7 +31,10 @@ function bigQuery(opts: {
    defaultProjectId?: string;
    location?: string;
    fail?: Error;
+   /** Each read takes this long (it takes no cancel); `Infinity` never settles. */
+   delayMs?: number;
 }) {
+   const inFlight = { now: 0, peak: 0 };
    const reads: { id: string; projectId?: string }[] = [];
    const billing = opts.billingProjectId ?? "home";
    const connection = {
@@ -47,6 +51,19 @@ function bigQuery(opts: {
             reads.push({ id, projectId: options?.projectId });
             return {
                async getMetadata() {
+                  if (opts.delayMs !== undefined) {
+                     inFlight.now++;
+                     inFlight.peak = Math.max(inFlight.peak, inFlight.now);
+                     try {
+                        await new Promise((r) =>
+                           Number.isFinite(opts.delayMs)
+                              ? setTimeout(r, opts.delayMs)
+                              : undefined,
+                        );
+                     } finally {
+                        inFlight.now--;
+                     }
+                  }
                   if (opts.fail) throw opts.fail;
                   const found =
                      opts.datasets[`${options?.projectId ?? billing}.${id}`];
@@ -64,6 +81,7 @@ function bigQuery(opts: {
    return {
       connection: connection as unknown as TargetContainerConnection,
       reads,
+      inFlight,
    };
 }
 
@@ -230,6 +248,55 @@ describe("readTargetContainers", () => {
          timeoutMs: 20,
       });
       expect(readings[targetContainerKey(target)]).toEqual({ unread: true });
+   });
+});
+
+describe("a container read answered at its timeout", () => {
+   it("keeps its slot until the read settles, so no more than four run at once", async () => {
+      const { connection, inFlight } = bigQuery({
+         datasets: {},
+         // Past its timeout, well inside twice it.
+         delayMs: 260,
+      });
+      const containers = ["a", "b", "c", "d", "e", "f"].map((c) => ({
+         connectionName: "bq",
+         container: c,
+      }));
+      const readings = await readTargetContainers({
+         containers,
+         connection: async () => connection,
+         timeoutMs: 200,
+      });
+      for (const c of containers) {
+         expect(readings[targetContainerKey(c)]).toEqual({ unread: true });
+      }
+      expect(inFlight.peak).toBe(4);
+   });
+
+   it("lets a read that never settles go at twice its timeout, and warns", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         const { connection } = bigQuery({ datasets: {}, delayMs: Infinity });
+         const target = { connectionName: "bq", container: "a" };
+         const started = Date.now();
+         const readings = await readTargetContainers({
+            containers: [target],
+            connection: async () => connection,
+            timeoutMs: 50,
+         });
+         expect(Date.now() - started).toBeGreaterThanOrEqual(90);
+         expect(Date.now() - started).toBeLessThan(500);
+         expect(readings[targetContainerKey(target)]).toEqual({
+            unread: true,
+         });
+         expect(
+            warn.mock.calls.some(([message]) =>
+               String(message).startsWith("Releasing a container read's slot"),
+            ),
+         ).toBe(true);
+      } finally {
+         warn.mockRestore();
+      }
    });
 });
 
