@@ -6649,23 +6649,27 @@ components:
             `load-table-missing`, `load-table-unreadable`,
             `load-connection-unavailable`, `load-contract-large`,
             `load-contract-unreadable` (warn: the contract could not be read,
-            so the version compiles live and is not checked) or
+            so the version compiles live and is not checked),
             `load-check-incomplete` (warn: the check could not read all of
             an input by the load's deadline; the source keeps the verdict it
-            had), `load-model-refused` (a model file of an accepted version
-            did not compile on a load with no previous model: the file
-            answers 409 `MODEL_REFUSED`), `load-import-refused` (a file it
-            imports did not compile: the same) or `load-curation-refused`
-            (its `index.malloy` did not compile: the version is refused,
-            422 `VERSION_LOAD_REFUSED`). An open set.
+            had), `load-input-columns-added`, `load-model-refused` (a model
+            file of an accepted version did not compile on a load with no
+            previous model: the file answers 409 `MODEL_REFUSED`),
+            `load-import-refused` (a file it imports did not compile: the
+            same) or `load-curation-refused` (its `index.malloy` did not
+            compile: the version is refused, 422 `VERSION_LOAD_REFUSED`). An
+            open set.
         severity:
           type: string
-          enum: [error, warn]
+          enum: [error, warn, info]
           description: >-
             `error` for a finding that would refuse what it breaks once
             refusal ships; `warn` refuses nothing (`load-type-field-widened`,
-            `load-type-field-precision`, `load-contract-large`). In this
-            release no finding refuses anything.
+            `load-type-field-precision`, `load-contract-large`); `info`
+            refuses nothing and reports no fault
+            (`load-input-columns-added`: the table or query gained columns
+            since the version's contract was captured). In this release no finding
+            refuses anything.
         message:
           type: string
           description: What is wrong, for a person, in model names only.
@@ -6697,7 +6701,10 @@ components:
             `contractOrigin` (`declared` or `inferred`), `connection`,
             `table` and `tableColumns` (the contract columns concerned);
             `compilerCode`, Malloy's code, for a declared contract. On
-            `load-contract-large`, `columns` and `tables`.
+            `load-input-columns-added`, `columnsAdded`: the table's or query's columns
+            its schema did not have when the contract was captured, in the names and order the
+            connection reports. On `load-contract-large`, `columns` and
+            `tables`.
     InferredContract:
       type: object
       description: >-
