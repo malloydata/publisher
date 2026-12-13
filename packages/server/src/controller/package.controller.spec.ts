@@ -1635,6 +1635,22 @@ describe("PackageController.dryRunPackage", () => {
       expect((answer as { buildPlan?: unknown }).buildPlan).toBe(served);
    });
 
+   it("answers a plan that holds only a file omission, so the caller sees the failure", async () => {
+      const plan = {
+         graphs: [],
+         sources: {},
+         omittedFiles: [{ modelPath: "m.malloy", reason: "companion_failed" }],
+      };
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            { ...loadedPackage, getBuildPlan: () => plan },
+            undefined,
+         ),
+      );
+      const answer = await controller.dryRunPackage("env", body);
+      expect((answer as { buildPlan?: unknown }).buildPlan).toBe(plan);
+   });
+
    it("M-15: answers no plan when the persist plan could not be derived, though extracts are planned", async () => {
       const { controller } = controllerWith(async (options) =>
          options.describe(

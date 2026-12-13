@@ -123,13 +123,15 @@ export function withExtractPlan(
 
 /**
  * Whether the one build plan `plan` holds any table the package declares: a
- * stored entry or an extract, planned, refused or omitted.
+ * stored entry or an extract, planned, refused or omitted (by source, or
+ * by a file whose sources could not be named).
  */
 export function plansAnyTable(plan: BuildPlan): boolean {
    return (
       Object.keys(plan.sources).length > 0 ||
       Object.keys(plan.refusedSources ?? {}).length > 0 ||
-      (plan.omittedSources?.length ?? 0) > 0
+      (plan.omittedSources?.length ?? 0) > 0 ||
+      (plan.omittedFiles?.length ?? 0) > 0
    );
 }
 
