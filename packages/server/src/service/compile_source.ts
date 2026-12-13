@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { compiledSQL } from "./query_execution";
-import type { CallerRunnable } from "./governance/governed_runnable";
+import type { CheckedRunnable } from "./governance/governed_runnable";
 import {
    assertRefinementWhere,
    assertTimezoneReads,
@@ -891,7 +891,7 @@ function gateCompiledRunnable(
    gateModel: Model,
    runnable: QueryMaterializer,
    callerRegion?: CallerRegion,
-): Promise<CallerRunnable> {
+): Promise<CheckedRunnable> {
    const { hasExactGateModel, source, givens } = ctx;
    return denyHiddenAsNotQueryable(
       () => {
@@ -1588,7 +1588,7 @@ async function compileVirtualFile(
       // by what it derives from is never skipped. (A `source: x is gated`
       // alias carries the gate: only its OWN `#(authorize)` replaces it, and
       // caller text may not declare one.)
-      let governed: CallerRunnable | undefined;
+      let governed: CheckedRunnable | undefined;
       if (queryMaterializer && gateModel) {
          governed = await gateCompiledRunnable(
             ctx,

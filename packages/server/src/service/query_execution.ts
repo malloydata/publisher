@@ -19,7 +19,9 @@ import {
 } from "@malloydata/malloy";
 import {
    callerMaterializer,
+   checkedMaterializer,
    type CallerRunnable,
+   type CheckedRunnable,
 } from "./governance/governed_runnable";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { getDefaultQueryRowLimit } from "../config";
@@ -154,14 +156,14 @@ export async function preparedSQL(
 /**
  * The SQL `runnable` compiles to under `options`, exactly as given (no
  * manifest default: the runtime's own applies, as the query route's
- * compile sees it): `/compile`'s `sql`, from the runnable its check-only
- * governance returned.
+ * compile sees it): `/compile`'s `sql`, from the {@link CheckedRunnable} its
+ * check-only governance returned. Never run.
  */
 export function compiledSQL(
-   runnable: CallerRunnable,
+   runnable: CheckedRunnable,
    options: PrepareOptions,
 ): Promise<string> {
-   return callerMaterializer(runnable).getSQL(options);
+   return checkedMaterializer(runnable).getSQL(options);
 }
 
 /** {@link prepareAndRun}'s body, on the runnable behind the brand. */

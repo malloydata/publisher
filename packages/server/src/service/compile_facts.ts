@@ -68,8 +68,11 @@ function probeOf(sql: string): ProbeSql {
 export type CollationIdentity = string;
 
 /**
- * What a metadata read may return, and nothing else, so no row of the
- * probed query leaves {@link readMetadata}:
+ * What a metadata read may return. The type is a guide, not the control:
+ * `F extends MetadataFacts` admits extra properties, and `identity`, a
+ * finding's `message` and `detail` are free strings. The control is who may
+ * call {@link readMetadata}: `sql_generation_sites.spec.ts` pins its importers
+ * to the extract binder and the collation reads, each reviewed to return:
  *
  * - an extract's describe: its columns' names and types (the origin's
  *   schema), and its findings, whose `detail` may quote the probe's own SQL
@@ -123,7 +126,11 @@ export type CompileOptions = NonNullable<
    Parameters<QueryMaterializer["getPreparedResult"]>[0]
 >;
 
-/** What an inspection compile answers; see the module doc. */
+/**
+ * What an inspection compile answers; see the module doc. Server-internal:
+ * `sqlIncludes`, `sqlCount` and `metadata` read the compiled SQL and IR, and
+ * no member is ever forwarded to a caller.
+ */
 export interface CompileFacts {
    /** The result's explore: its name, fields and struct. */
    readonly resultExplore: PreparedResult["resultExplore"];

@@ -87,8 +87,10 @@ import {
    callerMaterializer,
    mintBuildRunnable,
    mintCallerRunnable,
+   mintCheckedRunnable,
    type BuildRunnable,
    type CallerRunnable,
+   type CheckedRunnable,
 } from "./governed_runnable";
 import { derivedStructsReachable } from "./ir/source_graph";
 import { givenWhereCodes } from "./ir/compiled_model";
@@ -741,6 +743,33 @@ export class QueryGovernor {
     * checks ({@link OracleGuard}) are advisory and never replace a step here.
     */
    public async govern(
+      request: Omit<GovernRequest, "checkOnly">,
+      compiled: CompiledQuery,
+   ): Promise<{ runnable: CallerRunnable; decision: GovernDecision }> {
+      // Never check-only: a check admits a decidable row filter ungrafted,
+      // and what comes back here is run. A check is {@link check}'s.
+      return this.decide({ ...request, checkOnly: false }, compiled);
+   }
+
+   /**
+    * {@link govern} for a caller that will NEVER run what comes back
+    * (`/compile`): every gate decided, and a row filter whose givens the
+    * caller supplied admitted without its graft, since nothing runs. Its
+    * result is a {@link CheckedRunnable}, which only `compiledSQL` accepts.
+    */
+   public async check(
+      request: Omit<GovernRequest, "checkOnly">,
+      compiled: CompiledQuery,
+   ): Promise<CheckedRunnable> {
+      const { runnable } = await this.decide(
+         { ...request, checkOnly: true },
+         compiled,
+      );
+      return mintCheckedRunnable(callerMaterializer(runnable));
+   }
+
+   /** {@link govern} and {@link check}: the one decision, in a fixed sequence. */
+   private async decide(
       request: GovernRequest,
       compiled: CompiledQuery,
    ): Promise<{ runnable: CallerRunnable; decision: GovernDecision }> {
@@ -1465,25 +1494,24 @@ export class QueryGovernor {
       givens: Record<string, GivenValue>,
       bypassAuthorize = false,
       options?: { checkOnly?: boolean; callerRegion?: CallerRegion },
-   ): Promise<CallerRunnable> {
-      // Check-only: there is no runnable to swap in, so a row-level gate
-      // denies here rather than admitting unfiltered. The caller's joins are
-      // found in this same runnable (`live`). The governed runnable comes
-      // back: `/compile`'s SQL is made from it, never from `runnable`.
-      const { runnable: governed } = await this.govern(
-         {
-            givens,
-            bypassAuthorize,
-            checkOnly: options?.checkOnly,
-            compileCallerText: options?.callerRegion?.text,
-            callerRegion: options?.callerRegion,
-         },
-         {
-            runnable: runnable as QueryMaterializer,
-            live: runnable as QueryMaterializer,
-         },
-      );
-      return governed;
+   ): Promise<CheckedRunnable> {
+      // There is no runnable to swap in: a row-level gate denies here rather
+      // than admitting unfiltered, unless check-only. The caller's joins are
+      // found in this same runnable (`live`). What comes back is a
+      // CheckedRunnable either way: never run, `/compile`'s SQL at most.
+      const request = {
+         givens,
+         bypassAuthorize,
+         compileCallerText: options?.callerRegion?.text,
+         callerRegion: options?.callerRegion,
+      };
+      const compiled = {
+         runnable: runnable as QueryMaterializer,
+         live: runnable as QueryMaterializer,
+      };
+      if (options?.checkOnly) return this.check(request, compiled);
+      const { runnable: governed } = await this.govern(request, compiled);
+      return mintCheckedRunnable(callerMaterializer(governed));
    }
 
    /**
@@ -1665,12 +1693,11 @@ export class QueryGovernor {
    public async assertAuthorizedFromCompiledRunnable(
       runnable: { getPreparedQuery(): Promise<unknown> },
       givens: Record<string, GivenValue>,
-   ): Promise<CallerRunnable> {
-      const { runnable: governed } = await this.govern(
-         { givens, skipOwnSourceGate: true, checkOnly: true },
+   ): Promise<CheckedRunnable> {
+      return this.check(
+         { givens, skipOwnSourceGate: true },
          { runnable: runnable as QueryMaterializer },
       );
-      return governed;
    }
 
    /**
@@ -3887,7 +3914,7 @@ export class QueryGovernor {
       givens: Record<string, GivenValue>,
       /** Where the caller's appended text sits, at `/compile` append scope. */
       callerRegion?: CallerRegion,
-   ): Promise<CallerRunnable> {
+   ): Promise<CheckedRunnable> {
       return this.assertAuthorizedForAllSources(runnable, givens, false, {
          checkOnly: true,
          callerRegion,

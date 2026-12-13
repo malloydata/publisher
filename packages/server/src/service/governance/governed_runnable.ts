@@ -36,6 +36,7 @@ import type {
 } from "@malloydata/malloy";
 
 declare const CALLER: unique symbol;
+declare const CHECKED: unique symbol;
 declare const BUILD: unique symbol;
 
 /** The `QueryMaterializer` methods that generate or run SQL. */
@@ -47,7 +48,12 @@ type SqlMethod =
    | "loadPreparedResult"
    | "estimateQueryCost";
 
-/** A caller's query as governance returned it; see the module doc. */
+/**
+ * A caller's query as governance returned it; see the module doc. It has no
+ * SQL method, but `getPreparedQuery()` is one hop from one
+ * (`PreparedQuery.getPreparedResult`): reading SQL that way is caught by
+ * `sql_generation_sites.spec.ts`, which backstops the brand.
+ */
 export type CallerRunnable = Omit<QueryMaterializer, SqlMethod> & {
    readonly [CALLER]: true;
 };
@@ -67,6 +73,33 @@ export interface PreparedBuildSource {
    getPreparedResult(
       options?: CompileOptions,
    ): Promise<PreparedResult> | PreparedResult;
+}
+
+/**
+ * A caller's query that governance CHECKED but did not bind to run
+ * (`QueryGovernor.check()`, `/compile`): its gates were decided, and a
+ * decidable row filter admitted WITHOUT its graft, so its rows are never a
+ * caller's answer. Turned into SQL text only by `compiledSQL`
+ * (`../query_execution.ts`), never run: `prepareAndRun` and `preparedSQL`
+ * take only a {@link CallerRunnable}, and the two brands are not assignable
+ * to each other.
+ */
+export type CheckedRunnable = Omit<QueryMaterializer, SqlMethod> & {
+   readonly [CHECKED]: true;
+};
+
+/** Brand a runnable governance checked. Called only by `QueryGovernor`. */
+export function mintCheckedRunnable(
+   runnable: QueryMaterializer,
+): CheckedRunnable {
+   return runnable as unknown as CheckedRunnable;
+}
+
+/** The runnable behind a check brand. Called only by `../query_execution.ts`. */
+export function checkedMaterializer(
+   checked: CheckedRunnable,
+): QueryMaterializer {
+   return checked as unknown as QueryMaterializer;
 }
 
 /** What a build's SQL is made from. */

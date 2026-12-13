@@ -1,5 +1,6 @@
 ---
 "@malloy-publisher/server": minor
+"@malloy-publisher/sdk": patch
 ---
 
 Every query reaches SQL only after policy, by type

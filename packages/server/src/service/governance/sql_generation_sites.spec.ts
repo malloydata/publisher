@@ -40,7 +40,7 @@
  * modules.
  */
 
-import { beforeAll, describe, expect, it } from "bun:test";
+import { beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
@@ -113,6 +113,9 @@ const METADATA_READERS = [
    "service/extracts/extract_binding.ts",
    "service/materialization/serve/source_capability.ts",
 ];
+
+// Each test walks every production file with the type checker.
+setDefaultTimeout(120_000);
 
 let checker: ts.TypeChecker;
 let files: ts.SourceFile[];
@@ -532,14 +535,15 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
       expect(passThrough).toEqual([]);
    });
 
-   it("query_execution.ts takes only a CallerRunnable", () => {
+   it("query_execution.ts runs only a CallerRunnable, and shows a CheckedRunnable's SQL", () => {
       const params = firstParameterTypes(CALLER_MODULE);
-      for (const name of ["prepareAndRun", "preparedSQL", "compiledSQL"]) {
+      for (const name of ["prepareAndRun", "preparedSQL"]) {
          expect({ name, type: params.get(name) }).toEqual({
             name,
             type: "CallerRunnable",
          });
       }
+      expect(params.get("compiledSQL")).toBe("CheckedRunnable");
    });
 
    it("build_statement.ts takes only a BuildRunnable", () => {

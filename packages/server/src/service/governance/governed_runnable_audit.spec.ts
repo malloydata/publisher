@@ -27,7 +27,7 @@
  * A new minter or unwrapper is a new way to run a query nobody governed;
  * adding one means changing this spec on purpose.
  */
-import { beforeAll, describe, expect, it } from "bun:test";
+import { beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import * as ts from "typescript";
 import * as path from "path";
 import {
@@ -46,6 +46,7 @@ const SERVING = "service/model_serving.ts";
 
 const BRANDS: ReadonlySet<string> = new Set([
    "CallerRunnable",
+   "CheckedRunnable",
    "BuildRunnable",
 ]);
 const GUARDED: ReadonlySet<string> = new Set([
@@ -53,7 +54,12 @@ const GUARDED: ReadonlySet<string> = new Set([
    "callerMaterializer",
    "mintBuildRunnable",
    "buildSourceOf",
+   "mintCheckedRunnable",
+   "checkedMaterializer",
 ]);
+
+// Each test walks every production file with the type checker.
+setDefaultTimeout(120_000);
 
 let checker: ts.TypeChecker;
 let files: ts.SourceFile[];
@@ -186,6 +192,41 @@ function declaredBuildUses(): string[] {
    return out.sort();
 }
 
+/**
+ * `${file} ${enclosing}` of each call of `QueryGovernor`'s `method`, by the
+ * symbol the call resolves to (another class's method of the same name is
+ * not one).
+ */
+function governorCalls(method: string): string[] {
+   const out: string[] = [];
+   for (const sf of files) {
+      const visit = (node: ts.Node): void => {
+         if (
+            ts.isCallExpression(node) &&
+            ts.isPropertyAccessExpression(node.expression) &&
+            node.expression.name.text === method
+         ) {
+            const target = resolved(
+               checker,
+               checker.getSymbolAtLocation(node.expression.name),
+            );
+            const decl = target?.declarations?.[0];
+            if (
+               decl &&
+               srcRel(decl.getSourceFile().fileName) === GOVERNOR &&
+               ts.isClassDeclaration(decl.parent) &&
+               decl.parent.name?.text === "QueryGovernor"
+            ) {
+               out.push(`${srcRel(sf.fileName)} ${enclosing(node)}`);
+            }
+         }
+         ts.forEachChild(node, visit);
+      };
+      visit(sf);
+   }
+   return out.sort();
+}
+
 /** `${file} ${enclosing}` of each call of a method named `method`. */
 function callsOfMethod(method: string): string[] {
    const out: string[] = [];
@@ -232,13 +273,38 @@ describe("CallerRunnable and BuildRunnable minting and unwrapping", () => {
          [...new Set(where(name).map((w) => w.split(" ")[0]))].sort();
       expect(files("callerMaterializer")).toEqual([GOVERNOR, EXECUTION].sort());
       expect(files("buildSourceOf")).toEqual([BUILD]);
+      // A check's result: minted from what the governor decided, unwrapped
+      // only into `compiledSQL`'s SQL text, never run.
+      expect(where("mintCheckedRunnable")).toEqual([
+         `${GOVERNOR} QueryGovernor.assertAuthorizedForAllSources`,
+         `${GOVERNOR} QueryGovernor.check`,
+      ]);
+      expect(files("checkedMaterializer")).toEqual([EXECUTION]);
    });
 
    it("no production file casts to CallerRunnable or BuildRunnable", () => {
       expect(scan().casts).toEqual([]);
    });
 
-   it("authorizeAndBindRunnable is private and called only by govern()", () => {
+   it("govern() and check() have the callers they have, and decide() only them", () => {
+      // A new caller of govern() gets a runnable it may run; of check(), a
+      // result it may only read SQL text from. Either is noticed here.
+      expect(governorCalls("govern")).toEqual([
+         `${GOVERNOR} QueryGovernor.assertAuthorizedForAllSources`,
+         `${SERVING} ModelServing.govern`,
+         `${SERVING} ModelServing.retryLive`,
+      ]);
+      expect(governorCalls("check")).toEqual([
+         `${GOVERNOR} QueryGovernor.assertAuthorizedForAllSources`,
+         `${GOVERNOR} QueryGovernor.assertAuthorizedFromCompiledRunnable`,
+      ]);
+      expect(governorCalls("decide")).toEqual([
+         `${GOVERNOR} QueryGovernor.check`,
+         `${GOVERNOR} QueryGovernor.govern`,
+      ]);
+   });
+
+   it("authorizeAndBindRunnable is private and called only by decide()", () => {
       const governor = files.find((f) => srcRel(f.fileName) === GOVERNOR)!;
       let modifiers: string[] | undefined;
       const visit = (node: ts.Node): void => {
@@ -253,7 +319,7 @@ describe("CallerRunnable and BuildRunnable minting and unwrapping", () => {
       visit(governor);
       expect(modifiers).toContain("private");
       expect(callsOfMethod("authorizeAndBindRunnable")).toEqual([
-         `${GOVERNOR} QueryGovernor.govern`,
+         `${GOVERNOR} QueryGovernor.decide`,
       ]);
    });
 
