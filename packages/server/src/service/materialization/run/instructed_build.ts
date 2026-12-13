@@ -1692,8 +1692,9 @@ function writtenTableIdentity(
  * persisted table, or undefined (the check then runs as compiled, every
  * build). Every condition is evidence, not assumption:
  *
- * - the joined source is itself a persist source of this plan, and not an
- *   incremental one (whose table changes in place under one address);
+ * - the joined source is itself a persist source of this plan (an
+ *   incremental one is read too, but marked `changesInPlace`: its table
+ *   changes under one address, so no pass over it is reused);
  * - the run holds a warehouse table for its address on the connection the
  *   check runs on (a table in a storage destination is never read by a
  *   warehouse build);
@@ -1717,7 +1718,8 @@ async function storedJoinOf(
       );
       const joined = compiled.tables[check.joinedSourceID];
       if (!compile || !joined || !check.sql) return undefined;
-      if (run.incremental?.declarations[check.joinedSourceID]) return undefined;
+      const changesInPlace =
+         run.incremental?.declarations[check.joinedSourceID] !== undefined;
       const address = plannedAddressOf(
          compiled,
          check.joinedSourceID,
@@ -1779,6 +1781,7 @@ async function storedJoinOf(
             entry.physicalTableName,
          ),
          physicalTable: entry.physicalTableName,
+         ...(changesInPlace ? { changesInPlace: true as const } : {}),
       };
    } catch (err) {
       logger.debug(

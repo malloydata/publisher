@@ -36,13 +36,24 @@ source: orders is duckdb.table('orders_src') extend {
 `;
 
 const SEED = [
-   "CREATE OR REPLACE TABLE regions_src AS SELECT * FROM (VALUES ('east', 'East'), ('west', 'West')) AS t(code, label)",
+   "CREATE OR REPLACE TABLE regions_src AS SELECT * FROM (VALUES ('east', 'East', TIMESTAMP '2026-01-01 00:00:00'), ('west', 'West', TIMESTAMP '2026-01-01 00:00:00')) AS t(code, label, loaded_at)",
    "CREATE OR REPLACE TABLE orders_src AS SELECT * FROM (VALUES (1, 'east', 10.0), (2, 'west', 20.0)) AS t(id, region, amount)",
 ];
 
-/** `regions` built by a host's run; then `orders`, by another, over it. */
-async function hostDriven() {
-   const pkg = await packages.create(MODEL);
+const INCREMENTAL = `source: regions_raw is duckdb.table('regions_src')
+#(materialize) refresh="incremental" watermark="loaded_at"
+source: regions is regions_raw extend {
+  primary_key: code
+}
+#(materialize) inline=["regions"]
+source: orders is duckdb.table('orders_src') extend {
+  join_one: regions with region
+}
+`;
+
+/** `regions` built by one run; then `orders`, by another, over it. */
+async function hostDriven(model = MODEL, orchestrated = true) {
+   const pkg = await packages.create(model);
    const duckdb = (await pkg.getMalloyConnection(
       "duckdb",
    )) as unknown as MalloyConnection;
@@ -66,27 +77,44 @@ async function hostDriven() {
    // A host's instruction names the source: an orchestrated build.
    const instruction = (name: string): BuildInstruction =>
       ({
-         sourceID: byName.get(name),
+         ...(orchestrated ? { sourceID: byName.get(name) } : {}),
          sourceEntityId: planned[byName.get(name)!],
          materializedTableId: `mt-${name}`,
          physicalTableName: `${name}_t`,
          realization: "COPY",
       }) as BuildInstruction;
-   const run = (name: string, seedEntries: Record<string, ManifestEntry>) =>
+   const run = (
+      name: string,
+      seedEntries: Record<string, ManifestEntry>,
+      incremental?: unknown,
+   ) =>
       build.run({
+         // The run's incremental declarations: `regions` refreshes in place.
+         ...(incremental ? { incremental: incremental as never } : {}),
          compiled,
          environment,
          instructions: [instruction(name)],
          seedEntries,
          signal: new AbortController().signal,
          priorRefusals: [],
-         hostInstructed: true,
+         hostInstructed: orchestrated,
       });
    const regions = await run("regions", {});
    expect(regions.failures).toEqual({});
    return {
       duckdb,
-      buildOrders: () => run("orders", regions.entries),
+      buildOrders: () =>
+         run(
+            "orders",
+            regions.entries,
+            model === INCREMENTAL
+               ? {
+                    declarations: { [byName.get("regions")!]: {} },
+                    forceRefresh: false,
+                    now: new Date(),
+                 }
+               : undefined,
+         ),
    };
 }
 
@@ -95,7 +123,9 @@ describe("a host-driven build's inlined join_one check over a joined stored side
       "refuses a key the stored side holds twice, though the origin holds it once",
       async () => {
          const s = await hostDriven();
-         await s.duckdb.runSQL("INSERT INTO regions_t VALUES ('east', 'Dup')");
+         await s.duckdb.runSQL(
+            "INSERT INTO regions_t SELECT 'east', 'Dup', TIMESTAMP '2026-01-01 00:00:00'",
+         );
          // Its one build failed, so the run fails, naming why.
          const refused = await s.buildOrders().then(
             () => undefined,
@@ -113,7 +143,7 @@ describe("a host-driven build's inlined join_one check over a joined stored side
       async () => {
          const s = await hostDriven();
          await s.duckdb.runSQL(
-            "INSERT INTO regions_src VALUES ('east', 'Dup')",
+            "INSERT INTO regions_src VALUES ('east', 'Dup', TIMESTAMP '2026-01-01 00:00:00')",
          );
          const result = await s.buildOrders();
          expect(result.failures).toEqual({});
@@ -127,4 +157,26 @@ describe("a host-driven build's inlined join_one check over a joined stored side
       },
       { timeout: 60000 },
    );
+});
+
+describe("an inlined join_one check over a joined incremental stored side", () => {
+   for (const orchestrated of [true, false]) {
+      it(
+         `refuses a key its table holds twice, though the origin holds it once (${orchestrated ? "host-driven" : "auto-run"})`,
+         async () => {
+            const s = await hostDriven(INCREMENTAL, orchestrated);
+            await s.duckdb.runSQL(
+               "INSERT INTO regions_t SELECT 'east', 'Dup', TIMESTAMP '2026-01-01 00:00:00'",
+            );
+            const refused = await s.buildOrders().then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+            expect(String((refused as Error)?.message)).toContain(
+               "it inlines the join_one 'regions', but the joined source holds a 'code' value more than once",
+            );
+         },
+         { timeout: 60000 },
+      );
+   }
 });

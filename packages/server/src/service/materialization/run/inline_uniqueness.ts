@@ -335,6 +335,11 @@ export interface StoredJoin {
    table: string;
    /** The stored table's physical name, whose column collations the join reads. */
    physicalTable?: string;
+   /**
+    * An incremental table, whose rows change under one name: checked every
+    * build, never skipped on a pass recorded against it.
+    */
+   changesInPlace?: true;
 }
 
 /**
@@ -546,7 +551,10 @@ export async function assertInlinedJoinsUnique(
          stored?.physicalTable,
       );
       const sql = stored?.sql ?? check.sql;
-      const digest = stored ? checkDigest(stored.table, stored.sql) : undefined;
+      const digest =
+         stored && !stored.changesInPlace
+            ? checkDigest(stored.table, stored.sql)
+            : undefined;
       const held =
          ledger && stored && digest
             ? ledger.heldPass(digest, stored)
