@@ -1141,11 +1141,26 @@ describe("the admin listener's Host and Origin guard", () => {
    });
 
    it("refuses a cross-origin POST with an oversized body as 403, before the body is read", async () => {
-      const res = await request(guardedApp())
-         .post(CATALOGS)
-         .set("Origin", "http://localhost:3000")
-         .set("Content-Type", "application/json")
-         .send(JSON.stringify({ filler: "x".repeat(2_000_000) }));
+      let res;
+      try {
+         res = await request(guardedApp())
+            .post(CATALOGS)
+            .set("Origin", "http://localhost:3000")
+            .set("Content-Type", "application/json")
+            .send(JSON.stringify({ filler: "x".repeat(2_000_000) }));
+      } catch (err) {
+         // The guard answers and closes before the body is read. On Windows
+         // the client, still writing the body, sees that close as a reset
+         // before it reads the 403, which is still a refusal before the body
+         // is read. The other cross-origin cases assert the 403 itself.
+         if (
+            process.platform === "win32" &&
+            (err as NodeJS.ErrnoException).code === "ECONNRESET"
+         ) {
+            return;
+         }
+         throw err;
+      }
       expect([res.status, res.body.reason]).toEqual([
          403,
          "CROSS_ORIGIN_REFUSED",
