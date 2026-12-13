@@ -717,6 +717,9 @@ class PiecesTest(record_test.Base):
                 mock.patch.object(record, "wait_for_index", lambda a, st: None):
             self.baseline(task="measure-quality")
         self.R("end")
+        # R end names the command that works as typed: no flag, since the rows sit inside the package.
+        self.assertIn("Next: R push (R flush where your host loads once a turn), then R publish-recording, then your "
+                      "reply.", self.err)
         self.R("publish-recording")
         [w] = [c for c in self.fake.calls if c[:2] == ["SCRIPT", "history_model.py"]]
         # history_model.py chooses the record file from the set's [storage] kind.

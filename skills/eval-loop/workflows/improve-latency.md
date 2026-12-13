@@ -179,9 +179,10 @@ simulated time as a table's.
    publishes it, do not send it: leave it in the copy, skip `R pr`, and put
    the write-up in the reply. Never build on a host or through a proxy.
 5. `R end` (it gives back the lock).
-6. **The history app:** `R publish-recording --package <copy>` after `R
-   end`, even when the run stopped early; `build-history-app.md` says
-   whether a rebuild is needed.
+6. **The history app:** `R publish-recording` after `R end`, even when the
+   run stopped early (`R end` prints it as it works for this set: with
+   `--package <copy>` only when no history package holds `[storage] dir`);
+   `build-history-app.md` says whether a rebuild is needed.
 
 **Rewriting callers.** A slow ad hoc query that no rollup or copy serves
 stays slow whatever is stored. When asked, make each a stored named query

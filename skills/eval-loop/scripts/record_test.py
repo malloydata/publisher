@@ -1428,7 +1428,8 @@ class RerunTest(Base):
         self.assertIn("# improve-quality ended done (no transcript to audit, so nobody checked the held-out "
                       f"goldens). Where the model stands, check 1 (2 tries): 10 of 10 right on every try. "
                       f"Candidates: dropped 1 ({wf}_c1). Next: R push", self.err)
-        self.assertIn("R publish-recording --package <copy>", self.err)
+        # No history package holds this set's rows, so the command names the package to build into.
+        self.assertIn("R publish-recording --package <an editable copy of the history package>", self.err)
 
     def test_targets_are_dev_questions(self):
         (self.set / "cases.jsonl").write_text("".join(

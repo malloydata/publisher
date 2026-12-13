@@ -1868,8 +1868,7 @@ def cmd_publish_recording(a) -> int:
     except Refused:
         store = {}
     # Local rows sit inside the history package, so its server reads them: that package is the default.
-    held = pathlib.Path(store["dir"]).parent if store.get("kind") == "local" else None
-    pkg = a.package or (held if held and (held / "publisher.json").is_file() else None)
+    pkg = a.package or held_package(a)
     if not pkg:
         raise Refused("no history package to build into: --package names none, and [storage] dir is not inside "
                       "one.", "R publish-recording --package <an editable copy of the history package, the one "
@@ -2900,7 +2899,7 @@ def cmd_end(a) -> int:
     if unaudited:
         raise Refused(f"the golden audit could not run, so nothing shows this run left the held-out goldens alone: "
                       f"{unaudited} The step is ended as stopped, golden_audit_failed.", unaudited.fix)
-    print(end_words(st, step["task"], status, reason, standing_words(a, st)), file=sys.stderr)
+    print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
     return 0
 
 
@@ -2943,7 +2942,8 @@ def standing_words(a, st: State) -> str:
                if sd["unstable"] else ""))
 
 
-def end_words(st: State, task: str, status: str, reason: str, standing: str = "") -> str:
+def end_words(st: State, task: str, status: str, reason: str, standing: str = "",
+              after: str = "R push, then R publish-recording, then your reply") -> str:
     """What `R end` says: how the step ended, where the model stands (standing_words),
     what its candidates came to, and what to do next."""
     by: dict[str, list[str]] = {}
@@ -2954,8 +2954,7 @@ def end_words(st: State, task: str, status: str, reason: str, standing: str = ""
     pr = "" if not by.get("kept") or kept_pr else (
         " A kept edit has no pull request recorded: open one and run R pr --url <url>, or report where the edits are.")
     return (f"# {task} ended {status}" + (f" ({STEP_REASON_LABEL.get(reason, reason.replace('_', ' '))})" if reason else "")
-            + f".{' ' + standing if standing else ''} Candidates: {came}.{pr} Next: R push (R flush where your host loads once a turn), then "
-              f"R publish-recording --package <copy>, then your reply.")
+            + f".{' ' + standing if standing else ''} Candidates: {came}.{pr} Next: {after}.")
 
 
 # Where a golden read is in the conductor's own transcript, a new run in the same
