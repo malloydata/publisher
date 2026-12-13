@@ -43,8 +43,13 @@ export class VersionCache<T> {
    private readonly loading = new Map<string, Promise<T>>();
    /** Bumped by every evict, so a load in flight can tell it was overtaken. */
    private readonly generations = new Map<string, number>();
+   /** When each loaded version was last served from the cache ({@link get}), or cached. */
+   private readonly lastUsed = new Map<string, number>();
 
-   constructor(private readonly hooks: VersionCacheHooks<T>) {}
+   constructor(
+      private readonly hooks: VersionCacheHooks<T>,
+      private readonly now: () => number = Date.now,
+   ) {}
 
    /** The loaded version, without loading it. */
    peek(packageName: string, versionId: string): T | undefined {
@@ -59,7 +64,10 @@ export class VersionCache<T> {
    async get(packageName: string, versionId: string): Promise<T> {
       const k = key(packageName, versionId);
       const ready = this.loaded.get(k);
-      if (ready !== undefined) return ready;
+      if (ready !== undefined) {
+         this.lastUsed.set(k, this.now());
+         return ready;
+      }
       const inFlight = this.loading.get(k);
       if (inFlight) return inFlight;
 
@@ -76,6 +84,7 @@ export class VersionCache<T> {
                throw new VersionEvictedDuringLoadError(packageName, versionId);
             }
             this.loaded.set(k, value);
+            this.lastUsed.set(k, this.now());
             this.hooks.loaded?.(packageName, versionId, value);
             return value;
          } finally {
@@ -99,6 +108,7 @@ export class VersionCache<T> {
          return;
       }
       this.loaded.set(k, value);
+      this.lastUsed.set(k, this.now());
    }
 
    /**
@@ -114,6 +124,7 @@ export class VersionCache<T> {
       const value = this.loaded.get(k);
       if (value === undefined) return;
       this.loaded.delete(k);
+      this.lastUsed.delete(k);
       this.hooks.release(packageName, versionId, value);
    }
 
@@ -129,6 +140,7 @@ export class VersionCache<T> {
       this.loading.delete(k);
       const value = this.loaded.get(k);
       this.loaded.delete(k);
+      this.lastUsed.delete(k);
       return value;
    }
 
@@ -157,6 +169,26 @@ export class VersionCache<T> {
       return [...this.loaded.keys()]
          .filter((k) => k.startsWith(prefix))
          .map((k) => k.slice(prefix.length));
+   }
+
+   /**
+    * The versions loaded now with when each was last served from the cache
+    * (or cached), least recently used first.
+    */
+   leastRecentlyUsed(): {
+      packageName: string;
+      versionId: string;
+      loaded: T;
+      lastUsedAt: number;
+   }[] {
+      return this.entries()
+         .map(([packageName, versionId, loaded]) => ({
+            packageName,
+            versionId,
+            loaded,
+            lastUsedAt: this.lastUsed.get(key(packageName, versionId)) ?? 0,
+         }))
+         .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
    }
 
    /** The versions loaded now, as `[packageName, versionId, loaded]`. */
