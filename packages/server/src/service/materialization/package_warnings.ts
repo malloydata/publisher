@@ -59,10 +59,7 @@ import {
    type NativeSchemaNotice,
    nativeSchemaNotices,
 } from "./serve/native_schema_notices";
-import {
-   VERDICT_WARNING_CODES,
-   type ServeVerdict,
-} from "./serve/serve_verdict";
+import { verdictReasonFacts, type ServeVerdict } from "./serve/serve_verdict";
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
@@ -844,7 +841,9 @@ export function verdictWarnings(
    verdicts: readonly ServeVerdict[],
 ): ApiPackageWarning[] {
    return verdicts.flatMap((v) => {
-      const code = v.reason ? VERDICT_WARNING_CODES[v.reason] : undefined;
+      const code = v.reason
+         ? verdictReasonFacts(v.reason)?.warningCode
+         : undefined;
       if (!code) return [];
       return [
          {

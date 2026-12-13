@@ -22,7 +22,7 @@ import {
    originOf,
 } from "./domain/table_plans";
 import type { BuildPlan } from "./domain/types";
-import type { ServeVerdict } from "./serve/serve_verdict";
+import { type ServeVerdict, verdictReasonFacts } from "./serve/serve_verdict";
 
 export type MaterializationSummary =
    components["schemas"]["MaterializationSummary"];
@@ -78,16 +78,6 @@ export interface MaterializationSummaryInput {
 export function extractBoundKey(target: string, address: string): string {
    return `${target.toLowerCase()}\u0000${address}`;
 }
-
-/**
- * The `live` verdicts no build changes, judged on an item with no table: a
- * connection that cannot hold it, or the served copy switched off. A run
- * skips such an item, so it is `not_buildable`, never `awaiting_build`.
- */
-const UNBUILDABLE_REASONS: ReadonlySet<string> = new Set([
-   "connection_cannot_hold_table",
-   "materialization_off",
-]);
 
 const FAILED_FIX =
    "Fix what the failure names, then build again (POST …/materializations, or the CLI).";
@@ -278,7 +268,7 @@ function stateOf(facts: {
    if (
       verdict?.verdict === "live" &&
       verdict.reason !== undefined &&
-      UNBUILDABLE_REASONS.has(verdict.reason)
+      verdictReasonFacts(verdict.reason)?.unbuildable
    ) {
       return "not_buildable";
    }
