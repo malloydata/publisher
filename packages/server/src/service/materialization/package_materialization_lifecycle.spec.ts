@@ -94,7 +94,7 @@ async function facade(
       buildPlanPackage: {} as never,
       publishedSurface: () => undefined,
    });
-   await m.applyLoadBuildPlan(
+   await m.plan.load(
       okWorkerPlan(
          makePlanOutcome({
             plan: withFreshness(makeBuildPlan(), freshness),
@@ -199,7 +199,7 @@ describe("the commit at a freshness edge", () => {
       });
       await settle();
       const compiled = calls.prepare;
-      m.dispose();
+      m.binding.dispose();
       await advance(120_000);
       expect(calls.prepare).toBe(compiled);
    });
@@ -234,7 +234,7 @@ describe("the unread retry", () => {
          databaseAsGiven: true,
          observed: readAs({ unread: "catalog_query_failed" }),
       });
-      m.dispose();
+      m.binding.dispose();
       await advance(120_000);
       expect(state.warehouseReads).toBe(0);
    });
@@ -358,7 +358,7 @@ describe("simulation answers the lifecycle's own reads", () => {
          observed: readAs({ dialect: "duckdb", columns: COLUMNS }),
       });
       expect(m.snapshot().bindings).toHaveLength(1);
-      m.reportIncompatible([ADDRESS]);
+      m.binding.reportIncompatible([ADDRESS]);
       // Failed closed at once, until the rebind reads it back.
       expect(m.snapshot().bindings).toHaveLength(0);
       await advance(0);

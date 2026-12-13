@@ -46,9 +46,7 @@ async function facade() {
       buildPlanPackage: {} as never,
       publishedSurface: () => undefined,
    });
-   await m.applyLoadBuildPlan(
-      okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })),
-   );
+   await m.plan.load(okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })));
    return { m, reads };
 }
 

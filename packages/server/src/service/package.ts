@@ -2588,7 +2588,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.persistNameProblems = nameProblems;
       let reportTimings: Awaited<ReturnType<Package["discoverReports"]>>;
       let buildPlanMs: Awaited<
-         ReturnType<PackageMaterialization["applyLoadBuildPlan"]>
+         ReturnType<PackageMaterialization["plan"]["load"]>
       >;
       let entitiesMs: number;
       let indexUpstreamsMs: number;
@@ -2607,9 +2607,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          pkg.mz.wireServingResolvers();
 
          enterLoadPhase("applying the build plan");
-         buildPlanMs = await pkg.mz.applyLoadBuildPlan(outcome.buildPlan);
+         buildPlanMs = await pkg.mz.plan.load(outcome.buildPlan);
          // Before any bind, so a database rollup bound later is routed.
-         pkg.mz.pushServedCopyContextToModels();
+         pkg.mz.binding.pushServedCopyContextToModels();
          // The generation each extract's readers read, and its dataAsOf,
          // from the entries a host binds, read per statement
          // (extracts/extract_binding.ts).
@@ -2624,7 +2624,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // What the build plan and `/status` say of each extract.
          enterLoadPhase("reading the package's extracts");
          await pkg.refreshExtracts();
-         void pkg.mz.recordStringCapabilitiesAtLoad();
+         void pkg.mz.binding.recordStringCapabilitiesAtLoad();
 
          enterLoadPhase("checking the load gates");
          await applyLoadGates(pkg);
@@ -3238,24 +3238,26 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.mz.setKeptTables(tables);
    }
 
-   /** The host port's `incompatibleTables` (see PackageMaterialization.incompatibleTables). */
+   /** The host port's `incompatibleTables` (see BindingLifecycle.incompatibleTables). */
    public incompatibleTables(
       prior?: Readonly<Record<string, ManifestEntry>>,
    ): ReadonlySet<string> {
-      return this.mz.incompatibleTables(prior);
+      return this.mz.binding.incompatibleTables(prior);
    }
 
-   /** The host port's `holdCarriedToContracts` (see PackageMaterialization.holdCarriedToContracts). */
+   /** The host port's `holdCarriedToContracts` (see BindingLifecycle.holdCarriedToContracts). */
    public holdCarriedToContracts(
       prior: Readonly<Record<string, ManifestEntry>>,
-      options?: Parameters<PackageMaterialization["holdCarriedToContracts"]>[1],
-   ): ReturnType<PackageMaterialization["holdCarriedToContracts"]> {
-      return this.mz.holdCarriedToContracts(prior, options);
+      options?: Parameters<
+         PackageMaterialization["binding"]["holdCarriedToContracts"]
+      >[1],
+   ): ReturnType<PackageMaterialization["binding"]["holdCarriedToContracts"]> {
+      return this.mz.binding.holdCarriedToContracts(prior, options);
    }
 
    /** See {@link BuildEnvironment.reportIncompatible}. */
    public reportIncompatible(handles: readonly string[]): void {
-      this.mz.reportIncompatible(handles);
+      this.mz.binding.reportIncompatible(handles);
    }
 
    /** See {@link PackageMaterialization.getBuildPlan}: the one plan, extracts included. */
@@ -3274,7 +3276,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * BuildPlanRefreshingError (materialization/extract_plan_state.ts).
     */
    public getExtractPlan(): readonly PlannedExtract[] {
-      return this.mz.getExtractPlan();
+      return this.mz.plan.extractPlan;
    }
 
    /**
@@ -3351,7 +3353,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.mz.refreshExtractPlan(async () =>
+      await this.mz.plan.refreshExtractPlan(async () =>
          (await binder.planExtracts()).map((planned) => {
             // Its own file's and source's, never another's: a query against
             // that source carries the same layers.
@@ -3435,7 +3437,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
    /** Whether the build plan could not be derived at load, so `getBuildPlan` holds no stored entry. */
    public isBuildPlanUnavailable(): boolean {
-      return this.mz.isBuildPlanUnavailable();
+      return this.mz.plan.failed;
    }
 
    /** The package-level `materialization` config, the least specific layer; null when none. */
@@ -3943,10 +3945,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       };
    }
 
-   /** See {@link PackageMaterialization.markBuildPlanStale}. */
+   /** See PlanLifecycle.markStale. */
    public markBuildPlanStale(changedConnections: Iterable<string> = []): void {
       this.connectionEdits++;
-      this.mz.markBuildPlanStale(changedConnections);
+      this.mz.plan.markStale(changedConnections);
    }
 
    /**
@@ -4022,7 +4024,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             sourceCount: contradicted.length,
          },
       );
-      this.mz.markBuildPlanStale();
+      this.mz.plan.markStale();
       return this.refreshBuildPlan({ keepOnFailure: true, ...options });
    }
 
@@ -4119,7 +4121,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          "Re-deriving the build plan: a run found sources compiling to other addresses than the plan names",
          context,
       );
-      this.mz.markBuildPlanStale();
+      this.mz.plan.markStale();
       const derived = await this.refreshBuildPlan({
          keepOnFailure: true,
          refreshSchemas: true,
@@ -4265,7 +4267,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   containerCount: appeared.length,
                },
             );
-            this.mz.markBuildPlanStale();
+            this.mz.plan.markStale();
             return await this.refreshBuildPlan({
                keepOnFailure: true,
                ...(options.isStale ? { isStale: options.isStale } : {}),
@@ -4881,10 +4883,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
    /**
     * Whether a rebind of the manifest `key` names may skip its reads and its
-    * commit (`PackageMaterialization.manifestRebindUnchanged`).
+    * commit (`BindingLifecycle.manifestRebindUnchanged`).
     */
    public manifestRebindUnchanged(key: string): boolean {
-      return this.mz.manifestRebindUnchanged(key);
+      return this.mz.binding.manifestRebindUnchanged(key);
    }
 
    /** See {@link BuildPlanPackage.readTargetContainers}. */
@@ -5079,7 +5081,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * package's and stay open.
     */
    public releaseConnections(): Promise<void> {
-      this.mz.dispose();
+      this.mz.binding.dispose();
       return closeMalloyConfig(this.malloyConfig);
    }
 

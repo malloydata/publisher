@@ -64,7 +64,7 @@ async function facade(sharers: readonly Sharer[]) {
       buildPlanPackage: {} as never,
       publishedSurface: () => undefined,
    });
-   await m.applyLoadBuildPlan(
+   await m.plan.load(
       okWorkerPlan(
          makePlanOutcome({
             plan: {
