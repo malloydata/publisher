@@ -117,6 +117,8 @@ import {
    type PersistSourceGateClassification,
    type PersistSourceGateOutcome,
    type TablePlan,
+   persistedQueryName,
+   viewSubject,
 } from "../domain/table_plans";
 import {
    materializeRefusalFinding,
@@ -2691,7 +2693,7 @@ function authorNameOfPlanned(
    sourceID: string,
 ): string | undefined {
    const view = compiled.persistedViews?.[sourceID];
-   if (view) return `${view.sourceName} -> ${view.viewName}`;
+   if (view) return viewSubject(view);
    return compiled.persistedQueries?.[sourceID]?.queryName;
 }
 
@@ -4146,7 +4148,7 @@ function notBuiltFinding(
    if (isPersistedQuerySourceID(sourceID)) {
       const query = compiled.persistedQueries?.[sourceID];
       return persistQueryNotBuiltFinding(
-         query?.queryName ?? source.name.replace(/__query$/, ""),
+         query?.queryName ?? persistedQueryName(source.name),
          model,
          refused,
          why,

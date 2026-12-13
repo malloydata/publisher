@@ -20,6 +20,8 @@ import {
    isPersistedQuerySourceID,
    isRollupOrigin,
    originOf,
+   persistedQueryName,
+   viewSubject,
 } from "./domain/table_plans";
 import type { BuildPlan } from "./domain/types";
 import { type ServeVerdict, verdictReasonFacts } from "./serve/serve_verdict";
@@ -171,11 +173,11 @@ function identityOf(
          name: view.viewName,
          kind: "view",
          source: view.sourceName,
-         queries: [`${view.sourceName} -> ${view.viewName}`],
+         queries: [viewSubject(view)],
       };
    }
    if (isPersistedQuerySourceID(sourceID) || origin === "query") {
-      const name = planName.replace(/__query$/, "");
+      const name = persistedQueryName(planName);
       return { name, kind: "query", queries: [name] };
    }
    if (isRollupOrigin(origin) || rollup) {
