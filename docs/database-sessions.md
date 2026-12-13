@@ -195,7 +195,9 @@ of its per-session setup, with a warning (§9).
 (`sessions.idleMs`). A session is closed after 30 min of life (`sessions.maxLifetimeMs`), even if
 busy, at its next return, so a failover or a credential rotation is picked up.
 
-**Everything counts.** The cap covers every path that opens a session on the database:
+**Everything counts**, with the exceptions named below (the admin API's catalog reads and lock, a
+DuckLake catalog's pool, and a long-lived attach a shared DuckDB instance keeps uncounted, open
+item 1). The cap covers every path that opens a session on the database:
 
 - user queries and authoring compiles;
 - schema, catalog, collation and bind reads (`catalog_io.ts`'s held session is gone: each catalog
@@ -266,7 +268,9 @@ matters more under it.
 second, with a burst of 5 (`sessions.loginsPerSecond`, `sessions.loginBurst`). A caller that finds
 no idle session and no token waits in the queue. A login that fails still spends its token, so a
 database refusing logins is not retried faster than the rate. This bounds churn even when the cap
-is high, and it is the control aimed at the incident above.
+is high, and it is the control aimed at the incident above. The logins DuckDB makes for a
+`TYPE postgres` attach are outside the bucket: the broker reserves the attach's session, but DuckDB
+opens it itself, so repeated attaches can log in faster than the rate.
 
 A connection with `pooler: "transaction"` skips the bucket: its logins go to the pooler, which holds
 the database's sessions. Its cap and the breaker still apply.
@@ -358,7 +362,10 @@ default. That setting is decided, not built: no build runner exists yet.
 Postgres this cap binds only when it is set below the session cap; it defaults to the session cap.
 A build's statements under its attach reservation are exempt: the reservation already bounds them,
 and holding them to this cap could leave a build waiting behind its own attach. Every other
-statement is held to it, an in-warehouse build's (one with no attach) included.
+statement Publisher sends is held to it, an in-warehouse build's (one with no attach) included.
+The statements a long-lived DuckDB attach runs on its own session do not pass through the broker's
+statement admission either, so with `sessions.statementsPerDatabase` at 1 a direct query and an
+attach's statement can still run together.
 For HTTP drivers (BigQuery, Trino), which have no sessions, it is decided to default to the
 process-wide `query.maxConcurrent` (32), not 5; that comes with those drivers ([§11](#11-other-drivers)).
 The `metadata` lane is held tighter: at most 2 catalog statements in flight per database, however
@@ -460,10 +467,11 @@ timeouts that only stopped waiting (`upstream_schema_read.ts`, `database_column_
 
 **A container read that takes no cancel holds its slot, bounded.** A read in
 `readTargetContainers` that cannot be cancelled (a BigQuery dataset's `getMetadata`) and is answered
-unread at its timeout keeps its concurrency slot while it runs on, so no more than
-`CONTAINER_READ_CONCURRENCY` reads run at once. It holds the slot only while reads are still to
-start, and for at most twice the read's timeout from its start; one still unsettled then is let go
-with a warning naming the connection and the time elapsed. The batch answers once every reading is
+unread at its timeout keeps its concurrency slot while it runs on. It holds the slot only while
+reads are still to start, and for at most twice the read's timeout from its start; one still
+unsettled then is let go with a warning naming the connection and the time elapsed. So the bound is
+on how long a slot is held, not on the reads underneath: once held slots are let go, more than
+`CONTAINER_READ_CONCURRENCY` uncancellable reads can be running at once. The batch answers once every reading is
 known, without waiting for a late read to settle.
 
 **Result caps. Decided, not built.** A row cap and a byte cap per result, reusing the existing
@@ -550,7 +558,8 @@ the database's `max_connections` (and under the role's `CONNECTION LIMIT`):
 
 `uncounted` is per replica: up to 2 for each DuckLake catalog kept in this database (DuckDB's own
 pool when that cap cannot be set, which the log names), 1 for each admin DuckLake table lock held
-and 1 for each admin catalog read running at once (§3).
+and 1 for each admin catalog read running at once (§3), and 1 for each long-lived attach a later
+generation of a shared DuckDB instance keeps after its reservation was released (open item 1).
 
 During a rollout old and new pods run together, so "replicas" is the peak, not the steady state.
 The host sizes each pod's cap for that peak. The host also budgets `runner cap x concurrent runners`
