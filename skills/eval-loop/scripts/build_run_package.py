@@ -47,7 +47,7 @@ import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 from score_retrieval import delivery, groups, score_case  # noqa: E402
 from boxes.score_rules import counts, outcome  # noqa: E402  (Score's rules, one home)
-from boxes import golden_rules  # noqa: E402
+from boxes import golden_rules, score_rules  # noqa: E402
 
 
 def read_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
@@ -255,6 +255,25 @@ def walk_transcript(path: pathlib.Path) -> tuple[list[dict[str, Any]], str]:
     return steps, "\n".join(docs)
 
 
+def try_columns(s: dict[str, Any], case: dict[str, Any], set_dir: pathlib.Path) -> dict[str, Any]:
+    """One try's outcome and, when wrong, its tag, each with the words a
+    reader sees: Score's rule (score_rules.try_outcome) over what the run
+    folder holds. The judge's tag and policy reply are on the score event; a
+    script's veto is a forbidden field. The route is not in a run folder (the
+    record keeps it), so a right answer reads plain right here, as the rule
+    says of a route nobody checked. The words are Score's lists, so the page
+    types none."""
+    from boxes import score_answer
+    golden = case.get("golden") if isinstance(case.get("golden"), dict) else {}
+    try_out, tag = score_rules.try_outcome(
+        s.get("verdict"), counts=counts(s), route="forbidden" if s.get("must_not_use_hits") else "unchecked",
+        policy_applies=score_answer.policy_for_judge(golden, set_dir)[0], policy=s.get("policy"),
+        tag=s.get("wrong_tag"))
+    words = {o["name"]: o["words"] for o in score_rules.TRY_OUTCOMES.values()}
+    return {"try_outcome": try_out, "try_outcome_words": words.get(try_out),
+            "wrong_tag": tag, "wrong_tag_words": score_rules.WRONG_TAGS.get(tag)}
+
+
 def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
           out: pathlib.Path) -> dict[str, int]:
     data = out / "data"
@@ -392,7 +411,8 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
                            # prints one. Written as a column so the measures
                            # read the rule rather than restating it.
                            "counts": counts(s),
-                           **s})
+                           **s,
+                           **try_columns(s, case, set_dir)})
 
             mine = tool_calls.get(kk, [])
             for i, t in enumerate(mine, 1):
@@ -536,6 +556,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
         "attempt_key", "run_id", "qid", "entity_id", "status"])
     write_csv(data / "scores.csv", scores, [
         "attempt_key", "run_id", "qid", "sample", "phase", "verdict", "outcome",
+        "try_outcome", "try_outcome_words", "wrong_tag", "wrong_tag_words",
         "counts", "reason", "confidence",
         "judge_version", "rubric_sha", "golden_revision", "judge_doubt",
         "contaminated", "judge_verdict", "must_not_use_hits", "artifactPath"])

@@ -267,7 +267,7 @@ include {
   public: where_to_fix
   #(doc) One sentence on why it landed there.
   public: why
-  #(doc) True only for a decided failure. near_match and needs_human are neither passed nor failed.
+  #(doc) True only for a decided failure. needs_human is neither passed nor failed.
   public: failed
   #(doc) Required entities the agent never received, pipe-separated.
   public: missing
@@ -331,8 +331,16 @@ include {
   public: sample
   #(doc) Run phase.
   public: phase
-  #(doc) match, near_match, no_match, needs_human, or empty when not scorable.
+  #(doc) match, no_match, needs_human, or empty when not scorable.
   public: verdict
+  #(doc) The try's outcome by Score's rule (score_rules.try_outcome): right, followed_policy or wrong. Empty when the try has no outcome (no verdict, a golden that does not count, or left for a person). A run folder does not hold which route the final query took, so "right, by another route" is not told apart here; the history app shows it.
+  public: try_outcome
+  #(doc) The try's outcome in the words a reader sees (score_rules.TRY_OUTCOMES).
+  public: try_outcome_words
+  #(doc) How a wrong answer was wrong: another_definition, another_population, statement_left_out or outside_tolerance (score_rules.WRONG_TAGS). Empty for a right answer, and for a wrong one the judge gave no tag.
+  public: wrong_tag
+  #(doc) The tag in the words a reader sees.
+  public: wrong_tag_words
   #(doc) pass, fail or neither: the verdict classified by Score's one rule (eval-loop scripts/boxes/score_rules.py, outcome). Read this, never re-derive it from verdict - a second definition is how this package and the flip table came to disagree about what a flip is.
   public: outcome
   #(doc) The judge's one-line why. Read this before re-running anything.
@@ -371,17 +379,15 @@ extend {
   measure:
     #(doc) Rows with a verdict, scorable or not. The only measure here that does NOT drop an excluded golden, so scored_count minus the others shows what left.
     scored_count is count()
-    #(doc) Verdicts the acceptance check counts: decided ones only. near_match and needs_human are excluded, both being the judge declining to decide. A score whose golden is verified_wrong is excluded too -- see `counts`.
+    #(doc) Verdicts the acceptance check counts: decided ones only. needs_human is excluded, being the judge declining to decide. A score whose golden is verified_wrong is excluded too -- see `counts`.
     confident_count is count() { where: outcome ? 'pass' | 'fail'; where: counts::string = 'true' }
-    #(doc) Attempts the judge accepted. A near_match is NOT a pass: it means defensibly different, and an arguable verdict must not move an acceptance check.
+    #(doc) Attempts the judge accepted.
     passed is count() { where: outcome = 'pass'; where: counts::string = 'true' }
-    #(doc) Attempts the judge rejected.
+    #(doc) Attempts the judge rejected. Close is wrong: a wrong answer carries a tag for how (wrong_tag).
     failed is count() { where: outcome = 'fail'; where: counts::string = 'true' }
-    #(doc) Defensibly different: neither a pass nor a fail. Watch this climb - it is the leading indicator of a rubric going vague.
-    near_matches is count() { where: verdict = 'near_match'; where: counts::string = 'true' }
     #(doc) Verdicts referred to a human because the judge was not confident.
     needs_human is count() { where: verdict = 'needs_human'; where: counts::string = 'true' }
-    #(doc) Passes over DECIDED verdicts. The headline number; excludes near_match and needs_human by design.
+    #(doc) Passes over DECIDED verdicts. The headline number; excludes needs_human by design.
     # percent
     pass_rate is passed / confident_count
 }
@@ -629,7 +635,7 @@ extend {
 #(doc) Headline: pass rate per run. The first thing to look at.
 query: run_summary is scores -> {
   group_by: arm is runs.label
-  aggregate: pass_rate, passed, failed, near_matches, needs_human, confident_count
+  aggregate: pass_rate, passed, failed, needs_human, confident_count
   order_by: pass_rate desc
 }
 
@@ -735,7 +741,7 @@ query: coverage_gaps is cases -> {
 #(doc) separates a real gain from noise, so this is the table an A/B is read from.
 #(doc) Written so it holds for any number of arms rather than two named ones.
 #(doc) The denominator is DECIDED arms, not all arms. An arm where the judge said
-#(doc) near_match or needs_human has not disagreed with an arm that said match; it
+#(doc) needs_human has not disagreed with an arm that said match; it
 #(doc) has declined to say. Counting it as a non-pass manufactures a flip every
 #(doc) time the judge hedged once and not twice, which is noise wearing a
 #(doc) verdict's clothes, and it is what this query used to do.
@@ -781,7 +787,7 @@ query: case_matrix is scores -> {
     arms is count()
     arms_passed is passed
   nest: by_arm is {
-    group_by: arm is runs.label, verdict, outcome, confidence, counts,
+    group_by: arm is runs.label, verdict, outcome, try_outcome_words, wrong_tag_words, confidence, counts,
               where_to_fix is retrieval.where_to_fix,
               recall is retrieval.recall
     order_by: arm
@@ -802,7 +808,7 @@ query: case_drawer is scores -> {
             rubric is cases.rubric,
             must_state is cases.must_state,
             coverage is cases.coverage,
-            verdict, confidence, judge_doubt,
+            verdict, try_outcome_words, wrong_tag_words, confidence, judge_doubt,
             must_not_use_hits, judge_verdict,
             judge_reasoning is reason,
             answer is attempts.answer_text,

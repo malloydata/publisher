@@ -59,6 +59,48 @@ EVENTS = [
 ]
 
 
+class TryColumns(unittest.TestCase):
+    """Each try's outcome and a wrong answer's tag reach the package with the
+    words a reader sees, by Score's rule and lists: the page types none, and
+    near match is gone from the model, the report and the page."""
+
+    SET = pathlib.Path("/nonexistent-set")
+
+    def cols(self, score, golden=None):
+        return build_run_package.try_columns(score, {"golden": golden or {"authority": "data"}}, self.SET)
+
+    def test_a_wrong_answer_carries_the_judges_tag_in_words(self):
+        got = self.cols({"verdict": "no_match", "wrong_tag": "another_population"})
+        self.assertEqual(got, {"try_outcome": "wrong", "try_outcome_words": "Wrong",
+                               "wrong_tag": "another_population", "wrong_tag_words": "Another population"})
+
+    def test_a_right_answer_has_no_tag(self):
+        got = self.cols({"verdict": "match", "wrong_tag": "another_population"})
+        self.assertEqual((got["try_outcome"], got["try_outcome_words"], got["wrong_tag"]), ("right", "Right", None))
+
+    def test_a_forbidden_field_is_wrong_whatever_the_judge_said(self):
+        got = self.cols({"verdict": "no_match", "judge_verdict": "match", "must_not_use_hits": ["net_revenue"]})
+        self.assertEqual((got["try_outcome"], got["wrong_tag"]), ("wrong", "another_definition"))
+
+    def test_an_unclear_question_handled_as_the_set_asks_is_named(self):
+        got = self.cols({"verdict": "match", "policy": "followed"}, {"authority": "nobody"})
+        self.assertEqual(got["try_outcome"], "followed_policy")
+        self.assertEqual(got["try_outcome_words"], "Handled an unclear question as the set asks")
+
+    def test_a_try_left_for_a_person_has_no_outcome(self):
+        got = self.cols({"verdict": "needs_human"})
+        self.assertEqual(set(got.values()), {None})
+
+    def test_near_match_is_gone_from_the_template(self):
+        tmpl = MALLOY.parent
+        for name in ("eval_run.malloy.tmpl", "run_report.malloy.tmpl", "public/app.js", "public/index.html"):
+            with self.subTest(file=name):
+                text = (tmpl / name).read_text()
+                self.assertNotIn("near_match", text)
+                self.assertNotIn("near match", text.lower())
+        self.assertNotIn("partly", (tmpl / "public" / "app.js").read_text())
+
+
 class SourcesMatchTheCsvs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
