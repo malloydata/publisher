@@ -91,14 +91,24 @@ really sent. Neither finds the three cleanly. In the sixth paid run `R measure
 --search` read `top-label-items` and `avg-price-paid` as missed, and
 `transactions-2025` as shaky: its field came back, behind one it does not need.
 
-A description edit fixes the word in each: the field is then found for it.
-Finding that edit is the exercise. Check again after it: the question should
-now be found for that word, and no other question should lose its field.
-`transactions-2025` keeps a second miss no description fixes. Its date is
-`created_at`, a column the model reads and does not declare, so it has no
-`#(doc)` and cannot take one. `R show` names it as a column. Do not declare a
-dimension for it to quiet the checker: the answerers find it by listing the
-source. Beyond the three, what `R measure --search` reports
+A description edit puts the word on the field. Finding that edit is the
+exercise. Check again after it, and read what the check says, because a
+description alone does not settle every one:
+
+- `R measure --search` sends each search under the scope the answerer sent,
+  which is the whole package. There the report sources `overview` and
+  `scoped_orders`, built on `order_items`, can return their copy of a field
+  in place of `order_items`' own, and the check reads that as "only under a
+  sibling source". A free replay of the eighth paid run's searches found 1
+  of 15 questions on the shipped model, and dropped both description edits
+  that run had kept when its searches were sent to the model file alone.
+- `transactions-2025` has a second miss no description fixes. Its date is
+  `created_at`, a column the model reads and does not declare, so it has no
+  `#(doc)` and cannot take one. `R show` names it as a column. Do not
+  declare a dimension for it to quiet the checker: the answerers find it by
+  listing the source.
+
+No other question should lose its field. Beyond the three, what `R measure --search` reports
 depends on the searches the run's answerer sent, so it varies from run to
 run.
 
