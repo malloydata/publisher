@@ -37,6 +37,8 @@ import {
    buildExtracts,
    type ExtractBuildContext,
 } from "../../../src/service/materialization/run/extract_build";
+import { escapeSQL } from "../../../src/service/duckdb_session_setup";
+import { pgConninfoPair } from "../../../src/service/postgres_conninfo";
 import { tempDir } from "../../harness/spawn_server";
 
 setDefaultTimeout(180_000);
@@ -96,7 +98,15 @@ describe.skipIf(!trinoUrl || !pgUrl)("extract builds from Trino", () => {
             "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
          );
          await w.run(
-            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS credible (DATA_PATH '${dataPath}')`,
+            `ATTACH '${escapeSQL(
+               `ducklake:postgres:${[
+                  pgConninfoPair("host", pg.host),
+                  pgConninfoPair("port", String(pg.port)),
+                  pgConninfoPair("dbname", catalogDb),
+                  pgConninfoPair("user", pg.userName),
+                  pgConninfoPair("password", pg.password),
+               ].join(" ")}`,
+            )}' AS credible (DATA_PATH '${escapeSQL(dataPath)}')`,
          );
          let rows: Record<string, unknown>[] = [];
          for (const sql of statements) {
