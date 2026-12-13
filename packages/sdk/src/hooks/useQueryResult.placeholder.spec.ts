@@ -33,6 +33,22 @@ describe("which earlier answer a re-run may show", () => {
       ).toBe(false);
    });
 
+   it("drops a hidden file's answer when the same request is made plainly", () => {
+      // Showing it would put a hidden file's rows under a curated request.
+      expect(
+         onlyGivensDiffer(
+            [
+               ...queryResultKey({
+                  ...spec,
+                  includeHiddenFilesAndSources: true,
+               }),
+               "server",
+            ],
+            [...queryResultKey(spec), "server"],
+         ),
+      ).toBe(false);
+   });
+
    it("drops it for another server", () => {
       expect(
          onlyGivensDiffer(

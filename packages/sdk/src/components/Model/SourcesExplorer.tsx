@@ -37,6 +37,8 @@ export interface SourceExplorerProps {
    givens?: Record<string, unknown>;
    /** What the control row leaves unset, for the words around a result or a refusal. */
    gate?: RunGate;
+   /** Run against a file the package's `index.malloy` hides (see `ModelExplorer`). */
+   includeHiddenFilesAndSources?: boolean;
 }
 
 /**
@@ -55,6 +57,7 @@ export function SourcesExplorer({
    resourceUri,
    givens,
    gate,
+   includeHiddenFilesAndSources,
 }: SourceExplorerProps) {
    // Notify parent component when selected source changes
    React.useEffect(() => {
@@ -77,6 +80,7 @@ export function SourcesExplorer({
                resourceUri={resourceUri}
                givens={givens}
                gate={gate}
+               includeHiddenFilesAndSources={includeHiddenFilesAndSources}
             />
             <Box height="5px" />
          </Stack>
@@ -91,6 +95,7 @@ interface SourceExplorerComponentProps {
    resourceUri: string;
    givens?: Record<string, unknown>;
    gate?: RunGate;
+   includeHiddenFilesAndSources?: boolean;
 }
 
 export interface QueryExplorerResult {
@@ -115,6 +120,7 @@ function SourceExplorerComponentInner({
    resourceUri,
    givens,
    gate,
+   includeHiddenFilesAndSources,
 }: SourceExplorerComponentProps & {
    explorerComponents: ExplorerComponents;
    QueryBuilder: QueryBuilder;
@@ -211,6 +217,7 @@ function SourceExplorerComponentInner({
                // Omitted when empty, so a model with no givens sends the same body as before.
                ...(givens && Object.keys(givens).length > 0 ? { givens } : {}),
             },
+            includeHiddenFilesAndSources ? true : undefined,
          );
       },
       onSuccess: (data) => {
