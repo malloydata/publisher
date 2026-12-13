@@ -155,15 +155,15 @@ source: gated_ext is plain extend {}
 
       beforeAll(async () => {
          await freshLoadPool();
-         restore = withSwitch("cutover");
+         restore = withSwitch();
          const loader = await loadFixture(FILES);
          dispose = loader.dispose;
          restore();
-         restore = withSwitch("off");
+         restore = withSwitch();
          for (const [name, q, g] of CASES)
             live.set(name, await loader.run("m.malloy", q, g));
          restore();
-         restore = withSwitch("cutover");
+         restore = withSwitch();
          fixture = await loader.bind();
       });
       afterAll(async () => {
@@ -219,7 +219,7 @@ describe("database parity", () => {
       const live = new Map<string, Outcome>();
       const served = new Map<string, Outcome>();
       await freshLoadPool();
-      const restore = withSwitch(sw);
+      const restore = withSwitch();
       const loader = await loadFixture({
          ...DATA_FILES,
          "raw.malloy": RAW_MODEL,
@@ -487,7 +487,7 @@ source: wide_tz is wide_raw -> { select: id, tz }
       ]) {
          it(`a ${name} column is still served from the table under the cutover, equal to live`, async () => {
             await freshLoadPool();
-            const restore = withSwitch("cutover");
+            const restore = withSwitch();
             const loader = await loadFixture({
                "w.malloy": variant(cols, "id, x"),
             });
@@ -520,7 +520,7 @@ source: wide_tz is wide_raw -> { select: id, tz }
 
       it("a TIMESTAMP WITH TIME ZONE column keeps live's result type when served from the build's captured schema", async () => {
          await freshLoadPool();
-         const restore = withSwitch("cutover");
+         const restore = withSwitch();
          const loader = await loadFixture({
             "w.malloy": variant(
                "TIMESTAMPTZ '2026-01-15 23:30:00+00'",
@@ -746,7 +746,7 @@ describe("hidden columns (G2)", () => {
 
          beforeAll(async () => {
             await freshLoadPool();
-            restore = withSwitch("cutover");
+            restore = withSwitch();
             const loader = await loadFixture({
                ...DATA_FILES,
                ...renderFiles(shapeNamed(shapeName), "database"),
@@ -864,7 +864,7 @@ ${exposed}}
 
       beforeAll(async () => {
          await freshLoadPool();
-         restore = withSwitch("cutover");
+         restore = withSwitch();
          const loader = await loadFixture({
             ...DATA_FILES,
             ...renderFiles({ name: "carries", files: {} } as never, "database"),
@@ -1056,7 +1056,7 @@ source: dropped is orders_raw -> {
       const live = new Map<string, Outcome>();
       const served = new Map<string, Outcome>();
       await freshLoadPool();
-      const restore = withSwitch("cutover");
+      const restore = withSwitch();
       const loader = await loadFixture({
          ...DATA_FILES,
          "raw.malloy": RAW_MODEL,
@@ -1156,7 +1156,7 @@ source: dropped is orders_raw -> {
       const FILE = DERIVED;
       it("database, with the build's captured schema", async () => {
          await freshLoadPool();
-         const restore = withSwitch("cutover");
+         const restore = withSwitch();
          const loader = await loadFixture({
             ...DATA_FILES,
             "raw.malloy": RAW_MODEL,
@@ -1209,7 +1209,7 @@ source: dropped is orders_raw -> {
 
       it("database, built and bound as a build binds it, served by the served copy", async () => {
          await freshLoadPool();
-         const restore = withSwitch("cutover");
+         const restore = withSwitch();
          const loader = await loadFixture({
             ...DATA_FILES,
             "raw.malloy": RAW_MODEL,
