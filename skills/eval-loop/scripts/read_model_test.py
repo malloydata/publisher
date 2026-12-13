@@ -1,11 +1,17 @@
 """The model reader (DI2): a script checks the agent's claims and stores what holds, under the Subject."""
+import contextlib
+import io
+import json
 import pathlib
 import shutil
 import tempfile
+import types
 import unittest
+from unittest import mock
 
+import agent_harness
 import read_model as rm
-from boxes import diagnose_rules, fixtures
+from boxes import diagnose_rules, fixtures, pin
 from boxes.store import Store
 
 MODEL = """source: order_items is duckdb.table('order_items.parquet') extend {
@@ -73,6 +79,168 @@ class Claims(unittest.TestCase):
     def test_the_request_names_the_codes_and_the_skill(self):
         self.assertIn("malloy-review", rm.REQUEST)
         self.assertIn('"claim"', rm.REQUEST)
+
+    def test_the_request_asks_for_what_paid_run_6_showed_matters(self):
+        # The reader missed two `customer_count` measures, both "Distinct customers", that return 1,000 and
+        # 974; `total_sales` with no word on cancelled lines; and a doc the model's own rows contradict.
+        for words in ("one name, one label or one description", "does not say which rows it counts",
+                      "the model's own filters or joins contradict", '"kind": "different_numbers"'):
+            self.assertIn(words, rm.REQUEST)
+        # It formats: the braces of the example queries are escaped.
+        text = rm.REQUEST.format(skills_dir="S", files="model/a.malloy", codes="- `MISLED`", environment="e",
+                                 package="p")
+        self.assertIn("run: <source> -> { aggregate: n is <the first field> }", text)
+
+
+TWO_COUNTS = {"code": "CONFLICTING-DEFINITIONS",
+              "fields": ["measure:customers:customer_count", "measure:order_items:customer_count"],
+              "what": "two measures named customer_count, both described as distinct customers",
+              "claim": {"kind": "different_numbers",
+                        "queries": ["run: customers -> { aggregate: n is customer_count }",
+                                    "run: order_items -> { aggregate: n is customer_count }"]}}
+
+
+class DifferentNumbers(unittest.TestCase):
+    """The reader has no query tool: it names two queries, and the script runs both for free."""
+
+    def checked(self, finding, answers):
+        sent = []
+
+        def run_on(text):
+            sent.append(text)
+            return answers[len(sent) - 1]
+        (got,) = rm.check({"findings": [finding]}, MODEL, compiles, run_on)
+        return got, sent
+
+    def test_two_queries_that_differ_are_confirmed_with_both_numbers(self):
+        got, sent = self.checked(TWO_COUNTS, [{"rows": [{"n": 1000}]}, {"rows": [{"n": 974}]}])
+        self.assertEqual((got["checked"], got["check_why"]), ("confirmed", "they differ: 1000 against 974"))
+        self.assertEqual(sent, TWO_COUNTS["claim"]["queries"])
+
+    def test_two_queries_that_agree_refute_the_claim_whatever_the_column_is_called(self):
+        got, _ = self.checked(TWO_COUNTS, [{"rows": [{"n": 1000}]}, {"rows": [{"customers": 1000.0}]}])
+        self.assertEqual((got["checked"], got["check_why"]), ("refuted", "both return 1000"))
+        self.assertEqual(rm.findings([got], "sb-1"), [])
+
+    def test_a_query_that_does_not_run_proves_nothing_so_the_claim_is_kept_unchecked(self):
+        # An error carries no evidence either way: it is not the same as the two numbers agreeing.
+        got, sent = self.checked(TWO_COUNTS, [{"rows": [{"n": 1000}]}, {"rows": None, "error": "HTTP 424: no field"}])
+        self.assertEqual(got["checked"], "not checked by a script")
+        self.assertEqual(got["check_why"], "query 2 did not run: HTTP 424: no field")
+        self.assertEqual(len(rm.findings([got], "sb-1")), 1)
+
+    def test_a_query_over_a_raw_table_is_refused_and_never_sent(self):
+        raw = {**TWO_COUNTS, "claim": {"kind": "different_numbers", "queries": [
+            "run: duckdb.table('customers.parquet') -> { aggregate: n is count() }",
+            "run: customers -> { aggregate: n is customer_count }"]}}
+        got, sent = self.checked(raw, [])
+        self.assertEqual((got["checked"], sent), ("refuted", []))
+        self.assertIn(".table(", got["check_why"])
+        one = {**TWO_COUNTS, "claim": {"kind": "different_numbers", "queries": ["run: customers -> { select: * }"]}}
+        self.assertEqual(self.checked(one, [])[0]["check_why"], "the claim names no two queries")
+
+    def test_with_no_server_to_run_on_it_is_kept_unchecked(self):
+        (got,) = rm.check({"findings": [TWO_COUNTS]}, MODEL, compiles)
+        self.assertEqual(got["checked"], "not checked by a script")
+
+
+class TheCall(unittest.TestCase):
+    """What the agent call costs and holds: paid run 6's reader printed and stored no cost, kept no
+    transcript, and held Bash."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        repo = self.tmp / "pkg"
+        repo.mkdir()
+        (repo / "m.malloy").write_text(MODEL)
+        self.record = self.tmp / "opt"
+        self.record.mkdir()
+        server = types.SimpleNamespace(repo=repo, environment="e", package=fixtures.SUBJECT.package,
+                                       publisher="http://p", model_path="m.malloy", mcp_url="http://m/mcp")
+        for target, name, value in ((rm, "SERVER", lambda set_dir, publisher=None: server),
+                                    (rm, "COMPILE", lambda *a: ("select 1", None)),
+                                    (rm, "QUERY", lambda url, env, pkg, path, text: {
+                                        "rows": [{"n": 974 if "order_items" in text else 1000}]}),
+                                    (pin, "server_of", lambda set_dir: server),
+                                    (pin, "subject", lambda s: fixtures.SUBJECT)):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def spawn(self, **left):
+        seen = {}
+
+        def fake(prompt, **kw):
+            seen.update(kw, prompt=prompt)
+            if kw.get("save_transcript"):
+                kw["save_transcript"].parent.mkdir(parents=True, exist_ok=True)
+                kw["save_transcript"].write_text('{"type": "result"}\n')
+            return types.SimpleNamespace(text="Read it.\n" + json.dumps({"findings": [TWO_COUNTS]}),
+                                         **{"cost_usd": 0.83, "num_turns": 9, "events": [], **left})
+        return fake, seen
+
+    def test_the_command_line_gives_the_reader_its_tools_and_no_other(self):
+        seen = {}
+
+        def fake_cli(cmd, **k):
+            seen["cmd"] = cmd
+            return [agent_harness_init(["Read", "Grep", "Glob"])], "{}", "", 1, 0.0
+        with mock.patch.object(agent_harness, "run_cli", fake_cli):
+            rm.ask(self.tmp, self.tmp / "work")
+        cmd = seen["cmd"]
+        # No built-in but these three exists in its session; the edit and shell tools are blocked by name too.
+        self.assertEqual(cmd[cmd.index("--tools") + 1:cmd.index("--allowedTools")], ["Read", "Grep", "Glob"])
+        denied = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--strict-mcp-config")]
+        for tool in ("Bash", "Edit", "Write", "NotebookEdit", "Task", "WebFetch"):
+            self.assertIn(tool, denied)
+        allowed = cmd[cmd.index("--allowedTools") + 1:cmd.index("--add-dir")]
+        self.assertEqual(sorted(allowed), sorted(["mcp__publisher__get_context", "mcp__publisher__compile_model",
+                                                  "Read", "Grep", "Glob"]))
+
+    def test_the_cost_and_the_transcript_are_kept_in_the_reading_note_with_the_open_workflow(self):
+        (self.record / "state.json").write_text(json.dumps({"workflow": "261213095612_117e4b"}))
+        rm.SPAWN, seen = self.spawn()
+        self.addCleanup(setattr, rm, "SPAWN", None)
+        fs, refuted, call = rm.read(self.tmp, self.record, work=self.tmp / "work")
+        self.assertEqual([f.code for f in fs], ["CONFLICTING-DEFINITIONS"])
+        self.assertEqual(fs[0].items[0]["check_why"], "they differ: 1000 against 974")
+        note = json.loads(rm.reading_file(self.record, fixtures.SUBJECT.id).read_text())
+        self.assertEqual((note["cost_usd"], note["turns"], note["workflow"]), (0.83, 9, "261213095612_117e4b"))
+        self.assertTrue(note["transcript"].startswith("model-reader/reading-"))
+        self.assertTrue((self.record / note["transcript"]).is_file())
+        self.assertEqual(seen["builtins"], rm.BUILTINS)
+        self.assertEqual(rm.cost_said(call), "$0.83, 9 turns")
+        # Read again in the same workflow run: the note keeps what both calls cost.
+        rm.read(self.tmp, self.record, work=self.tmp / "work2")
+        note = json.loads(rm.reading_file(self.record, fixtures.SUBJECT.id).read_text())
+        self.assertEqual((note["cost_usd"], note["calls"]), (1.66, 2))
+        self.assertEqual([n["subject"] for n in rm.read_in(self.record, "261213095612_117e4b")], [fixtures.SUBJECT.id])
+        self.assertEqual(rm.read_in(self.record, "another_run"), [])
+
+    def test_the_command_prints_the_cost_and_a_tool_the_session_should_not_have_held(self):
+        rm.SPAWN, _ = self.spawn(events=[agent_harness_init(["Read", "Bash", "mcp__publisher__get_context"])])
+        self.addCleanup(setattr, rm, "SPAWN", None)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = rm.main(["ask", "--set", str(self.tmp), "--record", str(self.record), "--work", str(self.tmp / "w")])
+        self.assertEqual(rc, 0)
+        self.assertIn("1 finding(s) stored, 0 claim(s) refuted; the agent call: $0.83, 9 turns", out.getvalue())
+        self.assertIn("! the reader's session held tools that are not its own: Bash", out.getvalue())
+        self.assertIn("transcript: ", out.getvalue())
+
+    def test_a_reply_checked_from_a_file_has_no_cost_and_no_workflow(self):
+        reply = self.tmp / "reply.json"
+        reply.write_text(json.dumps({"findings": []}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            rm.main(["check", "--set", str(self.tmp), "--record", str(self.record), "--reply", str(reply)])
+        note = json.loads(rm.reading_file(self.record, fixtures.SUBJECT.id).read_text())
+        self.assertEqual((note["cost_usd"], note["transcript"], note["workflow"]), (None, None, None))
+        self.assertEqual(rm.cost_said({"cost_usd": None}), "cost not reported by the agent")
+
+
+def agent_harness_init(tools):
+    return {"type": "system", "subtype": "init", "tools": list(tools)}
 
 
 if __name__ == "__main__":
