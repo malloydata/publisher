@@ -1470,6 +1470,13 @@ class SearchFirstTest(Base):
         # The bar does not end the search phase: the city's finding is open, as c1, aimed at it, was dropped.
         self.assertIn("phase: search. Next: 1 search finding(s) search can test are open", self.err)
         self.assertEqual(self.phase()["phase"], "search")
+        # The evidence's command is whole: the record is R's out folder, and it runs.
+        shown = self.R("show")[1]
+        cmd = re.search(r"(python3 \S+box\.py diagnose --record \S+ --scorecard \S+) prints the evidence", shown)
+        self.assertTrue(cmd, shown)
+        self.assertIn(f"--record {self.out} ", cmd[1])
+        ran = subprocess.run(shlex.split(cmd[1]), capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
         waits = json.loads(self.R("show", "--json")[1])["waiting_for"][0]
         self.assertIn("a search edit for an open search finding", waits)
         # Ending the phase early is offered as the command that works: R measure asks for a reason.

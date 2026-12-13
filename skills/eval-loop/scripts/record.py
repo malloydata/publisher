@@ -1684,6 +1684,12 @@ def show_report(a, st: State) -> dict:
     return rep
 
 
+def box_diagnose_words(a, scorecard_id: str) -> str:
+    """The whole command that prints a search check's evidence: the record is R's out folder."""
+    return (f"python3 {shlex.quote(str(HERE / 'box.py'))} diagnose --record {shlex.quote(str(a.out))} "
+            f"--scorecard {scorecard_id}")
+
+
 def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     """The search loop for R show: where it stands, and the findings of its
     current Scorecard over working questions (a held-out one is counted)."""
@@ -1694,8 +1700,8 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
     out = list(search_loop.account_lines(acc))
     found = store.findings(acc["current_scorecard_id"])
-    out.append(f"search findings on {acc['current_scorecard_id']} ({len(found)}; box.py diagnose prints the "
-               f"evidence):")
+    out.append(f"search findings on {acc['current_scorecard_id']} ({len(found)}; {box_diagnose_words(a, acc['current_scorecard_id'])} "
+               f"prints the evidence):")
     for f in found:
         work = [i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS]
         held = len(f.items) - len(work)
@@ -4214,8 +4220,8 @@ def measure_search(a, st: State) -> int:
         batch=label, timeout=timeout)
     t = sc.totals
     print(f"# {label}: {measure_search_box.said(m.items)}; ready {t['ready']}, shaky {t['shaky']}, miss {t['miss']}, "
-          f"undecided {t['undecided']} of {t['items']}; {len(found)} finding(s) (R show, or box.py diagnose "
-          f"--scorecard {sc.id})", file=sys.stderr)
+          f"undecided {t['undecided']} of {t['items']}; {len(found)} finding(s) (R show, or "
+          f"{box_diagnose_words(a, sc.id)})", file=sys.stderr)
     for f in found[:8]:
         print(f"#   {diagnose_search.lines(f)[0]}", file=sys.stderr)
     if not oc:
