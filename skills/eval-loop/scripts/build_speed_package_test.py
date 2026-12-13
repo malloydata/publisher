@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for build_speed_package.py: the CSVs a query-replay package holds, the
-verdicts it copies from query_replay.compare, and how package dispatches."""
+verdicts it copies from the replay's stored comparison, and how package dispatches."""
 import csv
 import json
 import pathlib

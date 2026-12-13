@@ -1,6 +1,7 @@
-"""The replay through the boxes reaches R measure --confirm's outcome
-(query_replay.compare, what answered each query, then decide_rules.latency_keep),
-with the same result and reason code, and keeps its rows when stored."""
+"""The replay through the boxes: R measure --confirm's outcome on each referee
+case (Compare, then decide_rules.latency_keep over the lists decide.replay_lists
+reads back), with its result and reason code, and its rows kept when stored.
+The outcomes are the ones query_replay.compare gave before it was removed."""
 import pathlib
 import tempfile
 import unittest
@@ -9,7 +10,6 @@ import boxes  # noqa: F401
 from boxes import compare, decide, decide_rules, measure_replay, score_replay, values
 from boxes.store import Store, decision_reason
 
-import query_replay as qr  # noqa: E402
 from query_replay_test import result  # noqa: E402
 
 BAND, FLOOR = 0.2, 10.0
@@ -38,15 +38,6 @@ def boxes_outcome(old, new, before=None, after=None, readable=True, aims=(), rew
                         score_replay.score(cand, k, w, rewritten=rewritten, expected=expected))
     d = decide.decide(c, decide.replay_rule(BAND, FLOOR), list(aims), "cd-1")
     return (d.result, decision_reason(d) or None), d
-
-
-def today(old, new, before=None, after=None, readable=True, aims=(), rewritten=None, expected=None):
-    """R measure --confirm's decision: record.confirm_decision over the replay's
-    summary.json compare and what answered each query (record.answered_by)."""
-    answered = {r["qid"]: score_replay.answered_from(r) for r in new if not r.get("error")}
-    cmp_ = qr.compare(old, new, BAND, FLOOR, qr.data_moved(before, after), expected, None, rewritten) \
-        if readable else {}
-    return decide_rules.latency_keep(cmp_, answered=answered, aimed=list(aims))
 
 
 BASE = [row("a", 100), row("b", 200), row("c", 300, source="users")]
@@ -99,15 +90,12 @@ class Referee(unittest.TestCase):
     def test_each_case_reaches_todays_outcome(self):
         got = {}
         for name, (old, new, before, after) in CASES.items():
-            got[name] = (today(old, new, before, after), boxes_outcome(old, new, before, after)[0])
+            got[name] = boxes_outcome(old, new, before, after)[0]
         new = [row("a", 50, by=T), *BASE[1:]]
-        got["undecided: the comparison could not be read"] = (
-            today(BASE, new, readable=False), boxes_outcome(BASE, new, readable=False)[0])
+        got["undecided: the comparison could not be read"] = boxes_outcome(BASE, new, readable=False)[0]
         for name, (old, new, before, after, aims, rewritten, expected) in MORE.items():
-            got[name] = (today(old, new, before, after, aims=aims, rewritten=rewritten, expected=expected),
-                         boxes_outcome(old, new, before, after, aims=aims, rewritten=rewritten,
-                                       expected=expected)[0])
-        both = {name: (a,) * 2 for name, a in {
+            got[name] = boxes_outcome(old, new, before, after, aims=aims, rewritten=rewritten, expected=expected)[0]
+        want = {
             "confirmed": ("kept", None),
             "slower": ("dropped", "slower"),
             "answers changed, and slower": ("dropped", "rows_changed"),
@@ -119,12 +107,12 @@ class Referee(unittest.TestCase):
             "the server did not say what answered": ("undecided", "answerer_unknown"),
             "undecided: the comparison could not be read": ("undecided", "compare_unreadable"),
             "a declared rewrite": ("kept", None),
-            # Not compared, and not blocking, on both paths (query_replay.compare lists it as query_changed).
+            # Not compared, and not blocking: its text changed (query_changed).
             "an undeclared rewrite": ("kept", None),
             "a narrowed replay": ("kept", None),
             "aimed at a query that ran live": ("undecided", "none_from_storage"),
-            "aimed at a query a table answered": ("kept", None)}.items()}
-        self.assertEqual(got, both)
+            "aimed at a query a table answered": ("kept", None)}
+        self.assertEqual(got, want)
 
     def test_the_comparison_carries_what_answered_the_rewrite_and_the_narrowing(self):
         old, new = MORE["a declared rewrite"][:2]
@@ -157,39 +145,6 @@ class Referee(unittest.TestCase):
                          "another precision: c")
         self.assertEqual(boxes_outcome(BASE, [row("a", 50, by=T), *BASE[1:]], readable=False)[1].reason,
                          "undecided: its comparison with the baseline (summary.json) could not be read")
-
-
-def comparison(old, new, before=None, after=None, rewritten=None, expected=None, touched=None):
-    w = values.Workload(set_name="t", version="v1", items=items_of(old))
-    base = measure_replay.measurement_of(w.items, old, before or {}, "sb-base", w.id, "t0", "t1")
-    cand = measure_replay.measurement_of(items_of(new), new, after or {}, "sb-cand", w.id, "t2", "t3")
-    k = score_replay.goldens(base, w.id)
-    return compare.compare(score_replay.score(base, k, w),
-                           score_replay.score(cand, k, w, rewritten=rewritten, expected=expected, touched=touched))
-
-
-# More shapes for the lists: faster, float noise, rows that move between calls, an untimed query, cut results.
-LISTS = {
-    "faster, and float noise": ([row("a", 100, rows=[{"x": 0.1 + 0.2}], n_rows=1), *BASE[1:]],
-                                [row("a", 20, "s2", by=T, rows=[{"x": 0.3}], n_rows=1), row("b", 200),
-                                 row("c", 900, source="users")], None, None, None, None, None),
-    "rows that move between calls, an untimed query, a new query": (
-        BASE, [row("a", 100, "s2", unstable_rows=True), row("b", 30, result_cache="every call"),
-               row("c", 300, source="users"), row("d", 5)], None, None, None, None, None),
-    "cut results, one on a source the edit did not touch": (
-        BASE, [row("a", 100, rows_capped=1000), row("b", 200), row("c", 300, source="users", rows_capped=1000)],
-        None, None, None, None, {"orders"}),
-}
-
-
-class Lists(unittest.TestCase):
-    def test_the_comparison_gives_the_replay_s_own_lists(self):
-        cases = {**{n: (*c, None, None, None) for n, c in CASES.items()},
-                 **{n: (o, nw, b, af, rw, ex, None) for n, (o, nw, b, af, _, rw, ex) in MORE.items()}, **LISTS}
-        for name, (old, new, before, after, rewritten, expected, touched) in cases.items():
-            want = qr.compare(old, new, BAND, FLOOR, qr.data_moved(before, after), expected, touched, rewritten)
-            got = decide.replay_lists(comparison(old, new, before, after, rewritten, expected, touched), BAND, FLOOR)
-            self.assertEqual(got, want, name)
 
 
 class Verdicts(unittest.TestCase):

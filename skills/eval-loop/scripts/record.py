@@ -4531,7 +4531,7 @@ def _qids(xs: list[str]) -> str:
 
 def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     """Why a confirm replay refused the candidate, one line per cause
-    (query_replay.compare sets `blocked` for each): rows that changed (a wrong
+    (decide.replay_lists sets `blocked` for each): rows that changed (a wrong
     answer), queries that failed (each Publisher refusal named by its class),
     queries the baseline ran and this replay did not, answers that could not
     be checked, and nothing compared at all. Only rows that changed are a

@@ -5,9 +5,8 @@ base replay's own Measurement recorded for it (`keys`). The answer is
 checked here, item by item, against those rows; Compare then pairs two
 scorecards without reading a row.
 
-The per-query check (`answer`) is the query replay's own comparison
-(`query_replay.compare`), moved here so both use one definition; that
-script now calls it. It says how a query's answer on a measurement stands
+The per-query check (`answer`) is the one the query replay's comparison
+uses too (boxes/chain.rows_lists). It says how a query's answer on a measurement stands
 against its golden row:
 
   same                    the rows hash the same (`same_sha`)
@@ -45,7 +44,7 @@ otherwise. Each verdict also says what answered the query (`answered`,
 A set-aside verdict also keeps the kind its rows had (`kind`).
 Totals: `items`, each status's count, `answers` (qid -> the kind, as
 above, or added, missing, not_run), `compared` (the items an answer was
-compared on, as `query_replay.compare` counts them; None when the goldens
+compared on (COMPARED); None when the goldens
 hold nothing, so no comparison could be read), `answered` (each query that
 ran without error, and what answered it: what the keep rule reads to see a
 stored table answered an aimed query), `rewritten` (the queries compared
@@ -81,13 +80,13 @@ STATUS_OF = {"same": "same", "within_float_tolerance": "same", "data_moved": "da
              "unstable": "unstable", "rows_unverifiable": "unverifiable", "rows_capped": "unverifiable",
              "rows_changed": "changed", "broke": "failed", "query_changed": UNDECIDED, "both_failed": UNDECIDED,
              "fixed": UNDECIDED, "rows_capped_untouched": UNDECIDED}
-# The kinds `query_replay.compare` counts as compared, and those whose answer
+# The kinds counted as compared, and those whose answer
 # held, whose time is then compared.
 COMPARED = ("rows_capped", "rows_unverifiable", "unstable", "rows_changed", "data_moved",
             "within_float_tolerance", "same")
 ANSWER_HELD = ("data_moved", "within_float_tolerance", "same")
 # The kinds a query keeps even when its source's data moved: a failure, or a
-# query with no key to compare with (query_replay.compare keeps the same).
+# query with no key to compare with.
 NOT_SET_ASIDE = ("broke", "fixed", "both_failed", "query_changed")
 # What a golden row keeps of the base replay's row: what `answer` reads.
 KEY_FIELDS = ("qid", "query", "givens", "error", "rows_capped", "served_by", "source", "rows_sha",
@@ -133,7 +132,7 @@ def answer(a: dict[str, Any], b: dict[str, Any], moved: dict[str, list[int]],
     """How query row `b`'s answer stands against `a`'s (the kinds above), and
     whether it was compared across a declared rewrite. `moved` is data_moved
     over the two replays' source counts; `touched` and `rewritten` are
-    query_replay.compare's."""
+    the replay's comparison's (decide.replay_lists)."""
     qid = b.get("qid")
     rewrote = False
     if (a.get("query"), a.get("givens")) != (b.get("query"), b.get("givens")):
@@ -233,8 +232,7 @@ def verdict(row: dict[str, Any] | None, key: dict[str, Any] | None, moved: dict[
         base["rewritten"] = True
     if kind not in NOT_SET_ASIDE and compare_rules.set_aside({qid: row.get("source") or key.get("source")}, moved):
         # Its source's data moved between the replays: set aside, its rows
-        # and its time read on different data (query_replay.compare does the
-        # same), whatever its rows did.
+        # and its time read on different data, whatever its rows did.
         src = row.get("source") or key.get("source")
         return {**base, "status": "data_moved", "score": None, "answer": "data_moved", "kind": kind,
                 "why": f"set aside: {src} held {key.get('source_rows')} rows then and {row.get('source_rows')} "

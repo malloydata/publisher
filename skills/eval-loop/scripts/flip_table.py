@@ -25,7 +25,7 @@ and precision and latency side by side. No verdict is involved. Run it on two
 replays of one configuration to see how many answers move with nothing changed.
 
 Two query replays (`query_replay.py`, phase `query-replay`) are compared on
-speed instead, as the replay itself compares them (`query_replay.compare`):
+speed instead, as the replay itself compares them (`boxes/chain.rows_lists`):
 rows first (a query whose rows changed blocks, exit 1), a query whose
 source's data moved set aside, then which queries got faster or slower than
 the band (`--latency-band`, else the newer replay's `latencyBand`, else
@@ -575,7 +575,8 @@ def retrieval_report(args: argparse.Namespace, la: str, lb: str, phases: list[An
 
 def speed_report(args: argparse.Namespace, la: str, lb: str, phases: list[Any]) -> int:
     """Two query replays, query by query: rows first, then speed."""
-    from query_replay import compare, fmt_compare, load_rows
+    from boxes.chain import rows_lists
+    from query_replay import fmt_compare, load_rows
     if phases != ["query-replay", "query-replay"]:
         print(f"one run is a query replay and the other is not ({phases[0]}, {phases[1]}): "
               "a speed comparison needs two query replays.")
@@ -584,7 +585,6 @@ def speed_report(args: argparse.Namespace, la: str, lb: str, phases: list[Any]) 
     for k in ("environment", "package", "repeats"):
         if ca.get(k) != cb.get(k):
             print(f"note: {k} differs ({ca.get(k)} vs {cb.get(k)})")
-    from query_replay import data_moved
     from boxes.decide_rules import LATENCY_BAND, MIN_DELTA_MS
 
     def summary(run: Path) -> dict[str, Any]:
@@ -620,8 +620,8 @@ def speed_report(args: argparse.Namespace, la: str, lb: str, phases: list[Any]) 
     print(f"{la}: version {va}    {lb}: version {vb}")
     # As the recorder compares (query_replay.replay): moved from the two
     # replays' source counts, and the sources the edit touched (--touched).
-    c = compare(A, B, band, MIN_DELTA_MS, data_moved(sa.get("source_rows"), sb.get("source_rows")),
-                touched={x.strip() for x in args.touched.split(",") if x.strip()} if args.touched is not None else None)
+    c = rows_lists(A, B, band, MIN_DELTA_MS, sa.get("source_rows"), sb.get("source_rows"),
+                   touched={x.strip() for x in args.touched.split(",") if x.strip()} if args.touched is not None else None)
     print("\n".join(fmt_compare(c, la, lb)))
     return 1 if c["blocked"] else 0
 

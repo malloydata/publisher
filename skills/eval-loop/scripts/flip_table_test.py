@@ -169,7 +169,7 @@ class Main(unittest.TestCase):
             d = self.tmp / name
             d.mkdir()
             (d / "run.json").write_text(json.dumps({"phase": "query-replay", "latencyBand": 0.2}))
-            (d / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            (d / "results.jsonl").write_text("".join(json.dumps({"served_from": ["none"], **r}) + "\n" for r in rows))
             (d / "summary.json").write_text(json.dumps({"source_rows": counts,
                                                          **({"compare": compare} if compare else {})}))
             return d

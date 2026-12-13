@@ -13,6 +13,7 @@ sent (`searched_workload`) to the served model again, for free.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import pathlib
 from typing import Any
@@ -120,6 +121,33 @@ def replay_scorecard(run_dir: pathlib.Path, base: values.Measurement | None
                              rewritten=set(meta.get("rewritten") or ()),
                              expected={it["qid"] for it in m.items} if meta.get("slice") else None)
     return w, s, m, by, score_replay.score(m, replay_keys(base or m, w), w, by=by)
+
+
+def rows_lists(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float, min_delta_ms: float,
+               before: dict[str, Any] | None = None, after: dict[str, Any] | None = None,
+               expected: set[str] | None = None, touched: set[str] | None = None,
+               rewritten: set[str] | None = None) -> dict[str, Any]:
+    """Two replays' rows (results.jsonl, the rows put back from rows/), query
+    by query, as the replay prints them: Measure each from its rows (with
+    each source's row count, `before` and `after`), Score the new one
+    against the old one's rows (score_replay.score, with the sources the
+    edit touched, the callers rewritten on purpose and, for a narrowed
+    replay, the queries it set out to run), Compare, and read the lists
+    back (decide.replay_lists). Old rows that hold no query give no lists
+    (`compared` 0 and blocked)."""
+    from boxes import compare, decide
+
+    def items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{"qid": r.get("qid"), "query": r.get("query"), "givens": r.get("givens")} for r in rows]
+    w = values.Workload(set_name="replay", version="", items=items(old))
+    base = measure_replay.measurement_of(w.items, old, before or {}, "", w.id, "", "")
+    cand = measure_replay.measurement_of(items(new), new, after or {}, "", w.id, "", "")
+    k = score_replay.goldens(base, w.id)
+    c = compare.compare(score_replay.score(base, k, w), score_replay.score(
+        cand, k, w, touched=touched, rewritten=rewritten, expected=expected))
+    if c.candidate_totals.get("compared") is None:  # the old replay held no query: none was compared
+        c = dataclasses.replace(c, candidate_totals={**c.candidate_totals, "compared": 0})
+    return decide.replay_lists(c, band, min_delta_ms)
 
 
 def folder_comparison(run_dir: pathlib.Path) -> values.Comparison | None:

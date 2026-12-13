@@ -136,7 +136,7 @@ from boxes.measure_replay import (COLD_FORMS, COLD_NONCE, EXTRACT_REASONS,  # no
                                   EXTRACT_RETRY_ONCE, ROWS_KEPT, ROWS_SHA_DIGITS, SOURCE_RUN, canon,
                                   cold_query, cold_source, extract_refusal, result_cache, rows_sha,
                                   served_by, shape, skipped, table_time, unauthorized, utc_now)
-from boxes import measure_replay  # noqa: E402
+from boxes import chain, measure_replay  # noqa: E402
 from boxes.score_replay import (ANSWER_HELD, COMPARED, FLOAT_REL_TOL, NOT_SET_ASIDE, answer,  # noqa: E402,F401
                                 canon_coarse, complete_rows, data_moved, rows_close, same_sha, timed)
 from boxes.decide_rules import MIN_DELTA_MS, speed  # noqa: E402
@@ -630,114 +630,9 @@ def count_query(src: str, field: str | None = None, ts: str | None = None) -> st
     return f"run: {src} -> {{ aggregate: rows__ is count() }}"
 
 
-def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
-            min_delta_ms: float = MIN_DELTA_MS,
-            moved: dict[str, list[int]] | None = None,
-            expected: set[str] | None = None,
-            touched: set[str] | None = None,
-            rewritten: set[str] | None = None) -> dict[str, Any]:
-    """Query-by-query comparison of two replays.
-
-    Only a query with the same text and givens in both is compared, and a
-    query in `rewritten`: one whose caller the candidate rewrote on purpose
-    (an ad hoc query that now calls a stored named query or view by name,
-    improve-latency.md, "Rewriting callers"). Its new text must return the
-    old text's rows, and its time is compared like any other's; it is listed
-    under `rewritten`. Rows first:
-    a query whose rows changed, or that ran before and errors now, blocks. So
-    does a query the old replay ran and the new one did not (`missing`), unless
-    the new replay was narrowed on purpose: `expected` is then the qids it set
-    out to run, and only those count as missing. Rows are compared on `old`'s
-    rows as well as its hash, so load them (load_rows) for a stored replay.
-    Speed second, only over queries whose rows held and whose time is the
-    query's: faster or slower when the median moved by more than `band` of the
-    old median AND by more than `min_delta_ms`. A query no call timed (a table
-    timed on live under simulation, or a result cache that answered every
-    call, on either side) is `not_timed`.
-
-    `moved` names the sources whose data differs between the two replays
-    (data_moved). A query on such a source is SET ASIDE (`set_aside`,
-    compare_rules.set_aside): its rows and its time were read on different
-    data, so neither is evidence. It is not compared and not timed, and the
-    rest are judged without it. One whose rows differ is also listed under
-    `data_moved`. A query that now errors still counts as broke. Whether a
-    set-aside query leaves the candidate undecided is the keep rule's
-    (decide_rules.latency_keep): only when it was aimed at, or nothing is left.
-
-    A result the server's default row limit cut off, on either side, cannot
-    show its answer held. It blocks (`rows_capped`) when its source is one of
-    `touched`, the sources the edit changed, or when a table answered it on
-    either side. Any other is listed as `rows_capped_untouched`, unverified and
-    not blocking: an edit that did not touch its source did not change its
-    rows. With `touched` None, every cut result blocks.
-    """
-    A = {r["qid"]: r for r in old}
-    B = {r["qid"]: r for r in new}
-    moved = moved or {}
-    out: dict[str, Any] = {"compared": 0, "rows_changed": [], "broke": [], "fixed": [],
-                           "missing": sorted(q for q in set(A) - set(B) if expected is None or q in expected),
-                           "added": sorted(set(B) - set(A)), "rows_unverifiable": [],
-                           "query_changed": [], "rewritten": [], "unstable": [], "not_timed": [],
-                           "data_moved": [], "moved_sources": moved, "set_aside": [],
-                           "within_float_tolerance": [], "faster": [],
-                           "slower": [],
-                           "within_band": 0, "band": band, "min_delta_ms": min_delta_ms}
-    tot_a = tot_b = 0.0
-    both = sorted(set(A) & set(B))
-    aside = set(compare_rules.set_aside({q: B[q].get("source") or A[q].get("source") for q in both}, moved))
-    for qid in both:
-        a, b = A[qid], B[qid]
-        kind, rewrote = answer(a, b, moved, touched, rewritten)
-        if rewrote:
-            out["rewritten"].append(qid)
-        if qid in aside and kind not in NOT_SET_ASIDE:
-            out["set_aside"].append(qid)
-            if kind == "data_moved":
-                out["data_moved"].append(qid)
-            continue
-        if kind in COMPARED:
-            out["compared"] += 1
-        if kind == "rows_capped":
-            out["rows_unverifiable"].append(qid)
-            out.setdefault("rows_capped", []).append(qid)
-        elif kind == "rows_capped_untouched":
-            out.setdefault("rows_capped_untouched", []).append(qid)
-        elif kind in ("query_changed", "broke", "fixed", "rows_unverifiable", "unstable", "rows_changed",
-                      "data_moved", "within_float_tolerance"):
-            out[kind].append(qid)
-        if kind not in ANSWER_HELD:
-            continue
-        if not timed(a) or not timed(b):
-            # A table that was routed to but timed on live, or a query the
-            # result cache answered on every call: its speed was never
-            # measured, so it is neither faster nor slower.
-            out["not_timed"].append(qid)
-            continue
-        tot_a += a["median_ms"]
-        tot_b += b["median_ms"]
-        delta = b["median_ms"] - a["median_ms"]
-        ratio = b["median_ms"] / a["median_ms"] if a["median_ms"] else None
-        entry = {"qid": qid, "before_ms": a["median_ms"], "after_ms": b["median_ms"],
-                 "ratio": round(ratio, 3) if ratio is not None else None}
-        if abs(delta) > min_delta_ms and ratio is not None and abs(ratio - 1) > out.get("swing", 0):
-            out["swing"], out["swing_qid"] = round(abs(ratio - 1), 3), qid
-        way = speed(a["median_ms"], b["median_ms"], band, min_delta_ms)
-        if way == "within":
-            out["within_band"] += 1
-        else:
-            out[way].append(entry)
-    out["total_before_ms"] = round(tot_a, 1)
-    out["total_after_ms"] = round(tot_b, 1)
-    out["total_ratio"] = round(tot_b / tot_a, 3) if tot_a else None
-    # Nothing compared is no evidence that the answers held.
-    out["blocked"] = bool(out["rows_changed"] or out["broke"] or out["missing"]
-                          or out["rows_unverifiable"] or not out["compared"])
-    return out
-
-
 def load_rows(run: pathlib.Path, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A stored replay's rows put back on its result rows. results.jsonl holds
-    the hash and rows/<qid>.json the rows: without them compare() could only
+    the hash and rows/<qid>.json the rows: without them a comparison could only
     read the hash, and the float tolerance check never ran against a baseline."""
     for r in rows:
         f = run / "rows" / f"{r.get('qid')}.json"
@@ -1077,14 +972,14 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
             base_summary = json.loads((a.baseline / "summary.json").read_text())
         except (OSError, ValueError):
             base_summary = {}
+        # The comparison through Measure, Score and Compare (boxes/chain.rows_lists), kept as lists.
         summary["compare"] = {"baseline": a.baseline.name,
-                              **compare(base_rows, rows, a.band, a.min_delta_ms,
-                                        data_moved(base_summary.get("source_rows"),
-                                                   summary["source_rows"]),
-                                        {q["qid"] for q in queries} if (picked or a.only) else None,
-                                        {s.strip() for s in a.touched.split(",") if s.strip()}
-                                        if a.touched is not None else None,
-                                        {s.strip() for s in (a.rewritten or "").split(",") if s.strip()})}
+                              **chain.rows_lists(base_rows, rows, a.band, a.min_delta_ms,
+                                                 base_summary.get("source_rows"), summary["source_rows"],
+                                                 {q["qid"] for q in queries} if (picked or a.only) else None,
+                                                 {s.strip() for s in a.touched.split(",") if s.strip()}
+                                                 if a.touched is not None else None,
+                                                 {s.strip() for s in (a.rewritten or "").split(",") if s.strip()})}
         before = base_summary.get("build")
         summary["compare"]["build_before"] = before
         try:

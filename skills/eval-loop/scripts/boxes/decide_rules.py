@@ -250,7 +250,7 @@ UNCHECKED = ("missing", "rows_unverifiable")
 def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None] | None = None,
                  aimed: Iterable[str] = (), aborted: bool = False, simulated: bool = False) -> tuple[str, str | None]:
     """The latency keep rule over one replay's comparison with its baseline
-    (query_replay.compare). Returns (result, reason code).
+    (decide.replay_lists). Returns (result, reason code).
 
     `answered` maps each query that ran without error to what answered it:
     "table", "live", or None when the server did not say. `aimed` are the
