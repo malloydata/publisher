@@ -49,9 +49,10 @@ person publishes.
   `../reference/set-states.md`. A question with no scorable golden is
   **not scorable**: `eval.py run` skips it and says how many
   (`--include-unscorable` answers them anyway).
-- **stored table**: a table `R` writes in storage, `opt_<table>__<batch>`
-  (one batch) or `opt.<table>` (every batch merged by key). Only the history
-  package's model names one.
+- **stored table**: a table `R` stores, every batch merged into it by key:
+  `rows/<table>.parquet` in the history package locally, `opt.<table>` in the
+  hosted record database. Only the history package's `record.malloy` names
+  one.
 - **set version**: the set as one run measured it, a hash of `cases.jsonl`
   and `set.json` (`set_sha`). Two runs measured the same set when their
   `set_sha` match.

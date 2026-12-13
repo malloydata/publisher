@@ -180,7 +180,7 @@ watches the history package so the app reads new rows after `R push`.
 | What | Where |
 |---|---|
 | each run (answers, transcripts, verdicts) | `[paths] workdir`/`runs/<label>/` |
-| the rows `R` stores | `<work>/optimization/rows/<table>/`, one file per batch |
+| the rows `R` stores | `<work>/optimization/rows/<table>.parquet`, one typed file per table |
 | `R`'s state, and CSVs not yet pushed | `<work>/opt/` |
 | the app | `http://localhost:4881/environments/opt/packages/<history package>/index.html?target=<target>` |
 

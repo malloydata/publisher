@@ -18,22 +18,14 @@ made, or when a quality target is added (its truth model goes into
 
 ## Rebuild the app
 
-Whether a run needs a rebuild depends on how rows were loaded (`[storage]`
-in `eval.toml`; `../reference/recording.md`, "Where the rows go"):
+A run's rows do not need a rebuild: the model reads each stored table whole,
+through `record.malloy`, and a stored table is replaced by `R push` while the
+server runs (`../reference/recording.md`, "Where the rows go"). Rebuild once,
+and again only when `eval-loop` changes. With local files (`kind = "local"`)
+the copy is the local history package; no pull request
+(`../reference/optimizing-locally.md`).
 
-- **Local files** (`kind = "local"`): the model reads each table's folder
-  whole and prints `static yes`. Rebuild once, and again only when
-  `eval-loop` changes. The copy is the local history package; no pull request
-  (`../reference/optimizing-locally.md`).
-- **Every batch merged into its keyed table** (`opt.<table>`):
-  `history_model.py` prints `static yes`. When the published model's `//
-  Tables read:` line equals the one just written, skip steps 1 and 5 and give
-  the published app's address.
-- **Each batch its own table**: every run would need a rebuild and a pull
-  request. One history package for every target needs keyed loads; where a
-  host cannot merge into a keyed table, say so and stop.
-
-**Slow pages.** Add `--materialize` in step 3 to mark the stored tables'
+**Slow pages.** Add `--materialize` in step 2 to mark the stored tables'
 sources `#(materialize)`. Use it only with a `rebuild` command in
 `[storage]`, which `R push` runs after every load:
 
@@ -46,33 +38,30 @@ Inside another workflow, rebuild last: after its `R end` and after `R push`
    none; your host's setup says how). A new one starts with `truth/` and
    `cost.malloy` (list prices a person may edit). Reuse an earlier copy that
    is not merged yet.
-2. **List the stored tables** to `<out>/tables.txt`, one a line, every schema
-   (so `opt.<table>` appears beside batch tables). With a command loader, `R
-   push` writes the file and `<db>` is `[storage] database`. With local
-   files, pass `--local <copy>/rows` in place of `--database` and `--tables`.
-3. **Write the app:**
+2. **Write the app:**
 
        python3 <eval-loop>/scripts/history_model.py \
-         --database <db> --tables <out>/tables.txt --package <copy> --run <W> \
-         --set <set> [--publisher <url> --environment <env> --package-name optimization]
+         --package <copy> --run <W> --set <set> \
+         [--publisher <url> --environment <env> --package-name optimization]
 
    `<W>` is this workflow run's id (`state.json`'s `workflow`); leave out
-   `--run` when this workflow runs on its own. `--schema <name>` builds over
-   another schema's keyed tables. `--recording` marks a copy kept only to
-   read (never a live install). It writes `history.malloy`, `record.malloy`
-   (one source per stored table) beside it, copies the template's static
-   model files (`search.malloy`, `checks.malloy`, `answers.malloy` and the files they import,
-   which `history.malloy` imports), the app in
-   `public/` (with the data app kit from the `malloy-html-data-apps` skill in
-   `public/kit/`), names this run in `public/index.html`, and bumps the
-   copy's version above its own and the highest published one (`--publisher`
-   reads it, `--published-version` names it, `--new-package` for a package
-   never published). It refuses, writing nothing, when the listing lacks a
-   table the model it replaces read, or names no `case` or `golden` table for
-   a set with questions. Never edit the model or the page by hand; report
-   what is wrong.
+   `--run` when this workflow runs on its own. `--recording` marks a copy kept
+   only to read (never a live install). It lays down `record.malloy`, one
+   source per stored table, in the form the set's `[storage]` kind reads
+   (local: a Parquet file per table in `<copy>/rows/`; command or manual: a
+   keyed table in the hosted database), and says which; `--record local` or
+   `--record hosted` chooses it instead. It writes `history.malloy`, copies the
+   template's static model files (`search.malloy`, `checks.malloy`,
+   `answers.malloy` and the files they import, which `history.malloy`
+   imports), the app in `public/` (with the data app kit from the
+   `malloy-html-data-apps` skill in `public/kit/`), names this run in
+   `public/index.html`, and bumps the copy's version above its own and the
+   highest published one (`--publisher` reads it, `--published-version` names
+   it, `--new-package` for a package never published). It refuses, writing
+   nothing, when the local record names a set row it does not hold. Never
+   edit the model or the page by hand; report what is wrong.
 
-4. Reload the copy and run every view the app runs on its own:
+3. Reload the copy and run every view the app runs on its own:
    `targets -> picker` (every target, for the app's picker; the only view
    the app runs whole), then each of these with
    `+ { where: target = '<target>' }`, as the app runs them:
@@ -101,7 +90,7 @@ Inside another workflow, rebuild last: after its `R end` and after `R push`
    quality workflow reports (`concepts.md`, "Recently asked").
    If one fails, say which and why. In a browser, `public/index.html?check=1`
    shows a banner when any section failed.
-5. **Pull request** with the package, naming the workflow run it was
+4. **Pull request** with the package, naming the workflow run it was
    rebuilt after; never merge it. The app shows the new runs once a person
    merges it and the version is published.
 

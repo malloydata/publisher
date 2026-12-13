@@ -17,12 +17,12 @@ The set's `eval.toml` says, under `[storage]`. When it has none (`R begin` says
 so, and `R push` refuses), stop before the first measurement and ask the
 person which they want:
 
-- **Local files** (`kind = "local"`): the rows stay on this machine, in the
-  history package's `rows/` folder, and a local Publisher serves the history
-  app from them. Nobody else sees them.
-- **A loader command** (`kind = "command"`): the rows go to your host's
-  storage, where the team's history package reads them. The person gives the
-  `append` and `create` commands their host provides.
+- **Local files** (`kind = "local"`): the rows stay on this machine, one
+  typed Parquet file per table in the history package's `rows/` folder, and a
+  local Publisher serves the history app from them. Nobody else sees them.
+- **A loader command** (`kind = "command"`): the rows go to your host's keyed
+  tables, in the hosted record database, where the team's history package
+  reads them. The person gives the keyed load command their host provides.
 
 Write the answer into `eval.toml`:
 
@@ -30,18 +30,20 @@ Write the answer into `eval.toml`:
     kind = "local"            # dir defaults to <[truth] package_dir>/rows
 
     [storage]
-    kind     = "command"
-    database = "<name>"
-    append   = "<loader> {database} {table} {parquet} --key {key}"
-    create   = "<loader> {database} {name} {csv}"
-    exists   = "<the exact text create prints when the table is already there>"
+    kind   = "command"
+    append = "<loader> {database} {table} {parquet} --key {key}"
 
-With `exists`, a create that fails with that text counts as already loaded;
-without it every failed create is a failure, and `R flush` warns once each
-flush. `R flush` exits 1 while a table it loads still fails, and loads it
-again at the next flush. A host that loads what `R flush` prints with its own
-tool sets `kind = "manual"` and is never asked. The comment above `storage()`
-in `record.py` lists every placeholder.
+Either way a batch merges into its table by key: a new key is added, a row of
+a key already stored replaces it, and a table with a `revision` keeps every
+revision. `R push` merges each table's new batches into one typed Parquet
+file first, so a host load gets one file per table. `{database}` and
+`{table}` come from `record.hosted.malloy` in the history package template,
+the one place the hosted names are written. `R flush` exits 1 while a table it
+loads still fails, and loads it again at the next flush. A host that loads
+what `R flush` prints with its own tool sets `kind = "manual"` and is never
+asked. The comment above `storage()` in `record.py` lists every placeholder.
+DuckDB writes the Parquet: the `duckdb` command, or `uv`, which runs it from
+Python; `R push` refuses when neither is there.
 
 ## What is stored
 
