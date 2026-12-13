@@ -489,8 +489,12 @@ class Compare(unittest.TestCase):
         self.assertEqual((c["swing"], c["swing_qid"]), (0.27, "a"))
         self.assertNotIn("noise", "\n".join(qr.fmt_compare(c, "x", "y")))
         said = "\n".join(qr.fmt_compare({**c, "sameVersion": True}, "x", "y"))
-        self.assertIn("the largest move is 27% (a). Set [performance] latency_band at least "
-                      "that high; it is 20%", said)
+        # Run 1 printed "356% ... Set [performance] latency_band at least that
+        # high", and eval.toml refuses a band above 1.
+        self.assertIn("the largest move is 27% (a). A latency confirm whose base is one of these two "
+                      "replays allows each query answered live the move it made here; no setting needs to "
+                      "cover it", said)
+        self.assertNotIn("latency_band", said)
 
     def test_changed_rows_and_new_errors_block_and_are_not_timed(self):
         old = [result("a", 100, "s1"), result("b", 100), result("c", 100, "s1", unstable_rows=True),
@@ -556,7 +560,7 @@ class SameData(unittest.TestCase):
         both = compare(old, new, band=0.2, moved={"orders": [500, 520], "users": [9, 10]})
         self.assertEqual(decide_rules.latency_keep(both), ("undecided", "nothing_compared"))
         one = compare(old, new, band=0.2, moved={"orders": [500, 520]})
-        self.assertEqual(decide_rules.latency_keep(one), ("kept", None))
+        self.assertEqual(decide_rules.latency_keep(one), ("kept", "latency_rule_held"))
         self.assertEqual(decide_rules.latency_keep(one, aimed={"a"}), ("undecided", "data_moved"))
 
     def test_a_source_that_could_not_be_counted_is_not_assumed_to_have_moved(self):

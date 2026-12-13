@@ -93,19 +93,40 @@ def replay_base(st: box_store.Store, run_dir: pathlib.Path, base: str | None) ->
 
 
 def replay_comparison(st: box_store.Store, run_dir: pathlib.Path, base: str | None,
-                      sc: values.Scorecard, band: float, min_delta_ms: float) -> values.Comparison | None:
+                      sc: values.Scorecard, band: float, min_delta_ms: float,
+                      noise: str | None = None) -> values.Comparison | None:
     """A replay's Scorecard `sc` beside its base replay's: the base's
-    Measurement (replay_base) scored against its own rows, then Compare,
-    with each item's move by the band and floor (decide.with_moves). None
-    when the base is not here. Raises compare.CompareRefused."""
+    Measurement (replay_base) scored against its own rows, then Compare.
+    `noise` names another replay of the base's model: what each query moved
+    between the two is the base's noise (compare.with_noise); when it cannot
+    be paired, the base totals say why (`noise.refused`) and no query is
+    allowed any. Then each item's move by the band, the floor and its noise
+    (decide.with_moves). None when the base is not here. Raises
+    compare.CompareRefused."""
     from boxes import compare, decide
-    bm = replay_base(st, run_dir, base)
-    if bm is None:
+
+    def own(label: str) -> values.Scorecard | None:
+        """A replay of the base's model scored against its own rows."""
+        m = replay_base(st, run_dir, label)
+        if m is None:
+            return None
+        w = st.workload(m.workload_id) if st.rows("workload", workload_id=m.workload_id) else \
+            pin_replay.workload_of_run(run_dir.parent / str(label))
+        return score_replay.score(m, score_replay.goldens(m, w.id), w)
+    bsc = own(base) if base else None
+    if bsc is None:
         return None
-    bw = st.workload(bm.workload_id) if st.rows("workload", workload_id=bm.workload_id) else \
-        pin_replay.workload_of_run(run_dir.parent / str(base))
-    bsc = score_replay.score(bm, score_replay.goldens(bm, bw.id), bw)
-    return decide.with_moves(compare.compare(bsc, sc), bsc, sc, band, min_delta_ms)
+    c = compare.compare(bsc, sc)
+    if noise:
+        nsc = own(noise)
+        try:
+            if nsc is None:
+                raise compare.CompareRefused(f"its replay {noise} is neither recorded here nor beside it")
+            c = compare.with_noise(c, bsc, nsc, run=noise)
+        except compare.CompareRefused as exc:
+            c = dataclasses.replace(c, base_totals={**c.base_totals, "noise": {
+                "run": noise, "refused": str(exc).removeprefix("Refused: ")}})
+    return decide.with_moves(c, bsc, sc, band, min_delta_ms)
 
 
 def replay_scorecard(run_dir: pathlib.Path, base: values.Measurement | None

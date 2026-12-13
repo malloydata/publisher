@@ -25,12 +25,18 @@ totals over the rest (`rest_totals`), with `set_aside` (how many) and
 `totals_over` ("the rest"); an instrument whose totals cannot be made from
 its verdicts alone keeps them whole and says `totals_over: "every item"`.
 
+THE NOISE (`noise`, `with_noise`): two measurements of the base's unchanged
+model, paired item by item: what each item moved with nothing changed. A
+latency confirm stores it in its Comparison's base totals, and Decide's
+speed test reads it (decide_rules.noise_allowance).
+
 It refuses a pair whose instrument, search mode or status order differ:
 their items were not measured the same way. A pair pinned before items and
 keys had hashes is refused when its workload versions differ, as before.
 """
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 from boxes import compare_rules, values
@@ -122,6 +128,34 @@ def compare(base: values.Scorecard, cand: values.Scorecard) -> values.Comparison
         base_scorecard_id=base.id, candidate_scorecard_id=cand.id, base_subject_id=base.subject_id,
         candidate_subject_id=cand.subject_id, items=items, base_totals=rest_totals(base, aside),
         candidate_totals=rest_totals(cand, aside))
+
+
+def noise(base: values.Scorecard, other: values.Scorecard) -> dict[str, float]:
+    """What each item's score moved between two scorecards of one subject
+    measured the same way: the noise of a measurement, with nothing changed.
+    For a replay a score is minus a time, so this is how many ms each query
+    moved between two replays of the unchanged model. An item either side
+    did not score has none. Refuses two subjects or two ways of measuring."""
+    why = refusal(base, other)
+    if why or base.subject_id != other.subject_id:
+        raise CompareRefused(why or f"Refused: noise is measured between two measurements of one model, and "
+                             f"these are of {base.subject_id} and {other.subject_id}. Fix: pair two replays "
+                             f"of the unchanged model.")
+    b = {v["qid"]: v.get("score") for v in other.items}
+    return {v["qid"]: round(abs(v["score"] - b[v["qid"]]), 3) for v in base.items
+            if v.get("score") is not None and b.get(v["qid"]) is not None}
+
+
+def with_noise(c: values.Comparison, base: values.Scorecard, other: values.Scorecard,
+               run: str = "") -> values.Comparison:
+    """Comparison `c` with its base's noise in the base totals: `other` is
+    another measurement of the base's model (its run label `run`), and
+    `moves` what each item moved between the two (noise)."""
+    if c.base_scorecard_id != base.id:
+        raise CompareRefused(f"Refused: the noise belongs to the comparison's base {c.base_scorecard_id}, "
+                             f"not {base.id}.")
+    return dataclasses.replace(c, base_totals={**c.base_totals, "noise": {
+        "scorecard_id": other.id, "run": run, "moves": noise(base, other)}})
 
 
 def moves(c: values.Comparison, way: str) -> list[str]:

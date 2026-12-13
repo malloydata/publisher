@@ -28,14 +28,19 @@ def items_of(rows):
             for r in rows]
 
 
-def boxes_outcome(old, new, before=None, after=None, readable=True, aims=(), rewritten=None, expected=None):
-    """Measure (from the rows), Score, Compare and Decide: (result, reason code), and the Decision."""
+def boxes_outcome(old, new, before=None, after=None, readable=True, aims=(), rewritten=None, expected=None,
+                  noise=None):
+    """Measure (from the rows), Score, Compare and Decide: (result, reason code), and the Decision.
+    `noise`: the rows of another replay of the base's model, whose moves are the noise."""
     w = values.Workload(set_name="t", version="v1", items=items_of(old))
     base = measure_replay.measurement_of(w.items, old, before or {}, "sb-base", w.id, "t0", "t1")
     cand = measure_replay.measurement_of(items_of(new), new, after or {}, "sb-cand", w.id, "t2", "t3")
     k = score_replay.goldens(base if readable else None, w.id)
-    c = compare.compare(score_replay.score(base, k, w),
-                        score_replay.score(cand, k, w, rewritten=rewritten, expected=expected))
+    bsc = score_replay.score(base, k, w)
+    c = compare.compare(bsc, score_replay.score(cand, k, w, rewritten=rewritten, expected=expected))
+    if noise is not None:
+        other = measure_replay.measurement_of(w.items, noise, before or {}, "sb-base", w.id, "t4", "t5")
+        c = compare.with_noise(c, bsc, score_replay.score(other, k, w), run="n")
     d = decide.decide(c, decide.replay_rule(BAND, FLOOR), list(aims), "cd-1")
     return (d.result, decision_reason(d) or None), d
 
@@ -96,23 +101,23 @@ class Referee(unittest.TestCase):
         for name, (old, new, before, after, aims, rewritten, expected) in MORE.items():
             got[name] = boxes_outcome(old, new, before, after, aims=aims, rewritten=rewritten, expected=expected)[0]
         want = {
-            "confirmed": ("kept", None),
+            "confirmed": ("kept", "latency_rule_held"),
             "slower": ("dropped", "slower"),
             "answers changed, and slower": ("dropped", "rows_changed"),
             "a query now fails": ("dropped", "query_failed"),
             "a query went missing": ("undecided", "answers_unchecked"),
             "data moved under one query, and another slower": ("dropped", "slower"),
-            "data moved under a query whose rows held": ("kept", None),
+            "data moved under a query whose rows held": ("kept", "latency_rule_held"),
             "no stored table answered": ("undecided", "none_from_storage"),
             "the server did not say what answered": ("undecided", "answerer_unknown"),
             "undecided: the comparison could not be read": ("undecided", "compare_unreadable"),
-            "a declared rewrite": ("kept", None),
+            "a declared rewrite": ("kept", "latency_rule_held"),
             # Its text changed (query_changed), so it was never compared, and a
             # stored table answered it: the owner's ruling L3, undecided.
             "an undeclared rewrite": ("undecided", "answers_unchecked"),
-            "a narrowed replay": ("kept", None),
+            "a narrowed replay": ("kept", "latency_rule_held"),
             "aimed at a query that ran live": ("undecided", "none_from_storage"),
-            "aimed at a query a table answered": ("kept", None)}
+            "aimed at a query a table answered": ("kept", "latency_rule_held")}
         self.assertEqual(got, want)
 
     def test_the_comparison_carries_what_answered_the_rewrite_and_the_narrowing(self):
@@ -140,13 +145,45 @@ class Referee(unittest.TestCase):
                row("b", 200), row("c", 300, source="users")]
         self.assertEqual(boxes_outcome(BASE, sim)[0], ("undecided", "simulated"))
 
+    def test_a_live_query_moving_less_than_its_own_noise_is_not_slower(self):
+        # FeederWatch run 1: a query no table answered moved 155 -> 192 ms
+        # with the tables, and 155 -> 331 ms between two replays of the
+        # unchanged model. It dropped a 25x speedup.
+        old = [row("a", 5000), row("drill", 155), row("c", 300, source="users")]
+        new = [row("a", 20, by=T), row("drill", 192), row("c", 300, source="users")]
+        noise = [row("a", 5200), row("drill", 331), row("c", 290, source="users")]
+        self.assertEqual(boxes_outcome(old, new)[0], ("dropped", "slower"))
+        got, d = boxes_outcome(old, new, noise=noise)
+        self.assertEqual(got, ("kept", "latency_rule_held"))
+        self.assertEqual(d.lost, [])
+        # Beyond its noise it is still slower.
+        self.assertEqual(boxes_outcome(old, [*new[:1], row("drill", 600), new[2]], noise=noise)[0],
+                         ("dropped", "slower"))
+
+    def test_a_query_a_table_answered_gets_no_noise_allowance(self):
+        # The guard against a table making an answered query slower is the
+        # band and the floor alone: noise measured live says nothing of it.
+        old = [row("a", 100), row("b", 200), row("c", 300, source="users")]
+        new = [row("a", 50, by=T), row("b", 300, by=T), row("c", 300, source="users")]
+        noise = [row("a", 100), row("b", 400), row("c", 300, source="users")]
+        self.assertEqual(boxes_outcome(old, new, noise=noise)[0], ("dropped", "slower"))
+
+    def test_items_lost_are_the_queries_the_rule_counted(self):
+        # Run 1 said "items lost (5)" when one query was slower beyond the band:
+        # Compare's raw moves counted every query a few ms slower.
+        new = [row("a", 50, by=T), row("b", 400), row("c", 320, source="users")]
+        d = boxes_outcome(BASE, new)[1]
+        self.assertEqual(d.lost, ["b"])
+        self.assertTrue(d.reason.endswith("items lost (1): b"), d.reason)
+
     def test_each_decision_says_why(self):
         reasons = {name: boxes_outcome(*case)[1].reason for name, case in CASES.items()}
         self.assertEqual(reasons["no stored table answered"],
                          "undecided: no stored table answered the calls it was aimed at: a, b, c")
         self.assertEqual(reasons["slower"],
-                         "dropped: a call was slower with its tables by more than the band (20% and 10 ms): "
-                         "b 200 -> 400 ms; items lost (1): b")
+                         "dropped: a call was slower with its tables by more than the band and the floor and "
+                         "its own measured noise (20% and 10 ms; noise not measured): b 200 -> 400 ms; items "
+                         "lost (1): b")
         self.assertEqual(reasons["answers changed, and slower"],
                          "dropped: a call returned other rows with its tables: a; items lost (2): a, b")
         self.assertEqual(reasons["a query went missing"],

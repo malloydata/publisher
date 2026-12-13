@@ -710,10 +710,14 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
         lines.append("  no query kept its rows and ran in both, so speed was not compared")
         return lines
     if c.get("sameVersion") and c.get("swing") is not None:
+        # The keep rule allows each query answered live its own move between
+        # two replays of the unchanged model (decide_rules.noise_allowance), so
+        # no setting has to cover the largest. The band is a share of the old
+        # time, at most 1 (eval.toml refuses more).
         lines.append(f"  the same package version both times, so this is noise: the largest "
-                     f"move is {c['swing']:.0%} ({c['swing_qid']}). Set [performance] "
-                     f"latency_band at least that high"
-                     + (f"; it is {c['band']:.0%}" if c["swing"] > c["band"] else ""))
+                     f"move is {c['swing']:.0%} ({c['swing_qid']}). A latency confirm whose base is "
+                     f"one of these two replays allows each query answered live the move it made here; "
+                     f"no setting needs to cover it")
     lines.append(f"  {len(c['faster'])} faster, {len(c['slower'])} slower, "
                  f"{c['within_band']} within the band; total {c['total_before_ms']} -> "
                  f"{c['total_after_ms']} ms" + (f" (x{c['total_ratio']})" if c["total_ratio"] else ""))

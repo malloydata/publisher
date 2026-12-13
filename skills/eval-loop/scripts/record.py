@@ -2200,7 +2200,8 @@ def begin(a) -> int:
         set_behind_check(a)
     wf = workflow_id(utcnow())
     known = {**st.get("known", {}), **{c["id"]: {"baseline": c.get("baseline"), "target": st.get("target"),
-                                               "last": c.get("last"), "kind": c.get("kind")}
+                                               "last": c.get("last"), "kind": c.get("kind"),
+                                               "noise": c.get("noise"), "workload": c.get("workload")}
                                        for c in st.get("candidates", {}).values()}}
     st = State()
     st.path = a.out / "state.json"
@@ -3250,7 +3251,9 @@ def role_for(st: State, kind: str, confirm: str | None) -> tuple[str, int | None
         # candidate's model, on every question.
         n = max(int(k) for k, c in st.cands().items() if c["id"] in due)
         return "candidate", n, st.cands()[str(n)]["id"]
-    if improve and kind == "latency" and not st.get("baseline_replay"):
+    if improve and kind == "latency":
+        # With no candidate open, an improve-latency replay is of the model as
+        # it is now: a base replay. Two give each query's noise (base_pair).
         return "baseline", None, ""
     return "", None, ""
 
@@ -4774,7 +4777,10 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         raise Refused("--candidate-package and --candidate-version name where a published candidate is "
                       "served, for its confirm replay.",
                       "R measure --confirm <candidate> --candidate-package <test package>")
-    workload = a.workload or a.set_dir / "workload.jsonl"
+    mine = st.cands().get(str(cand)) if role == "confirm" and cid.startswith(st.wf + "_c") else None
+    pinned = (mine or st.get("known", {}).get(cid) or {}) if role == "confirm" else {}
+    # A confirm replays the workload its base replayed, unless one is named.
+    workload = a.workload or pinned.get("workload") or a.set_dir / "workload.jsonl"
     if not pathlib.Path(workload).is_file():
         raise Refused(f"there is no workload at {workload}, so a latency replay has no query to time.",
                       'write it from the logs (workload_from_logs.py, workflows/measure-latency.md "The workload"), '
@@ -4785,11 +4791,10 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     label = latency_label(st.wf, st["replay_n"])
     base = None
     if role == "confirm":
-        mine = st.cands().get(str(cand)) if cid.startswith(st.wf + "_c") else None
         if mine and mine.get("option"):
             # The finished edit: its declared tables are the option's.
             option_checks(a, st, mine["option"], mine.get("base_tree") or mine.get("base_commit"), finished=True)
-        base = (mine or st.get("known", {}).get(cid) or {}).get("baseline")
+        base = pinned.get("baseline")
         if getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None):
             # The untouched package (or version) on the same host, replayed
             # now, right before the candidate: the two run side by side on
@@ -4803,7 +4808,9 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             write(a.out, "candidate_run", f"{base}_{role_code(role, cand)}", [{
                 **base_row(st), "candidate_id": cid, "run_id": base, "role": "beside_confirm",
                 "paired_with": label}])
-    elif role != "baseline":
+    else:
+        # A base replay is compared with the one before it, which prints how
+        # each query moved with nothing changed: its noise.
         base = st.get("baseline_replay")
     if role == "confirm" and not base:
         # With no baseline the replay compares nothing, and an empty
@@ -4839,12 +4846,18 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     sc = record_measurement(a, st, run, seq, "latency", role, cand, cid, base=base_name)["scorecard"]
     # The confirm's Comparison is stored whatever the run's status: the app
     # shows each query before and with the candidate.
+    beside_pkg = bool(getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None))
     c_value, cmp_error = confirm_comparison(
-        a, st, run, sc, base_name, cid, bool(getattr(a, "baseline_package", None)
-                                              or getattr(a, "baseline_version", None))) \
+        a, st, run, sc, base_name, cid, beside_pkg, None if beside_pkg else pinned.get("noise")) \
         if role == "confirm" else (None, None)
+    if role == "confirm":
+        st["confirm_n"] = st["replay_n"]
     if role == "baseline":
         st["baseline_replay"] = label
+        if st.task() == "improve-latency":
+            st["base_replays"] = [*(st.get("base_replays") or []), label]
+            st["base_n"] = st["replay_n"]
+            st.setdefault("replay_workloads", {})[label] = str(workload)
     if role == "confirm" and json.loads((run / "run.json").read_text()).get("status") in ("aborted", "incomplete"):
         # Too many queries errored (measure_rules.run_status): the host did not
         # answer, so too little was compared. That says nothing about the
@@ -4875,6 +4888,15 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         c_ = st.cands().get(str(cand)) or {}
         cmp_, result, reason = replay_decision(a, st, run, sc, c_value, c_.get("targets") or [], cid)
         cmp_ = cmp_ or {}
+        if result in ("kept", "dropped"):
+            line = decision_line(cid, result, reason, cmp_, c_value)
+            print(line, file=sys.stderr)
+            notes(a, cid, line.removeprefix("# "))
+        if result == "kept" and str(cand) in st.cands() and cid.startswith(st.wf):
+            # The kept model is the base now: this replay is its first, and the
+            # next candidate needs one more beside it (base_pair).
+            st["base_replays"], st["baseline_replay"], st["base_n"] = [label], label, st["replay_n"]
+            st.setdefault("replay_workloads", {})[label] = str(workload)
         if reason == "none_from_storage":
             # The replay ran on the live tables only, so it measured the model
             # as it was: its answers and times say nothing about the candidate.
@@ -5047,18 +5069,21 @@ def replay_bounds(a, meta: dict) -> tuple[float, float]:
             float(floor) if floor is not None else decide_rules.min_delta_of(cfg))
 
 
-def confirm_comparison(a, st: State, run: pathlib.Path, sc, base: str | None, cid: str, beside: bool):
+def confirm_comparison(a, st: State, run: pathlib.Path, sc, base: str | None, cid: str, beside: bool,
+                       noise: str | None = None):
     """A confirm replay's Scorecard `sc` beside its base replay's, through
-    Compare (chain.replay_comparison, each query's move by the run's band
-    and floor), stored with the candidate, both run labels and which base it
-    was compared with (BASE_KINDS): the package replayed beside it, a replay
-    of this workflow run, or a baseline of another. Returns the Comparison
-    (None when there is none) and why there is none or it holds nothing."""
+    Compare (chain.replay_comparison: the base's noise against `noise`, the
+    other replay of the base's model, then each query's move by the run's
+    band, floor and noise), stored with the candidate, both run labels and
+    which base it was compared with (BASE_KINDS): the package replayed beside
+    it, a replay of this workflow run, or a baseline of another. Returns the
+    Comparison (None when there is none) and why there is none or it holds
+    nothing."""
     from boxes import chain, compare as compare_box, decide as decide_box
     band, floor = replay_bounds(a, json.loads((run / "run.json").read_text()))
     store = record_store(a, st)
     try:
-        c = chain.replay_comparison(store, run, base, sc, band, floor)
+        c = chain.replay_comparison(store, run, base, sc, band, floor, noise=noise)
     except compare_box.CompareRefused as exc:
         return None, str(exc)
     if c is None:
@@ -5094,11 +5119,37 @@ def replay_decision(a, st: State, run: pathlib.Path, sc, c, aimed: list[str],
 def slower_message(cid: str, cmp_: dict) -> str:
     """Why a confirm replay refused a candidate for a slower query, worst first."""
     worst = sorted(cmp_.get("slower") or [], key=lambda s: -(s.get("ratio") or 0))
-    shown = ", ".join(f"{s['qid']} {s['before_ms']:g} -> {s['after_ms']:g} ms" for s in worst[:6])
+    shown = ", ".join(f"{s['qid']} {s['before_ms']:g} -> {s['after_ms']:g} ms"
+                      + (f" (noise {s['noise_ms']:g} ms)" if s.get("noise_ms") else "") for s in worst[:6])
     more = f", and {len(worst) - 6} more" if len(worst) > 6 else ""
     return (f"# candidate {cid} is not kept: {len(worst)} queries were slower with its tables than the baseline, "
-            f"beyond the band ({shown}{more}). A latency edit is kept only when none is slower. Each slower row's "
-            f"path in results.jsonl says what answered it; a stored table the router skipped names why.")
+            f"beyond the band, the floor and, for a query answered live, its noise ({shown}{more}). A latency "
+            f"edit is kept only when none is slower. Each slower row's path in results.jsonl says what answered "
+            f"it; a stored table the router skipped names why.")
+
+
+def decision_line(cid: str, result: str, reason: str | None, cmp_: dict, c) -> str:
+    """A confirm's decision in one line, kept or dropped, with the numbers:
+    why (decide_rules.REASONS), the typical query and the slowest 5% before
+    and with the tables, how many queries moved, and the noise each live
+    query's move was measured against."""
+    def ms(x) -> str:
+        return "?" if x is None else f"{x / 1000:.2f} s" if x >= 1000 else f"{x:g} ms"
+    bt, ct = (c.base_totals, c.candidate_totals) if c is not None else ({}, {})
+    noise = bt.get("noise") or {}
+    moves = noise.get("moves") or {}
+    big = max(moves.items(), key=lambda kv: kv[1], default=None)
+    said = (f"noise: each query's move between {noise.get('run')} and the base, allowed to a query answered live"
+            + (f" (largest {ms(big[1])}, {big[0]})" if big else "") if moves else
+            f"noise not measured ({noise['refused']})" if noise.get("refused") else "noise not measured")
+    within = len(cmp_.get("within_noise") or [])
+    return (f"# candidate {cid} is {decide_rules.OUTCOME_WORDS[result]}: "
+            f"{decide_rules.REASON_WORDS.get(reason or '', reason or '')}. Typical query {ms(bt.get('p50_ms'))} -> "
+            f"{ms(ct.get('p50_ms'))}, slowest 5% {ms(bt.get('p95_ms'))} -> {ms(ct.get('p95_ms'))}; "
+            f"{len(cmp_.get('faster') or [])} faster, {len(cmp_.get('slower') or [])} slower, "
+            f"{cmp_.get('within_band', 0)} within (band {cmp_.get('band', 0):.0%}, floor "
+            f"{cmp_.get('min_delta_ms', 0):g} ms" + (f", {within} only by their noise" if within else "")
+            + f"); {said}.")
 
 
 def undecided(a, st: State, cand: int | None, cid: str, reason: str) -> None:
@@ -5990,10 +6041,17 @@ def cmd_candidate(a) -> int:
         if not a.option:
             raise Refused("a latency candidate names the simulated option it writes.", "--option <option>")
         if getattr(a, "baseline_replay", None):
-            st["baseline_replay"] = earlier_baseline(a, st, a.baseline_replay)
+            labels = [x.strip() for x in a.baseline_replay.split(",") if x.strip()]
+            if len(labels) != 2:
+                raise Refused("--baseline-replay names two replays of the unchanged model: the first measures "
+                              "the noise and the second is the base.",
+                              "--baseline-replay <earlier label>,<later label>")
+            st["base_replays"] = [earlier_baseline(a, st, x) for x in labels]
+            st["baseline_replay"] = st["base_replays"][-1]
+            st["base_n"] = st.get("replay_n") or 0
         if not st.get("baseline_replay"):
-            raise Refused("there is no baseline replay.", "R measure on the published model, or "
-                          "--baseline-replay <label> for one of the same model from an earlier workflow run")
+            raise Refused("there is no baseline replay.", "R measure on the model as it is, twice")
+        noise = base_pair(st)[0]
         # The option must be one the stored simulation scored (Propose's check
         # on a latency candidate: it writes an option that exists).
         known = sorted({o.get("option") for o in stored_rows(a, "option")
@@ -6102,7 +6160,9 @@ def cmd_candidate(a) -> int:
     st.cands()[str(n)] = {"id": cid, "kind": kind, "last": "open", "targets": targets,
                           "option": a.option or "", "baseline": base_runs[0], "base_labels": base_runs,
                           "baseline_check": st.get("baseline_check"), "base_candidate": base_cand or "",
-                          **({"skip_search": skip} if skip else {})}
+                          **({"skip_search": skip} if skip else {}),
+                          **({"noise": noise, "workload": (st.get("replay_workloads") or {}).get(base_runs[0])}
+                             if kind == "latency" else {})}
     # Where the edit starts: its change is the diff from here (record_change).
     repo = model_repo(a)
     if repo:
@@ -6125,6 +6185,28 @@ def cmd_candidate(a) -> int:
               f"question covers them too. Next: edit, reload, then R measure, R measure, R check, R decide",
               file=sys.stderr)
     return 0
+
+
+def base_pair(st: State) -> tuple[str, str]:
+    """The two newest replays of the unchanged model in this workflow run
+    (R measure with no candidate open; a kept candidate's confirm replay
+    starts the list again): (the one that measures the noise, the base).
+    What each query moved between them is its noise, allowed to a query
+    answered live (decide_rules.noise_allowance). A first replay on a fresh
+    server is often slow from a cold start, so it is never a decision's base
+    alone: refused until there are two. Says so when a confirm replay ran
+    after the base, so the base was not replayed beside the candidate."""
+    pair = list(st.get("base_replays") or [st.get("baseline_replay")])[-2:]
+    if len(pair) < 2 or not all(pair):
+        raise Refused(f"the base has one replay ({pair[-1]}). One replay cannot measure its own noise, and a "
+                      f"first replay on a fresh server is often slow from a cold start.",
+                      "R measure once more on the unchanged model: each query's move between the two is its "
+                      "noise, and the newer is the base")
+    if int(st.get("confirm_n") or 0) > int(st.get("base_n") or 0):
+        print(f"# the base {pair[1]} was replayed before the last confirm replay: replay the unchanged model "
+              f"again (R measure) right before opening this candidate, so its base is beside it.",
+              file=sys.stderr)
+    return pair[0], pair[1]
 
 
 def latency_aims(a, st: State, named: list[str]) -> tuple[list[str], str | None]:
@@ -6353,8 +6435,10 @@ def earlier_baseline(a, st: State, label: str) -> str:
         then, now_ = then_sha, now_sha
     if then and now_ and then != now_:
         raise Refused(f"{label} replayed model content {then[:12]}, and the server now serves {now_[:12]}: "
-                      f"another model, so its times are not this candidate's baseline.",
-                      "R measure a new baseline replay of the model served now")
+                      f"another model, so its times are not this candidate's baseline. An edit already in the "
+                      f"watched package counts: the check reads what the server serves now.",
+                      "open the candidate before editing (or put the edit back first); or R measure the model "
+                      "served now, twice")
     started = meta.get("started")
     try:
         aware = lambda t: t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)  # noqa: E731
@@ -9800,9 +9884,11 @@ def parser() -> argparse.ArgumentParser:
     cd.add_argument("--skip-search", default="", metavar="WHY",
                     help="quality: why the free search check cannot test this edit (a search the agent never "
                          "asked, an answer built wrong with every field found); it goes to its answer check")
-    cd.add_argument("--baseline-replay", default=None, metavar="LABEL",
-                    help="latency: a baseline replay of the same model from an earlier workflow run "
-                         "(refused only when the model content differs)")
+    cd.add_argument("--baseline-replay", default=None, metavar="LABEL,LABEL",
+                    help="latency: two replays of the unchanged model to stand in for this run's, when the "
+                         "workload is too costly to replay again (each query's move between them is its noise, "
+                         "and the second is the base). Each must be of the model the server serves now, so name "
+                         "them before the edit is in the watched package")
 
     vd = P("void", "a step or a measurement that must not count, with why")
     vd.add_argument("--step", type=int, default=None, metavar="N", help="the step's number (its seq)")

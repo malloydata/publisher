@@ -208,8 +208,9 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
     # working questions its score reads (keep_answer.lost); every other rule,
     # every item that moved lost.
     answer = next((cond for cond in rule["conditions"] if cond["check"] == "answer_keep"), None)
+    latency = next((cond for cond in rule["conditions"] if cond["check"] == "latency_keep"), None)
     lost = (keep_answer.lost(dataclasses.replace(c, items=judged(c)), aims, answer.get("params") or {})
-            if answer else moves(c, "lost"))
+            if answer else latency_lost(c, latency) if latency else moves(c, "lost"))
     unread = [x for x, cond in zip(conds, rule["conditions"]) if cond.get("required") and x["held"] is None]
     first = next((x for x in conds if x["held"] is not True), None) if rule.get("in_order") else None
     if first is not None:
@@ -248,6 +249,22 @@ def replay_rule(band: float = decide_rules.LATENCY_BAND,
         {"name": "latency_keep", "check": "latency_keep", "band": band, "min_delta_ms": min_delta_ms}]}
 
 
+def latency_lost(c: values.Comparison, cond: dict[str, Any]) -> list[str]:
+    """The queries the latency keep rule counted against a candidate: each
+    whose rows changed, that now fails, or that got slower beyond the band,
+    the floor and its noise (replay_lists). Not Compare's raw moves, which
+    call a query 2 ms slower lost."""
+    cmp_ = replay_lists(c, cond["band"], cond["min_delta_ms"]) or {}
+    return sorted({*cmp_.get("rows_changed", []), *cmp_.get("broke", []),
+                   *(s["qid"] for s in cmp_.get("slower", []))})
+
+
+def noise_of(c: values.Comparison) -> dict[str, float]:
+    """Each query's measured noise, from the Comparison's base totals
+    (compare.with_noise); empty when none was measured."""
+    return dict(((c.base_totals or {}).get("noise") or {}).get("moves") or {})
+
+
 def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict[str, Any] | None:
     """A replay Comparison as the lists the latency keep rule and the replay's
     printed lines read: each query by how its answer stood against the base's
@@ -278,6 +295,9 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
     for k in ("rows_capped", "rows_capped_untouched"):
         if of(k):
             out[k] = of(k)
+    noise, answered = noise_of(c), t.get("answered") or {}
+    if (c.base_totals or {}).get("noise"):
+        out["noise_run"] = c.base_totals["noise"].get("run") or ""
     tot_a = tot_b = 0.0
     for q in of(*ANSWER_HELD):
         i = items[q]
@@ -289,11 +309,17 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
         ratio = b / a if a else None
         if abs(b - a) > min_delta_ms and ratio is not None and abs(ratio - 1) > out.get("swing", 0):
             out["swing"], out["swing_qid"] = round(abs(ratio - 1), 3), q
-        way = speed(a, b, band, min_delta_ms)
+        allow = decide_rules.noise_allowance(noise.get(q), answered.get(q))
+        way = speed(a, b, band, min_delta_ms, allow)
         if way == "within":
             out["within_band"] += 1
+            if allow and speed(a, b, band, min_delta_ms) != "within":
+                # Beyond the band and the floor, but no further than this
+                # query moved with nothing changed: not counted.
+                out.setdefault("within_noise", []).append({"qid": q, "before_ms": a, "after_ms": b,
+                                                           "noise_ms": allow})
         else:
-            out[way].append({"qid": q, "before_ms": a, "after_ms": b,
+            out[way].append({"qid": q, "before_ms": a, "after_ms": b, "noise_ms": allow,
                              "ratio": round(ratio, 3) if ratio is not None else None})
     out.update(total_before_ms=round(tot_a, 1), total_after_ms=round(tot_b, 1),
                total_ratio=round(tot_b / tot_a, 3) if tot_a else None)
@@ -310,16 +336,20 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
 def with_moves(c: values.Comparison, base: values.Scorecard, cand: values.Scorecard, band: float,
                min_delta_ms: float) -> values.Comparison:
     """A replay Comparison with each item's `move`: `faster`, `slower` or
-    `within` the noise, by the keep rule's band and floor
-    (decide_rules.speed) over the typical time each side's verdict holds.
+    `within` the noise, by the keep rule's band, floor and the query's
+    measured noise when it ran live (decide_rules.speed, noise_allowance;
+    the noise is in the base totals, compare.with_noise, so attach it first)
+    over the typical time each side's verdict holds.
     An item either side did not time has no move. It is the word
     replay_lists gives every query whose answer held; a query whose answer
     did not hold is worded too, so the app can show how its time moved."""
     ms = [{v["qid"]: v.get("median_ms") for v in sc.items} for sc in (base, cand)]
+    noise, answered = noise_of(c), cand.totals.get("answered") or {}
 
     def move(q: str) -> dict[str, str]:
         a, b = ms[0].get(q), ms[1].get(q)
-        return {} if a is None or b is None else {"move": speed(a, b, band, min_delta_ms)}
+        return {} if a is None or b is None else {"move": speed(
+            a, b, band, min_delta_ms, decide_rules.noise_allowance(noise.get(q), answered.get(q)))}
     return dataclasses.replace(c, items=[{**i, **move(i["qid"])} for i in c.items])
 
 
@@ -329,7 +359,9 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
     `answered` total, which Compare carries."""
     cmp_ = replay_lists(c, cond["band"], cond["min_delta_ms"])
     aside = (cmp_ or {}).get("set_aside") or []
-    slow = [f"{s['qid']} {fmt(s['before_ms'])} -> {fmt(s['after_ms'])} ms" for s in (cmp_ or {}).get("slower") or []]
+    slow = [f"{s['qid']} {fmt(s['before_ms'])} -> {fmt(s['after_ms'])} ms"
+            + (f" (noise {fmt(s['noise_ms'])} ms)" if s.get("noise_ms") else "")
+            for s in (cmp_ or {}).get("slower") or []]
     t = c.candidate_totals
     result, reason = decide_rules.latency_keep(cmp_, answered=t.get("answered"), aimed=aims,
                                                aborted=t.get("status") in ("aborted", "incomplete"),
@@ -342,10 +374,15 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
                                    if k == "live" and (not aims or q in aims)],
              "answerer_unknown": [q for q, k in (c.candidate_totals.get("answered") or {}).items()
                                   if k is None and (not aims or q in aims)]}.get(reason or "") or []
-    bound = f"{cond['band']:.0%} and {cond['min_delta_ms']:g} ms"
+    measured = bool(noise_of(c))
+    bound = f"{cond['band']:.0%} and {cond['min_delta_ms']:g} ms" + (
+        " and its noise" if measured else "; noise not measured")
+    within = [f"{s['qid']} {fmt(s['before_ms'])} -> {fmt(s['after_ms'])} ms (noise {fmt(s['noise_ms'])} ms)"
+              for s in (cmp_ or {}).get("within_noise") or []]
     if result == "kept":
         return True, (f"no answer changed, every answer checked, no query slower by more than {bound}"
-                      + (f"; set aside, data moved: {', '.join(aside)}" if aside else "")), None
+                      + (f"; within their noise: {', '.join(within)}" if within else "")
+                      + (f"; set aside, data moved: {', '.join(aside)}" if aside else "")), reason
     return ({"dropped": False, "undecided": None}[result],
             decide_rules.REASON_WORDS[reason] + (f" ({bound})" if reason == "slower" else "")
             + (f": {', '.join(named)}" if named else ""), reason)

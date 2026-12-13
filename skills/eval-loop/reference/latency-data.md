@@ -77,8 +77,10 @@ not what decides.
 |---|---|
 | `comparison.candidate_id`, `candidate_run_id`, `base_run_id` | the candidate and the run label of each side |
 | `comparison.base_kind` | the base: `beside` (replayed beside the confirm), `same_run` (a replay of the same workflow run) or `baseline` (another run's) |
-| `comparison_item.move` | `faster`, `slower` or `within`, by the run's band and floor. Null: either side did not time the query |
-| `decision.result`, `reason` | kept, dropped or undecided, and the reason code |
+| `comparison.base_totals_json` `noise` | the base's noise: `run` (the other replay of the unchanged model), `moves` (each query's ms moved between the two) or `refused` (why they could not be paired). Absent: none was measured, as for a base replayed beside the confirm on a host |
+| `comparison_item.move` | `faster`, `slower` or `within`, by the run's band, floor and, for a query answered live, its noise. Null: either side did not time the query |
+| `decision.result`, `reason` | kept, dropped or undecided, and the reason code (`latency_rule_held` when kept) |
+| `decision.explanation`, `regressions` | the rule's words with each query it counted, and those queries |
 
 ## Per build: `build`
 

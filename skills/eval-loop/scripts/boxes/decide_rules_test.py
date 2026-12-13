@@ -60,12 +60,13 @@ class LatencyKeep(unittest.TestCase):
             (k({**self.OK, "rows_capped": ["c"]}, answered=self.TABLE), ("undecided", "answers_unchecked")),
             (k({**self.OK, "table_unchecked": ["a"]}, answered=self.TABLE), ("undecided", "answers_unchecked")),
             (k({**self.OK, "set_aside": ["a"]}, answered=self.TABLE, aimed=["a"]), ("undecided", "data_moved")),
-            (k({**self.OK, "set_aside": ["b"]}, answered=self.TABLE, aimed=["a"]), ("kept", None)),
+            (k({**self.OK, "set_aside": ["b"]}, answered=self.TABLE, aimed=["a"]), ("kept", dr.LATENCY_HELD)),
             (k({**self.OK, "compared": 0}, answered=self.TABLE), ("undecided", "nothing_compared")),
             (k(self.OK, answered={"a": None}, aimed=["a"]), ("undecided", "answerer_unknown")),
             (k(self.OK, answered={"a": "table", "b": None}, aimed=["a", "b"]), ("undecided", "answerer_unknown")),
-            (k(self.OK, answered={"a": "table", "b": None}), ("kept", None)),
-            (k(self.OK, answered=self.TABLE, aimed=["a"]), ("kept", None)),
+            (k(self.OK, answered={"a": "table", "b": None}), ("kept", dr.LATENCY_HELD)),
+            # Kept carries a reason too: the rule's conditions that held.
+            (k(self.OK, answered=self.TABLE, aimed=["a"]), ("kept", dr.LATENCY_HELD)),
         ]
         for got, want in cases:
             self.assertEqual(got, want)
@@ -79,6 +80,24 @@ class LatencyKeep(unittest.TestCase):
         self.assertEqual([dr.speed(0, 5000), dr.speed(0, 30), dr.speed(0, 0)], ["slower", "within", "within"])
         # A set may set its own floor: 100 ms suits a warehouse.
         self.assertEqual(dr.speed(200, 290, min_delta_ms=100), "within")
+
+    def test_a_move_must_pass_the_noise_measured_on_that_query(self):
+        # FeederWatch run 1: drill-CA-ON moved 155 -> 192 ms with the tables,
+        # and 155 -> 331 ms between two replays of the unchanged model.
+        self.assertEqual(dr.speed(155, 192, 0.2, 30), "slower")
+        self.assertEqual(dr.speed(155, 192, 0.2, 30, noise_ms=176), "within")
+        self.assertEqual(dr.speed(155, 400, 0.2, 30, noise_ms=176), "slower")
+        self.assertEqual(dr.speed(400, 155, 0.2, 30, noise_ms=176), "faster")
+
+    def test_only_a_query_answered_live_is_allowed_its_noise(self):
+        # The noise was measured on the live path, so it says nothing about a
+        # stored table's: a query a table answered is held to the band and
+        # the floor alone, as before.
+        self.assertEqual(dr.noise_allowance(176.0, "live"), 176.0)
+        self.assertEqual(dr.noise_allowance(176.0, "table"), 0.0)
+        self.assertEqual(dr.noise_allowance(176.0, None), 0.0)
+        self.assertEqual(dr.noise_allowance(None, "live"), 0.0)
+        self.assertEqual(dr.REASONS[dr.LATENCY_HELD][0], "kept")
 
 
 class DecideQuality(unittest.TestCase):

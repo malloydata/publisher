@@ -145,7 +145,7 @@ tiles; on a warehouse its tiles load in parallel waves.
 
 **A table earns its place.** `fastest` keeps a table only when, without it,
 some run is back over `slow_query_ms`, the objective is worse by more than
-the band (`min_table_gain`, else `latency_band`), or the workload loses at
+`min_table_gain` (0.2, not the keep rule's band), or the workload loses at
 least `min_table_saved_ms_per_day` (10 s) a day. `pareto` in the options lists
 the sets that trade speed against table count and build time; choose the
 smallest that is fast enough.
@@ -174,13 +174,22 @@ is never chosen.
   changed. A count that could not be read is not assumed to have moved.
 - **Timing** (warm-up, repeats, the median, p50 and p95) is in
   `query-performance.md` section 1.
-- **The band.** A query is faster or slower only when its time moved by more
-  than the band (`[performance] latency_band`, default 0.2 of the old time)
-  AND by more than the floor (`[performance] min_delta_ms`, default 30 ms); a
-  smaller change is noise. A query at 0 ms before is slower once it passes the floor. Set both from the environment: replay the
-  unchanged package twice and look at the largest move (`query-performance.md`
-  section 2). The defaults live in `../scripts/boxes/decide_rules.py`.
-- **Compare like with like.** A confirm run counts only against a baseline
+- **The band, the floor and the noise.** A query is faster or slower only
+  when its time moved by more than the band (`[performance] latency_band`,
+  default 0.2 of the old time, at most 1), AND by more than the floor
+  (`[performance] min_delta_ms`, default 30 ms), AND, when it ran live, by
+  more than it moved between two replays of the unchanged model (its
+  noise). A smaller move is noise. A query a stored table answered gets no
+  noise allowance: the noise was measured live. A query at 0 ms before is
+  slower once it passes the floor and its noise. The rule is
+  `decide_rules.speed`; the noise is paired by Compare and stored in the
+  confirm's Comparison (`latency-data.md`).
+- **The base is replayed beside the candidate.** `R candidate` needs two
+  replays of the unchanged model in the workflow run (`R measure` twice, no
+  candidate open): what each query moved between them is its noise, and the
+  newer is the base. A first replay on a fresh server is often slow from a
+  cold start, so it is never a base alone. A kept candidate's confirm replay
+  is the first replay of the new base. A confirm counts only against a base
   replayed the same way (cold, same workload, same repeats).
 - Every number says how it is known: **exact** (counted), **predicted**
   (estimated by the simulator) or **not knowable** here.
@@ -198,12 +207,12 @@ decides:
 | A query that answered before now fails, whatever its data did | dropped (`query_failed`) |
 | The host says every query it was aimed at was answered live | undecided (`none_from_storage`) |
 | No comparison with the baseline could be read | undecided (`compare_unreadable`) |
-| A query not set aside got slower by more than the band and the floor | dropped (`slower`) |
+| A query not set aside got slower by more than the band, the floor and, when it ran live, its noise | dropped (`slower`) |
 | An answer could not be checked: missing, cut off by the row limit, hashed at another precision, or answered by a stored table and never compared (an undeclared rewrite) | undecided (`answers_unchecked`) |
 | A query it was aimed at was set aside (its data moved) | undecided (`data_moved`) |
 | Nothing was left to compare | undecided (`nothing_compared`) |
 | The host did not say what answered (no table shown, or an aimed query unknown) | undecided (`answerer_unknown`) |
-| Otherwise | kept |
+| Otherwise | kept (`latency_rule_held`) |
 
 Nothing has to get faster: check that the queries it was made for did before
 you propose it. The nightly routine replays twice and keeps a candidate only

@@ -128,7 +128,8 @@ Three are forms of "slow", and each is read only by what its row names.
 | `max_usd_per_day` | unset | The most an option may cost a day |
 | `serving` | `lake` | Where stored tables live: `lake` or `warehouse` (below) |
 | `objective` | `targets` | What `simulate` picks: the cheapest option that meets every target, fast first and then cheap |
-| `latency_band`, `min_delta_ms` | 0.2, 30 ms | How far a query's time must move to count as faster or slower: by more than both (`latency-concepts.md`, "The keep rule"). 100 ms suits a warehouse |
+| `latency_band`, `min_delta_ms` | 0.2, 30 ms | How far a query's time must move to count as faster or slower: by more than both, and by more than its measured noise when it ran live (`latency-concepts.md`, "The keep rule"). The band is a share of the old time, at most 1. 100 ms suits a warehouse |
+| `min_table_gain` | 0.2 | How much worse the objective must be without a table for it to earn its place in `fastest`. Its own number: widening `latency_band` does not change it |
 | `repeats` | 3 | Timed calls per query in a replay, after one warm-up |
 
 The prices `simulate` charges (`usd_per_*`, `lake_usd_per_*`) and its read
@@ -175,11 +176,6 @@ meets every domain's targets. An option that misses one is infeasible, and
 report or query. When none meets them, `closest` misses by least. Each
 option's result per domain is in `domains.csv`, which `R options` stores as
 `domain_result` (`latency-data.md`).
-
-**Calibrate the band.** Set `latency_band` from the environment: replay the
-unchanged package twice (`--baseline` the first). The comparison prints the
-largest move between them, which is that environment's noise. Shared
-warehouses vary more than a laptop.
 
 `serving` is the owner's rule, not a tuning knob: `lake` (the default) builds
 only `#(extract)` copies; `warehouse` keeps every table in the source's

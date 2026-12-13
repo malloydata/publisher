@@ -27,12 +27,16 @@ and after. Until a table is built its time is predicted: never quote a
 simulated time as a table's.
 
 1. **Baseline.** `R begin --task improve-latency --target <target>` (on a
-   laptop it refuses unless the model server watches the target), then a
-   replay as in `measure-latency` (`R measure`). Say how many queries the
-   replay and `--count-rows` will run against the warehouse, and ask first.
-   A replay of the same model from an earlier workflow run can stand in: `R
-   candidate ... --baseline-replay <label>` refuses it only when the model
-   content differs.
+   laptop it refuses unless the model server watches the target), then
+   replay the unchanged model twice as in `measure-latency` (`R measure`,
+   `R measure`): what each query moves between the two is its noise, and the
+   second is the base (`../reference/latency-concepts.md`, "The band, the
+   floor and the noise"). Say how many queries the two replays and
+   `--count-rows` will run against the warehouse, and ask first. When the
+   workload is too costly to replay twice again, two replays of the same
+   model from an earlier workflow run can stand in: `R candidate ...
+   --baseline-replay <first>,<second>`, before the edit is in the watched
+   package (it checks what the server serves now).
 2. **The goal and limits.** Keep the defaults unless the instruction names
    others, and write them in `<set>/eval.toml` under `[performance]`
    (`freshness_hours`, `tail_ms`, `[performance.domain.<source>]`,
@@ -55,10 +59,12 @@ simulated time as a table's.
       less. When `fastest` is the model as it is, say why for each table
       (the report does), name what would change it, and stop: `R end
       --status stopped --reason nothing_to_do`.
-   3. **Open the candidate:** `R candidate --option fastest --title "..."
-      --what "..."`. It is aimed at the queries the option is forecast to
-      answer from a stored table; name others with `--targets <qid,qid>`.
-      With neither, `R` refuses.
+   3. **Open the candidate** before editing: `R candidate --option fastest
+      --title "..." --what "..."`. It is aimed at the queries the option is
+      forecast to answer from a stored table; name others with `--targets
+      <qid,qid>`. With neither, `R` refuses. After an earlier candidate's
+      confirm, first `R measure` the unchanged model once more, so the base
+      is replayed beside this candidate (`R` says so when it was not).
    4. **Edit** (an agent writes it), in an editable copy: annotations only,
       by the `malloy-materialization` skill's authoring rule.
       - A stored copy is `#(materialize)` on the source as written. An
@@ -140,9 +146,8 @@ simulated time as a table's.
       this replay finds a query the router refuses once the table exists.
       - Any edit to the watched copy unbinds the build: replay before the
         next edit.
-      - Quote speed only against the base replayed on the same server right
-        after (check out the base, `R measure`, compare): times from another
-        session are not comparable.
+      - Times from another session or server are not comparable: quote
+        speed against this candidate's base, replayed on the same server.
       - Dropped for changed rows or a failed query: name each query and its
         error or rows, and who owns it. A 403 `INHERITED_FILTER_UNVERIFIED`
         with `unresolved_declaration` is Publisher refusing the table: add

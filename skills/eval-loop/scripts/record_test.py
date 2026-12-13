@@ -868,6 +868,7 @@ class OptionMatchTest(ModelRepoBase):
     def test_an_edit_that_declares_other_tables_is_refused_with_what_differs(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")
+        self.R("measure")  # two replays of the unchanged model: the noise, then the base
         self.option()
         self.edit("-- a comment\n#(materialize)\nsource: other is t\nsource: s is t\n")
         msg = self.refused("candidate", "--option", "o1", "--title", "t")
@@ -877,6 +878,7 @@ class OptionMatchTest(ModelRepoBase):
     def test_the_option_s_own_tables_pass_and_an_unmade_edit_waits_for_its_confirm(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")
+        self.R("measure")  # two replays of the unchanged model: the noise, then the base
         self.option()
         self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")  # nothing edited yet: not checked
         self.edit("-- a comment\n#(materialize)\nsource: other is t\nsource: s is t\n")
@@ -2803,7 +2805,7 @@ class LatencyTest(Base):
         slow = [{"qid": "dash-season", "before_ms": 21, "after_ms": 3809, "ratio": 181.4}]
         # No comparison is no evidence: never confirmed.
         self.assertEqual(record.decide_rules.latency_keep({}), ("undecided", "compare_unreadable"))
-        self.assertEqual(record.decide_rules.latency_keep({"compared": 3}), ("kept", None))
+        self.assertEqual(record.decide_rules.latency_keep({"compared": 3}), ("kept", "latency_rule_held"))
         self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "faster": [{"qid": "x"}], "slower": slow}),
                          ("dropped", "slower"))
         # Changed rows refuse first. A query whose data moved is set aside by
@@ -2978,6 +2980,7 @@ class LatencyTest(Base):
     def test_options_stores_the_price_card_it_priced_with(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")
+        self.R("measure")  # two replays of the unchanged model: the noise, then the base
         (self.set / "eval.toml").write_text('[performance]\nusd_per_tib_scanned = 6.25\n')
         sim = self.tmp / "sim-p"
         sim.mkdir()
@@ -2994,6 +2997,7 @@ class LatencyTest(Base):
     def test_options_stores_each_options_result_per_domain(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")
+        self.R("measure")  # two replays of the unchanged model: the noise, then the base
         sim = self.tmp / "sim-d"
         sim.mkdir()
         (sim / "options.csv").write_text("option,kind\ncheapest,rollup\n")
@@ -3015,10 +3019,15 @@ class LatencyTest(Base):
         wf = self.state()["workflow"]
         self.assertIn("no baseline replay", self.refused("candidate", "--option", "o1", "--title", "t"))
         self.R("measure")
-        self.assertEqual(self.state()["baseline_replay"], f"l-{wf}-1")
-        replay = next(c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"])
-        self.assertIn("--cold", replay)
-        self.assertNotIn("--baseline", replay)
+        self.R("measure")  # two replays of the unchanged model: the noise, then the base
+        # The newer of the two is the base; the first is compared with nothing,
+        # the second with the first, which prints each query's noise.
+        self.assertEqual((self.state()["baseline_replay"], self.state()["base_replays"]),
+                         (f"l-{wf}-2", [f"l-{wf}-1", f"l-{wf}-2"]))
+        first, second = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]]
+        self.assertIn("--cold", first)
+        self.assertNotIn("--baseline", first)
+        self.assertEqual(second[second.index("--baseline") + 1], str(self.work / "runs" / f"l-{wf}-1"))
         sim = self.tmp / "sim1"
         sim.mkdir()
         (sim / "options.csv").write_text("option,kind,usd_per_day,build_bytes,warehouse_bytes_per_day\n"
@@ -3029,7 +3038,7 @@ class LatencyTest(Base):
             "o1,wl-2,users,1,52000,800.0,800.0,no,,OTHER_SOURCE: another source\n")
         self.R("options", "--simulation", str(sim))
         (o,) = self.rows("opt_option__")
-        self.assertEqual((o["run_id"], o["usd_per_day"]), (f"l-{wf}-1", "1.5"))
+        self.assertEqual((o["run_id"], o["usd_per_day"]), (f"l-{wf}-2", "1.5"))
         # What a refresh costs the warehouse is stored in bytes.
         self.assertEqual((o["build_bytes"], o["warehouse_bytes_per_day"]), ("2500000", "9000000"))
         # Each option's forecast for each replayed row: what the app's page of one row reads.
@@ -3063,6 +3072,7 @@ class LatencyTest(Base):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
+        self.R("measure")  # two replays of the unchanged model: the noise, then the base
         self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
@@ -3077,9 +3087,108 @@ class LatencyTest(Base):
         self.R("measure", "--confirm", f"{wf}_c1")
         last = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-1]
         # The baseline's folder under --workdir: a bare label is looked up under eval.toml's.
-        self.assertEqual(last[last.index("--baseline") + 1], str(self.work / "runs" / f"l-{wf}-1"))
+        self.assertEqual(last[last.index("--baseline") + 1], str(self.work / "runs" / f"l-{wf}-2"))
         self.assertIn("kept", {r["event"] for r in self.rows("opt_candidate_event__")})
         self.assertIn("confirm", {r["role"] for r in self.rows("opt_candidate_run__")})
+
+    def test_a_candidate_needs_two_replays_of_the_unchanged_model(self):
+        # Run 1: the cold first replay was every candidate's base, and nothing
+        # measured the noise before the first confirm.
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.options("o1")
+        msg = self.refused("candidate", "--option", "o1", "--title", "t")
+        self.assertIn("the base has one replay", msg)
+        self.assertIn("Fix: R measure once more on the unchanged model: each query's move between the two is its "
+                      "noise, and the newer is the base", msg)
+
+    def noisy_confirm(self, confirm_rows, workload=None):
+        """Two replays of the unchanged model, w1 at 400 then 200 ms (its
+        noise 200 ms), a candidate, then its confirm with `confirm_rows`
+        (row index -> fields). `workload`: the base replays' --workload.
+        Returns the confirm's query-replay call."""
+        wl = ["--workload", str(workload)] if workload else []
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        live = {"served_by": {"kind": "live"}}
+        self.fake.replay_extra = {0: live, 1: {**live, "median_ms": 400.0}, 2: live}
+        self.R("measure", *wl)
+        self.fake.replay_extra = {0: live, 1: live, 2: live}
+        self.R("measure", *wl)
+        self.options("o1")
+        self.R("candidate", "--option", "o1", "--title", "t")
+        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
+        self.R("end")
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.fake.replay_extra = confirm_rows
+        self.R("measure", "--confirm", f"{wf}_c1")
+        return wf, [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-1]
+
+    def test_a_live_query_within_its_measured_noise_does_not_drop_a_real_speedup(self):
+        table = {"served_by": {"kind": "materialized"}, "served_from": ["storage"], "median_ms": 4.0}
+        live = {"served_by": {"kind": "live"}}
+        wf, _ = self.noisy_confirm({0: table, 1: {**live, "median_ms": 260.0}, 2: live})
+        events = {(r["event"], r["reason"]) for r in self.rows("opt_candidate_event__") if r["event"] in record.OUTCOMES}
+        # Kept, with its reason stored and printed with the numbers.
+        self.assertEqual(events, {("kept", "latency_rule_held")})
+        self.assertIn(f"# candidate {wf}_c1 is kept: a stored table answered the calls it was aimed at", self.err)
+        self.assertIn("1 faster, 0 slower, 2 within (band 20%, floor 30 ms, 1 only by their noise); noise: each "
+                      f"query's move between l-{wf}-1 and the base", self.err)
+        (c,) = [r for r in self.rows("opt_comparison__") if r["instrument"] == "replay"]
+        self.assertEqual(json.loads(c["base_totals_json"])["noise"]["run"], f"l-{wf}-1")
+        self.assertEqual(json.loads(c["base_totals_json"])["noise"]["moves"]["w1"], 200.0)
+        (d,) = [r for r in self.rows("opt_decision__") if r["instrument"] == "replay"]
+        self.assertEqual((d["result"], d["reason"], d["lost"]), ("kept", "latency_rule_held", "0"))
+
+    def test_a_live_query_slower_beyond_its_noise_still_drops_it(self):
+        table = {"served_by": {"kind": "materialized"}, "served_from": ["storage"], "median_ms": 4.0}
+        live = {"served_by": {"kind": "live"}}
+        self.noisy_confirm({0: table, 1: {**live, "median_ms": 900.0}, 2: live})
+        self.assertEqual({r["event"] for r in self.rows("opt_candidate_event__") if r["event"] in record.OUTCOMES},
+                         {"dropped"})
+        self.assertIn("(w1 200 -> 900 ms (noise 200 ms))", self.err)
+
+    def test_a_confirm_replays_the_workload_its_base_replayed(self):
+        # Run 1: R measure --confirm refused, "there is no workload at
+        # <set>/workload.jsonl", though the base was replayed with --workload.
+        team = self.tmp / "team.jsonl"
+        team.write_text((self.set / "workload.jsonl").read_text())
+        (self.set / "workload.jsonl").unlink()
+        _, call = self.noisy_confirm({0: {"served_by": {"kind": "materialized"}}}, workload=team)
+        self.assertEqual(call[call.index("--queries") + 1], str(team))
+
+    def test_a_kept_candidate_is_the_next_base_and_needs_one_more_replay(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.R("measure")
+        self.R("measure")
+        self.options("o1")
+        self.R("candidate", "--option", "o1", "--title", "t")
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}}}
+        self.R("measure", "--confirm", f"{wf}_c1")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        self.assertEqual(self.state()["base_replays"], [f"l-{wf}-3"])
+        self.options("o2")
+        self.assertIn("the base has one replay", self.refused("candidate", "--option", "o2", "--title", "t2"))
+        self.R("measure")
+        self.assertEqual(self.R("candidate", "--option", "o2", "--title", "t2")[0], 0)
+        self.assertEqual((self.state()["candidates"]["2"]["baseline"], self.state()["candidates"]["2"]["noise"]),
+                         (f"l-{wf}-4", f"l-{wf}-3"))
+
+    def test_a_candidate_whose_base_was_replayed_before_the_last_confirm_is_flagged(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.R("measure")
+        self.R("measure")
+        self.options("o1")
+        self.R("candidate", "--option", "o1", "--title", "t")
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}}, 1: {"median_ms": 9000.0}}
+        self.R("measure", "--confirm", f"{wf}_c1")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
+        self.options("o2")
+        self.R("candidate", "--option", "o2", "--title", "t2")
+        self.assertIn(f"# the base l-{wf}-2 was replayed before the last confirm replay: replay the unchanged "
+                      f"model again (R measure) right before opening this candidate", self.err)
 
     def test_a_confirm_over_a_proxy_to_a_host_is_refused_here(self):
         from unittest import mock
@@ -3098,6 +3207,7 @@ class LatencyTest(Base):
     def test_a_dry_run_that_could_not_check_is_recorded_with_the_prediction(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")
+        self.R("measure")  # two replays of the unchanged model: the noise, then the base
         self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.assertEqual(self.R("predict", "--metric", "p95_ms", "--before", "1200", "--after", "700",
@@ -3109,11 +3219,12 @@ class LatencyTest(Base):
         from unittest import mock
         (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "%s"\n'
                                             'publisher = "http://box"\n' % TARGET)
-        old = self.work / "runs" / "l-old-1"
-        old.mkdir(parents=True)
-        (old / "run.json").write_text(json.dumps({"phase": "query-replay", "status": "complete",
-                                                  "started": "2026-12-01T10:00:00+00:00",
-                                                  "packageVersion": {"id": "1.0.0", "contentHash": "h1"}}))
+        for n in (1, 2):
+            old = self.work / "runs" / f"l-old-{n}"
+            old.mkdir(parents=True)
+            (old / "run.json").write_text(json.dumps({"phase": "query-replay", "status": "complete",
+                                                      "started": "2026-12-01T10:00:00+00:00",
+                                                      "packageVersion": {"id": "1.0.0", "contentHash": "h1"}}))
         record.utcnow = lambda: datetime.datetime(2026, 12, 3, 10, 0, tzinfo=datetime.timezone.utc)
         watch = {"enabled": True, "environmentName": "e"}
         with mock.patch.object(record.publisher_rest, "get_json", lambda b, p, timeout=30: watch), \
@@ -3122,16 +3233,22 @@ class LatencyTest(Base):
             self.R("begin", "--task", "improve-latency", "--target", TARGET)
             self.assertIn("there is no baseline replay", self.refused("candidate", "--option", "o1", "--title", "t"))
             self.options("o1")
+            # One replay cannot measure its own noise.
+            self.assertIn("names two replays", self.refused("candidate", "--option", "o1", "--title", "t",
+                                                             "--baseline-replay", "l-old-2"))
             self.assertEqual(self.R("candidate", "--option", "o1", "--title", "t",
-                                    "--baseline-replay", "l-old-1")[0], 0)
+                                    "--baseline-replay", "l-old-1,l-old-2")[0], 0)
         self.assertIn("2 day(s) old, the same model content", self.err)
-        self.assertEqual(self.state()["candidates"]["1"]["baseline"], "l-old-1")
+        self.assertEqual((self.state()["candidates"]["1"]["baseline"], self.state()["candidates"]["1"]["noise"]),
+                         ("l-old-2", "l-old-1"))
         self.R("reject", "--reason", "other")
         with mock.patch.object(record.publisher_rest, "get_json", lambda b, p, timeout=30: watch), \
                 mock.patch.object(record.publisher_rest, "package_version",
                                   lambda b, e, p: {"id": "1.1.0", "contentHash": "h2"}):
-            self.assertIn("another model", self.refused("candidate", "--option", "o2", "--title", "t",
-                                                        "--baseline-replay", "l-old-1"))
+            msg = self.refused("candidate", "--option", "o2", "--title", "t", "--baseline-replay", "l-old-1,l-old-2")
+        self.assertIn("another model", msg)
+        self.assertIn("An edit already in the watched package counts", msg)
+        self.assertIn("Fix: open the candidate before editing", msg)
 
     def test_a_new_replay_of_an_unpublished_package_is_labelled_local(self):
         if not shutil.which("duckdb"):
@@ -3150,6 +3267,7 @@ class LatencyTest(Base):
     def test_options_says_what_it_recorded_and_what_comes_next(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")
+        self.R("measure")  # two replays of the unchanged model: the noise, then the base
         sim = self.tmp / "sim-x"
         sim.mkdir()
         (sim / "options.csv").write_text("option,kind\n")
@@ -3171,12 +3289,13 @@ class LatencyTest(Base):
         from unittest import mock
         (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "%s"\n'
                                             'publisher = "http://box"\n' % TARGET)
-        old = self.work / "runs" / "l-old-1"
-        old.mkdir(parents=True)
         meta = {"phase": "query-replay", "status": "complete", "started": "2026-12-01T10:00:00+00:00",
                 "packageVersion": {"id": None, "contentHash": None, "baseVersion": "0.2.4"},
                 "packageSha": "s1"}
-        (old / "run.json").write_text(json.dumps(meta))
+        for n in (1, 2):
+            (self.work / "runs" / f"l-old-{n}").mkdir(parents=True)
+            (self.work / "runs" / f"l-old-{n}" / "run.json").write_text(json.dumps(meta))
+        old = self.work / "runs" / "l-old-1"
         record.utcnow = lambda: datetime.datetime(2026, 12, 3, 10, 0, tzinfo=datetime.timezone.utc)
         watch = {"enabled": True, "environmentName": "e"}
 
@@ -3191,13 +3310,13 @@ class LatencyTest(Base):
             self.R("begin", "--task", "improve-latency", "--target", TARGET)
             self.options("o1")
             self.assertEqual(self.R("candidate", "--option", "o1", "--title", "t",
-                                    "--baseline-replay", "l-old-1")[0], 0)
+                                    "--baseline-replay", "l-old-2,l-old-1")[0], 0)
         self.assertIn("2 day(s) old, the same model content", self.err)
         self.R("reject", "--reason", "other")
         a, b, c = served("s2")
         with a, b, c:
             self.assertIn("another model", self.refused("candidate", "--option", "o2", "--title", "t",
-                                                        "--baseline-replay", "l-old-1"))
+                                                        "--baseline-replay", "l-old-2,l-old-1"))
         # A replay that recorded no hash says why it cannot be compared, and what to do.
         del meta["packageSha"]
         (old / "run.json").write_text(json.dumps(meta))
@@ -3205,7 +3324,7 @@ class LatencyTest(Base):
         with a, b, c:
             self.options("o3")
             self.assertEqual(self.R("candidate", "--option", "o3", "--title", "t",
-                                    "--baseline-replay", "l-old-1")[0], 0)
+                                    "--baseline-replay", "l-old-2,l-old-1")[0], 0)
         self.assertIn("l-old-1 recorded no hash of the model it replayed", self.err)
         self.assertIn("If the model changed since", self.err)
 
@@ -3217,6 +3336,7 @@ class LatencyTest(Base):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
+        self.R("measure")  # two replays of the unchanged model: the noise, then the base
         self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
@@ -3250,6 +3370,7 @@ class LatencyTest(Base):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
+        self.R("measure")  # two replays of the unchanged model: the noise, then the base
         self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
@@ -3286,6 +3407,7 @@ class LatencyTest(Base):
         wf = self.state()["workflow"]
         self.fake.replay_summary = base
         self.R("measure")
+        self.R("measure")  # two replays of the unchanged model: the noise, then the base
         self.fake.replay_summary = None
         self.options("fastest")
         self.R("candidate", "--option", "fastest", "--title", "store the source")
@@ -3330,7 +3452,12 @@ class LatencyTest(Base):
     def test_a_confirm_replay_with_a_slower_query_drops_it_and_says_which(self):
         ev = self.confirm({"w2": {"median_ms": 900.0}}, served={"w0": "materialized"})
         self.assertIn("dropped", ev)
-        self.assertIn("1 queries were slower with its tables than the baseline, beyond the band (w2 300 -> 900 ms)",
+        self.assertIn("1 queries were slower with its tables than the baseline, beyond the band, the floor and, for "
+                      "a query answered live, its noise (w2 300 -> 900 ms)", self.err)
+        # The decision is printed with its numbers, as a kept one is.
+        self.assertIn("is tried, not kept: a call was slower with its tables by more than the band and the floor "
+                      "and its own measured noise. Typical query 200 ms -> 200 ms, slowest 5% 300 ms -> 900 ms; "
+                      "0 faster, 1 slower, 2 within (band 20%, floor 30 ms); noise: each query's move between",
                       self.err)
 
     def test_a_confirm_stores_its_comparison_with_each_querys_move_and_its_decision(self):
@@ -7582,6 +7709,7 @@ class MeasurementRecordTest(Base):
                 (self.fake.work / "runs" / words[words.index("--label") + 1] / "results.jsonl").write_text("")
             return got
         record.call = empty
+        self.R("measure")
         self.R("measure")
         record.call = self.fake
         self.options("o1")

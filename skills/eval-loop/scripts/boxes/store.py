@@ -99,16 +99,17 @@ def try_splits(k: values.Check, bookkeeping: dict[str, Any], target: str) -> lis
 
 def decision_reason(d: values.Decision) -> str:
     """The first condition that failed (dropped) or could not be read
-    (undecided); "" when kept. The answer rule's is the reason code R decide
+    (undecided). Kept: the code of a rule that has its own (latency_keep's
+    `latency_rule_held`), else "". The answer rule's is the reason code R decide
     records (keep_answer.reason_code)."""
     if any(cond.get("check") == "answer_keep" for cond in d.rule.get("conditions") or []):
         final = bool(((d.rule["conditions"][0].get("params")) or {}).get("final"))
         return keep_answer.reason_code(d.conditions, final) or ""
-    want = {"dropped": False, "undecided": None}.get(d.result, "")
+    want = {"dropped": False, "undecided": None, "kept": True}.get(d.result, "")
     coded = next((x for x in d.conditions if "code" in x and x.get("held") is want), None) if want != "" else None
     if coded is not None:
         return coded["code"] or ""  # the reason code of a rule that has its own (latency_keep)
-    return next((x["name"] for x in d.conditions if x.get("held") is want), "") if want != "" else ""
+    return next((x["name"] for x in d.conditions if x.get("held") is want), "") if want not in ("", True) else ""
 
 
 class Store:

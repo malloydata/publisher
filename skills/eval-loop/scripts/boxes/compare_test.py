@@ -37,5 +37,26 @@ class Moves(unittest.TestCase):
         self.assertEqual(c.parents(), [base.id, cand.id])
 
 
+class Noise(unittest.TestCase):
+    """Two scorecards of the unchanged model: what each item moved with nothing changed."""
+
+    def test_each_item_s_move_between_two_measurements_of_one_model(self):
+        # A replay's score is minus a time in ms.
+        base = scorecard([("a", "ready", -155.0), ("b", "ready", -40.0), ("c", "ready", None)], instrument="replay")
+        other = scorecard([("a", "ready", -331.0), ("b", "ready", -27.0), ("c", "ready", -9.0)],
+                          instrument="replay", measurement_id="ms-2")
+        self.assertEqual(compare.noise(base, other), {"a": 176.0, "b": 13.0})
+        cand = scorecard([("a", "ready", -192.0)], instrument="replay", subject_id="sb-2", measurement_id="ms-3")
+        c = compare.with_noise(compare.compare(base, cand), base, other, run="l-3")
+        self.assertEqual(c.base_totals["noise"], {"scorecard_id": other.id, "run": "l-3",
+                                                  "moves": {"a": 176.0, "b": 13.0}})
+
+    def test_two_measurements_of_different_models_measure_no_noise(self):
+        base = scorecard([("a", "ready", -155.0)], instrument="replay")
+        edited = scorecard([("a", "ready", -15.0)], instrument="replay", subject_id="sb-2")
+        with self.assertRaisesRegex(compare.CompareRefused, "two measurements of one model"):
+            compare.noise(base, edited)
+
+
 if __name__ == "__main__":
     unittest.main()

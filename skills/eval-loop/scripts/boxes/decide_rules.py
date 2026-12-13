@@ -26,7 +26,8 @@ other edit when the score rises.
 
 THE LATENCY KEEP RULE (the replay) is `latency_keep`: kept only when its
 aimed queries were answered by a stored table, no query got slower by more
-than the band, and every answer was checked. Nothing has to get faster.
+than the band, the floor and its measured noise, and every answer was
+checked. Nothing has to get faster.
 """
 from __future__ import annotations
 
@@ -100,14 +101,27 @@ MOVES = ("faster", "slower", "within")
 
 
 def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
-          min_delta_ms: float = MIN_DELTA_MS) -> str:
+          min_delta_ms: float = MIN_DELTA_MS, noise_ms: float = 0.0) -> str:
     """`faster`, `slower` or `within`: a query's typical time moved by more
-    than `band` of the old time AND more than `min_delta_ms`. An old time of
-    0 has no share to move by, so the floor decides alone."""
+    than `band` of the old time AND more than `min_delta_ms` AND more than
+    `noise_ms`, what that query moved between two replays of the unchanged
+    model (noise_allowance). An old time of 0 has no share to move by, so the
+    floor and the noise decide alone."""
     delta = after_ms - before_ms
-    if abs(delta) <= min_delta_ms or (before_ms and abs(after_ms / before_ms - 1) <= band):
+    if abs(delta) <= max(min_delta_ms, noise_ms or 0.0) or (
+            before_ms and abs(after_ms / before_ms - 1) <= band):
         return "within"
     return "faster" if delta < 0 else "slower"
+
+
+def noise_allowance(noise_ms: float | None, answered: str | None) -> float:
+    """The measured noise a query's move must pass (speed's `noise_ms`): what
+    it moved between two replays of the unchanged model (compare.noise), for
+    a query answered live. A query a stored table answered, or one the
+    server did not say, gets none: that noise was measured on the live path
+    and says nothing of the table's, so the guard against a table making an
+    answered query slower reads the band and the floor alone."""
+    return float(noise_ms or 0.0) if answered == "live" else 0.0
 
 
 # ------------------------------------------------------------------ words
@@ -154,7 +168,8 @@ REASONS: dict[str, tuple[str, str]] = {
     # latency, dropped
     "rows_changed": ("dropped", "a call returned other rows with its tables"),
     "query_failed": ("dropped", "a call that answered before failed with its tables"),
-    "slower": ("dropped", "a call was slower with its tables by more than the band"),
+    "slower": ("dropped", "a call was slower with its tables by more than the band and the floor and its own "
+                          "measured noise"),
     "no_table_serves": ("dropped", "no table serves the calls"),
     "worse_than_predicted": ("dropped", "the replay was slower than predicted"),
     "serving_rule": ("dropped", "it stores a table where the [performance] serving setting does not allow"),
@@ -168,6 +183,9 @@ REASONS: dict[str, tuple[str, str]] = {
     "answerer_unknown": ("undecided", "the server did not say what answered the calls it was aimed at"),
     "simulated": ("undecided", "its After replay ran under simulated materialization which builds no table"),
     "compare_unreadable": ("undecided", "there was no comparison with its baseline replay to read"),
+    # latency, kept: latency_keep's conditions, each held
+    "latency_rule_held": ("kept", "a stored table answered the calls it was aimed at and every answer held and no "
+                                  "call got slower beyond the band and the floor and its own measured noise"),
     "other": ("dropped", "another reason (see the pull request or notes)"),
 }
 REASON_WORDS = {k: w for k, (_, w) in REASONS.items()}
@@ -195,7 +213,9 @@ KEPT_REPLAYED_WORDS = "kept, built and checked"
 # What a kept change was kept for, in the keep rule's words (the app's label
 # for it). A latency change: latency_keep, which asks nothing to get faster.
 KEPT_WORDS = {"latency": "a stored table answered the queries it was aimed at, every answer held, and no "
-                         "query got slower than the band"}
+                         "query got slower beyond the band, the floor and its own measured noise"}
+# The reason code of a latency candidate kept by latency_keep.
+LATENCY_HELD = "latency_rule_held"
 
 
 def reason_missing(explain: dict[str, list[str]], explanation: str | None) -> str | None:
@@ -339,7 +359,11 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
                  (`data_moved`); nothing was left to compare
                  (`nothing_compared`); the server did not say what answered
                  (`answerer_unknown`)
-      kept       otherwise. Nothing has to get faster.
+      kept       otherwise (`latency_rule_held`). Nothing has to get faster.
+
+    `slower` is replay_lists': a query whose answer held and whose time moved
+    beyond the band, the floor and, when it was answered live, its measured
+    noise (speed, noise_allowance).
     """
     if aborted:
         return "undecided", "aborted"
@@ -367,7 +391,7 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
         shown = "table" in pool.values() and not (aimed_ and None in pool.values())
         if not shown:
             return "undecided", "answerer_unknown"
-    return "kept", None
+    return "kept", LATENCY_HELD
 
 
 # ------------------------------------------------------------------ the app

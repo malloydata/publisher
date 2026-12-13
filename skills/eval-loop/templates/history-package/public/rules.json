@@ -32,7 +32,7 @@
   "search_open": "the answer check of the kept edits, while search findings were open"
  },
  "kept_words": {
-  "latency": "a stored table answered the queries it was aimed at, every answer held, and no query got slower than the band"
+  "latency": "a stored table answered the queries it was aimed at, every answer held, and no query got slower beyond the band, the floor and its own measured noise"
  },
  "keys": {
   "needs_review_because": {
@@ -141,6 +141,10 @@
    "result": "undecided",
    "words": "not measured: an agent of the run read a held-out golden"
   },
+  "latency_rule_held": {
+   "result": "kept",
+   "words": "a stored table answered the calls it was aimed at and every answer held and no call got slower beyond the band and the floor and its own measured noise"
+  },
   "lost_at_confirm": {
    "result": "dropped",
    "words": "kept at search but its answer check lost a question that passed before"
@@ -227,7 +231,7 @@
   },
   "slower": {
    "result": "dropped",
-   "words": "a call was slower with its tables by more than the band"
+   "words": "a call was slower with its tables by more than the band and the floor and its own measured noise"
   },
   "targets_tried": {
    "result": "undecided",
