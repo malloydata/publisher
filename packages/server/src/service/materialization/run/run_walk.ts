@@ -76,7 +76,9 @@ export interface WalkStep {
  * Every builder's nodes in one order where each node follows every node of
  * the walk it reads. Otherwise stable: the builders' order, then each
  * builder's own, so the graph alone moves a node. A cycle, which no plan
- * has, is broken in that stable order rather than dropping a node.
+ * has, is broken by taking the first node still pending in that stable
+ * order, its upstreams in the cycle not yet built, rather than dropping a
+ * node.
  */
 export function walkOrder(builders: readonly MechanismBuilder[]): WalkStep[] {
    const pending: WalkStep[] = builders.flatMap((builder) =>

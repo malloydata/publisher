@@ -322,18 +322,18 @@ function recordGatedSourceFailure(
    );
 }
 
-/**
- * The instructed tier: a run's build loop, shared by auto-run and orchestrated
- * builds. It walks the instructions in dependency order, gates each source,
- * hands it to its tier (source_build.ts) and records what came of it on the
- * run.
- */
 /** A stored table's node in the run's walk (run_walk.ts). */
 interface StoredNode extends WalkNode {
    sourceID: string;
    connectionName: string;
 }
 
+/**
+ * The instructed tier: a run's build loop, shared by auto-run and orchestrated
+ * builds. It walks the instructions in dependency order, gates each source,
+ * hands it to its tier (source_build.ts) and records what came of it on the
+ * run.
+ */
 export class InstructedBuild {
    constructor(
       private readonly seams: {

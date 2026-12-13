@@ -173,14 +173,13 @@ export function checkExtractInstructions(
       }
       seen.add(p.sourceEntityId);
       const checked = checkExtractInstruction(instruction, p, planned);
-      if (typeof checked === "string") problems.push(`${at} ${checked}`);
-      else extracts.push(checked);
-      if (
-         instruction.generation === undefined &&
-         instruction.extract?.generation !== undefined
-      ) {
-         generationAliases++;
+      if (typeof checked === "string") {
+         problems.push(`${at} ${checked}`);
+         continue;
       }
+      extracts.push(checked);
+      const named = namedGeneration(instruction);
+      if (!("problem" in named) && named.viaAlias) generationAliases++;
    }
    return { extracts, others, problems, generationAliases };
 }

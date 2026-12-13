@@ -113,7 +113,7 @@ describe("the run's one walk of its build graph", () => {
       expect(order).toEqual(["s@1", "r", "s@2"]);
    });
 
-   it("breaks a cycle in the stable order rather than dropping a node", () => {
+   it("breaks a cycle by taking the first pending node in the stable order, rather than dropping one", () => {
       const log: string[] = [];
       const stored = builder(
          "stored",

@@ -1184,7 +1184,7 @@ and `upstreamTables` (v1) cannot hold, so they are a second way to pass upstream
 only.
 
 Each is checked. A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
-`InvalidRequestDetails` naming the field) answers a `base.entry` whose `extract.generation` is not `base.generation`,
+`InvalidRequestDetails` naming the field) answers a `base.entry` whose generation (`generation`, or its deprecated alias `extract.generation`) is not `base.generation`,
 whose `extract.address` or `extract.target` is not this version's plan's, whose table name does not
 follow the name rule for that generation and its `base`, or whose destination is not the one over
 the target's catalog; and an `upstreams` entry whose `extract.target` is not one this extract reads,
