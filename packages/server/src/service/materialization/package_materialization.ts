@@ -227,6 +227,13 @@ export class PackageMaterialization {
     * why: each run adds its failures and clears the addresses it built.
     */
    private buildFailures: Record<string, { reason: string }> = {};
+   /**
+    * For each extract in {@link buildFailures}, the generation bound when its
+    * failure was recorded (`""` for none): a bind that later accepts another
+    * generation of it serves newer data than the failed build, so the
+    * failure is forgotten ({@link pruneSupersededExtractFailures}).
+    */
+   private extractFailureGenerations = new Map<string, string>();
    /** {@link materializationDigest}, briefly kept for `/status` polls. */
    private digestMemo:
       | {
@@ -860,11 +867,70 @@ export class PackageMaterialization {
       failures: Readonly<Record<string, { reason: string }>>,
    ): void {
       const next = { ...this.buildFailures };
-      for (const sourceEntityId of built) delete next[sourceEntityId];
+      for (const sourceEntityId of built) {
+         delete next[sourceEntityId];
+         this.extractFailureGenerations.delete(sourceEntityId);
+      }
+      const extracts = Object.keys(failures).length
+         ? this.plannedExtracts()
+         : [];
       for (const [sourceEntityId, failure] of Object.entries(failures)) {
          next[sourceEntityId] = { reason: failure.reason };
+         const extract = extracts.find(
+            (p) => p.sourceEntityId === sourceEntityId,
+         );
+         if (extract) {
+            this.extractFailureGenerations.set(
+               sourceEntityId,
+               this.boundExtractGeneration(extract),
+            );
+         }
       }
       this.buildFailures = next;
+   }
+
+   /**
+    * Forget each extract failure a bind has since superseded: a generation
+    * of that extract is bound now, and it is not the one bound when the
+    * build failed. A host's manifest bind, or another replica's build bound
+    * at reload, serves newer data than the failed build, which only a local
+    * build of it cleared before.
+    */
+   private pruneSupersededExtractFailures(): void {
+      if (this.extractFailureGenerations.size === 0) return;
+      const extracts = this.plannedExtracts();
+      let next: Record<string, { reason: string }> | undefined;
+      for (const [id, atFailure] of this.extractFailureGenerations) {
+         const extract = extracts.find((p) => p.sourceEntityId === id);
+         if (!extract) continue;
+         const now = this.boundExtractGeneration(extract);
+         if (now === "" || now === atFailure) continue;
+         next ??= { ...this.buildFailures };
+         delete next[id];
+         this.extractFailureGenerations.delete(id);
+      }
+      if (next) this.buildFailures = next;
+   }
+
+   /**
+    * The generation of `extract` bound now that its readers accept, as an
+    * identity (`""` for none): which table, generation and build.
+    */
+   private boundExtractGeneration(extract: PlannedExtract): string {
+      const accepts = this.owner.extractGenerationBound;
+      if (!accepts) return "";
+      return this.binding
+         .boundExtractEntries()
+         .filter((entry) => accepts.call(this.owner, [entry], extract))
+         .map((entry) =>
+            JSON.stringify([
+               entry.physicalTableName,
+               entry.extract?.generation ?? null,
+               entry.builtAt ?? null,
+            ]),
+         )
+         .sort()
+         .join("|");
    }
 
    /**
@@ -904,6 +970,7 @@ export class PackageMaterialization {
       verdicts?: ServeVerdict[],
    ): MaterializationSummary | undefined {
       const extracts = draft === undefined ? this.plannedExtracts() : [];
+      this.pruneSupersededExtractFailures();
       const summary = materializationSummary({
          plan: draft ?? {
             plan: this.plan.buildPlan,
@@ -1067,6 +1134,7 @@ export class PackageMaterialization {
     * control plane polls it and a verdict's freshness moves only with time.
     */
    materializationDigest(): MaterializationDigest | undefined {
+      this.pruneSupersededExtractFailures();
       const key = [
          this.plan.buildPlan,
          this.snapshot(),
