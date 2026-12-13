@@ -1703,7 +1703,8 @@ const neededList = (needs) => (needs.length ? h('ul', { class: 'life2__needs' },
 
 function questionLifePage() {
   const body = h('div', { class: 'life2' }, state('Finding an example in this record…'))
-  planOf('quality').then((plan) => {
+  // The names too: the change is shown by its name, never by its id (paid run 7's page showed the id).
+  Promise.all([planOf('quality'), whenNamed()]).then(([plan]) => {
     const p = plan?.pick
     if (!p) return body.replaceChildren(missing('This record has no question that was wrong at the first measurement and right at the latest after a kept change, so there is no example yet. The steps are the same for every question.'))
     const side = (kind, a, needs, m) => lifeSide(kind, kind === 'before' ? 'Before' : 'After', ` · ${measurementTitle(names.measurement.get(measurementTries(m)[0])?.label) || m.state_label}, ${when(m.started_at)}`, [
@@ -1723,7 +1724,7 @@ function questionLifePage() {
 
 function tableLifePage() {
   const body = h('div', { class: 'life2' }, state('Finding an example in this record…'))
-  planOf('latency').then((plan) => {
+  Promise.all([planOf('latency'), whenNamed()]).then(([plan]) => {
     const q = plan?.pick
     if (!q) return body.replaceChildren(missing('This record has no query that a kept change made fast with a stored table, so there is no example yet. The steps are the same for every query.'))
     const side = (kind, ms, m, by) => lifeSide(kind, kind === 'before' ? 'Before' : 'After', ` · ${m.state_label}, ${when(m.started_at)}`, [
