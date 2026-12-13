@@ -25,6 +25,8 @@
 import {
    declaredFreshnessFacts,
    freshnessOf,
+   stampFreshnessFallback,
+   stampFreshnessMax,
    type DeclaredFreshness,
    type DeclaredFreshnessFacts,
 } from "../domain/freshness";
@@ -249,12 +251,14 @@ export function stampDeclaredFreshness(
 
 /**
  * A host-orchestrated run's entries: each database entry with its
- * `dataAsOf` ({@link anchorsOf}) and nothing else changed, since the host
- * owns the window and fallback of the manifest it distributes.
+ * `dataAsOf` ({@link anchorsOf}). The host owns the window and fallback of
+ * the manifest it distributes, but not to loosen the declaration: a
+ * declared `refuse` stays `refuse`, and the declared max is only tightened.
  */
 export function stampDataAsOf(
    entries: Readonly<Record<string, ManifestEntry>>,
-   index: Pick<DeclaredFreshnessIndex, "upstreamsOf">,
+   index: Pick<DeclaredFreshnessIndex, "upstreamsOf"> &
+      Partial<Pick<DeclaredFreshnessIndex, "factsAt">>,
    carried: ReadonlySet<string>,
    runStartedAt: Date,
    readFrom?: ReadonlyMap<string, readonly string[]>,
@@ -264,8 +268,15 @@ export function stampDataAsOf(
    for (const [address, entry] of Object.entries(entries)) {
       const dataAsOf =
          entry.extract === undefined ? anchorOf(address) : undefined;
-      stamped[address] =
-         dataAsOf !== undefined ? { ...entry, dataAsOf } : entry;
+      const anchored = dataAsOf !== undefined ? { ...entry, dataAsOf } : entry;
+      // The host's window and fallback stand, but a declared `refuse` is
+      // tighten-only, and the declaration's max a host may only tighten:
+      // one rule with the bind's (domain/freshness.ts).
+      const declared = index.factsAt?.(address);
+      stamped[address] = stampFreshnessFallback(
+         stampFreshnessMax(anchored, declared?.freshnessMaxSeconds),
+         declared?.freshnessFallback,
+      );
    }
    return stamped;
 }

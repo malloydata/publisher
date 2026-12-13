@@ -1372,7 +1372,10 @@ answer, so past its bound its readers are refused.
   (none built, or past its bound): `live` (the default) answers from the warehouse, provided its
   upstream input is bound (one refused by its binding check refuses the source too), and the path
   report names the table with `STALE`; `refuse` answers `409 SOURCE_REFUSED` with
-  `load-table-expired`, for a source whose live query costs too much. `stale_ok` is retired in
+  `load-table-expired`, for a source whose live query costs too much. Like `freshness.max`, a
+  declared `refuse` is tighten-only: a control plane's manifest entry can never loosen it to `live`,
+  and may tighten a declared `live` to `refuse`. A `refuse` table whose `dataAsOf` is missing or
+  unreadable is expired, never fresh. `stale_ok` is retired in
   0.25.0: it is read as `refuse`, with the load warning `freshness-stale-ok-retired` telling the
   author to write `refuse`. `fail` is retired: a package that declares
   `freshness.fallback="fail"` anywhere (a source's `#@ persist`, `#(materialize)` or `#(rollup)`

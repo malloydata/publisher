@@ -45,8 +45,10 @@ import {
 import {
    expiresAt,
    refusesPastBound,
+   stampFreshnessFallback,
    stampFreshnessMax,
    storeFailureFallbackOf,
+   type FreshnessFallback,
 } from "./domain/freshness";
 import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
@@ -775,11 +777,13 @@ export class BindingLifecycle implements BoundTables {
          incompatible: observed.incompatible,
       };
       const { addresses, binding: asOfBuild } = this.asOfBuildTables();
-      // Every table held to the one bound rule: the declaration's max,
-      // tightened by the host's (domain/freshness.ts).
+      // Every table held to the one rule for its bound and its fallback:
+      // the declaration's, tightened by the host's, never loosened
+      // (domain/freshness.ts).
       const declaredMax = this.declaredFreshnessMax();
+      const declaredFallback = this.declaredFreshnessFallback();
       const bindings = observed.bindings.map((b) => {
-         const stamped = stampFreshnessMax(
+         const bounded = stampFreshnessMax(
             {
                ...b,
                ...(observed.entries[b.virtualHandle]?.freshnessMaxSeconds !==
@@ -792,6 +796,10 @@ export class BindingLifecycle implements BoundTables {
                   : {}),
             },
             declaredMax.get(b.virtualHandle),
+         );
+         const stamped = stampFreshnessFallback(
+            bounded,
+            declaredFallback.get(b.virtualHandle),
          );
          const resolved = storeFailureFallbackOf(
             stamped.kind,
@@ -817,7 +825,13 @@ export class BindingLifecycle implements BoundTables {
       const servedEntries = Object.fromEntries(
          Object.entries(observed.entries)
             .filter(([id]) => !failed.has(id))
-            .map(([id, e]) => [id, stampFreshnessMax(e, declaredMax.get(id))]),
+            .map(([id, e]) => [
+               id,
+               stampFreshnessFallback(
+                  stampFreshnessMax(e, declaredMax.get(id)),
+                  declaredFallback.get(id),
+               ),
+            ]),
       );
       const snapshot = makeSnapshot(
          previous && previous.signature === signature
@@ -876,6 +890,29 @@ export class BindingLifecycle implements BoundTables {
     * Each planned table's declared `freshness.max`, in seconds, by content
     * address (`PersistSourcePlan.freshnessMaxSeconds`).
     */
+   /**
+    * Each planned table's declared `freshness.fallback`, by content address
+    * (`PersistSourcePlan.freshness.fallback`, folded across the sources a
+    * table serves): `refuse` when any of them refuses.
+    */
+   private declaredFreshnessFallback(): Map<string, FreshnessFallback> {
+      const out = new Map<string, FreshnessFallback>();
+      for (const source of Object.values(
+         this.plan.servingPlan()?.sources ?? {},
+      )) {
+         const fallback = source.freshness?.fallback;
+         if (fallback === undefined) continue;
+         const at = out.get(source.sourceEntityId);
+         if (at === undefined || refusesPastBound(fallback)) {
+            out.set(
+               source.sourceEntityId,
+               refusesPastBound(fallback) ? "refuse" : fallback,
+            );
+         }
+      }
+      return out;
+   }
+
    private declaredFreshnessMax(): Map<string, number> {
       const out = new Map<string, number>();
       for (const source of Object.values(

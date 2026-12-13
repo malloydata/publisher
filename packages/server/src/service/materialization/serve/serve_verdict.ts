@@ -17,6 +17,7 @@
  * breaking a strict client (the control plane rejects unknown enum values).
  */
 
+import { refusesPastBound } from "../domain/freshness";
 import type { components } from "../../../api";
 import { SQL_EMBED_FIX } from "../domain/source_decline";
 import type { StoredTier } from "../domain/vocabulary";
@@ -805,7 +806,11 @@ function boundVerdict(
       return {
          ...s.base,
          verdict: "awaiting_build",
-         message: `${subject} will serve from its table once a build binds it.`,
+         message: refusesPastBound(source.freshness?.fallback)
+            ? `${subject} will serve from its table once a build binds it; until then its ` +
+              `freshness.fallback is refuse, so its queries are refused ` +
+              `(409 SOURCE_REFUSED, load-table-unbuilt), never answered live.`
+            : `${subject} will serve from its table once a build binds it.`,
       };
    }
    const held = contractVerdict();

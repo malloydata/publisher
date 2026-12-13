@@ -607,7 +607,9 @@ when the broken binding is upstream, the input a build reads:
     refused. Under `freshness.fallback="refuse"`, the opt-out for a source whose live query costs
     too much, it is refused, `409 SOURCE_REFUSED`, instead of running live: with
     `load-table-unbuilt` before its first build, and `load-table-expired` past its bound or once
-    its table is taken out of serving. A `refuse` rollup, persisted view or named query refuses
+    its table is taken out of serving. A declared `refuse` is tighten-only: a host's manifest entry
+    cannot loosen it to `live` (on the bind, a host-run's committed entries, the stored-answer retry
+    and a covering rollup, view or query alike), as it cannot loosen `freshness.max`. A `refuse` rollup, persisted view or named query refuses
     the queries it covers the same way;
   - an **extract or ingest** source, whose data lives only in its copy, has no warehouse to fall
     back to, and is refused: `409 SOURCE_REFUSED` with `load-table-expired` or the finding.
@@ -973,8 +975,11 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     `#(materialize)` or `#@ persist` source, a rollup, a persisted view or query and an extract each
     read it from their own declaration, never inherited. A host may tighten it (a smaller
     `freshnessMaxSeconds` on a manifest entry) but never loosen it: a larger value is clamped to the
-    declaration's. The window and the fallback stay the manifest entry's, for stored tables, as
-    before. The bound is the effective max, or twice the window when no max is declared, by one
+    declaration's. The window stays the manifest entry's, for stored tables, as before. The
+    fallback follows the same tighten-only rule as the max (decided 2026-12-12): a declared
+    `refuse` can never be loosened by a host's entry, which may still tighten a declared `live`
+    to `refuse`; an extract resolves to `refuse`, fixed. A `refuse` table whose `dataAsOf` cannot
+    be read is expired, never fresh. The bound is the effective max, or twice the window when no max is declared, by one
     resolution rule for every kind. `neverLive` is derived from `fallback = refuse`, not from the
     kind.
 29. **The whole binding record, with its generation, travels on the placement** (I16), not only

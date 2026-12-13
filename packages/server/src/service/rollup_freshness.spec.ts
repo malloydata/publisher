@@ -635,6 +635,14 @@ source: plain is ${ROWS}
       );
       const answered = await run("run: plain -> { aggregate: n is count() }");
       expect(answered.compactResult).toBeDefined();
+      // Visible beside the 409: its serve verdict says it awaits a build
+      // and is refused until then.
+      const verdict = pkg
+         .materialization()
+         .serveVerdicts()
+         .find((v) => "sourceName" in v && v.sourceName === "daily");
+      expect(verdict).toMatchObject({ verdict: "awaiting_build" });
+      expect(verdict?.message).toContain("load-table-unbuilt");
    });
 });
 

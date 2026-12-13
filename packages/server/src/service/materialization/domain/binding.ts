@@ -296,6 +296,7 @@ function factsOf(b: Binding) {
       dataAsOf: b.freshAsOf,
       freshnessWindowSeconds: b.freshnessWindowSeconds,
       freshnessMaxSeconds: b.freshnessMaxSeconds,
+      freshnessFallback: b.freshnessFallback,
    };
 }
 

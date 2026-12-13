@@ -262,6 +262,7 @@ export function extractFreshnessFacts(
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
    freshnessMaxSeconds?: number;
+   freshnessFallback: "refuse";
 } {
    const window =
       declaration.freshnessWindow !== undefined
@@ -276,6 +277,8 @@ export function extractFreshnessFacts(
       ...(dataAsOf !== undefined ? { dataAsOf } : {}),
       ...(window !== undefined ? { freshnessWindowSeconds: window } : {}),
       ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+      // An extract resolves to `refuse`: an unknown age reads as expired.
+      freshnessFallback: "refuse",
    };
 }
 

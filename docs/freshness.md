@@ -42,7 +42,10 @@ break"; [Appendix A](inputs.md#appendix-a-codes-and-warnings)).
 
 **The declaration owns the bound** (decided 2026-12-12, built in 0.25.0): `freshness.max` on each
 annotation's own declaration, never inherited, for every kind. A host may tighten it, never loosen
-it. With no `freshness.max`, the bound is twice the window (Decision 12).
+it. With no `freshness.max`, the bound is twice the window (Decision 12). The fallback follows the same
+tighten-only rule: a declared `freshness.fallback="refuse"` can never be loosened by a host's
+manifest entry, which may still tighten a declared `live` to `refuse`; an extract resolves to
+`refuse`, fixed (decided 2026-12-12).
 
 ## 3. Today
 

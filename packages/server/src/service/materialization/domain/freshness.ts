@@ -45,6 +45,12 @@ interface FreshnessFacts {
     * window.
     */
    freshnessMaxSeconds?: number;
+   /**
+    * What the table's source answers past its bound: under `refuse` (or the
+    * retired `stale_ok`) a table whose age cannot be read is expired, never
+    * fresh.
+    */
+   freshnessFallback?: string;
 }
 
 /**
@@ -66,6 +72,41 @@ export function effectiveFreshnessMax(
    const ceiling =
       declared ?? (windowSeconds === undefined ? undefined : windowSeconds * 2);
    return ceiling === undefined ? host : Math.min(ceiling, host);
+}
+
+/**
+ * The one rule for the fallback a stored table is held to, as for its max
+ * ({@link effectiveFreshnessMax}): a declared `refuse` (or the retired
+ * `stale_ok`) is tighten-only, so a host's manifest can never loosen it to
+ * `live`; a host may tighten a declared `live` (or none) to `refuse`.
+ * Otherwise the host's value stands, as the manifest entry owns it for a
+ * stored table.
+ */
+export function effectiveFreshnessFallback(
+   declared: FreshnessFallback | undefined,
+   host: FreshnessFallback | undefined,
+): FreshnessFallback | undefined {
+   if (refusesPastBound(declared)) return "refuse";
+   if (refusesPastBound(host)) return "refuse";
+   return host;
+}
+
+/**
+ * `facts` stamped with the fallback it is held to
+ * ({@link effectiveFreshnessFallback}): unchanged (the same object) when it
+ * already carries it.
+ */
+export function stampFreshnessFallback<
+   T extends { freshnessFallback?: FreshnessFallback },
+>(facts: T, declared: FreshnessFallback | undefined): T {
+   const fallback = effectiveFreshnessFallback(
+      declared,
+      facts.freshnessFallback,
+   );
+   if (fallback === undefined || fallback === facts.freshnessFallback) {
+      return facts;
+   }
+   return { ...facts, freshnessFallback: fallback };
 }
 
 /**
@@ -108,17 +149,25 @@ export function freshnessBoundSeconds(
 }
 
 /**
- * Evaluate a table's facts at `at`. No declared window, a window without an
- * anchor, or an anchor that does not parse is never stale (a control plane
- * that sends none must not trip every query). Age equal to the window is
+ * Evaluate a table's facts at `at`. No declared window or max is never
+ * stale. A window without an anchor, or an anchor that does not parse, is
+ * fresh (a control plane that sends none must not trip every query), except
+ * under a fallback that refuses live (`refuse`), where it is expired. Age equal to the window is
  * still fresh, and age equal to the bound still stale.
  */
 export function freshnessOf(facts: FreshnessFacts, at: Date): Freshness {
    const bound = freshnessBoundSeconds(facts);
    if (bound === undefined) return "fresh";
-   if (facts.dataAsOf == null) return "fresh";
+   // A table whose age cannot be read: fresh, unless its source refuses a
+   // live answer, when an unknown age must never pass for a fresh one.
+   const unknown: Freshness = refusesPastBound(
+      facts.freshnessFallback as FreshnessFallback | undefined,
+   )
+      ? "expired"
+      : "fresh";
+   if (facts.dataAsOf == null) return unknown;
    const dataAsOfMs = Date.parse(facts.dataAsOf);
-   if (Number.isNaN(dataAsOfMs)) return "fresh";
+   if (Number.isNaN(dataAsOfMs)) return unknown;
    const ageSeconds = (at.getTime() - dataAsOfMs) / 1000;
    if (ageSeconds > bound) return "expired";
    const window = facts.freshnessWindowSeconds;
