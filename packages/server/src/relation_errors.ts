@@ -53,3 +53,47 @@ export function isLoginFailure(message: string): boolean {
       message,
    );
 }
+
+/**
+ * Whether a query failed because a table or column it read is not there,
+ * strictly: each warehouse's own missing-relation and missing-column forms,
+ * never a binder or catalog error of the query's own making (a function that
+ * does not exist or does not take its arguments). What starts a query's
+ * input re-check.
+ */
+export function isMissingRelation(err: unknown): boolean {
+   const code = (err as { code?: unknown } | null)?.code;
+   // Postgres undefined_table and undefined_column; MySQL's no such table
+   // and bad field.
+   if (
+      code === "42P01" ||
+      code === "42703" ||
+      code === "ER_NO_SUCH_TABLE" ||
+      code === "ER_BAD_FIELD_ERROR" ||
+      code === 1146 ||
+      code === 1054
+   ) {
+      return true;
+   }
+   return MISSING_RELATION.some((re) => re.test(errMessage(err)));
+}
+
+const MISSING_RELATION: readonly RegExp[] = [
+   // DuckDB
+   /Binder Error: (Referenced column|Table)/,
+   /Catalog Error: Table with name .* does not exist/,
+   // Postgres
+   /\b(column|relation) "[^"]+" does not exist/,
+   // BigQuery
+   /Unrecognized name:|Not found: (Table|Dataset)/,
+   // Snowflake
+   /invalid identifier|does not exist or not authorized/i,
+   // MySQL, SQLite
+   /\bUnknown column\b|\bTable '[^']+' doesn't exist|\bno such (table|column)\b/i,
+   // SQL Server
+   /Invalid (object|column) name/i,
+   // Databricks
+   /TABLE_OR_VIEW_NOT_FOUND|UNRESOLVED_COLUMN/,
+   // Trino
+   /\bTable '[^']+' does not exist|\bColumn '[^']+' cannot be resolved/,
+];
