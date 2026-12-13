@@ -195,7 +195,7 @@ export const RATCHET_IR_WALKS = {
    },
    "service/materialization/serve/query_path.ts": { count: 3, step: "table" },
    "service/materialization/serve/query_variants.ts": {
-      count: 5,
+      count: 3,
       step: "table",
    },
    "service/materialization/serve/read_admission.ts": {

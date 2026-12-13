@@ -3366,7 +3366,7 @@ export class Model {
       return (
          this.modelType === "model" &&
          !this.isNotebook() &&
-         this.persistedViews.hasViews()
+         this.persistedViews.hasPlans()
       );
    }
 
@@ -3378,7 +3378,7 @@ export class Model {
       return (
          this.modelType === "model" &&
          !this.isNotebook() &&
-         this.persistedQueries.hasQueries()
+         this.persistedQueries.hasPlans()
       );
    }
 
