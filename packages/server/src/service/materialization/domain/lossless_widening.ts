@@ -242,9 +242,10 @@ function movedColumns(
    delta: ReadonlyMap<string, string>,
    moved: (storedType: string, deltaType: string) => boolean,
 ): string[] {
-   const typed = (m: ReadonlyMap<string, string>) =>
+   type Typed = { name: string; type: string };
+   const typed = (m: ReadonlyMap<string, string>): Typed[] =>
       [...m].map(([name, type]) => ({ name, type }));
-   const judge = (d: { type: string }, s: { type: string }) =>
+   const judge = (d: Typed, s: Typed): "moved" | undefined =>
       sameSpelling(s.type, d.type) || !moved(s.type, d.type)
          ? undefined
          : "moved";
