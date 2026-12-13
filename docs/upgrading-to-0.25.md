@@ -34,7 +34,8 @@ dot-directory (`.shared/…`) that a model reaches, written with both `#@ persis
 `#(materialize)`, which now fails the load (`materialize-invalid`) as the same declaration in a
 model's own file always did (remove one of the two annotations before upgrading; see the
 `#@ persist` table below); and a note on the retired `#(dbt)` or `#(ingest)` route, or a bare tag
-opening with the newly reserved word `pipeline` (`# pipeline …`), each of which now fails the load
+opening with the newly reserved word `pipeline` (`# pipeline …`), or a bare tag named for any
+owned route in a view's or query's stage, each of which now fails the load
 (see [below](#dbt-and-ingest-are-retired-for-pipeline-2498)).
 
 ### `#(dbt)` and `#(ingest)` are retired for `#(pipeline)` (#2498)
@@ -48,6 +49,7 @@ retired route, so removing a note on one changes nothing a package does.
 | A bare tag opening with `dbt` or `ingest` (`# dbt …`, `## ingest …`) | Failed the load, `dbt-invalid` or `ingest-invalid` | Fails the load, `dbt-retired` or `ingest-retired`, with the same rewrite | Rename the tag |
 | A bracketed note on `#(pipeline)` | Read by nothing | Reserved: read by nothing and not checked | Nothing |
 | A bare tag opening with `pipeline` (`# pipeline …`, `## pipeline …`) | Loaded: a render tag nothing reads | **Stricter:** fails the load, `pipeline-invalid`, as a bare tag named for any owned route does | Rename the tag |
+| A bare tag named for any owned route (`# doc …`, `# test …`, `# dbt …`, `# preaggregate …`) above a field in a view's or a query's stage (`view: v is { # doc x … group_by: a }`) | Loaded: not checked there | **Stricter:** fails the load with the code it already had on a source or a field (`doc-invalid`, `test-invalid`, `dbt-retired`, `rollup-invalid`, …) (#FOLLOWUPS) | Rename the tag, or write the bracketed route it was reaching for |
 
 ### `#@ persist` on a source is `#(materialize)` (#2395)
 
