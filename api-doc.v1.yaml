@@ -8302,8 +8302,11 @@ components:
       description: >-
         One planned table's serve verdict on THIS server, the same row for
         every kind: whether readers are answered from its table now and, when
-        not, why. A stored table falls back to live when it cannot serve; an
-        extract never does (its readers fail closed).
+        not, why. A stored table falls back to live when it cannot serve,
+        unless its `freshness.fallback` is `refuse`: then its readers fail 409
+        `SOURCE_REFUSED` (`load-table-unbuilt`, `load-table-withdrawn` or
+        `load-table-expired`); an extract never falls back (its readers fail
+        closed).
       required: [kind, mechanism, target, modelPath, state]
       properties:
         address:
@@ -8338,13 +8341,16 @@ components:
             * `serves`: a table is bound (`physicalTableName`) and readers
               are answered from it.
             * `awaiting_build`: nothing is bound yet. A stored table's
-              readers are answered live until a build binds one; an
+              readers are answered live until a build binds one (under
+              `freshness.fallback="refuse"`, 409 `SOURCE_REFUSED` with
+              `load-table-unbuilt`); an
               extract's fail 409 `SOURCE_REFUSED` (`details.legacyReason`
               `EXTRACT_AWAITING_BUILD`).
             * `live`: a stored table whose readers are answered live, for
               `reason`, until something changes (never an extract).
             * `refused`: the plan or the load refused it (`reason`,
-              `problem`). A stored table's readers are answered live; an
+              `problem`). A stored table's readers are answered live
+              (under `freshness.fallback="refuse"`, 409 `SOURCE_REFUSED`); an
               extract's fail 409 `SOURCE_REFUSED` (`details.legacyReason`
               `EXTRACT_REFUSED`).
             * `expired`: an extract whose bound generation is past its
@@ -10266,7 +10272,7 @@ components:
         the table cannot reproduce as the live query computes it; `COMPARISON_SEMANTICS`, from a rollup, persisted view
         or persisted query, the caller's filters or the string the result orders or groups by compare a string the
         table does not compare as the source does (a collation, or a zoned timestamp), or could not be read to tell;
-        `STALE`, it is past its freshness window; `READ_FAILED`, it was chosen but reading it failed at run time and
+        `STALE`, it is past its freshness bound (its `freshness.max`, else twice its window; a table past only its window is read, the answer marked stale); `READ_FAILED`, it was chosen but reading it failed at run time and
         the query was answered live. Like every `reason` in this API, a code from a closed list; new codes may be
         added, so a client treats an unknown one as a skip it cannot explain."
 
@@ -10383,7 +10389,7 @@ components:
         of the file that declares the source (a source a model imports
         reports its own file's entry), so it always agrees with the plan. It
         does not say a query is answered from a table: one not built yet,
-        one stale past its window whose fallback is `warehouse`, and one the
+        one past its freshness bound whose fallback is `warehouse`, and one the
         served copy cannot answer all answer from the warehouse while the
         plan still stores the source. What answers is the source's serve
         verdict (`serves` on the version status's materialization items) and

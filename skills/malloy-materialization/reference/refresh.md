@@ -56,4 +56,4 @@ source: daily_orders is orders -> { group_by: order_date; aggregate: revenue is 
 
 ## Which refresh a gated source needs
 
-A `#(access_filter)`-gated source that is materialized freezes the column its gate filters on, so its "refresh" is also the bound on how long a revoked row keeps being served. Only a freshness window with `fallback: live` on a hosted deployment bounds that; a cron alone does not, and an incremental delta never re-reads a row whose watermark did not move. See `reference/access-filter.md`.
+A `#(access_filter)`-gated source that is materialized freezes the column its gate filters on, so its "refresh" is also the bound on how long a revoked row keeps being served. Only a freshness bound (`freshness.max`, else twice the window) with `fallback: live` or `refuse` bounds that, on a hosted deployment or a standalone one; a cron alone does not, and an incremental delta never re-reads a row whose watermark did not move. See `reference/access-filter.md`.

@@ -7095,8 +7095,9 @@ components:
             `unreachable` (no source on the package's published surface
             reads it), `row_level_gate` (every query through it carries an
             `#(authorize)` or `#(access_filter)` gate its table cannot keep
-            yet), `stale` (its table is past its freshness
-            window, and its fallback does not serve stale),
+            yet), `stale` (its table is past its freshness bound: its
+            `freshness.max`, else twice its window; a table past only its
+            window still serves, marked stale),
             `connection_cannot_hold_table` (database, on a connection whose
             type creates no tables), `materialization_off` (a
             `#(materialize)` source, which only the served copy reads, in a
@@ -10776,8 +10777,8 @@ components:
         PLANNED storage, read from the plan entry of the file that declares
         the source (a source a model imports reports its own file's entry),
         so it always agrees with the plan. It does not say a query is
-        answered from a table: one not built yet, one stale past its window
-        whose fallback is live, and one the served copy cannot answer all
+        answered from a table: one not built yet, one past its freshness
+        bound whose fallback is live, and one the served copy cannot answer all
         answer live while the plan still stores the source. What answers is
         the source's serve verdict (`ServeVerdict.servePath`, and
         `MaterializationItem.serves`, on `GET …/packages/{pkg}/status`). Absent when the plan does not store
@@ -11391,8 +11392,9 @@ components:
             The serve verdict's reason (`ServeVerdict.reason`): `refused` (the
             package refuses to serve it), `unreachable` (no published source reaches it), `row_level_gate`
             (every published entry point over it carries a gate it cannot keep
-            yet), `stale` (past its freshness window, with a fallback that does
-            not serve stale), `connection_cannot_hold_table` (its connection creates no tables),
+            yet), `stale` (past its freshness bound: its `freshness.max`,
+            else twice its window; past only the window it still serves,
+            marked stale), `connection_cannot_hold_table` (its connection creates no tables),
             `materialization_off` (only the served copy reads it, and no
             model file of the package has a served copy), `served_copy` (only the served copy reads
             it, and the served copy does not re-root it), `incompatible` (the
@@ -11761,7 +11763,9 @@ components:
         cover the query's groups or filters; `TIME_ZONE`, it was built in
         another time zone than the query's; `COUNT_SEMANTICS`,
         an aggregate the table cannot reproduce as the live query computes
-        it; `STALE`, it is past its freshness window; `READ_FAILED`, it was
+        it; `STALE`, it is past its freshness bound (its `freshness.max`,
+        else twice its window; a table past only its window is read, and
+        the answer marked stale); `READ_FAILED`, it was
         chosen but reading it failed at run time and the query was answered
         live: its freshness fallback allowed live, or the failure answers live
         whatever the fallback says (DECIMAL arithmetic past what the
@@ -16349,13 +16353,17 @@ components:
             does not type-check a virtual source's declared columns, so a wrong
             or pre-build-approximated schema would surface as a serve-time
             execution error, which is why the post-build capture is authoritative.
-            Always set on a stored entry that is not an error entry: a full
-            build, a delta, a skip and a carried table alike. Read back from
-            the warehouse (a second time when the first read fails), else
-            spelled from the `nativeSchema` the build captured, else derived
-            from the build source's compiled output; a build whose columns
-            none of these yields fails rather than write an entry without
-            it. An error entry (`error` set) carries none.
+            Set on every entry a run built that is not an error entry: a full
+            build, a delta and a skip alike. Read back from the warehouse (a
+            second time when the first read fails), else spelled from the
+            `nativeSchema` the build captured, else derived from the build
+            source's compiled output when that spells every column; a build
+            whose columns none of these yields fails rather than write an
+            entry without it. A carried entry (a table the run did not
+            build) that has none and whose table cannot be read or spelled
+            keeps none: the run logs `carried_schema_unknown`, and a binder
+            reads it as columns unknown, not as an invalid entry. An error
+            entry (`error` set) carries none.
           items:
             $ref: "#/components/schemas/Column"
         nativeSchema:
