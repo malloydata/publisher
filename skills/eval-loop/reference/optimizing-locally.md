@@ -39,7 +39,13 @@ zsh does not split it into words. Type flags out, or use an array:
     E serve model --set <set> --watch-env <model env> --reinit
     E serve truth --set <set> --watch-env <truth env> --reinit
 
-    # 3. store the set once, from a set folder you have
+Steps 1 and 2 are all a run needs before `R begin`. `--watch-env` is not
+optional for an improve run: `R begin` refuses a model server that does not
+watch the target. The run stores the set it measures, `R push` at the end
+makes the local store, and `R publish-recording` builds the history app.
+Two more steps are for other needs, and a run does not wait for them:
+
+    # 3. only to store a set before any run measured it (to pull or review it)
     R set-rows --from <a set folder>
     R push
 
@@ -48,7 +54,8 @@ A set that arrives with goldens needs each `rows` or `scalar` value in
 `verify_goldens.py --promote` can verify it (`skill:eval-import`,
 `reference/case-format.md`, "A set that arrives with keys").
 
-    # 4. the history app, once (no --target: one model reads every target)
+    # 4. only to see the history app before the first run (no --target: one
+    #    model reads every target). R publish-recording builds it after a run
     python3 skills/eval-loop/scripts/history_model.py \
       --package <work>/optimization --set <set> --new-package
 

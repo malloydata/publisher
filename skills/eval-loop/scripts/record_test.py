@@ -2495,6 +2495,28 @@ class SearchFirstTest(Base):
         self.assertIn("next: no description edit moves an open search finding", shown)
         self.assertIn("--edit-kind structure (aimed at", shown)
 
+    def test_a_refusal_that_cuts_its_list_of_findings_says_so(self):
+        """Paid run 8, item 12: "7 search finding(s) search can test are open", then five, with no word
+        that two were left out."""
+        seven = [f"fd-{i}" for i in range(7)]
+        self.assertEqual(record.cut_list(seven), "fd-0, fd-1, fd-2, fd-3, fd-4, and 2 more: R show lists every one")
+        self.assertEqual(record.cut_list(seven[:5]), "fd-0, fd-1, fd-2, fd-3, fd-4")
+        # The gate that refuses an answer candidate while search findings are open uses it.
+        self.baseline()
+        self.R("measure", "--search")
+        with mock.patch.object(record, "LIST_SHOWN", 1), mock.patch.object(record.cut_list, "__defaults__", (1,)):
+            said = self.refused("candidate", "--targets", "q4", "--title", "a guide", "--skip-search",
+                                "a guide, which search cannot see")
+        self.assertIn("2 search finding(s) search can test are open (", said)
+        self.assertIn(", and 1 more: R show lists every one)", said)
+
+    def test_every_run_r_starts_is_told_it_is_one_step_of_a_workflow(self):
+        """Paid run 8, item 15: each R measure ended with commands the workflow says not to run. A run R
+        starts carries --conducted, which leaves them out (run_baseline_test)."""
+        self.baseline()
+        self.assertTrue(self.answer_runs())
+        self.assertTrue(all("--conducted" in c for c in self.answer_runs()))
+
     def test_the_search_check_sends_each_search_under_the_scope_the_answerer_sent(self):
         """Paid run 8, item 5. The answerers searched the whole package. The search check added the set's
         model file to the scope, where the report sources that extend the fact source do not compete, so it
@@ -5257,7 +5279,7 @@ class AbandonTest(Base):
                       f"were paid for and saved", self.err)
         self.assertIn("Do not run R measure yet. Fix: rebuild the run from what is saved: R exec -- EVAL run "
                       f"--set {self.set} --label {label} --out {self.work / 'runs' / label} --rebuild "
-                      f"--skip-golden-check --no-coverage. It calls no model.", self.err)
+                      f"--skip-golden-check --no-coverage --conducted. It calls no model.", self.err)
         self.assertNotIn("R measure runs it again", self.err)
         # Measuring again is refused, pays for nothing and leaves the paid run where the rebuild reads it.
         self.fake.after_run = None
@@ -5284,7 +5306,7 @@ class AbandonTest(Base):
         a = argparse.Namespace(set_dir=self.set)
         said, fix = record.stopped_after_paying(a, d, 1)
         self.assertIn("after 1 answer(s) and 0 verdict(s) were paid for", said)
-        self.assertIn("--rejudge --skip-golden-check --no-coverage. It pays for the judging only", fix)
+        self.assertIn("--rejudge --skip-golden-check --no-coverage --conducted. It pays for the judging only", fix)
         # Short of answers, or ended by its own account, it is run again as before.
         self.assertIsNone(record.stopped_after_paying(a, d, 2))
         (d / "run.json").write_text('{"status": "incomplete"}')

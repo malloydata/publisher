@@ -52,8 +52,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    SCRIPT read_model.py ask --set <set> --record <out>`. It is read once per
    run, on the model the run starts from, before the base check, and not
    again after a kept edit: the next run reads the kept model as its base.
-   `R show` says the same. One agent call: $0.50 to $1.40 on the storefront
-   model by its tokens (the sixth paid run). The script prints what it cost,
+   `R show` says the same. One agent call: $0.31 to $0.48 on the storefront
+   model in three paid runs. The script prints what it cost,
    counts it in the run's spend, and keeps the transcript in
    `<out>/model-reader/`; `R show` lists what it found
    (`../reference/roles.md`, "Model reader"). Then check the published model:
@@ -252,7 +252,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       whether this check runs, from the edit's kind and whether the model's
       fields changed, and prints why when it does not. No flag skips it. `R
       measure --search` on an open answer candidate runs the same check by
-      hand and decides nothing.
+      hand and decides nothing. The searches are free. The routes step
+      before them is not, the first time an edit that changed the model's
+      fields is served: the golden agent writes the aimed questions' routes
+      again (about $0.25), once, and `R measure` then reuses them.
    5. (person-run) **Decide:** `R decide` (`../reference/keep-rule.md`).
       - When it asks for an explanation: read what diagnose wrote about the
         lost questions and their verdicts in `R show` (never a run's answer

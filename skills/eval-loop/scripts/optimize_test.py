@@ -395,9 +395,9 @@ class ModelReadingOptimizeTest(SearchOptimizeBase):
         self.assertIn("X3 AMBIGUOUS: measure:s:total: no word on which rows (not checked by a script)", self.err)
 
     def test_a_budget_too_small_for_the_reading_stops_before_it_is_paid_for(self):
-        self.assertEqual(self.optimize("--budget-usd", "1"), optimize.EXIT_BUDGET)
+        self.assertEqual(self.optimize("--budget-usd", "0.5"), optimize.EXIT_BUDGET)
         self.assertEqual(self.reader_calls, [])
-        self.assertIn("the model reading would cost about $1.30", self.err)
+        self.assertIn("the model reading would cost about $0.65", self.err)
 
 
 class SearchRetryOptimizeTest(SearchOptimizeBase):

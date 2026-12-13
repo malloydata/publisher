@@ -66,9 +66,9 @@ INSTRUMENT = "model_reader"
 # The one item of a model reader's Finding stands for the model, not a question.
 MODEL_ITEM = "(model)"
 CLAIMS = ("same_expression", "example_fails", "different_numbers")
-# What one reading is expected to cost, for a budget check before it is paid for. Paid run 6's one
-# reading (storefront, six model files, opus) cost between $0.50 and $1.40 by its session's tokens.
-READ_USD = 1.0
+# What one reading is expected to cost, for a budget check before it is paid for. Three paid readings
+# of storefront (six model files, opus) cost $0.31 to $0.48 each, as the script printed them.
+READ_USD = 0.5
 REQUEST = """You are the model reader. Follow the malloy-review skill ({skills_dir}/malloy-review/SKILL.md) to
 read the whole model under test before any question is answered.
 

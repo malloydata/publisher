@@ -91,9 +91,14 @@ really sent. Neither finds the three cleanly. In the sixth paid run `R measure
 --search` read `top-label-items` and `avg-price-paid` as missed, and
 `transactions-2025` as shaky: its field came back, behind one it does not need.
 
-Each is fixed by a description edit alone. Finding that edit is the exercise.
-Check again after it: the question should now be found, and no other question
-should lose its field. Beyond the three, what `R measure --search` reports
+A description edit fixes the word in each: the field is then found for it.
+Finding that edit is the exercise. Check again after it: the question should
+now be found for that word, and no other question should lose its field.
+`transactions-2025` keeps a second miss no description fixes. Its date is
+`created_at`, a column the model reads and does not declare, so it has no
+`#(doc)` and cannot take one. `R show` names it as a column. Do not declare a
+dimension for it to quiet the checker: the answerers find it by listing the
+source. Beyond the three, what `R measure --search` reports
 depends on the searches the run's answerer sent, so it varies from run to
 run.
 
@@ -253,6 +258,21 @@ Then write the run up per `skill:eval-report`. It is your report on your run;
 it does not belong in this directory.
 
 ## Improve the model
+
+An improve run edits the model's files and reloads them, so both servers
+must watch their packages. `R begin` refuses a model server that does not.
+Stop the two servers of "Run it" (`serve model --stop`, `serve truth
+--stop`) and start them watching, once with `--reinit`:
+
+```bash
+python3 $EVAL serve model --set $SET --watch-env examples --reinit
+python3 $EVAL serve truth --set $SET --watch-env truth --reinit
+```
+
+Nothing else is needed before `R begin`. The run stores the set it measures,
+`R push` at the end makes the local store, and `R publish-recording` builds
+the history app. `skills/eval-loop/reference/optimizing-locally.md` is the
+same path for a set of your own.
 
 `skill:eval-loop`'s improve-quality workflow, or `python3 $EVAL optimize --set
 $SET --budget-usd 20` unattended, makes one pass: the model reading, the

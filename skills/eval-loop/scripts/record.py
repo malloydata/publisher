@@ -5487,6 +5487,17 @@ def phase_next(a, st: State, ph: dict) -> str:
     return steps[0] if steps else "nothing is due: open a candidate, or R end"
 
 
+# How many of a list a refusal names before it says how many it left out.
+LIST_SHOWN = 5
+
+
+def cut_list(items: list[str], shown: int = LIST_SHOWN) -> str:
+    """'a, b, c, d, e, and 2 more: R show lists every one': a list cut to `shown`, which says it was cut
+    (paid run 8, item 12: "7 search finding(s)" was followed by five, with no word that two were left out)."""
+    left = len(items) - shown
+    return ", ".join(items[:shown]) + (f", and {left} more: R show lists every one" if left > 0 else "")
+
+
 def phase_gate(a, st: State, ph: dict) -> bool:
     """A candidate search cannot test, opened while the search phase is
     open, or while edits reopened to be confirmed again wait for their own
@@ -5494,7 +5505,7 @@ def phase_gate(a, st: State, ph: dict) -> bool:
     which is stored on its row and ends the search phase."""
     if ph["phase"] == "search":
         said = (f"the search phase is open: {len(ph['open'])} search finding(s) search can test are open "
-                f"({', '.join(f'{f.id} ({f.cause}: {f.need})' for f in ph['open'][:5])}).")
+                f"({cut_list([f'{f.id} ({f.cause}: {f.need})' for f in ph['open']])}).")
         fix = "try them first: R candidate aimed at one, without --skip-search, edit, R measure --search"
     elif ph["phase"] == "confirm":
         said = (f"the edits reopened to be confirmed again ({', '.join(ph['reconfirm'])}) wait for their own "
@@ -12225,7 +12236,10 @@ def parser() -> argparse.ArgumentParser:
     m.add_argument("--search", action="store_true",
                    help="quality: the free search check. With no open candidate, of the base, with the searches "
                         "its check's runs sent; with one, of the served edit, decided by the search rule. A "
-                        "candidate dropped here gets no answer run")
+                        "candidate dropped here gets no answer run. On an open answer candidate it is the "
+                        "check R measure runs before the answers, by hand: the searches are free, and when "
+                        "the edit changed the model's fields the golden agent first writes the aimed "
+                        "questions' routes again (about $0.25, once for the edit)")
     m.add_argument("--baseline-package", default=None, metavar="PACKAGE",
                    help="latency, with --confirm: replay this package on the same host first, as the "
                         "baseline the confirm is compared with (the untouched package beside a test one)")
