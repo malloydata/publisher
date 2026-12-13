@@ -92,6 +92,12 @@ export function mergeChecksums(
    rewrite: ReadonlySet<string> = new Set(),
    { acceptPrevious = new Set(), previous = {} }: PreviousChecksums = {},
 ): ChecksumMerge {
+   const both = [...rewrite].filter((label) => acceptPrevious.has(label));
+   if (both.length > 0) {
+      throw new Error(
+         `${both.join(", ")}: named in both --rewrite and --accept-previous. --rewrite drops the recorded checksum (a migration that has not shipped); --accept-previous keeps it accepted (one that has). Name each migration in one.`,
+      );
+   }
    const out: ChecksumMerge = {
       merged: {},
       added: [],

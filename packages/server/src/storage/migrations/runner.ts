@@ -109,8 +109,10 @@ export interface MigrateResult {
  * (`PUBLISHER_STORE_TOO_NEW`), and one that recorded a migration this build
  * knows under another name or checksum (`PUBLISHER_STORE_MIGRATION_CHANGED`).
  * A checksum `previousOf` lists for that migration, an earlier copy of a
- * migration rewritten on purpose, is accepted and left as recorded, so the
- * release before this one still recognizes the row. `checksumOf` and
+ * migration rewritten on purpose, is accepted and left as recorded, and a
+ * store that applies such a migration for the first time records its original
+ * (first listed) checksum, so the release before this one recognizes every
+ * row whichever copy wrote it. `checksumOf` and
  * `previousOf` are for specs that run migrations of their own.
  */
 export async function migrate(
@@ -216,7 +218,10 @@ export async function migrate(
             [
                migration.id,
                migration.name,
-               checksumOf(migration),
+               // A rewritten migration records its original checksum, which
+               // every release since it shipped knows, so a store that first
+               // applies the rewritten copy still opens after a rollback.
+               previousOf(migration)[0] ?? checksumOf(migration),
                migration.compatibleWithPrior,
                new Date().toISOString(),
             ],

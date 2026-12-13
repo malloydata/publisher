@@ -606,6 +606,19 @@ describe("a migration rewritten after it shipped", () => {
       expect(row?.checksum).toBe(EARLIER);
    });
 
+   it("records a rewritten migration's original checksum on a store that applies it for the first time, so the release before can still open that store", async () => {
+      const db = await store();
+      await migrate(db, MIGRATIONS, migrationChecksum, earlierOf2);
+      const row = (await readLedger(db)).find((r) => r.version === 2);
+      expect(row?.checksum).toBe(EARLIER);
+      // The release before knows 0002 only by its original checksum.
+      const releaseBefore = (m: Migration) =>
+         m.id === 2 ? EARLIER : migrationChecksum(m);
+      await expect(
+         migrate(db, MIGRATIONS, releaseBefore, () => []),
+      ).resolves.toBeDefined();
+   });
+
    it("still refuses a checksum that is neither the current one nor a listed earlier one", async () => {
       const db = await store();
       await migrate(db);
@@ -697,6 +710,17 @@ describe("the checksum generator", () => {
       expect(m.previous).toEqual({ "0001_a": ["a1"] });
       expect(m.accepted).toEqual(["0001_a"]);
       expect(m.changed).toEqual([]);
+   });
+
+   it("refuses a migration named in both --rewrite and --accept-previous, since the two keep different checksums", () => {
+      expect(() =>
+         mergeChecksums(
+            recorded,
+            { "0001_a": "a2", "0002_b": "b1" },
+            new Set(["0001_a"]),
+            { acceptPrevious: new Set(["0001_a"]) },
+         ),
+      ).toThrow("0001_a");
    });
 
    it("keeps the earlier checksums already listed for a migration and adds the one it replaces", () => {

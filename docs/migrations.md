@@ -193,9 +193,10 @@ checksum and records the old one in `MIGRATION_PREVIOUS_CHECKSUMS`, the migratio
 store that recorded one of them opens; the boot logs `store_migration_earlier_copy` naming the migration. A checksum
 that is neither the current one nor a listed earlier one is still refused.
 
-The store keeps the checksum it recorded. Rewriting it to the new one would make the release before this one refuse
-the store after a rollback, because that release has never seen the new checksum. A later release can rewrite the
-recorded checksums once the release it would roll back to accepts both, so nothing about the change is breaking.
+Every store keeps the original checksum, the first one listed. A store that recorded it keeps it, and a store that
+applies the rewritten migration for the first time, a fresh one included, records the original rather than the new
+file's. So the release before this one, which has never seen the new checksum, still opens every store after a
+rollback, whichever copy migrated it, and no later release has to rewrite a recorded checksum.
 
 Use it only when the rewrite is equivalent: a store migrated by either copy holds the same schema and rows, which the
 shape check and the migration specs show. A change in what a migration does is still a new migration.
