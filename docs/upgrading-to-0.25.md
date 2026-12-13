@@ -23,16 +23,31 @@ Each row cites the pull request that made the change. The release notes on the
 Every change below has merged to `main` and ships in 0.25.0. This guide is filled in as changes
 merge, so a section with no rows is not yet a statement that nothing changed there: until the
 release, the [Next release](https://github.com/malloydata/publisher/issues/2227) issue's notes are
-the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2492, #2493; and, since 0.24.0, #2472
+the full list. Each row cites the pull request that made it: #2363, #2395, #2452, #2459, #2482, #2485, #2486, #2492, #2493, #2498; and, since 0.24.0, #2472
 (released in 0.24.1).
 
 ## 1. Package authors (models)
 
-Nothing that loads on 0.24.x fails the load on 0.25.0, except two cases (see the `#@ persist` table
-below): two `#@ persist` sources that write one `name=` on a connection, which 0.24.x already refused
-at publish; and a source under a dot-directory (`.shared/…`) that a model reaches, written with both
-`#@ persist` and `#(materialize)`, which now fails the load (`materialize-invalid`) as the same
-declaration in a model's own file always did. Remove one of the two annotations before upgrading.
+Nothing that loads on 0.24.x fails the load on 0.25.0, except these cases: two `#@ persist` sources
+that write one `name=` on a connection, which 0.24.x already refused at publish; a source under a
+dot-directory (`.shared/…`) that a model reaches, written with both `#@ persist` and
+`#(materialize)`, which now fails the load (`materialize-invalid`) as the same declaration in a
+model's own file always did (remove one of the two annotations before upgrading; see the
+`#@ persist` table below); and a note on the retired `#(dbt)` or `#(ingest)` route, or a bare tag
+opening with the newly reserved word `pipeline` (`# pipeline …`), each of which now fails the load
+(see [below](#dbt-and-ingest-are-retired-for-pipeline-2498)).
+
+### `#(dbt)` and `#(ingest)` are retired for `#(pipeline)` (#2498)
+
+dbt and dlt share one reserved route, `#(pipeline)`, each tool by its own key. Nothing read either
+retired route, so removing a note on one changes nothing a package does.
+
+| Written | 0.24.x | 0.25.0 | What to do |
+| --- | --- | --- | --- |
+| A note on `#(dbt)` or `#(ingest)`, anywhere, in any bracket and any case (`#(dbt) unique_id="…"`, `##(ingest) …`, `#[dbt]`, `#|(dbt)`, `#(DBT)`) | Loaded: a reserved route, read by nothing and not checked | **Stricter:** fails the load, `dbt-retired` or `ingest-retired`, with the rewrite `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | Remove the note, or write it on `#(pipeline)`, which is reserved and read by nothing yet |
+| A bare tag opening with `dbt` or `ingest` (`# dbt …`, `## ingest …`) | Failed the load, `dbt-invalid` or `ingest-invalid` | Fails the load, `dbt-retired` or `ingest-retired`, with the same rewrite | Rename the tag |
+| A bracketed note on `#(pipeline)` | Read by nothing | Reserved: read by nothing and not checked | Nothing |
+| A bare tag opening with `pipeline` (`# pipeline …`, `## pipeline …`) | Loaded: a render tag nothing reads | **Stricter:** fails the load, `pipeline-invalid`, as a bare tag named for any owned route does | Rename the tag |
 
 ### `#@ persist` on a source is `#(materialize)` (#2395)
 
@@ -107,6 +122,7 @@ the parent by delta only when it defines the watermark as the parent does.
 | `RefusedSource.reason` | No `cross_connection_location` | `cross_connection_location`: a BigQuery build whose reads span two dataset locations (section 1) | A client that switches over the reason handles the new value | #2452 |
 | A publish's answer and its dry run (`POST …/packages`) | No input contract | Additive: `inferredContracts`, `inputs` (each with `findings`) and, from a load that captured one, `contract` (`contractsMalloy` and `schema`, the machine form). See [inputs.md](inputs.md) | Nothing | #2452 |
 | `/status` | No `inputFindings` | `inputFindings`: each loaded version's binding-check findings (`load-type-field-*`, `load-table-*`, `load-connection-unavailable`, `load-contract-large`), reported only: in this release nothing is refused | Nothing; watch it for a version whose inputs drifted | #2452 |
+| `LoadFinding.severity`, and the finding `load-input-columns-added` (on `/status` `inputFindings`, and on each input's `findings` in a publish answer that loads against a kept contract) | `error` or `warn`; a column added to a table or query after publish is reported nowhere | A third value, `info`, carried by `load-input-columns-added`: a table or `.sql()` query an inferred contract reads gained columns since the contract was captured; never for a declared contract (`virtual('h')::T` or `table('t')::T`). It refuses nothing. On the publish answer `detail.columnsAdded` names the columns; `/status` carries the code without `detail`, as for every finding. A reload of a published version answers it unchanged, with no findings | A client that switches over `severity` handles `info`. A host that sees the finding publishes a new version that captures its own contract, which takes the columns in: a publish naming the old version's `contractLocation` reuses that contract and keeps reporting them. In this release a load compiles live, so a source that exposes every column may already answer for one | #2499 |
 | `contractLocation` on a publish body, a manifest bind (`PUT …/versions/{v}/manifest`) and a reload (`GET …/packages/{pkg}?reload=true`); `strict=true` on a reload | Not accepted | Accepted: where a host keeps a version's contract, read in place of a capture; `?reload=true&strict=true` is the one-time capture load of a version with no contract. A location must be under the environment's package storage or a `contractLocationRoots` root, or the request is a 400 | A host that keeps contracts stores the `contract` a capturing load returns and names it as `contractLocation`; nothing otherwise | #2452 |
 
 ## 3. Operators
@@ -228,3 +244,9 @@ file); with it unset or `0` nothing here changes.
    tables, `malloy-pub materialize --environment <env> --package <pkg> --source <name> --reseed`
    (which also rebuilds in full the incremental sources it is built over); a host sets
    `BuildInstruction.reseed` on that source alone.
+10. **Find notes on `#(dbt)` or `#(ingest)`, and bare tags opening with `dbt`, `ingest` or
+    `pipeline`**, in every bracket and block form
+    (`grep -rniE '##?\|?[[({<](dbt|ingest)[])}>]|##?\|? *(dbt|ingest|pipeline)\b' --include='*.malloy' --include='*.malloynb'`; `-i`, since `#(DBT)` fails too).
+    Remove a `#(dbt)` or `#(ingest)` note or move it to `#(pipeline)`, rename a bare tag, and run a
+    dry-run publish (`POST …/packages?dryRun=true`) against a 0.25.0 server before the cutover
+    ([section 1](#dbt-and-ingest-are-retired-for-pipeline-2498)).
