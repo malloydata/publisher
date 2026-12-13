@@ -253,15 +253,21 @@ def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
     the search check. Each question takes the get_context targets of the
     first of `runs` that searched for it (its first try,
     targets_from_run.sent_targets): what this agent asks today, not what a
-    golden's author would ask. A question no run searched for keeps the
-    set's own `searchTargets`; one with neither has none, and Measure skips
-    it. Returns the Workload (its own id: its items differ from the set's),
-    its goldens (a run's target has no golden of its own: the question's
+    golden's author would ask. It takes the scope that answerer sent them
+    under too (targets_from_run.sent_scopes), as the item's `scopes`: the
+    same words return other fields inside one model file than across the
+    package, where every source that extends another competes for the same
+    places (paid run 8, item 5: the check added the set's model file to the
+    scope, and read a field as returned that no answerer got back). A run
+    that recorded no scope leaves the item's own. A question no run searched
+    for keeps the set's own `searchTargets` and scope; one with neither has
+    none, and Measure skips it. Returns the Workload (its own id: its items
+    differ from the set's), its goldens (a run's target has no golden of its own: the question's
     `expectedEntities` score it) and qid -> FROM_RUN, FROM_SET or FROM_NONE.
     Reads files only: no model and no server."""
     import sys
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "eval-import" / "scripts"))
-    from targets_from_run import sent_targets  # noqa: E402
+    from targets_from_run import sent_scopes, sent_targets  # noqa: E402
     events = [ledger.read_jsonl(r / "events.jsonl") if (r / "events.jsonl").is_file() else [] for r in runs]
     cases = ledger.read_jsonl(set_dir / "cases.jsonl")
     set_w = pin.workload(set_dir)
@@ -270,10 +276,15 @@ def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
     items, parts, gold, where = [], [], [], {}
     for case in cases:
         qid = case.get("qid")
-        sent = next((t for ev in events for t in [sent_targets(ev, qid)] if t), [])
+        sent, scopes = next(((t, sent_scopes(ev, qid)) for ev in events for t in [sent_targets(ev, qid)] if t),
+                            ([], None))
         item, part, key = pin.item_of(case), pin.fixed_part_of(set_dir, case), dict(keys.get(qid) or {"qid": qid})
         if sent:
             item["searchTargets"] = [{f: t[f] for f in values.TARGET_FIELDS if f in t} for t in sent]
+            if scopes is not None:
+                # As the answerer sent it. The item's own `scope`, when the set gave it one, no longer applies.
+                item["scopes"] = scopes
+                item.pop("scope", None)
             key["targets"] = [None for _ in sent]
             where[qid] = FROM_RUN
         else:

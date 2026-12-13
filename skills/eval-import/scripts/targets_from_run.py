@@ -42,23 +42,45 @@ from import_cases import search_target_findings  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 
 
-def sent_targets(events: list[dict[str, Any]], qid: str) -> list[dict[str, Any]]:
-    """The distinct targets the case's get_context calls sent, in first-seen order.
-
-    Only the first attempt at the case is read (the lowest `sample`), so a run
-    with repeats does not merge two agents' searches into one request.
-    """
+def first_attempt_calls(events: list[dict[str, Any]], qid: str) -> list[dict[str, Any]]:
+    """The case's get_context calls that did not error, of its first attempt
+    (the lowest `sample`), in request order."""
     calls = [e for e in events if e.get("kind") == "tool_call"
              and e.get("tool") == "get_context" and e.get("qid") == qid
              and not e.get("error")]
     if not calls:
         return []
     first = min((e.get("sample") is not None, e.get("sample") or 0) for e in calls)
-    calls = [e for e in calls
-             if (e.get("sample") is not None, e.get("sample") or 0) == first]
+    return [e for e in calls
+            if (e.get("sample") is not None, e.get("sample") or 0) == first]
+
+
+def sent_scopes(events: list[dict[str, Any]], qid: str) -> list[dict[str, Any]] | None:
+    """The `scopes` the case's searches were sent under, as the agent sent
+    them: those of the first call of its first attempt that carried a target.
+    None when no call carried one, or the run did not record the call's scopes.
+
+    `sent_targets` puts every call's targets into one request, so a later
+    call the agent sent under a narrower scope (one source, after it found
+    it) is resent under the first call's scope. The first call is the search
+    that had to find the field with nothing narrowed yet.
+    """
+    for call in first_attempt_calls(events, qid):
+        if any(isinstance(t, dict) and t.get("target_type") for t in call.get("search_targets") or []):
+            scopes = call.get("scopes")
+            return [dict(x) for x in scopes if isinstance(x, dict)] if isinstance(scopes, list) else None
+    return None
+
+
+def sent_targets(events: list[dict[str, Any]], qid: str) -> list[dict[str, Any]]:
+    """The distinct targets the case's get_context calls sent, in first-seen order.
+
+    Only the first attempt at the case is read (the lowest `sample`), so a run
+    with repeats does not merge two agents' searches into one request.
+    """
     out: list[dict[str, Any]] = []
     seen = set()
-    for call in calls:
+    for call in first_attempt_calls(events, qid):
         for t in call.get("search_targets") or []:
             if not isinstance(t, dict) or not t.get("target_type"):
                 continue

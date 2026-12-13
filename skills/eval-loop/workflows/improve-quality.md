@@ -77,8 +77,16 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    candidate --why "..."`, which leaves those questions out of its targets
    (`../reference/checking-the-judge.md`). To target one anyway,
    `--target-ok <qid> --why "..."`. Then `R measure --search`: the free search
-   check of the base, sending the searches its check's answerer sent
-   (`../reference/boxes.md`, "The search loop").
+   check of the base, sending the searches its check's answerer sent, under
+   the scope it sent them (`../reference/boxes.md`, "The search loop").
+   Its number and an answer run's own search number count different things,
+   so they can move apart. The search check sends each question the
+   searches of the first base run that searched for it, in one request, and
+   reads what comes back against the routes. An answer run's number counts
+   what that run's answerers got back over all their calls, listings
+   included, and after an edit they may search in other words. The first
+   says whether words already used reach a field. The second says what
+   answerers saw.
 
 2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),
    every working question is right on every try of the newest check of the

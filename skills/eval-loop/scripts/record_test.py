@@ -8,6 +8,7 @@ writes the run folders an eval run, a replay, flip triage or accept would.
 import argparse
 import contextlib
 import csv
+import dataclasses
 import datetime
 import hashlib
 import io
@@ -111,6 +112,7 @@ class FakeEval:
         self.reasons: dict[str, dict[str, str]] = {}  # label -> qid -> a score's reason (why no verdict)
         self.recovered: dict[str, list[str]] = {}  # label -> the qids its run answered a second time
         self.searches = lambda q: [{"target_type": "measure", "search_text": f"total {q}"}]  # what a run asks
+        self.scopes = None  # the scope a run's answerer sent its searches under; None: the run recorded none
         self.answers: dict[str, dict[str, str]] = {}  # label -> qid -> the answer's text, else "It is 7 for <q>."
 
     def __call__(self, words, env_file, capture=False):
@@ -164,6 +166,7 @@ class FakeEval:
                     f.write(json.dumps({"kind": "attempt", "qid": q, "sample": 0, **self.attempt}) + "\n")
                     f.write(json.dumps({"kind": "tool_call", "qid": q, "sample": 0, "tool": "get_context",
                                         "search_targets": self.searches(q),
+                                        **({} if self.scopes is None else {"scopes": self.scopes}),
                                         "rankedSummary": {"entityIds": ["measure:s:total"]}}) + "\n")
                     f.write(json.dumps({"kind": "score", "qid": q, "sample": 0, "verdict": vs.get(q),
                                         "reason": self.reasons.get(label, {}).get(q), **self.score}) + "\n")
@@ -2430,6 +2433,37 @@ class SearchFirstTest(Base):
             self.assertEqual([c for c in calls[n:] if c[0] == "rewrite"], [])
             self.assertIn("the searches answerers already sent return every field of a route written for it (free, "
                           "before its answer run): pass", self.err)
+
+    def test_the_search_check_sends_each_search_under_the_scope_the_answerer_sent(self):
+        """Paid run 8, item 5. The answerers searched the whole package. The search check added the set's
+        model file to the scope, where the report sources that extend the fact source do not compete, so it
+        read a field as returned that no answerer got back at package scope."""
+        from boxes import pin
+        served = pin.server_of(self.set)
+        pin.server_of = lambda d: argparse.Namespace(**{**vars(served), "model_path": "m.malloy"})
+        subject = pin.subject
+        pin.subject = lambda server: dataclasses.replace(subject(server), model_path="m.malloy")
+        package = [{"environment": "e", "package": TARGET}]
+        self.fake.scopes = package
+        self.baseline()
+        self.R("measure", "--search")
+        self.assertEqual({json.dumps(x["scopes"]) for x in self.sent}, {json.dumps(package)})
+        # The edit's check sends the same searches under the same scope, and so does each stored try.
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
+        self.served = "good"
+        del self.sent[:]
+        self.R("measure", "--search")
+        self.assertEqual({json.dumps(x["scopes"]) for x in self.sent}, {json.dumps(package)})
+
+    def test_a_run_that_recorded_no_scope_is_sent_under_the_sets(self):
+        from boxes import pin
+        served = pin.server_of(self.set)
+        pin.server_of = lambda d: argparse.Namespace(**{**vars(served), "model_path": "m.malloy"})
+        subject = pin.subject
+        pin.subject = lambda server: dataclasses.replace(subject(server), model_path="m.malloy")
+        self.baseline()
+        self.R("measure", "--search")
+        self.assertEqual(self.sent[0]["scopes"], [{"environment": "e", "package": TARGET, "model_path": "m.malloy"}])
 
     def test_the_line_that_says_the_search_check_ran_is_printed_after_it_from_its_result(self):
         """Paid run 8, item 4. The line that says a kind's checks ran was printed before the search check,

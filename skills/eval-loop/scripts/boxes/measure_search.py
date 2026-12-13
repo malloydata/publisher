@@ -39,7 +39,8 @@ def request_for(case: dict[str, Any], scope: dict[str, str]) -> dict[str, Any]:
             target["example_values"] = list(t["example_values"])
         sent.append(target)
     # A case's own scope replaces the set's: a set built from real requests
-    # spans packages, model files and pinned sources.
+    # spans packages, model files and pinned sources, and the search check's
+    # items carry the scope the answerer sent (chain.searched_workload).
     args: dict[str, Any] = {"search_targets": sent}
     # `"scopes": []` on a case is a call that names no scope at all: the host
     # searches everything the caller can read. It is sent with no `scopes` field.

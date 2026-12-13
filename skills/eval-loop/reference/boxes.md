@@ -205,7 +205,8 @@ still open, and `--json` writes the same as `recommendations.json`.
 **In the standard loop.** An improve-quality run runs this loop with `R
 measure --search` (`workflows/improve-quality.md`, step 2). With no open
 candidate it measures the base: each question sends the searches the blind
-answerer sent in the base check's runs (`chain.searched_workload`), or the
+answerer sent in the base check's runs, under the scope it sent them
+(`chain.searched_workload`), or the
 set's own `searchTargets` when those runs hold none for it. With one open, it
 measures the served edit with the same searches, compares it with the loop's
 current Scorecard and decides it by `decide.SEARCH_RULE`. A candidate dropped
