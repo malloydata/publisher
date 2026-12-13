@@ -218,6 +218,36 @@ class Referee(unittest.TestCase):
         _, said = box("redo", "--scorecard", bases[0], "--tally", "first")
         self.assertEqual([x.split()[0] for x in said.splitlines()], ["scored"] * 10 + ["compared"] + ["decided"] * 3)
 
+    def test_a_redo_reads_the_judges_replies_and_cost_from_the_stored_verdicts(self):
+        rec, run = self.root / "record-replies", self.root / "replies-run"
+        shutil.copytree(self.runs["doubt"][0], run)
+        st = Store(rec, "p")
+        w = pin.workload(self.set)
+        st.write_workload(w)
+        subject = st.write_subject(F.subject("m-cand"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), NO_MODEL:
+            box_cli.main(["measure", "--record", str(rec), "--instrument", "answer", "--workload", w.id,
+                          "--subject", subject, "--run", str(run)])
+            mid = out.getvalue().split(" ", 2)[1].rstrip(":")
+            box_cli.main(["score", "--record", str(rec), "--set", str(self.set), "--measurement", mid])
+        sid = out.getvalue().splitlines()[-1].split(" ", 2)[1].rstrip(":")
+        old = st.scorecard(sid)
+        replies = {v["qid"]: v.get("replies") for v in old.items}
+        self.assertEqual(replies, {q: score_answer.reply_texts(run / "artifacts" / q) for q in replies})
+        self.assertTrue(all(replies.values()))
+        # The run folder's replies and score events are gone: the redo reads the stored ones.
+        for f in [*run.glob("artifacts/*/judge*.md"), run / "events.jsonl"]:
+            f.unlink()
+        with contextlib.redirect_stdout(io.StringIO()), NO_MODEL:
+            self.assertEqual(box_cli.main(["redo", "--record", str(rec), "--scorecard", sid, "--no-veto"]), 0)
+        new = next(st.scorecard(r["scorecard_id"]) for r in st.rows("scorecard") if r["scorecard_id"] != sid)
+        keep = ("qid", "status", "verdict", "judge_doubt", "replies", "golden_revision")
+        self.assertEqual([{k: v.get(k) for k in keep} for v in new.items],
+                         [{k: v.get(k) for k in keep} for v in old.items])
+        self.assertEqual([v["judge"].get("judge_cost_usd") for v in new.items],
+                         [v["judge"].get("judge_cost_usd") for v in old.items])
+
 class Pool(unittest.TestCase):
     def test_a_pooled_comparison_reads_back_from_the_record_as_written(self):
         root = pathlib.Path(tempfile.mkdtemp())

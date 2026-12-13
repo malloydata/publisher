@@ -9,6 +9,10 @@ contaminated attempt). `run_baseline.py` is the command over it.
 `score` reads the saved votes only, as `run_baseline.py --rebuild` does, so
 it makes no model call. An item with no saved reply is `undecided` (reason
 `no_saved_verdict`). Judging afresh is `run_judge` with `rebuild` unset.
+Each verdict stores the judge's replies it was read from (`replies`, first
+vote first) and what judging it cost (`judge.judge_cost_usd`). Made again
+under another tally or veto (box.py redo, `context_of`), Score reads those
+from the stored verdict, not from the run folder.
 
 STATUS of an item, best first (STATUSES), by `score_rules.outcome`:
 
@@ -159,7 +163,11 @@ def recorded_scores(run_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
 
 
 def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str, Any],
-            set_dir: pathlib.Path, settings: dict[str, Any] | None = None) -> dict[str, Any]:
+            set_dir: pathlib.Path, settings: dict[str, Any] | None = None,
+            saved: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One item's verdict. `saved` is the item's stored verdict when the
+    Scorecard is made again: its replies, cost and golden revision are read
+    from it. Without it they are read from the run folder."""
     qid = m_item["qid"]
     att = m_item.get("event")
     if att is None:
@@ -173,17 +181,22 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
     case = {**w_item, "qid": qid, "golden": golden, "goldenRevision": key.get("goldenRevision")}
     # rebuild and not rejudge: run_judge reads the saved replies and never calls a model.
     a = argparse.Namespace(rebuild=True, rejudge=False, set_dir=pathlib.Path(set_dir))
+    was = (saved or {}).get("judge") or {}
+    replies = list(saved.get("replies") or []) if saved is not None else \
+        reply_texts(pathlib.Path(att["artifacts"]) / qid)
     try:
-        v = run_judge(case, att, a, pathlib.Path(att["artifacts"]), "", "", False)
+        v = run_judge(case, att, a, pathlib.Path(att["artifacts"]), "", "", False, replies=replies,
+                      code=was if saved is not None and was.get("scorer") == "code" else None)
     except Exception as e:  # the answer run records a judge that raised the same way
         v = {"verdict": None, "reason": f"judge_error: {e}"[:200], "confidence": None}
     if s.get("tally") == "first" and v.get("scorer") == "llm" and "," in str(v.get("judge_votes") or ""):
         # The first saved vote alone, as a run judged once records it.
-        one = saved_votes(pathlib.Path(att["artifacts"]) / qid)[0]
+        one = votes_of(replies)[0]
         v = {**one, "judge_votes": one.get("raw_verdict"), "judge_agree": None}
-    recorded = recorded_scores(pathlib.Path(att["artifacts"]).parent).get(qid) or {}
+    # A reply read back carries no cost: the stored verdict kept it, or the run on its score event.
+    recorded = {"judge_cost_usd": was.get("judge_cost_usd"), "golden_revision": saved.get("golden_revision")} \
+        if saved is not None else recorded_scores(pathlib.Path(att["artifacts"]).parent).get(qid) or {}
     if v.get("scorer") == "llm" and not v.get("judge_cost_usd"):
-        # A reply read back carries no cost: the run kept it on its score event.
         v["judge_cost_usd"] = recorded.get("judge_cost_usd") or None
     hits = settle_verdict(v, case, att)
     outcome = score_rules.row_outcome(v)
@@ -208,6 +221,8 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
             "question_sha": att.get("question_sha"),
             "golden_revision": recorded.get("golden_revision", key.get("goldenRevision")),
             "no_golden": v.get("verdict") is None and str(v.get("reason") or "").startswith("golden_"),
+            # The judge's replies the verdict was read from, first vote first.
+            "replies": replies,
             "search": found, "need_rows": needs}
 
 
@@ -238,9 +253,11 @@ def totals(verdicts: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str
 
 
 def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
-          by: values.Scorer | None = None) -> values.Scorecard:
+          by: values.Scorer | None = None, saved: dict[str, dict[str, Any]] | None = None) -> values.Scorecard:
     """One verdict per measured item, in the measurement's order: none is
-    dropped. `by` is the Scorer (default: `scorer(m)`, the run's own reading)."""
+    dropped. `by` is the Scorer (default: `scorer(m)`, the run's own reading).
+    `saved` is qid -> the stored verdict of the Scorecard made again, whose
+    judge replies are read instead of the run folder's."""
     by = by or scorer(m)
     if m.instrument != INSTRUMENT:
         raise ValueError(f"Refused: this scorer is for the {INSTRUMENT} instrument, got a {m.instrument} "
@@ -251,7 +268,7 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
     by_key = {x["qid"]: x for x in k.items}
     by_item = {x["qid"]: x for x in workload.items}
     verdicts = [verdict(it, by_key.get(it["qid"]), by_item.get(it["qid"], {}), pathlib.Path(workload.set_dir),
-                        by.settings) for it in m.items]
+                        by.settings, None if saved is None else saved.get(it["qid"], {})) for it in m.items]
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
@@ -292,7 +309,7 @@ def workload_now(a: Any, st: Any, w: values.Workload) -> tuple[values.Workload, 
 
 def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Scorer,
               ctx: dict[str, Any]) -> values.Scorecard:
-    return score(m, goldens(pathlib.Path(ctx["set"]), w.id), w, by)
+    return score(m, goldens(pathlib.Path(ctx["set"]), w.id), w, by, ctx.get("saved"))
 
 
 def keep_rule(a: Any) -> dict[str, Any]:
@@ -323,7 +340,9 @@ def _spec():
         name=INSTRUMENT, loop="quality", statuses=tuple(STATUSES), measure=measure_cli, live=False,
         workload_now=workload_now, scorer=lambda a, st, m, w: scorer(m, tally=a.tally, veto=not a.no_veto),
         context=lambda a: {"set": str(a.set) if a.set else None},
-        context_of=lambda sc, w: {"set": w.set_dir}, score=score_cli, line=line,
+        # Made again, each verdict's judge replies come from the stored one.
+        context_of=lambda sc, w: {"set": w.set_dir, "saved": {v["qid"]: v for v in sc.items}},
+        score=score_cli, line=line,
         headline=("working pass rate", "working_pass_rate"), keep_rule=keep_rule, pooled=True,
         rest_totals=lambda vs, t: totals(vs, t.get("settings")),
         # A failure is any verdict that is not a pass, near included, as accept.py counts it.
@@ -907,7 +926,11 @@ def tally_votes(votes: list[dict[str, Any]]) -> dict[str, Any]:
 
 def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
               art: pathlib.Path, rubric: str, model_src: str,
-              reexec: bool) -> dict[str, Any]:
+              reexec: bool, replies: list[str] | None = None,
+              code: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One verdict. In a rebuild, `replies` are the judge's saved replies
+    (None reads them from `art`) and `code` a stored code-scorer verdict
+    (None scores the saved rows again when the run code-scored the case)."""
     g = case.get("golden") or {}
     # A truncated attempt is not evidence about the model, so it is never
     # judged -- and this is checked FIRST, ahead of the golden refusal and
@@ -995,10 +1018,12 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
         return vetoed(hits)
 
     if a.rebuild and not a.rejudge:
-        saved = saved_votes(art / case["qid"])
+        saved = votes_of(reply_texts(art / case["qid"]) if replies is None else replies)
         if saved:
             return saved[0] if len(saved) == 1 else tally_votes(saved)
-        if (art / case["qid"] / "code_score.json").exists():
+        if code is not None:
+            return dict(code)
+        if replies is None and (art / case["qid"] / "code_score.json").exists():
             return code_score(case, att, predicted_rows(case, att, art), a.set_dir) \
                 or {"verdict": None, "reason": "no_saved_verdict", "confidence": None}
         return {"verdict": None, "reason": "no_saved_verdict", "confidence": None}
@@ -1093,15 +1118,21 @@ def vote_file(n: int) -> str:
     return "judge.md" if n == 1 else f"judge-{n}.md"
 
 
-def saved_votes(case_dir: pathlib.Path) -> list[dict[str, Any]]:
-    """Every saved judge vote for a case, parsed, first vote first. A rebuild
-    reads them back rather than paying the judge again."""
+def reply_texts(case_dir: pathlib.Path) -> list[str]:
+    """The judge's saved replies for a case, first vote first."""
     out = []
     for n in range(1, JUDGE_VOTES + 1):
         f = case_dir / vote_file(n)
         if not f.exists():
             break
-        out.append(parse_verdict(f.read_text()))
+        out.append(f.read_text())
+    return out
+
+
+def votes_of(replies: list[str]) -> list[dict[str, Any]]:
+    """The judge's replies for a case, parsed, first vote first. A rebuild
+    reads them back rather than paying the judge again."""
+    out = [parse_verdict(t) for t in replies]
     if len(out) == 1:
         out[0] = {**out[0], "scorer": "llm", "judge_votes": out[0].get("raw_verdict"),
                   "judge_agree": None}
