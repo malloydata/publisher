@@ -471,7 +471,8 @@ function registerConnectionRoutes(
       ) => Promise<unknown>,
    ) => {
       // A client that goes away cancels the statement it started, where the
-      // driver allows: the slot is released on `close`.
+      // driver allows. A statement the driver cannot stop keeps the slot until
+      // it settles (holdQuerySlotUntil, through raceStatementAbort).
       app.post(
          `${conn}${suffix}`,
          querySlots.middleware,

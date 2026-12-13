@@ -28,7 +28,7 @@ the full note for each change.
 
 Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
 made it: #2285, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2479, #2480, #2482, #2483, #2485,
-#2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2505 and #2507. One row, #2472, was
+#2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505 and #2507. One row, #2472, was
 already released in 0.24.1 and matters only when upgrading from 0.24.0. Until the release, the
 [Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
 change, including those that need no action.
@@ -41,7 +41,9 @@ dot-directory (`.shared/…`) that a model reaches, written with both `#@ persis
 `#(materialize)` (`materialize-invalid`, as the same declaration in a model's own file always did;
 remove one of the two annotations before upgrading); a malformed `#(column)` note on an extract
 query's output field ([Extracts](#extracts-2494)); and a note on the retired `#(dbt)` or `#(ingest)`
-route, or a bare tag opening with the newly reserved word `pipeline` (`# pipeline …`)
+route, or a bare tag opening with the newly reserved word `pipeline` (`# pipeline …`), or a bare tag
+named for any owned route in a view's or query's stage (a renderer tag there, such as
+`# column { width=3 }`, still loads)
 ([below](#dbt-and-ingest-are-retired-for-pipeline-2498)). On the operator side, a DuckDB
 connection whose attached Postgres database does not fit its database's session cap is refused at
 load ([Postgres sessions](#postgres-sessions-2461)).
@@ -65,6 +67,7 @@ retired route, so removing a note on one changes nothing a package does.
 | A near miss of a route: `#(pipline)`, or of a retired one (`#(dbtt)`, `#(ingests)`) | `#(pipline)` loaded with no finding; `#(dbtt)` and `#(ingests)` warned as near misses of `#(dbt)` and `#(ingest)` | Warns `annotation-near-miss`, pointing at `#(pipeline)` | Fix the spelling |
 | A `-key` then `key=` pair on a reserved or retired route (`#(pipeline)`, `#(test)`, `#(contract)`) | Warned `annotation-deleted-key-reset` | No warning: a reserved route's notes are never checked | Nothing |
 | A bare tag opening with `pipeline` (`# pipeline …`, `## pipeline …`) | Loaded: a render tag nothing reads | **Stricter:** fails the load, `pipeline-invalid`, as a bare tag named for any owned route does | Rename the tag |
+| A bare tag named for any owned route (`# doc …`, `# test …`, `# dbt …`, `# preaggregate …`) above a field in a view's or a query's stage (`view: v is { # doc x … group_by: a }`) | Loaded: not checked there | **Stricter:** fails the load with the code it already had on a source or a field (`doc-invalid`, `test-invalid`, `dbt-retired`, `rollup-invalid`, …) (#2504) | Rename the tag, or write the bracketed route it was reaching for; for `# dbt`, whose route is retired, that is `#(pipeline) dbt=…` |
 
 ### `#@ persist` on a source is `#(materialize)` (#2395)
 
@@ -329,10 +332,15 @@ carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest
 ### Query cancellation metric
 
 - **New counter.** `publisher_query_cancelled_total{reason,surface,dialect,cancelled_at_driver}`
-  counts every query cancelled by a timeout or a client that went away, and whether the database
-  was told to stop the statement ([cancelling a running query](configuration.md#cancelling-a-running-query)).
+  counts every query cancelled by a timeout or a client that went away, and whether its driver
+  supports cancel and was asked to stop the statement, not whether it stopped ([cancelling a running query](configuration.md#cancelling-a-running-query)).
   `publisher_query_timeout_total` still counts every 504, now including a timed-out query whose
   driver finished late, which 0.24.x answered `200` (#2493).
+- **A statement the driver cannot stop keeps its slot.** A `sqlSource` or `sqlTemporaryTable`
+  answered at the timeout or a disconnect while its statement runs on (any driver but DuckDB's)
+  now holds its `PUBLISHER_QUERY_MAX_CONCURRENT` slot until the statement settles, or for at most
+  twice `PUBLISHER_QUERY_TIMEOUT_MS`, where 0.24.x released it at the answer. At the cap, a request
+  may be refused `503` until that statement ends (#2504).
 
 ### The admin listener
 

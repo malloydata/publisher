@@ -1075,7 +1075,7 @@ can be observed and tuned in production. The most useful series for this work:
 | `publisher_query_admission_rejections_total{environment}`                                     | Counter        | 503s from the memory governor at the query layer. Hot environments stand out via the label.                                                                      |
 | `publisher_package_admission_rejections_total{environment,reason}`                            | Counter        | 503s from the memory governor at the package-load layer.                                                                                                         |
 | `publisher_query_timeout_total{timeout_ms}`, `publisher_query_timeout_ms`                     | Counter, gauge | 504 firings and the live `PUBLISHER_QUERY_TIMEOUT_MS` value.                                                                                                     |
-| `publisher_query_cancelled_total{reason,surface,dialect,cancelled_at_driver}`                 | Counter        | Queries cancelled before they answered: `reason` is `timeout` (a 504) or `client` (the caller went away; recorded as 499). `surface` is `model` (the REST model query route), `mcp` (MCP `execute_query`, the report panel and `get_context`'s value lookups) or `connection_sql` (`sqlQuery`, `sqlSource`, `sqlTemporaryTable`). `dialect` is the connection's Malloy dialect (`unknown` when it could not be read). `cancelled_at_driver` is `true` when the database was told to stop the statement, and `false` when it was not: the statement ran on, and Publisher either waited for it to end (a driver whose `runSQL` ignores the abort: MySQL, Trino) or answered without it (`sqlSource`, `sqlTemporaryTable`); see [cancelling a running query](#cancelling-a-running-query). |
+| `publisher_query_cancelled_total{reason,surface,dialect,cancelled_at_driver}`                 | Counter        | Queries cancelled before they answered: `reason` is `timeout` (a 504) or `client` (the caller went away; recorded as 499). `surface` is `model` (the REST model query route), `mcp` (MCP `execute_query`, the report panel and `get_context`'s value lookups) or `connection_sql` (`sqlQuery`, `sqlSource`, `sqlTemporaryTable`). `dialect` is the connection's Malloy dialect (`unknown` when it could not be read). `cancelled_at_driver` is `true` when the statement's driver supports cancel and was asked to cancel it (DuckDB interrupted by Publisher, or the abort handed to Snowflake, BigQuery, Databricks or SQL Server, or the session broker's cancel to Postgres). It does not confirm that the database stopped the statement: one that had already finished, or a cancel the database ignored, still counts `true`; an exact count needs a per-driver hook in `@malloydata/db-*` that reports the cancel's outcome. `false` means no cancel was asked for: the statement ran on, and Publisher either waited for it to end (a driver whose `runSQL` ignores the abort: MySQL, Trino) or answered without it (`sqlSource`, `sqlTemporaryTable`); see [cancelling a running query](#cancelling-a-running-query). |
 | `publisher_query_concurrency_rejections_total{http.route,limit}`                              | Counter        | 503s from the per-pod concurrency cap, labeled by route: an HTTP route, including `compile` and `sqlSource`, or an MCP tool (`mcp:executeQuery`, `mcp:compile`). |
 | `publisher_load_rejections_total{cause}`                                                      | Counter        | 503 `LOAD_BUSY` and 409 `LOAD_IN_PROGRESS` from the admin API's table writes (loads, `{source}` PUTs, defines and compactions), by cause: `slot` (no load slot freed within 60 seconds), `lock` (the table is locked by another write), `lost` (the lock's connection was lost), `predecessor` (an earlier write's catalog connection would not end, whether or not the request has an `Idempotency-Key`) or `in_progress` (a send of the same `Idempotency-Key` was still running when the 30-second wait ended). |
 | `publisher_query_active_slots`, `publisher_query_max_slots`                                   | Gauges         | Live in-flight slot count and cap — render utilization as `active / max`.                                                                                        |
@@ -1110,10 +1110,18 @@ stops depends on the driver:
 This covers the model query route, MCP `execute_query` and the report panel, and the raw SQL routes
 `sqlQuery`, `sqlSource` and `sqlTemporaryTable`. `sqlSource` and `sqlTemporaryTable` run a driver call
 that takes no abort, so only DuckDB and Postgres stop their statement (Postgres's on its brokered
-session, cancelled as above); elsewhere Publisher stops waiting and answers at the deadline or the
-disconnect while the database finishes. Where the statement runs to its end, a `504` does not
+session, cancelled as above); elsewhere Publisher stops waiting and
+answers at the deadline or the disconnect while the database finishes. That request keeps its
+concurrency slot (`PUBLISHER_QUERY_MAX_CONCURRENT`), and counts as in flight for the memory
+governor, until the database call settles, so work still running in the database is never
+invisible to either. The hold is bounded: a call still unsettled twice `PUBLISHER_QUERY_TIMEOUT_MS`
+after it started (twice the 5-minute default when the timeout is `0`), such as one on a dead
+connection, is let go with a warning naming the route, dialect and elapsed time, so a hung call
+cannot pin the pod at the cap or keep the memory governor from reading the process as idle. The
+statement may still be running in the database then. Where the statement runs to its end, a `504` does not
 mean it was undone: a raw write may have been applied. `publisher_query_cancelled_total` counts each
-one, with `cancelled_at_driver` saying which happened.
+one, with `cancelled_at_driver` saying whether the driver was asked to cancel the statement (not
+whether the cancel took effect).
 
 ## Core operation metrics, logs and traces
 
