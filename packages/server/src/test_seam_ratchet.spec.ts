@@ -37,7 +37,7 @@ const ALSO_SEAMS: Record<string, string> = {
  */
 const UNGUARDED: Record<string, string> = {
    "package_load/package_load_pool.ts#__setPackageLoadPoolForTests":
-      "the standalone conformance CLI (scripts/v1-cutover-conformance.ts) and tests/perf/chain_depth_load_bench.ts swap the pool outside bun test",
+      "the standalone conformance CLI (packages/server/scripts/v1-cutover-conformance.ts) and tests/perf/chain_depth_load_bench.ts swap the pool outside bun test",
    "package_load/package_load_pool.ts#__setPackageLoadPoolFactoryForTests":
       "the standalone conformance CLI sets the pool factory outside bun test",
    "package_load/package_load_pool.ts#isShutDownForTests":
@@ -130,6 +130,45 @@ function seamsOf(file: string, sf: ts.SourceFile): Seam[] {
    return seams;
 }
 
+/**
+ * Where `sf` reaches a seam outside a seam's own body, as "<file>:<line>
+ * <name>". A plain import is not a use (what it binds is caught where it is
+ * called), but an aliased one is: `import { x as y }` would hide the calls
+ * behind a name this scan does not know, so aliasing a seam is refused.
+ */
+function seamUsesIn(
+   sf: ts.SourceFile,
+   names: ReadonlySet<string>,
+   seamNodes: ReadonlySet<ts.Node>,
+): string[] {
+   const uses: string[] = [];
+   const report = (node: ts.Node, text: string) => {
+      const { line } = sf.getLineAndCharacterOfPosition(node.getStart());
+      uses.push(`${rel(sf.fileName)}:${line + 1} ${text}`);
+   };
+   const visit = (node: ts.Node) => {
+      // A seam's own body may reach another seam (a reset that resets the
+      // shared instruments), so do not look inside one.
+      if (seamNodes.has(node)) return;
+      if (ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) {
+         const original = (node.propertyName ?? node.name).text;
+         if (names.has(original) && node.propertyName !== undefined) {
+            report(node, `${original} aliased as ${node.name.text}`);
+         }
+         return;
+      }
+      if (
+         (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) &&
+         names.has(node.text)
+      ) {
+         report(node, node.text);
+      }
+      ts.forEachChild(node, visit);
+   };
+   visit(sf);
+   return uses;
+}
+
 function scan(): {
    seams: Seam[];
    productionUses: string[];
@@ -138,24 +177,9 @@ function scan(): {
    const seams = parsed.flatMap(({ file, sf }) => seamsOf(file, sf));
    const names = new Set(seams.map((s) => s.name));
    const seamNodes = new Set(seams.map((s) => s.node));
-   const productionUses: string[] = [];
-   for (const { file, sf } of parsed) {
-      const visit = (node: ts.Node) => {
-         // A seam's own body may reach another seam (a reset that resets the
-         // shared instruments), so do not look inside one.
-         if (seamNodes.has(node)) return;
-         if (ts.isImportDeclaration(node)) return;
-         if (
-            (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) &&
-            names.has(node.text)
-         ) {
-            const { line } = sf.getLineAndCharacterOfPosition(node.getStart());
-            productionUses.push(`${rel(file)}:${line + 1} ${node.text}`);
-         }
-         ts.forEachChild(node, visit);
-      };
-      visit(sf);
-   }
+   const productionUses = parsed.flatMap(({ sf }) =>
+      seamUsesIn(sf, names, seamNodes),
+   );
    return { seams, productionUses };
 }
 
@@ -188,6 +212,43 @@ describe("test seams", () => {
 
    it("has no production caller for any seam", () => {
       expect(productionUses).toEqual([]);
+   });
+
+   it("catches a seam reached by name, through an alias, or re-exported", () => {
+      const fixture = (text: string) =>
+         seamUsesIn(
+            ts.createSourceFile(
+               path.join(SRC_DIR, "service/fixture.ts"),
+               text,
+               ts.ScriptTarget.Latest,
+               true,
+            ),
+            new Set(["allowGivenTermJoinsForTests"]),
+            new Set(),
+         );
+      const at = "./materialization/serve/join_rollup";
+      expect(
+         fixture(
+            `import { allowGivenTermJoinsForTests } from "${at}";\nallowGivenTermJoinsForTests();\n`,
+         ),
+      ).toEqual(["service/fixture.ts:2 allowGivenTermJoinsForTests"]);
+      expect(
+         fixture(
+            `import { allowGivenTermJoinsForTests as _y } from "${at}";\n_y();\n`,
+         ),
+      ).toEqual([
+         "service/fixture.ts:1 allowGivenTermJoinsForTests aliased as _y",
+      ]);
+      expect(
+         fixture(
+            `import * as jr from "${at}";\njr.allowGivenTermJoinsForTests();\n`,
+         ),
+      ).toEqual(["service/fixture.ts:2 allowGivenTermJoinsForTests"]);
+      expect(
+         fixture(`export { allowGivenTermJoinsForTests as y } from "${at}";\n`),
+      ).toEqual([
+         "service/fixture.ts:1 allowGivenTermJoinsForTests aliased as y",
+      ]);
    });
 });
 
