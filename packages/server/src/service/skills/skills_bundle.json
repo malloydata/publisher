@@ -862,12 +862,12 @@
                "size": 7074
             },
             "templates/history-package/candidates.malloy": {
-               "digest": "sha256:0ed159cf3941a72d27f6a36fa903d8ddfd56c87453a10294355311a573ce6199",
-               "size": 6055
+               "digest": "sha256:ff4d58b938a90af2ff33ac59a999eb50832fb09bcba3d251bb175fd263eee6ff",
+               "size": 6541
             },
             "templates/history-package/changes.malloy": {
-               "digest": "sha256:40714364221a74426be3b697589acd43a21df73d2e754e4f98aec27439dc4bc2",
-               "size": 56451
+               "digest": "sha256:27b8b3916a614c00576f55055673bd8c46cdc9b954753ed969d66bf5514c5c45",
+               "size": 56399
             },
             "templates/history-package/checks.malloy": {
                "digest": "sha256:fbe7d7c93332030182291272b039ee92482b03a18bea829fbb4d60b6571ff0da",
@@ -886,12 +886,12 @@
                "size": 30608
             },
             "templates/history-package/measured.malloy": {
-               "digest": "sha256:c22ba4a9dc2646e0ed9d56b59d5da8b99cc33948e3c6af80fddb23489b124900",
-               "size": 5802
+               "digest": "sha256:625a636721652f24ad6c12ed1f9165bb89ef3f7fa63a0f9f1c71e27719c72761",
+               "size": 5763
             },
             "templates/history-package/measurements.malloy": {
-               "digest": "sha256:6502147f3b0ad38fe5d8cfbfdd13d4ddfd09f0d73d9a38931f80977a06045bab",
-               "size": 7095
+               "digest": "sha256:97c3a4f2446d81bcf1d811aa921fc719870cf7fd5cf28915d89cc5f4f66b43ba",
+               "size": 8320
             },
             "templates/history-package/public/app.css": {
                "digest": "sha256:1e9b0b7fc534227025dcabb4b024bba2cd578834811a6609fb46ea6a1342a169",
@@ -934,8 +934,8 @@
                "size": 10765
             },
             "templates/history-package/replays.malloy": {
-               "digest": "sha256:ee73ba8eae9b42bd9a75afd24b74017b6fd87bb8d08eba2f7b2d7e748d463fb0",
-               "size": 5156
+               "digest": "sha256:64fba9f2a2297e51ee74e1ac123209b0abf1acdace647d1cdfe3c2932f189c40",
+               "size": 5006
             },
             "templates/history-package/runs.malloy": {
                "digest": "sha256:7e9e5549bd08ebc406aeb55e836392288472619905330fea8cc83681881ed68f",
