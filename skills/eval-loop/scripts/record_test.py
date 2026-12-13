@@ -2495,6 +2495,23 @@ class SearchFirstTest(Base):
         self.assertIn("next: no description edit moves an open search finding", shown)
         self.assertIn("--edit-kind structure (aimed at", shown)
 
+    def test_a_model_versions_fields_are_read_under_whichever_subject_holds_them(self):
+        """An answer run's Subject and the search check's pin of the same model are two Subjects, and the
+        fields are stored once. An edit that stood directly on the base read no fields for it, so every
+        field of the edit counted as one it added, and the overfit note named eight siblings."""
+        from boxes import fixtures, store as box_store
+        st = box_store.Store(self.out, TARGET)
+        run = dataclasses.replace(fixtures.SUBJECT, mcp_url="http://run/mcp")
+        self.assertNotEqual(run.id, fixtures.SUBJECT.id)
+        st.write_subject(run), st.write_subject(fixtures.SUBJECT)
+        st.write_subject_fields(fixtures.SUBJECT.id, [{"model_path": "m.malloy", "source": "s", "name": "total",
+                                                       "kind": "measure", "described": True, "indexed": False}])
+        self.assertIsNone(st.subject_fields(run.id))
+        self.assertEqual([f["name"] for f in record.version_fields(st, run.id)], ["total"])
+        self.assertEqual([f["name"] for f in record.version_fields(st, "sb-unknown", fixtures.SUBJECT.content_hash)],
+                         ["total"])
+        self.assertIsNone(record.version_fields(st, "sb-unknown"))
+
     def test_a_refusal_that_cuts_its_list_of_findings_says_so(self):
         """Paid run 8, item 12: "7 search finding(s) search can test are open", then five, with no word
         that two were left out."""

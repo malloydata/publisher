@@ -3310,7 +3310,9 @@ def overfit_notes(a, st: State) -> list[dict]:
     for c in kept:
         added = set()
         if c.get("subject") and c.get("stands_on"):
-            added = key(store.subject_fields(c["subject"])) - key(store.subject_fields(c["stands_on"]))
+            # With no fields stored for the version it stands on, nothing says what it added: none, not all.
+            on = version_fields(store, c["stands_on"])
+            added = key(version_fields(store, c["subject"])) - key(on) if on is not None else set()
         touched = compare_rules.edit_touched(added, c.get("targets") or [], cases)
         # Kept at search: the search rule kept it, and its answer check only showed it lost no question.
         # Kept at an answer check: aimed at a question's answer and kept by the keep rule.
@@ -5948,6 +5950,22 @@ def reach_tries(a, store, s, runs: list[str], aimed: list[str], send, timeout: i
     return out
 
 
+def version_fields(store, subject_id: str, content_hash: str | None = None) -> list[dict] | None:
+    """The fields of a Subject's model version: those Pin stored for it, else those stored for another
+    Subject of the same content (an answer run's Subject and the search check's pin of the same model
+    are two Subjects, and the fields are stored once). None when no Subject of that content has any.
+    An edit that stands directly on the base stands on a run's Subject: read by its id alone, its
+    fields were missing, and every field of the edit read as one the edit added."""
+    got = store.subject_fields(subject_id)
+    if got:
+        return got
+    content = content_hash or next((r.get("content_hash") for r in store.rows("subject", subject_id=subject_id)), None)
+    if not content:
+        return None
+    return next((fs for fs in (store.subject_fields(r["subject_id"])
+                               for r in store.rows("subject", content_hash=content)) if fs), None)
+
+
 def then_out_of_reach(a, store, label: str):
     """(qid, need) -> was this need already out of reach of the searches a stored try sent, on the model
     that try was measured on? Yes when that model had the field (the fields Pin stored for the run's
@@ -5962,11 +5980,8 @@ def then_out_of_reach(a, store, label: str):
     try:
         run = run_dir(a, label)
         subject = pin.subject_of_run(json.loads((run / "run.json").read_text()))
-        # The fields of that model version, under whichever Subject Pin stored them (the run's own, or the
-        # search check's pin of the same content).
-        ids = [subject.id, *(r["subject_id"] for r in store.rows("subject", content_hash=subject.content_hash))]
-        fields = next((fs for fs in (store.subject_fields(i) for i in dict.fromkeys(ids)) if fs), [])
-        had = {(f["kind"], f["source"], f["name"]) for f in fields}
+        had = {(f["kind"], f["source"], f["name"])
+               for f in version_fields(store, subject.id, subject.content_hash) or []}
         events = ledger.read_jsonl(run / "events.jsonl")
     except (Refused, SystemExit, OSError, ValueError, KeyError, pin.PinRefused):
         return lambda qid, need: False
@@ -6119,7 +6134,7 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
     key = lambda fs: {(f.get("source"), f.get("name"), f.get("kind")) for f in fs or []}  # noqa: E731
     cand = cand or {}
     on = edit_stands_on(st, base, cand)
-    before = store.subject_fields(on[0]["subject"])
+    before = version_fields(store, on[0]["subject"], on[0].get("model"))
     # Whether the edit changed the model's fields is read once, here, by Propose's rule
     # (propose_rules.search_reach): it says whether the routes are written again and whether the free
     # search check runs before the answer run (search_before_answers).
