@@ -89,7 +89,9 @@ something to check.
      <qid> --clear --reason "..."`. Until then the question is left out of
      the targets.
 4. **Store what you settled**, one command each. (Started by `R`: skip the
-   commands; derive as in 4.1 and reply.) `R repair` refuses while a
+   commands; derive as in 4.1 and reply.) You write for the conductor, so run
+   each as `R_HOLDER=<the conductor's holder> R repair ...`: the conductor's
+   lock refuses any other name, and its refusal prints that holder. `R repair` refuses while a
    candidate is open, so the conductor decides or rejects it first. Once
    stored, `R repair` judges the base's answers to that question again under
    the new golden and prints how often the base passed before and after: the

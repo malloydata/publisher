@@ -702,6 +702,21 @@ class PiecesTest(record_test.Base):
         finally:
             os.environ.pop("R_HOLDER", None)
 
+    def test_a_repair_agent_writes_under_the_conductors_holder_name(self):
+        # The repair agent is started by the conductor and writes for it. Under
+        # its own name R refuses, and the refusal says how to run it.
+        os.environ["R_HOLDER"] = "conductor"
+        try:
+            self.R("begin", "--task", "improve-quality", "--target", TARGET)
+            os.environ["R_HOLDER"] = "repair agent"
+            msg = self.refused("repair", "--qid", "q1", "--clear", "--reason", "the doubt was the model's")
+            self.assertIn("R_HOLDER=conductor R repair", msg)
+            os.environ["R_HOLDER"] = "conductor"
+            self.assertNotIn("another conductor", self.refused("repair", "--qid", "q1", "--clear",
+                                                               "--reason", "the doubt was the model's"))
+        finally:
+            os.environ.pop("R_HOLDER", None)
+
     def test_a_lock_another_conductor_creates_after_the_check_still_refuses(self):
         # Both begins found no lock (three reads: held before, held by another, this
         # place); the other one wrote its lock first.

@@ -1940,13 +1940,18 @@ def lock_holders(a) -> list[tuple[pathlib.Path, dict]]:
     return out
 
 
-def lock_refusal(held: list[tuple[pathlib.Path, dict]]) -> Refused:
+def lock_refusal(held: list[tuple[pathlib.Path, dict]], verb: str = "") -> Refused:
     place, lk = held[0]
     mins = int(lock_age(lk) // 60)
+    # A repair agent the conductor started writes for that conductor, so it
+    # runs R under the conductor's holder name (repair-agent.md, step 4).
+    agent = (f"if you are a repair agent the conductor started, run it as the conductor: "
+             f"R_HOLDER={shlex.quote(str(lk.get('holder')))} R repair ...; otherwise "
+             if verb == "repair" else "")
     return Refused(f"another conductor holds this run's lock: {lk.get('holder')} (workflow "
                    f"{lk.get('workflow') or 'not begun'}, out folder {lk.get('out')}, last active {mins} min ago; "
                    f"lock in {place}). Two conductors in one run or worktree build the same thing twice.",
-                   f"let it finish; if it is gone, R unlock --force (the lock also expires after "
+                   f"{agent}let it finish; if it is gone, R unlock --force (the lock also expires after "
                    f"{LOCK_TTL_S // 3600} hours without an R command)")
 
 
@@ -2005,7 +2010,7 @@ def check_lock(a) -> None:
     lock; refresh this conductor's own."""
     held = lock_holders(a)
     if held:
-        raise lock_refusal(held)
+        raise lock_refusal(held, a.command)
     st = State.load(a.out)
     if st.get("workflow") and st.get("step"):
         take_lock(a, st.get("workflow"))
