@@ -105,8 +105,8 @@
                "size": 1870
             },
             "scripts/ledger.py": {
-               "digest": "sha256:5f204538e8fb2b73c653be35ec76c1a71601c0537df61c0c03d85f729c90c728",
-               "size": 45847
+               "digest": "sha256:860518a791460db2cd2596b64ba1d80502e54e29a14a8b0ea3b5b672e7769b94",
+               "size": 46069
             },
             "scripts/mcp_payload.py": {
                "digest": "sha256:554a741db45a8df6a69ca7e2a70b7a3a0bf33b85d333d55b5ed36adb3633c236",
@@ -418,8 +418,8 @@
                "size": 981
             },
             "scripts/accept.py": {
-               "digest": "sha256:59c08913d4930e8a22e157016bca2fc408b81e7ec9397e3072e115d6baf6a6de",
-               "size": 25951
+               "digest": "sha256:16fe03cc830b52c9e6fdb5436e87ead66d22e87708c4c73d959ed2232fc921f3",
+               "size": 26414
             },
             "scripts/agent_harness.py": {
                "digest": "sha256:4beb10c5aae4f5f8c116eaea913260b041ba852dd529ef9f274aee3c0b71353a",
@@ -450,8 +450,8 @@
                "size": 4679
             },
             "scripts/boxes/chain.py": {
-               "digest": "sha256:3e6f39c0dcc20142ac5adf64240b7a337ffc3289eb2680bca32e5133a740cb2a",
-               "size": 10391
+               "digest": "sha256:afdb8daade6cd59264efee85e6284d467db8fce28081e466ff2f64cd38a6b4d4",
+               "size": 14645
             },
             "scripts/boxes/collect_rules.py": {
                "digest": "sha256:badcb0336e0744450efa99593e2de59b02e2baca93a044c77945b3350ab25e98",
@@ -466,12 +466,12 @@
                "size": 3840
             },
             "scripts/boxes/decide.py": {
-               "digest": "sha256:3d1354d7ba1d80854d5248a6ee3d066ecfa3deecb39f9dd7c027b1f74c77bd2e",
-               "size": 17885
+               "digest": "sha256:54bf8f641ca0c22c0dff93d2b24d8a421fa253ae11dc9d0321e7632a2afd0476",
+               "size": 20358
             },
             "scripts/boxes/decide_rules.py": {
-               "digest": "sha256:8eb6b138269081ba5da55f446af9f10bd4aef66a0ade92100a478739cb7b8b4e",
-               "size": 21427
+               "digest": "sha256:57c9c863dd155c5ff16c2bd10f78eea57c59c172a02e1affa0d8da2f2c7668a1",
+               "size": 21480
             },
             "scripts/boxes/diagnose_rules.py": {
                "digest": "sha256:3b46437b4392653c39b1a1ad884a9413de638ca8dd04d59dd41a4478958ad369",
@@ -546,8 +546,8 @@
                "size": 56869
             },
             "scripts/boxes/score_replay.py": {
-               "digest": "sha256:911c5d87bf6e3727cd533a1b59c5eaddf0dc195517de23e83b54c7a941a9466f",
-               "size": 20728
+               "digest": "sha256:bc39090297d258c685acbadc4705168ef33b2b91b57541e2e63a6aece40fe1c6",
+               "size": 21249
             },
             "scripts/boxes/score_rules.py": {
                "digest": "sha256:0060b6afc990bf8d5e1bd67380d0ba7f8f77d6f6f173e832722217955f2b3d50",
@@ -586,8 +586,8 @@
                "size": 15722
             },
             "scripts/build_speed_package.py": {
-               "digest": "sha256:df1a42c7b80cdbafbb5e09ce08e8e3b71708d0eb400ca2b72e7a3e7d959e68a2",
-               "size": 6621
+               "digest": "sha256:68e60ff8abd1ad21e23f72b9151d8dfa3112dcad0450ad21b572a1e0abcffb7b",
+               "size": 6682
             },
             "scripts/check_judge.py": {
                "digest": "sha256:39a903a16e0c6fe9541e717a3f8055b8e4e9e1763d89159c3379505d633d5ed0",
@@ -638,8 +638,8 @@
                "size": 31454
             },
             "scripts/flip_table.py": {
-               "digest": "sha256:2f7f5b00cf1387ed7c613b55d1a6a204c9b4b6045889bd4d49f3b7819c7b0ff6",
-               "size": 40956
+               "digest": "sha256:346aca2062d6304bc04cf023ef58b6e3c8bb85407db412aec43d8633f8f30c7c",
+               "size": 40942
             },
             "scripts/flip_triage.py": {
                "digest": "sha256:371f64fb3afdb7169e4fac2effdacfeb7db8e9e1a298e813d7c3b7ea11a6c92e",
@@ -702,8 +702,8 @@
                "size": 19396
             },
             "scripts/optimize.py": {
-               "digest": "sha256:e189d2c85e98af24bd6d5d06ad9f4325cb16d6147771458adb3bde4a326eae80",
-               "size": 32436
+               "digest": "sha256:eeb87bb3ffae5c97a483c1be52baf5776708be56c9c6fde8f6859404be48b391",
+               "size": 32639
             },
             "scripts/predictions.py": {
                "digest": "sha256:1b1f0c5e9ac3c94b717bcc4fdbdfb766559b8203f2d79133c3c947d5eaf20324",
@@ -718,16 +718,16 @@
                "size": 11261
             },
             "scripts/query_replay.py": {
-               "digest": "sha256:dbc93ef297a6f5a0e7ce85ad7a27d23c4b08efe297a257752f4f86a34fe9fa45",
-               "size": 72785
+               "digest": "sha256:5b3e575e222555e70dd0365998a49d3b63c52d9a17b0e6157317c45d4f292fa9",
+               "size": 67591
             },
             "scripts/reconcile_jobs.py": {
                "digest": "sha256:72c6fae4c6e3869c3e502a8d8e8d916e0bb19403e7275e04d8fa5c5fd5687e8d",
                "size": 31369
             },
             "scripts/record.py": {
-               "digest": "sha256:2e5adf6f008f4539fbbe9b9a78d8cfd79b315c11d1b45a81f690a4489e990125",
-               "size": 502034
+               "digest": "sha256:6d99b7695f59286c1310f982ecd04ed55df73a79d59df9da7bbaae35101e0cb6",
+               "size": 504323
             },
             "scripts/retrieval_replay.py": {
                "digest": "sha256:4202a501c87947786b31e228c377ba485c7d5658c7ca907bc1ee55e670d28dfb",
@@ -750,8 +750,8 @@
                "size": 171476
             },
             "scripts/run_index.py": {
-               "digest": "sha256:1d4d1f252f1f7e95fc01fb0e7efc6c201d600449d1b552499d5442ce01433c7f",
-               "size": 18742
+               "digest": "sha256:17b9ffda3a0f8c2b5ee6731d631545862596132a145d5754c5ebf28ed3229cb8",
+               "size": 18848
             },
             "scripts/run_store.py": {
                "digest": "sha256:a7c4b63428109280ad73a0accd951f75c80f82da45473d6f3e2a9d8e5bc5c181",
@@ -830,8 +830,8 @@
                "size": 35655
             },
             "templates/history-package/public/app.js": {
-               "digest": "sha256:1758382a33b3b473bdc3a3aff65d6364b67fcf6a3a0ac468b454f646a1960022",
-               "size": 295598
+               "digest": "sha256:8db351346331d0dc5e9bae92013e5dd25bf14bee5f149c916b40f0cbbbfa1520",
+               "size": 295604
             },
             "templates/history-package/public/guide.js": {
                "digest": "sha256:988867159ede020f2ba5da8fb0d864fdd03360d8df8519abdbcffeb58bc9de8a",
@@ -842,16 +842,16 @@
                "size": 1111
             },
             "templates/history-package/public/rules.json": {
-               "digest": "sha256:0e0419a15e1097cc109b794efc83333433e27ae89f758c8c8b2ae3c5a0aae9bc",
-               "size": 8127
+               "digest": "sha256:c6ad01ea0f65da7b199f02524a508aef71ef83df3a4ab8105491f9d62ba26d93",
+               "size": 8215
             },
             "templates/history-package/public/words.js": {
-               "digest": "sha256:546444757c52ddc9150f8a612391deee40b15c66a34d259fb900a78824d483b4",
-               "size": 176258
+               "digest": "sha256:87ec40d51960c0f4d05917ffe5fb9232ce03de89356e97c97a7adf211108e946",
+               "size": 176424
             },
             "templates/history-package/public/words.test.mjs": {
-               "digest": "sha256:1e691b0fa34fb966de6d9b86ba67868f44a22a50bd13376513cdd25ce419ca0a",
-               "size": 145945
+               "digest": "sha256:5a2b26b642170625515c8db914a8383a014334345c74d3720079596147b10c89",
+               "size": 146013
             },
             "templates/optimization-package/history.malloy.tmpl": {
                "digest": "sha256:f9347a394fc2f1e0b777a0aa0213086114e34278b734afa9702b20537701097a",
