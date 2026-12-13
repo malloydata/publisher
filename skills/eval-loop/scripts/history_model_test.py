@@ -378,7 +378,7 @@ class LatencyBase(unittest.TestCase):
                                       "event": "kept"}])
         out = run_sql(d, "candidate_status", "select candidate_id, status, status_label from {x} order by 1")
         self.assertEqual(out.splitlines(), [
-            f'{wf}_c1,dropped,"tried, not kept: a call was slower with its tables by more than the band and the floor and its own measured noise"',
+            f'{wf}_c1,dropped,"tried, not kept: a call the change could touch was slower with its tables by more than the band and the floor and its own measured noise"',
             f'{wf}_c2,kept,"kept, built and checked"', f"{wf}_c3,kept,kept"])
 
 
@@ -402,8 +402,8 @@ class Timeline(unittest.TestCase):
                                             "kept,kept",
                                             "dropped,\"set aside, not kept\""])
         out = run_sql(d, "timeline", "select label from {x} where status = 'kept' order by \"at\" limit 1")
-        self.assertIn("kept at first; set aside at 16:23 when a later check said a call was slower with its "
-                      "tables by more than the band", out)
+        self.assertIn("kept at first; set aside at 16:23 when a later check said a call the change could touch was "
+                      "slower with its tables by more than the band", out)
         self.assertEqual(run_sql(d, "candidate_status", f"select status from {{x}} where candidate_id = '{wf}_c1'"),
                          "dropped")
 

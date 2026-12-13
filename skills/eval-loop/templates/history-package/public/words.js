@@ -36,7 +36,7 @@ export function keptWords(kind) {
   return RULES.kept_words[kind]
 }
 const share = (x) => `${Math.round(Number(x) * 100)}%`
-const latencyKeepWords = () => `A latency change is kept only when a stored table answered the queries it was aimed at, every answer stayed the same and could be checked, and no query got slower by more than ${share(rule('latency_band'))} and ${rule('min_delta_ms')} ms and, for a query answered live, its own measured noise; nothing requires a query to get faster.`
+const latencyKeepWords = () => `A latency change is kept only when a stored table answered the queries it was aimed at, every answer stayed the same and could be checked, and no query the change could touch got slower by more than ${share(rule('latency_band'))} and ${rule('min_delta_ms')} ms and, for a query answered live, its own measured noise; a query answered live whose SQL did not change cannot have been touched, so its move is the machine’s noise; nothing requires a query to get faster.`
 
 // GLOSSARY: the few words the app cannot avoid, each said in plain words. The workflows use the same words
 // (eval-loop/workflows/concepts.md, "The words"). A page explains any other word where it uses it.
@@ -1095,7 +1095,7 @@ export function latencyRules(o, domains = [], row = null) {
   return [
     `Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over ${slow}.`,
     'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
-    `Slower queries: a change is not kept when any one query gets slower by more than ${Math.round(band * 100)}% and ${minDelta} ms and, for a query answered live, its own measured noise. Nothing requires a query to get faster.`,
+    `Slower queries: a change is not kept when any one query it could touch gets slower by more than ${Math.round(band * 100)}% and ${minDelta} ms and, for a query answered live, its own measured noise. A query answered live whose SQL did not change cannot have been touched: its move is the machine’s noise. Nothing requires a query to get faster.`,
     o?.max_build_ms_per_day != null ? `Build budget: at most ${hoursWords(o.max_build_ms_per_day)} of table builds a day.` : null,
     cadence ? `Freshness: tables refresh ${cadence}${fresh.length === 1 ? `, so data is at most ${fresh[0]} hours old` : ''}.` : null,
     tails.length === 1 ? `Each source’s target: its slowest 5% of runs under ${secs(tails[0]).replace(/^1\.00 s$/, '1 second')}.` : tails.length > 1 ? 'Each source has its own target for its slowest 5% of runs.' : null,

@@ -3414,25 +3414,27 @@ class LatencyTest(Base):
         self.assertIn("Fix: R measure once more on the unchanged model: each query's moves between the replays are "
                       "its noise, and the newest is the base", msg)
 
-    def noisy_confirm(self, confirm_rows, workload=None, w1=(400.0, 200.0)):
+    def noisy_confirm(self, confirm_rows, workload=None, w1=(400.0, 200.0), sql=False):
         """Replays of the unchanged model, w1 at each time of `w1` (400 then
         200 ms: its noise 200 ms; every row's timed calls range 90 to 120
         ms), a candidate, then its confirm with `confirm_rows` (row index ->
-        fields). `workload`: the base replays' --workload. Returns the
-        confirm's query-replay call."""
+        fields). `workload`: the base replays' --workload. `sql`: every row
+        records the hash of its query's SQL, the same on every replay. Returns
+        the confirm's query-replay call."""
         wl = ["--workload", str(workload)] if workload else []
+        same = (lambda rows: {i: {**rows.get(i, {}), "sql_sha": f"q{i}"} for i in range(3)}) if sql else (lambda r: r)
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         live = {"served_by": {"kind": "live"}}
         for ms in w1:
-            self.fake.replay_extra = {0: live, 1: {**live, "median_ms": ms}, 2: live}
+            self.fake.replay_extra = same({0: live, 1: {**live, "median_ms": ms}, 2: live})
             self.R("measure", *wl)
         self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
         self.R("end")
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
-        self.fake.replay_extra = confirm_rows
+        self.fake.replay_extra = same(confirm_rows)
         self.R("measure", "--confirm", f"{wf}_c1")
         return wf, [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-1]
 
@@ -3464,6 +3466,19 @@ class LatencyTest(Base):
                          {"dropped"})
         self.assertIn("Slower: w1 200 -> 900 ms (noise 200 ms: replays 200, base calls 30, confirm calls 30)",
                       self.err)
+
+    def test_a_live_query_whose_sql_did_not_change_is_the_noise_however_far_it_moved(self):
+        # The owner's ruling L5: the same query as the slower one above, with
+        # its SQL recorded the same on both sides, cannot drop the change.
+        table = {"served_by": {"kind": "materialized"}, "served_from": ["storage"], "median_ms": 4.0}
+        live = {"served_by": {"kind": "live"}}
+        wf, _ = self.noisy_confirm({0: table, 1: {**live, "median_ms": 900.0}, 2: live}, sql=True)
+        self.assertEqual({(r["event"], r["reason"]) for r in self.rows("opt_candidate_event__")
+                          if r["event"] in record.OUTCOMES}, {("kept", "latency_rule_held")})
+        self.assertIn("1 faster, 0 slower, 2 within (band 20%, floor 30 ms). 2 queries the change cannot have "
+                      "touched moved by up to 700 ms: the machine's noise. Noise:", self.err)
+        (c,) = [r for r in self.rows("opt_comparison__") if r["instrument"] == "replay"]
+        self.assertEqual(json.loads(c["base_totals_json"])["noise"]["control"], {"w1": 700.0, "w2": 0.0})
 
     def test_a_query_s_noise_counts_every_base_replay_and_the_confirm_s_own_calls(self):
         # FeederWatch run 2: one pair of base replays was too few samples.
@@ -3808,8 +3823,8 @@ class LatencyTest(Base):
         self.assertIn("dropped", ev)
         # The decision is printed with its numbers, as a kept one is, and
         # names the slower query with the noise it was allowed.
-        self.assertIn("is tried, not kept: a call was slower with its tables by more than the band and the floor "
-                      "and its own measured noise. Typical query 200 ms -> 200 ms, slowest 5% 300 ms -> 900 ms; "
+        self.assertIn("is tried, not kept: a call the change could touch was slower with its tables by more than the "
+                      "band and the floor and its own measured noise. Typical query 200 ms -> 200 ms, slowest 5% 300 ms -> 900 ms; "
                       "0 faster, 1 slower, 2 within (band 20%, floor 30 ms). Slower: w2 300 -> 900 ms (noise 30 ms: "
                       "replays 0, base calls 30, confirm calls 30).", self.err)
 

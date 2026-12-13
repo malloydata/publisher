@@ -245,8 +245,9 @@ def replay_rule(band: float = decide_rules.LATENCY_BAND,
     """The replay's keep rule: decide_rules.latency_keep, the one latency rule
     (record.confirm_outcome and improve mode read it too), with the run's own
     band and floor ([performance] latency_band and min_delta_ms)."""
-    return {"name": "replay_keep", "instrument": "replay", "conditions": [
-        {"name": "latency_keep", "check": "latency_keep", "band": band, "min_delta_ms": min_delta_ms}]}
+    return {"name": "replay_keep", "instrument": "replay", "version": decide_rules.LATENCY_RULE_VERSION,
+            "conditions": [{"name": "latency_keep", "check": "latency_keep", "band": band,
+                            "min_delta_ms": min_delta_ms}]}
 
 
 def latency_lost(c: values.Comparison, cond: dict[str, Any]) -> list[str]:
@@ -272,7 +273,11 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
     source's data moved, and, over the queries whose answer held and whose
     time is their own, which got faster or slower by more than `band` and
     `min_delta_ms`, with the totals and the largest move (`swing`). None when
-    the base held no rows to compare with (`compared` is None). `blocked`:
+    the base held no rows to compare with (`compared` is None). `untouched`:
+    each query the change cannot have touched (decide_rules.untouched), with
+    its time before and after: counted within, never faster or slower.
+    `sql_unrecorded`: a query live on both sides with no SQL recorded on a
+    side, which counts as any live query. `blocked`:
     a changed or failed answer, a missing or unchecked one, or none compared."""
     t = c.candidate_totals
     if t.get("compared") is None:
@@ -296,6 +301,12 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
         if of(k):
             out[k] = of(k)
     noise, answered = noise_of(c), t.get("answered") or {}
+    # The control (decide_rules.untouched): never slower or faster.
+    control = set(decide_rules.untouched_queries(t))
+    out["untouched"] = []
+    # Live on both sides with no SQL recorded on a side: counted as any live query (the fallback).
+    out["sql_unrecorded"] = sorted(q for q, same in (t.get("sql_same") or {}).items() if same is None
+                                   and answered.get(q) == "live" == (t.get("base_answered") or {}).get(q))
     if (c.base_totals or {}).get("noise"):
         out["noise_run"] = c.base_totals["noise"].get("run") or ""
     tot_a = tot_b = 0.0
@@ -309,6 +320,10 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
         ratio = b / a if a else None
         if abs(b - a) > min_delta_ms and ratio is not None and abs(ratio - 1) > out.get("swing", 0):
             out["swing"], out["swing_qid"] = round(abs(ratio - 1), 3), q
+        if q in control:
+            out["within_band"] += 1
+            out["untouched"].append({"qid": q, "before_ms": a, "after_ms": b})
+            continue
         allow = decide_rules.noise_allowance(noise.get(q), answered.get(q))
         way = speed(a, b, band, min_delta_ms, allow)
         if way == "within":
@@ -339,15 +354,19 @@ def with_moves(c: values.Comparison, base: values.Scorecard, cand: values.Scorec
     `within` the noise, by the keep rule's band, floor and the query's
     measured noise when it ran live (decide_rules.speed, noise_allowance;
     the noise is in the base totals, compare.with_noise, so attach it first)
-    over the typical time each side's verdict holds.
+    over the typical time each side's verdict holds. A query the change
+    cannot have touched (decide_rules.untouched) is `within`: it is noise.
     An item either side did not time has no move. It is the word
     replay_lists gives every query whose answer held; a query whose answer
     did not hold is worded too, so the app can show how its time moved."""
     ms = [{v["qid"]: v.get("median_ms") for v in sc.items} for sc in (base, cand)]
     noise, answered = noise_of(c), cand.totals.get("answered") or {}
+    control = set(decide_rules.untouched_queries(cand.totals))
 
     def move(q: str) -> dict[str, str]:
         a, b = ms[0].get(q), ms[1].get(q)
+        if a is not None and b is not None and q in control:
+            return {"move": "within"}
         return {} if a is None or b is None else {"move": speed(
             a, b, band, min_delta_ms, decide_rules.noise_allowance(noise.get(q), answered.get(q)))}
     return dataclasses.replace(c, items=[{**i, **move(i["qid"])} for i in c.items])
@@ -379,13 +398,20 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
         " and its noise" if measured else "; noise not measured")
     within = [f"{s['qid']} {fmt(s['before_ms'])} -> {fmt(s['after_ms'])} ms (noise {s['noise_ms']:g} ms)"
               for s in (cmp_ or {}).get("within_noise") or []]
+    control = decide_rules.control_words({s["qid"]: s["after_ms"] - s["before_ms"]
+                                          for s in (cmp_ or {}).get("untouched") or []})
+    unrecorded = [s["qid"] for s in (cmp_ or {}).get("slower") or []
+                  if reason == "slower" and s["qid"] in ((cmp_ or {}).get("sql_unrecorded") or [])]
+    said = ((f"; {control}" if control else "")
+            + (f"; no SQL recorded on a side, so counted as touched: {', '.join(unrecorded)}"
+               if unrecorded else ""))
     if result == "kept":
         return True, (f"no answer changed, every answer checked, no query slower by more than {bound}"
                       + (f"; within their noise: {', '.join(within)}" if within else "")
-                      + (f"; set aside, data moved: {', '.join(aside)}" if aside else "")), reason
+                      + (f"; set aside, data moved: {', '.join(aside)}" if aside else "") + said), reason
     return ({"dropped": False, "undecided": None}[result],
             decide_rules.REASON_WORDS[reason] + (f" ({bound})" if reason == "slower" else "")
-            + (f": {', '.join(named)}" if named else ""), reason)
+            + (f": {', '.join(named)}" if named else "") + said, reason)
 
 
 def simulation_rule(band: float, min_delta_ms: float) -> dict[str, Any]:

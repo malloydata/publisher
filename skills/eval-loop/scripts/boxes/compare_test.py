@@ -62,7 +62,7 @@ class Noise(unittest.TestCase):
         # The allowance each query was given: only a query answered live.
         self.assertEqual(c.base_totals["noise"], {**got, "runs": ["l-1", "l-3"],
                                                   "scorecard_ids": [o.id for o in others],
-                                                  "allowed": {"a": 176.0}})
+                                                  "allowed": {"a": 176.0}, "control": {}})
 
     def test_two_measurements_of_different_models_measure_no_noise(self):
         base = scorecard([("a", "ready", -155.0)], instrument="replay")

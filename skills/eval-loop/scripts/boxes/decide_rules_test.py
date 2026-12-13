@@ -99,6 +99,22 @@ class LatencyKeep(unittest.TestCase):
         self.assertEqual(dr.noise_allowance(None, "live"), 0.0)
         self.assertEqual(dr.REASONS[dr.LATENCY_HELD][0], "kept")
 
+    def test_only_a_live_query_with_the_same_sql_on_both_sides_is_untouched(self):
+        # The owner's ruling L5. No SQL recorded on a side (None) is not
+        # assumed the same.
+        self.assertTrue(dr.untouched("live", "live", True))
+        self.assertEqual([dr.untouched("live", "live", False), dr.untouched("live", "live", None),
+                          dr.untouched("live", "table", True), dr.untouched("table", "live", True),
+                          dr.untouched(None, "live", True)], [False] * 5)
+        totals = {"base_answered": {"a": "live", "b": "live", "c": "live"},
+                  "answered": {"a": "live", "b": "table", "c": "live"}, "sql_same": {"a": True, "b": True, "c": None}}
+        self.assertEqual(dr.untouched_queries(totals), ["a"])
+        self.assertEqual(dr.control_words({"a": 623.0, "c": -40.0}),
+                         "2 queries the change cannot have touched moved by up to 623 ms: the machine's noise")
+        self.assertIsNone(dr.control_words({}))
+        from boxes import decide
+        self.assertEqual(decide.replay_rule()["version"], dr.LATENCY_RULE_VERSION)
+
     def test_a_query_s_noise_is_the_largest_move_measured_with_nothing_changed(self):
         # FeederWatch run 2: state-season-top3 moved 968 ms between two base
         # replays, but its three timed calls in the confirm ranged 7487 to

@@ -42,6 +42,9 @@ an item whose answer held and whose time is the query's own (`timed`); None
 otherwise. `spread_ms` is the range of its timed calls (`calls_spread`),
 part of its noise (decide_rules.query_noise). Each verdict also says what answered the query (`answered`,
 `answered_from`: a stored table, live, or None when the server did not say).
+A verdict with a golden also says what answered the base's query
+(`base_answered`) and whether both sides ran the same SQL (`sql_same`:
+True, False, or None when a side recorded no `sql_sha`).
 A set-aside verdict also keeps the kind its rows had (`kind`).
 Totals: `items`, each status's count, `status` (measure_rules.run_status
 over the rows) and `simulated` (a table answered in simulated mode), `answers` (qid -> the kind, as
@@ -49,7 +52,8 @@ above, or added, missing, not_run), `compared` (the items an answer was
 compared on (COMPARED); None when the goldens
 hold nothing, so no comparison could be read), `answered` (each query that
 ran without error, and what answered it: what the keep rule reads to see a
-stored table answered an aimed query), `rewritten` (the queries compared
+stored table answered an aimed query), `base_answered` and `sql_same` (each
+verdict's, by qid), `rewritten` (the queries compared
 across a declared rewrite), `narrowed_to` (the queries a narrowed replay set
 out to run, else None), and the replay's own summary of the measurement
 (`query_replay.summarize`: `weighted_ms`, the workload's time weighted by
@@ -91,8 +95,8 @@ ANSWER_HELD = ("data_moved", "within_float_tolerance", "same")
 # query with no key to compare with.
 NOT_SET_ASIDE = ("broke", "fixed", "both_failed", "query_changed")
 # What a golden row keeps of the base replay's row: what `answer` reads.
-KEY_FIELDS = ("qid", "query", "givens", "error", "rows_capped", "served_by", "source", "rows_sha",
-              "rows_sha_digits", "rows", "n_rows", "unstable_rows", "source_rows")
+KEY_FIELDS = ("qid", "query", "givens", "error", "rows_capped", "served_by", "served_from", "source", "rows_sha",
+              "rows_sha_digits", "rows", "n_rows", "unstable_rows", "source_rows", "sql_sha")
 
 
 # The same-rows rule and its tolerance live in score_rules; imported here, where
@@ -171,6 +175,14 @@ def answer(a: dict[str, Any], b: dict[str, Any], moved: dict[str, list[int]],
     return "same", rewrote
 
 
+def sql_same(a: dict[str, Any], b: dict[str, Any]) -> bool | None:
+    """Whether two replay rows ran the same SQL (each row's `sql_sha`,
+    measure_replay.sql_identity), or None when either side has none: a
+    replay from before rows kept it, or the compile route gave no SQL."""
+    x, y = a.get("sql_sha"), b.get("sql_sha")
+    return None if not x or not y else x == y
+
+
 def answered_from(row: dict[str, Any]) -> str | None:
     """What answered one replay row: "table" when the server says a stored
     table did (its path, or servedFrom storage, extract or database), "live"
@@ -241,6 +253,7 @@ def verdict(row: dict[str, Any] | None, key: dict[str, Any] | None, moved: dict[
         return {**base, "status": UNDECIDED, "score": None, "answer": None,
                 "why": "no golden: the base replay did not run this query"}
     kind, rewrote = answer(key, row, moved, touched, rewritten)
+    base.update(base_answered=None if key.get("error") else answered_from(key), sql_same=sql_same(key, row))
     if rewrote:
         base["rewritten"] = True
     if kind not in NOT_SET_ASIDE and compare_rules.set_aside({qid: row.get("source") or key.get("source")}, moved):
@@ -285,6 +298,10 @@ def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values
             **{f: summary[f] for f in ("weighted_ms", "total_ms", "p50_ms", "p95_ms", "max_ms", "errors")},
             "goldens_from": froms[0] if len(froms) == 1 else froms,
             "answered": {v["qid"]: v["answered"] for v in verdicts if v["finished"]},
+            # What answered each query on the base side, and whether both sides ran the same SQL (True,
+            # False, or None when a side has no SQL recorded): what decide_rules.untouched reads.
+            "base_answered": {v["qid"]: v["base_answered"] for v in verdicts if "base_answered" in v},
+            "sql_same": {v["qid"]: v["sql_same"] for v in verdicts if "sql_same" in v},
             # Measure's run status over these rows (too many errors: incomplete),
             # and whether a table answered in simulated mode (none exists): the
             # keep rule's first two tests, as R reads them off the run.

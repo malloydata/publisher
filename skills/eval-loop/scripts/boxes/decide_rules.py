@@ -27,7 +27,8 @@ other edit when the score rises.
 THE LATENCY KEEP RULE (the replay) is `latency_keep`: kept only when its
 aimed queries were answered by a stored table, no query got slower by more
 than the band, the floor and its measured noise, and every answer was
-checked. Nothing has to get faster.
+checked. Nothing has to get faster. A query the change cannot have touched
+(`untouched`) is never slower or faster: its move is the confirm's noise.
 """
 from __future__ import annotations
 
@@ -46,6 +47,11 @@ LATENCY_BAND: float = config.BUILTIN[("performance", "latency_band")]
 # The latency floor: and by more than this many ms ([performance]
 # min_delta_ms). Below it a fast query's timed runs differ by noise alone.
 MIN_DELTA_MS: float = config.BUILTIN[("performance", "min_delta_ms")]
+
+# The latency keep rule's version, stored with each latency decision (the
+# replay rule's `version`, boxes/decide.py replay_rule). 2: a live query whose
+# SQL did not change is noise, never slower (the owner's ruling L5).
+LATENCY_RULE_VERSION = 2
 
 # Tries of each target on each side before the targets' rate is read, and
 # the same when the edit has a single target. Chosen by judgement.
@@ -145,6 +151,38 @@ def noise_allowance(noise_ms: float | None, answered: str | None) -> float:
     return float(noise_ms or 0.0) if answered == "live" else 0.0
 
 
+def untouched(base_answered: str | None, answered: str | None, sql_same: bool | None) -> bool:
+    """A query the change cannot have touched: answered live before and with
+    the change, and compiled to the same SQL on both sides (`sql_same`,
+    score_replay). It is the confirm's control: its move is the machine's
+    noise, so it is never counted slower or faster and cannot drop a
+    candidate (the owner's ruling L5). A side with no SQL recorded
+    (`sql_same` None) is not assumed unchanged: the query counts as any live
+    query does. Its root source being unedited is not enough, since an edit
+    to a joined source, an imported file or a dimension it reads changes its
+    SQL, and a replay row names only the root source."""
+    return base_answered == "live" and answered == "live" and sql_same is True
+
+
+def untouched_queries(totals: dict[str, Any]) -> list[str]:
+    """The queries `untouched` holds for, from a candidate replay Scorecard's
+    totals (score_replay: `base_answered`, `answered`, `sql_same`)."""
+    before, now = totals.get("base_answered") or {}, totals.get("answered") or {}
+    return sorted(q for q, same in (totals.get("sql_same") or {}).items()
+                  if untouched(before.get(q), now.get(q), same))
+
+
+def control_words(moves: dict[str, float]) -> str | None:
+    """The control in one sentence: how far the queries the change cannot have
+    touched moved (each its time with the change minus before, ms). None
+    with none."""
+    if not moves:
+        return None
+    n, top = len(moves), max(abs(float(x)) for x in moves.values())
+    return (f"{n} {'query' if n == 1 else 'queries'} the change cannot have touched moved by up to "
+            f"{top:,.0f} ms: the machine's noise")
+
+
 # ------------------------------------------------------------------ words
 # Why a candidate ended as it did: one code per reason, its words, and which
 # of the three results it is. The record stores the code (candidate_event
@@ -189,8 +227,8 @@ REASONS: dict[str, tuple[str, str]] = {
     # latency, dropped
     "rows_changed": ("dropped", "a call returned other rows with its tables"),
     "query_failed": ("dropped", "a call that answered before failed with its tables"),
-    "slower": ("dropped", "a call was slower with its tables by more than the band and the floor and its own "
-                          "measured noise"),
+    "slower": ("dropped", "a call the change could touch was slower with its tables by more than the band and "
+                          "the floor and its own measured noise"),
     "no_table_serves": ("dropped", "no table serves the calls"),
     "worse_than_predicted": ("dropped", "the replay was slower than predicted"),
     "serving_rule": ("dropped", "it stores a table where the [performance] serving setting does not allow"),
@@ -206,7 +244,8 @@ REASONS: dict[str, tuple[str, str]] = {
     "compare_unreadable": ("undecided", "there was no comparison with its baseline replay to read"),
     # latency, kept: latency_keep's conditions, each held
     "latency_rule_held": ("kept", "a stored table answered the calls it was aimed at and every answer held and no "
-                                  "call got slower beyond the band and the floor and its own measured noise"),
+                                  "call the change could touch got slower beyond the band and the floor and its "
+                                  "own measured noise"),
     "other": ("dropped", "another reason (see the pull request or notes)"),
 }
 REASON_WORDS = {k: w for k, (_, w) in REASONS.items()}
@@ -234,7 +273,8 @@ KEPT_REPLAYED_WORDS = "kept, built and checked"
 # What a kept change was kept for, in the keep rule's words (the app's label
 # for it). A latency change: latency_keep, which asks nothing to get faster.
 KEPT_WORDS = {"latency": "a stored table answered the queries it was aimed at, every answer held, and no "
-                         "query got slower beyond the band, the floor and its own measured noise"}
+                         "query the change could touch got slower beyond the band, the floor and its own "
+                         "measured noise"}
 # The reason code of a latency candidate kept by latency_keep.
 LATENCY_HELD = "latency_rule_held"
 
@@ -384,7 +424,8 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
 
     `slower` is replay_lists': a query whose answer held and whose time moved
     beyond the band, the floor and, when it was answered live, its measured
-    noise (speed, noise_allowance).
+    noise (speed, noise_allowance). A query the change cannot have touched
+    (`untouched`) is never in it.
     """
     if aborted:
         return "undecided", "aborted"

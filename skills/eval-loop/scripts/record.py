@@ -5410,8 +5410,9 @@ def decision_line(cid: str, result: str, reason: str | None, cmp_: dict, c) -> s
     """A confirm's decision in one line, kept or dropped, with the numbers:
     why (decide_rules.REASONS), the typical query and the slowest 5% before
     and with the tables, the keep rule's tally, each query it counted slower
-    and each it let pass by its noise, with the noise measured, and what the
-    noise was measured over. The one verdict and the one tally a confirm
+    and each it let pass by its noise, with the noise measured, how far the
+    queries the change cannot have touched moved (decide_rules.untouched),
+    and what the noise was measured over. The one verdict and the one tally a confirm
     prints (the replay's own tally is left out: --no-tally)."""
     def ms(x) -> str:
         return "?" if x is None else f"{x / 1000:.2f} s" if x >= 1000 else f"{x:g} ms"
@@ -5421,6 +5422,9 @@ def decision_line(cid: str, result: str, reason: str | None, cmp_: dict, c) -> s
     within = cmp_.get("within_noise") or []
     slower = ", ".join(noise_said(noise, s) for s in worst[:6]) + (
         f", and {len(worst) - 6} more" if len(worst) > 6 else "")
+    control = decide_rules.control_words({u["qid"]: u["after_ms"] - u["before_ms"]
+                                          for u in cmp_.get("untouched") or []})
+    unrecorded = [s["qid"] for s in worst if s["qid"] in (cmp_.get("sql_unrecorded") or [])]
     over = ", ".join(noise.get("runs") or [])
     said = (f"Noise: each query's largest move with nothing changed, over replays {over} and the timed calls "
             f"of the base and this replay, allowed to a query answered live." if over else
@@ -5437,6 +5441,9 @@ def decision_line(cid: str, result: str, reason: str | None, cmp_: dict, c) -> s
             + ")." + (f" Slower: {slower}. Each slower row's path in results.jsonl says what answered it."
                       if worst else "")
             + (f" Within their noise: {', '.join(noise_said(noise, s) for s in within)}." if within else "")
+            + (f" {control[0].upper()}{control[1:]}." if control else "")
+            + (f" No SQL recorded on a side, so counted as touched: {', '.join(unrecorded[:6])}."
+               if unrecorded else "")
             + f" {said}")
 
 

@@ -59,7 +59,9 @@ with another --cold or --as-of is refused. A query the result cache answered
 on every call, on either side, is not timed, so it is neither faster nor
 slower. Then each query is faster,
 slower, or within the band (`latency_band` and `min_delta_ms` in eval.toml,
-boxes/decide_rules.py: a change inside either is noise). A query whose
+boxes/decide_rules.py: a change inside either is noise). A query answered
+live on both sides whose SQL did not change (each row's `sql_sha`, from the
+compile route) is neither: it is the noise. A query whose
 source's data moved between the two replays is set aside: not compared and
 not timed. `flip_table.py` prints
 the same comparison for any two replays.
@@ -139,6 +141,7 @@ from boxes.measure_replay import (COLD_FORMS, COLD_NONCE, EXTRACT_REASONS,  # no
 from boxes import chain, measure_replay  # noqa: E402
 from boxes.score_replay import (ANSWER_HELD, COMPARED, FLOAT_REL_TOL, NOT_SET_ASIDE, answer,  # noqa: E402,F401
                                 canon_coarse, complete_rows, data_moved, rows_close, same_sha, timed)
+from boxes import decide_rules  # noqa: E402
 from boxes.decide_rules import MIN_DELTA_MS, speed  # noqa: E402
 from boxes import compare_rules  # noqa: E402
 from boxes.pin_replay import workload_sha  # noqa: E402
@@ -717,6 +720,9 @@ def fmt_compare(c: dict[str, Any], before: str, after: str, tally: bool = True) 
         for e in xs:
             lines.append(f"  {label:7s} {e['qid'][:44]:44s} {e['before_ms']:>9.1f} -> "
                          f"{e['after_ms']:>9.1f} ms  x{e['ratio']}")
+    control = decide_rules.control_words({u["qid"]: u["after_ms"] - u["before_ms"] for u in c.get("untouched") or []})
+    if control:
+        lines.append(f"  {control}")
     timed = len(c["faster"]) + len(c["slower"]) + c["within_band"]
     if not timed:
         lines.append("  no query kept its rows and ran in both, so speed was not compared")

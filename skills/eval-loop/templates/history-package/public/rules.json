@@ -33,7 +33,7 @@
   "unkept_model": "a base replay of a model other than the one this run keeps"
  },
  "kept_words": {
-  "latency": "a stored table answered the queries it was aimed at, every answer held, and no query got slower beyond the band, the floor and its own measured noise"
+  "latency": "a stored table answered the queries it was aimed at, every answer held, and no query the change could touch got slower beyond the band, the floor and its own measured noise"
  },
  "keys": {
   "needs_review_because": {
@@ -144,7 +144,7 @@
   },
   "latency_rule_held": {
    "result": "kept",
-   "words": "a stored table answered the calls it was aimed at and every answer held and no call got slower beyond the band and the floor and its own measured noise"
+   "words": "a stored table answered the calls it was aimed at and every answer held and no call the change could touch got slower beyond the band and the floor and its own measured noise"
   },
   "lost_at_confirm": {
    "result": "dropped",
@@ -232,7 +232,7 @@
   },
   "slower": {
    "result": "dropped",
-   "words": "a call was slower with its tables by more than the band and the floor and its own measured noise"
+   "words": "a call the change could touch was slower with its tables by more than the band and the floor and its own measured noise"
   },
   "targets_tried": {
    "result": "undecided",

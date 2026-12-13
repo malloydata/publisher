@@ -169,16 +169,23 @@ def with_noise(c: values.Comparison, base: values.Scorecard, others: list[values
     """Comparison `c` with its base's noise in the base totals (`noise`):
     `others` are the other replays of the base's model, `runs` the run
     labels of all the replays it was measured over, `cand` the candidate's, and `allowed` the noise each query was
-    allowed (decide_rules.noise_allowance: only one answered live)."""
+    allowed (decide_rules.noise_allowance: only one answered live). `control`: how far each query the change
+    cannot have touched moved (decide_rules.untouched), after minus before in ms: the confirm's own noise."""
     from boxes import decide_rules
     if c.base_scorecard_id != base.id:
         raise CompareRefused(f"Refused: the noise belongs to the comparison's base {c.base_scorecard_id}, "
                              f"not {base.id}.")
     got = noise(base, others, cand)
-    answered = (cand.totals if cand is not None else c.candidate_totals).get("answered") or {}
+    totals = cand.totals if cand is not None else c.candidate_totals
+    answered = totals.get("answered") or {}
     allowed = {q: x for q, x in got["moves"].items() if decide_rules.noise_allowance(x, answered.get(q))}
+    # The control: each query the change cannot have touched, and how far it moved (ms, after minus before).
+    ms = [{v["qid"]: v.get("median_ms") for v in sc.items} for sc in (base, cand) if sc is not None]
+    control = {q: round(ms[1][q] - ms[0][q], 1) for q in decide_rules.untouched_queries(totals)
+               if len(ms) == 2 and ms[0].get(q) is not None and ms[1].get(q) is not None}
     return dataclasses.replace(c, base_totals={**c.base_totals, "noise": {
-        **got, "runs": list(runs or []), "scorecard_ids": [o.id for o in others], "allowed": allowed}})
+        **got, "runs": list(runs or []), "scorecard_ids": [o.id for o in others], "allowed": allowed,
+        "control": control}})
 
 
 def moves(c: values.Comparison, way: str) -> list[str]:

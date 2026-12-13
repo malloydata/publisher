@@ -209,9 +209,9 @@ class Referee(unittest.TestCase):
         self.assertEqual(reasons["no stored table answered"],
                          "undecided: no stored table answered the calls it was aimed at: a, b, c")
         self.assertEqual(reasons["slower"],
-                         "dropped: a call was slower with its tables by more than the band and the floor and "
-                         "its own measured noise (20% and 10 ms; noise not measured): b 200 -> 400 ms; items "
-                         "lost (1): b")
+                         "dropped: a call the change could touch was slower with its tables by more than the band "
+                         "and the floor and its own measured noise (20% and 10 ms; noise not measured): b 200 -> "
+                         "400 ms; no SQL recorded on a side, so counted as touched: b; items lost (1): b")
         self.assertEqual(reasons["answers changed, and slower"],
                          "dropped: a call returned other rows with its tables: a; items lost (2): a, b")
         self.assertEqual(reasons["a query went missing"],
@@ -219,6 +219,57 @@ class Referee(unittest.TestCase):
                          "another precision or answered by a stored table and never compared: c")
         self.assertEqual(boxes_outcome(BASE, [row("a", 50, by=T), *BASE[1:]], readable=False)[1].reason,
                          "undecided: there was no comparison with its baseline replay to read")
+
+
+class Untouched(unittest.TestCase):
+    """The owner's ruling L5: a query answered live whose compiled SQL is the
+    same before and with the change cannot drop it; its move is the noise.
+    FeederWatch run 2, candidate 1: widespread-species, answered live, ran
+    2124 -> 2747 ms with the tables and dropped a 300x speedup."""
+    OLD = [row("a", 5000, sql_sha="qa"), row("wide", 2124, sql_sha="qw", min_ms=2065, max_ms=2660),
+           row("c", 300, source="users", sql_sha="qc")]
+
+    def new(self, wide_sql="qw", wide_by="live", wide_sha="s1"):
+        return [row("a", 20, by=T, sql_sha="qa-table"),
+                row("wide", 2747, wide_sha, by=wide_by, sql_sha=wide_sql, min_ms=2670, max_ms=2810),
+                row("c", 300, source="users", sql_sha="qc")]
+
+    def test_a_live_query_with_the_same_sql_that_reads_slower_is_the_noise(self):
+        got, d = boxes_outcome(self.OLD, self.new(), noise=[])
+        self.assertEqual(got, ("kept", "latency_rule_held"))
+        self.assertEqual(d.lost, [])
+        self.assertTrue(d.reason.endswith("; 2 queries the change cannot have touched moved by up to 623 ms: "
+                                          "the machine's noise"), d.reason)
+
+    def test_the_control_is_stored_with_the_noise_and_never_moves(self):
+        w = values.Workload(set_name="t", version="v1", items=items_of(self.OLD))
+        base = measure_replay.measurement_of(w.items, self.OLD, {}, "sb-base", w.id, "t0", "t1")
+        cand = measure_replay.measurement_of(items_of(self.new()), self.new(), {}, "sb-cand", w.id, "t2", "t3")
+        k = score_replay.goldens(base, w.id)
+        bsc, csc = score_replay.score(base, k, w), score_replay.score(cand, k, w)
+        c = compare.with_noise(compare.compare(bsc, csc), bsc, [], csc)
+        self.assertEqual(c.base_totals["noise"]["control"], {"wide": 623.0, "c": 0.0})
+        c = decide.with_moves(c, bsc, csc, BAND, FLOOR)
+        self.assertEqual({i["qid"]: i["move"] for i in c.items}, {"a": "faster", "wide": "within", "c": "within"})
+
+    def test_the_same_query_with_changed_sql_still_counts(self):
+        self.assertEqual(boxes_outcome(self.OLD, self.new(wide_sql="qw-2"), noise=[])[0], ("dropped", "slower"))
+
+    def test_a_query_a_table_answered_that_got_slower_still_drops_it(self):
+        old = [*self.OLD[:1], row("wide", 200, sql_sha="qw"), self.OLD[2]]
+        new = [*self.new()[:1], row("wide", 300, by=T, sql_sha="qw"), self.new()[2]]
+        self.assertEqual(boxes_outcome(old, new, noise=[])[0], ("dropped", "slower"))
+
+    def test_a_changed_answer_still_drops_it(self):
+        self.assertEqual(boxes_outcome(self.OLD, self.new(wide_sha="s2"), noise=[])[0], ("dropped", "rows_changed"))
+
+    def test_with_no_sql_recorded_on_a_side_a_live_query_counts_as_before(self):
+        # A replay from before rows kept their SQL: nothing says the SQL is
+        # the same, so the query is not assumed untouched.
+        old = [{k: v for k, v in r.items() if k != "sql_sha"} for r in self.OLD]
+        got, d = boxes_outcome(old, self.new(), noise=[])
+        self.assertEqual(got, ("dropped", "slower"))
+        self.assertIn("no SQL recorded on a side, so counted as touched: wide", d.reason)
 
 
 class Verdicts(unittest.TestCase):
