@@ -363,7 +363,7 @@ function exit(connection: object): void {
             run();
          } catch (error) {
             logger.warn("A drained DuckDB connection's waiter failed", {
-               error,
+               errorCode: errorCodeOf(error),
             });
          }
       }

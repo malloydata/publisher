@@ -987,7 +987,7 @@ export class Environment {
          await malloyConfig.releaseConnections().catch((releaseError) => {
             logger.warn("Releasing a failed environment's connections failed", {
                environmentName,
-               error: releaseError,
+               errorCode: errorCodeOf(releaseError),
             });
          });
          throw error;
