@@ -273,6 +273,60 @@ export function leftOutDetail(
    };
 }
 
+/** The casts a read plan reads stored columns through, by column. */
+function castsByColumn(
+   read: ReturnType<typeof storedColumnReadPlan>,
+): Map<string, "boolean" | "date"> {
+   return new Map(
+      read.casts.map((c) => [
+         c.column,
+         c.castTo === "BOOLEAN" ? ("boolean" as const) : ("date" as const),
+      ]),
+   );
+}
+
+/** Leave column `name` out of the re-root, onto `out`, saying why. */
+function leaveOutColumn(
+   subject: RerootSubject,
+   out: string[],
+   name: string,
+   field: unknown,
+   storedType: string | undefined,
+): void {
+   out.push(name);
+   subject.leftOutWhy.set(
+      name,
+      leftOutPhrase(subject.columnRef(name), field, storedType),
+   );
+}
+
+/**
+ * A stored column as the re-root declares it: with its notes, the timeframe
+ * its field truncates to, its access modifier and faithful cast, and as a
+ * `timestamptz` when its field is one and the table holds a zoned timestamp,
+ * as live types it.
+ */
+function servedColumn(
+   subject: RerootSubject,
+   column: { name: string; type: string },
+   notes: readonly string[],
+   extra: { access?: ServedColumn["access"]; castTo?: "boolean" | "date" },
+): ServedColumn {
+   const field = subject.fieldsByName.get(column.name) as
+      | { type?: unknown }
+      | undefined;
+   return {
+      ...column,
+      ...(notes.length > 0 ? { notes } : {}),
+      ...subject.timeframeOf(column.name),
+      ...(extra.access ? { access: extra.access } : {}),
+      ...(extra.castTo ? { castTo: extra.castTo } : {}),
+      ...(field?.type === "timestamptz" && isZonedTimestamp(column.type)
+         ? { timestamptz: true as const }
+         : {}),
+   };
+}
+
 /**
  * A `#(materialize)` re-root's columns: exactly what the build stored, the
  * plan's columns, and its inlined joins' records. Undefined, with a
@@ -322,17 +376,11 @@ export function materializedColumnsOf(
       }),
       def,
    );
-   const castTo = new Map(
-      typePlan.casts.map((c) => [
-         c.column,
-         c.castTo === "BOOLEAN" ? ("boolean" as const) : ("date" as const),
-      ]),
-   );
    const own = materializedOwnColumns(subject, plan, {
       stored,
       lineage,
       leftOut: new Set(typePlan.leftOut.map((m) => m.column)),
-      castTo,
+      castTo: castsByColumn(typePlan),
    });
    if (!own) return undefined;
    const { columns, columnsLeftOut } = own;
@@ -424,15 +472,7 @@ function materializedOwnColumns(
       castTo: ReadonlyMap<string, "boolean" | "date">;
    },
 ): { columns: ServedColumn[]; columnsLeftOut: string[] } | undefined {
-   const {
-      binding,
-      node,
-      sourceName,
-      def,
-      fieldsByName,
-      timeframeOf,
-      problems,
-   } = subject;
+   const { binding, node, sourceName, def, fieldsByName, problems } = subject;
    const { stored, lineage, leftOut, castTo } = read;
    const columns: ServedColumn[] = [];
    const columnsLeftOut: string[] = [];
@@ -441,14 +481,12 @@ function materializedOwnColumns(
       // (inlinedJoinsOf, below), not as fields of the source.
       if (c.join !== undefined) continue;
       if (leftOut.has(c.column)) {
-         columnsLeftOut.push(c.column);
-         subject.leftOutWhy.set(
+         leaveOutColumn(
+            subject,
+            columnsLeftOut,
             c.column,
-            leftOutPhrase(
-               subject.columnRef(c.column),
-               fieldsByName.get(c.dimension),
-               stored.get(c.column),
-            ),
+            fieldsByName.get(c.dimension),
+            stored.get(c.column),
          );
          continue;
       }
@@ -473,14 +511,12 @@ function materializedOwnColumns(
          c.column === c.dimension &&
          isListOrRecord(fieldsByName.get(c.dimension))
       ) {
-         columnsLeftOut.push(c.column);
-         subject.leftOutWhy.set(
+         leaveOutColumn(
+            subject,
+            columnsLeftOut,
             c.column,
-            leftOutPhrase(
-               subject.columnRef(c.column),
-               fieldsByName.get(c.dimension),
-               nativeTypeLookup(binding.nativeSchema)(c.column),
-            ),
+            fieldsByName.get(c.dimension),
+            nativeTypeLookup(binding.nativeSchema)(c.column),
          );
          continue;
       }
@@ -498,14 +534,12 @@ function materializedOwnColumns(
             fieldsByName.get(c.dimension),
          )
       ) {
-         columnsLeftOut.push(c.column);
-         subject.leftOutWhy.set(
+         leaveOutColumn(
+            subject,
+            columnsLeftOut,
             c.column,
-            leftOutPhrase(
-               subject.columnRef(c.column),
-               fieldsByName.get(c.dimension),
-               native,
-            ),
+            fieldsByName.get(c.dimension),
+            native,
          );
          continue;
       }
@@ -527,25 +561,18 @@ function materializedOwnColumns(
          });
          return undefined;
       }
-      const notes = storedColumnNotes(
-         fieldsByName.get(c.dimension),
-         lineage.get(c.dimension),
+      // Stored under the field's own name (`c.column === c.dimension`).
+      columns.push(
+         servedColumn(
+            subject,
+            { name: c.column, type },
+            storedColumnNotes(
+               fieldsByName.get(c.dimension),
+               lineage.get(c.dimension),
+            ),
+            { access: c.access, castTo: castTo.get(c.column) },
+         ),
       );
-      const cast = castTo.get(c.column);
-      columns.push({
-         name: c.column,
-         type,
-         ...(notes.length > 0 ? { notes } : {}),
-         ...timeframeOf(c.dimension),
-         ...(c.access ? { access: c.access } : {}),
-         ...(cast ? { castTo: cast } : {}),
-         // A zoned timestamp whose field live types `timestamptz` is
-         // declared as one, as a v1 table's is.
-         ...((fieldsByName.get(c.dimension) as { type?: unknown })?.type ===
-            "timestamptz" && isZonedTimestamp(type)
-            ? { timestamptz: true as const }
-            : {}),
-      });
    }
    return { columns, columnsLeftOut };
 }
@@ -619,10 +646,8 @@ export function driftsFromLive(storedType: string, field: unknown): boolean {
 export function persistColumnsOf(
    subject: RerootSubject,
 ): { columns: ServedColumn[]; columnsLeftOut: string[] } | undefined {
-   const { binding, node, sourceName, def, fieldsByName, timeframeOf } =
-      subject;
-   const { problems } = subject;
-   let columnsLeftOut: string[] = [];
+   const { binding, node, sourceName, def, fieldsByName, problems } = subject;
+   const columnsLeftOut: string[] = [];
    // A v1 table holds the columns its build query
    // emits, hidden ones too: its columns are every column it holds, with no
    // access modifier, and the author's own text after the query (kept
@@ -645,12 +670,7 @@ export function persistColumnsOf(
       declaredColumnsOf(def.fields),
       { queryTimezone: queryTimezoneOf(def) },
    );
-   const castTo = new Map(
-      typePlan.casts.map((c) => [
-         c.column,
-         c.castTo === "BOOLEAN" ? ("boolean" as const) : ("date" as const),
-      ]),
-   );
+   const castTo = castsByColumn(typePlan);
    const leftOut = new Set(typePlan.leftOut.map((m) => m.column));
    const storedTypeOf = new Map(narrowed.map((c) => [c.name, c.type]));
    // A list or record the warehouse holds in a type that does not read back
@@ -671,15 +691,13 @@ export function persistColumnsOf(
          storedTypeOf.set(c.name, native);
       }
    }
-   columnsLeftOut = [...leftOut];
    for (const name of leftOut) {
-      subject.leftOutWhy.set(
+      leaveOutColumn(
+         subject,
+         columnsLeftOut,
          name,
-         leftOutPhrase(
-            subject.columnRef(name),
-            fieldsByName.get(name),
-            storedTypeOf.get(name),
-         ),
+         fieldsByName.get(name),
+         storedTypeOf.get(name),
       );
    }
    // A nest of the persisted query the table did not store: left out like a column no
@@ -706,14 +724,12 @@ export function persistColumnsOf(
          name !== "" &&
          !stored.has(name.toLowerCase())
       ) {
-         columnsLeftOut.push(name);
-         subject.leftOutWhy.set(
+         leaveOutColumn(
+            subject,
+            columnsLeftOut,
             name,
-            leftOutPhrase(
-               subject.columnRef(name),
-               f,
-               nativeTypeOf(typeof f.name === "string" ? f.name : name),
-            ),
+            f,
+            nativeTypeOf(typeof f.name === "string" ? f.name : name),
          );
       }
    }
@@ -742,33 +758,18 @@ export function persistColumnsOf(
       if (stored.has(f.name.toLowerCase()) || stored.has(name.toLowerCase())) {
          continue;
       }
-      columnsLeftOut.push(name);
-      subject.leftOutWhy.set(
-         name,
-         leftOutPhrase(subject.columnRef(name), f, nativeTypeOf(f.name)),
-      );
+      leaveOutColumn(subject, columnsLeftOut, name, f, nativeTypeOf(f.name));
    }
    // Each with its field's annotations (`#(doc)`, `# label`, `#
    // percent` on the query's output field), as a `#(materialize)` column
    // carries them, so the stored field reads back as the author's.
    const columns: ServedColumn[] = narrowed
       .filter((c) => !leftOut.has(c.name))
-      .map((c) => {
-         const notes = fieldNotes(fieldsByName.get(c.name));
-         const cast = castTo.get(c.name);
-         const field = fieldsByName.get(c.name) as
-            | { type?: unknown }
-            | undefined;
-         return {
-            ...c,
-            ...(notes.length > 0 ? { notes } : {}),
-            ...timeframeOf(c.name),
-            ...(cast ? { castTo: cast } : {}),
-            ...(field?.type === "timestamptz" && isZonedTimestamp(c.type)
-               ? { timestamptz: true as const }
-               : {}),
-         };
-      });
+      .map((c) =>
+         servedColumn(subject, c, fieldNotes(fieldsByName.get(c.name)), {
+            castTo: castTo.get(c.name),
+         }),
+      );
    if (columns.length === 0) {
       problems.push({
          sourceName,
