@@ -2038,6 +2038,55 @@ test('under a right answer: who settles it, each definition a person gave with i
   assert.deepEqual(nobody, [`Who settles it: ${FW.authorities.nobody.toLowerCase()}.`, `best: ${FW.rests_on.nobody}.`, 'A right answer says which reading it took.'])
 })
 
+test('a right answer says two ways agree only when the second query is stored', async () => {
+  const { settledLines, agreeShown, SECOND_WAY_NOT_STORED } = await import('./words.js')
+  // Paid run 7: the record said the two ways agreed, and the stored golden held no second query.
+  const lost = { authority: 'business_definition', agree: true, canonical_query: 'run: a', verify_query: null, golden_json: '{}' }
+  assert.equal(agreeShown(lost), null)
+  assert.deepEqual(settledLines(lost).slice(1), ['Under that definition, the value was worked out from the raw data, without the model.'])
+  assert.deepEqual(settledLines({ authority: 'data', agree: true, verify_query: '' }), ['Worked out from the raw data, without the model.'])
+  assert.doesNotMatch(settledLines(lost).join(' ') + SECOND_WAY_NOT_STORED, /Both agree|two ways/)
+  // With the second query stored, the two ways are said as before; a disagreement too.
+  assert.equal(agreeShown({ agree: true, verify_query: 'run: b' }), true)
+  assert.equal(agreeShown({ agree: false, verify_query: 'run: b' }), false)
+  assert.equal(settledLines({ ...lost, verify_query: 'run: b' })[1], 'Under that definition, the value was worked out two ways from the raw data, without the model. Both agree.')
+  // A row that carries no such column is read as before; no agreement is none.
+  assert.equal(agreeShown({ agree: true }), true)
+  assert.equal(agreeShown({ agree: null, verify_query: 'run: b' }), null)
+})
+
+test('a structured rubric is said in lines, never as an object', async () => {
+  const { rubricParts } = await import('./words.js')
+  // The storefront set's summer question, as paid run 7 stored it: the page printed [object Object].
+  const rubric = { notes: 'The sales calendar defines summer.', readings: [{ reading: '25 May to 15 September 2025, inclusive', value: { summer_sales: 267422.5299999996 } }, { reading: 'asks which window', mustSay: 'that the model does not settle it' }],
+    tolerance: { absolute: 1400, words: 'accept 266,000 to 268,800' }, traps: [{ name: 'June to August', value: 213939.34, why: 'the meteorological summer' }, { name: 'any other window', why: 'the season does not move' }] }
+  const r = rubricParts(rubric)
+  assert.equal(r.notes, 'The sales calendar defines summer.')
+  assert.deepEqual(r.readings, ['25 May to 15 September 2025, inclusive: summer_sales: 267,422.53', 'asks which window (it must say that the model does not settle it)'])
+  assert.equal(r.tolerance, 'A figure is right within 1,400 of the value; accept 266,000 to 268,800.')
+  assert.deepEqual(r.traps, ['June to August (213,939.34): the meteorological summer', 'any other window: the season does not move'])
+  assert.equal(rubricParts({ tolerance: { exact: true } }).tolerance, 'A figure is right exactly.')
+  assert.equal(rubricParts({ tolerance: { relative: 0.05 } }).tolerance, 'A figure is right within 5% of the value.')
+  // A rubric in prose is its notes; none, or an empty one, is nothing to show.
+  assert.deepEqual(rubricParts('Accept a list of ten.'), { notes: 'Accept a list of ten.', readings: [], tolerance: null, traps: [] })
+  assert.equal(rubricParts(null), null)
+  assert.equal(rubricParts({}), null)
+  // Whatever shape a part has, no line is an object's default text.
+  const odd = rubricParts({ notes: 'n', readings: [{ reading: 'r', value: [{ a: { b: 1 } }] }, 'not a row'], traps: [{ value: { x: null } }], tolerance: { words: 'close' } })
+  assert.doesNotMatch(JSON.stringify(odd), /\[object /)
+  assert.equal(odd.readings.length, 1)
+})
+
+test('how often the keep rule asked a change’s targets agrees in number', async () => {
+  const { askedAgainLine } = await import('./words.js')
+  // Paid run 7, change 3: one question, and the page said "asked each of them 5 times".
+  assert.equal(askedAgainLine([{ base_attempts: 5, candidate_attempts: 5 }]), 'The keep rule asked it 5 times without the change and 5 times with it: the two full tries, and reruns of just this question.')
+  assert.equal(askedAgainLine([{ base_attempts: 3, candidate_attempts: 3 }, { base_attempts: 3, candidate_attempts: 3 }]), 'The keep rule asked each of them 3 times without the change and 3 times with it: the two full tries, and reruns of just these questions.')
+  // With the two full tries alone there is nothing to add.
+  assert.equal(askedAgainLine([{ base_attempts: 2, candidate_attempts: 2 }]), null)
+  assert.equal(askedAgainLine([]), null)
+})
+
 test('a define edit with no attested source says it is flagged, and a kept change says its overfit note', async () => {
   const { editKindLine, unattestedWords, overfitLine } = await import('./words.js')
   const flagged = { edit_kind: 'define', attested_source: '', gates: `search_first,${FW.unattested.gate}`, why: 'the owner is away' }

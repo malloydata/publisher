@@ -2359,9 +2359,51 @@ export function readableValue(v) {
   if (v && typeof v === 'object') return Object.entries(v).map(([k, x]) => `${k}: ${readableValue(x) ?? JSON.stringify(x)}`).join(', ')
   return v === null || v === undefined ? null : String(v)
 }
+/**
+ * A right answer's rubric as a page shows it, in the judge's order (golden_rules.rubric_text): { notes, readings,
+ * tolerance, traps }, each reading and trap one line of text. A rubric written as prose is its notes. Null with
+ * none. Never the object itself: a value is said with readableValue.
+ */
+export function rubricParts(rubric) {
+  if (rubric === null || rubric === undefined || rubric === '') return null
+  if (typeof rubric !== 'object' || Array.isArray(rubric)) return { notes: String(rubric), readings: [], tolerance: null, traps: [] }
+  const rows = (xs) => (Array.isArray(xs) ? xs.filter((x) => x && typeof x === 'object') : [])
+  const said = (v) => readableValue(v) ?? ''
+  const readings = rows(rubric.readings).map((x) => `${x.reading || 'The answer'}${'value' in x ? `: ${said(x.value)}` : ''}${x.mustSay ? ` (it must say ${x.mustSay})` : ''}`)
+  const traps = rows(rubric.traps).map((x) => `${x.name || 'A wrong answer'}${'value' in x ? ` (${said(x.value)})` : ''}${x.why ? `: ${x.why}` : ''}`)
+  const t = rubric.tolerance && typeof rubric.tolerance === 'object' ? rubric.tolerance : {}
+  const num = (v) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? null : Number(v))
+  const how = t.exact ? 'exactly' : num(t.absolute) !== null ? `within ${num(t.absolute).toLocaleString('en-US')} of the value`
+    : num(t.relative) !== null ? `within ${Number((num(t.relative) * 100).toPrecision(6))}% of the value` : ''
+  const tolerance = [how, String(t.words || '').trim()].filter(Boolean).join('; ')
+  const notes = String(rubric.notes || '').trim()
+  if (!notes && !readings.length && !traps.length && !tolerance) return null
+  return { notes: notes || null, readings, tolerance: tolerance ? `A figure is right ${tolerance}.` : null, traps }
+}
 /** How the right answer was worked out, in one sentence: `agree` is whether the two ways returned the same rows. */
 export const workedOutLine = (agree) => (agree === true ? 'Worked out two ways from the raw data, without the model. Both agree.'
   : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out from the raw data, without the model.')
+/**
+ * Whether a golden revision's two ways agreed, as a page may say it: true or false only when the second query is
+ * stored with the revision, so "two ways ... Both agree" never stands above a second way with no query. A row that
+ * carries no `verify_query` column at all is read as stored.
+ */
+export const agreeShown = (r) => (!r || r.agree === null || r.agree === undefined ? null
+  : 'verify_query' in r && !r.verify_query ? null : r.agree === true || r.agree === 'true')
+/** Under a second way with no query, when the record still says the two were compared: what a reader can and cannot see. */
+export const SECOND_WAY_NOT_STORED = 'The record says a second query was compared with the first, and its text is not stored with this right answer.'
+/**
+ * How often the keep rule asked the questions a change aimed to fix, when it asked more than its two full tries:
+ * "The keep rule asked it 5 times ..." for one question, "asked each of them 5 times ..." for several. Null when
+ * it asked no rerun.
+ */
+export function askedAgainLine(targets) {
+  const list = targets || []
+  const t = list[0]
+  if (!t || !(t.base_attempts > 2 || t.candidate_attempts > 2)) return null
+  const one = list.length === 1
+  return `The keep rule asked ${one ? 'it' : 'each of them'} ${plural(t.base_attempts, 'time')} without the change and ${plural(t.candidate_attempts, 'time')} with it: the two full tries, and reruns of just ${one ? 'this question' : 'these questions'}.`
+}
 // What the two queries on the raw data are to a right answer the data does not settle alone, by who settles it and
 // whether they agreed (true, false, or null when that is not stored).
 const CHECKED_BY_RAW = { true: 'Two queries on the raw data, without the model, check it. Both agree.', false: 'Two queries on the raw data, without the model, check it, and the two disagree.', null: '' }
@@ -2376,11 +2418,11 @@ const UNDER_A_DEFINITION = { true: 'Under that definition, the value was worked 
  */
 export function settledLines(r, conventions = []) {
   const who = authorityWords(r?.authority)
-  if (!who || r.authority === 'data') return [workedOutLine(r?.agree)]
+  if (!who || r.authority === 'data') return [workedOutLine(agreeShown(r))]
   const golden = (typeof r.golden_json === 'string' ? parse(r.golden_json) : r.golden_json) || {}
   const given = (Array.isArray(golden.definitions) ? golden.definitions : []).filter((d) => d && d.term && d.source !== 'model')
   const terms = restsOn({ definitions: given }, [], conventions).map((t) => `${t.term}: ${t.text}`)
-  const agree = r.agree === true ? 'true' : r.agree === false ? 'false' : 'null'
+  const agree = String(agreeShown(r))
   const derived = r.authority === 'nobody' ? 'A right answer says which reading it took.' : r.authority === 'business_definition' ? UNDER_A_DEFINITION[agree] : CHECKED_BY_RAW[agree]
   return [`Who settles it: ${lowerFirst(who)}.`, ...terms, derived].filter(Boolean)
 }
