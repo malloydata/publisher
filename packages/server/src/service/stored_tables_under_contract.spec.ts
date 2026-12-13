@@ -148,6 +148,14 @@ interface Stage {
       servedCopy: unknown,
    ): Promise<void>;
    answerRefusesLive(answer: Answer, pinned: Pinned): boolean;
+   retryLive(
+      ctx: unknown,
+      governed: unknown,
+      prepared: unknown,
+      answer: Answer,
+      runOptions: unknown,
+      pinned: Pinned,
+   ): Promise<unknown>;
 }
 
 const stage = (verdicts?: ReadonlyMap<string, InputVerdict>) =>
@@ -206,6 +214,20 @@ describe("a stored table within its freshness bound", () => {
 });
 
 describe("a stored table past its freshness bound", () => {
+   it("refuses a failed stored read's live retry under refuse, before the warehouse is read", async () => {
+      const pinned = pin(makeSnapshot([table(9000, "refuse")]), NOW);
+      const refused = await stage()
+         .retryLive(ctx, { request: {} }, prepared, LIVE, {}, pinned)
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      expect(refused).toBeInstanceOf(SourceRefusedError);
+      expect((refused as SourceRefusedError).finding.code).toBe(
+         "load-table-expired",
+      );
+   });
+
    it("under live, answers live over a bound upstream", async () => {
       const b = table(9000, "live");
       const pinned = pin(makeSnapshot([b]), NOW);

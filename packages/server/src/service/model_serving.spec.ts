@@ -807,6 +807,21 @@ describe("the path report of a query that read extracts", () => {
       });
    });
 
+   it("keeps the stale marker of a table read past its window beside the extracts", () => {
+      expect(
+         servedByExtracts(
+            {
+               kind: "materialized",
+               tableId: "database:credible.main.kept",
+               tier: "database",
+               stale: true,
+            },
+            [read],
+            undefined,
+         ),
+      ).toMatchObject({ kind: "extract", stale: true });
+   });
+
    it("is the extract report alone when a stored attempt fell back live", () => {
       expect(
          servedByExtracts(

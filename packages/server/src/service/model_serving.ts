@@ -559,7 +559,8 @@ type AdmissionContext = Omit<QueryContext, "target">;
  * their tables the only answer its readers get (docs/extracts.md, "The path
  * report"), and the report is `kind: extract` with each one listed. A
  * database table that answered beside them (a mixed answer) is listed too, by
- * its `tableId`, `origin`, `tier` and how it was read; its `dataAsOf` is left
+ * its `tableId`, `origin`, `tier`, how it was read and whether it was
+ * stale; its `dataAsOf` is left
  * out, since each extract carries its own. A stored attempt that fell back
  * live is not a table that answered, so nothing of it carries over.
  */
@@ -577,6 +578,8 @@ export function servedByExtracts(
               ...(servedBy.tier ? { tier: servedBy.tier } : {}),
               ...(servedBy.via ? { via: servedBy.via } : {}),
               ...(servedBy.tableSql ? { tableSql: servedBy.tableSql } : {}),
+              // A table read past its window, beside the extracts.
+              ...(servedBy.stale ? { stale: true as const } : {}),
            }
          : {};
    return {
@@ -1686,6 +1689,7 @@ export class ModelServing {
       // A simulated table does not exist: the routed SQL never runs.
       if (answer.leg !== "live" && ctx.mode === "simulated") {
          return this.answerSimulated(ctx, {
+            pinned: args.pinned,
             governed,
             prepared,
             answer,
@@ -1776,6 +1780,7 @@ export class ModelServing {
             prepared,
             answer,
             runOptions,
+            args.pinned,
          );
          run = retried.run;
          // NOT a storage hit: servedFromOf reads `live_fallback`.
@@ -1823,6 +1828,7 @@ export class ModelServing {
    private async answerSimulated(
       ctx: QueryContext,
       args: {
+         pinned: Pinned;
          governed: Governed;
          prepared: Prepared;
          answer: Exclude<Answer, { leg: "live" }>;
@@ -1858,6 +1864,7 @@ export class ModelServing {
          prepared,
          answer,
          args.runOptions,
+         args.pinned,
       );
       return {
          run: retried.run,
@@ -1886,9 +1893,13 @@ export class ModelServing {
       prepared: Prepared,
       answer: Answer,
       runOptions: Parameters<typeof prepareAndRun>[2],
+      /** The request's pinned tables, whose refusing ones past their bound hold. */
+      pinned: Pinned,
    ): Promise<{ run: PreparedRun; read: ReadonlySet<string> }> {
-      // The stored answer was exempt from a refused upstream; the live
-      // retry is not (docs/inputs.md, §5).
+      // The stored answer was exempt from a refused upstream and from a
+      // refusing table past its bound it did not read; the live retry is
+      // not (docs/inputs.md, §5), as the primary live path is not.
+      await this.assertNotExpired(ctx, prepared.liveRunnable, pinned);
       await this.assertRunnableNotRefused(ctx, prepared.liveRunnable);
       const governRequest = governed.request;
       const { runnable: governedLive } = await this.host.governor.govern(
