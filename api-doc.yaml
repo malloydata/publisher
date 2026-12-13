@@ -6706,9 +6706,12 @@ components:
           enum: [error, warn, info]
           description: >-
             `error` refuses what it breaks: the sources that read the input
-            answer 409 `SOURCE_REFUSED`, and a strict publish answers 424
-            `INPUTS_REFUSED`; in observe mode (`refuseOnDrift` off) it is
-            only reported. `warn` refuses nothing (`load-type-field-widened`,
+            answer 409 `SOURCE_REFUSED`, except in observe mode
+            (`refuseOnDrift` off), where a served version only reports it.
+            Separately, a strict publish (`strict=true`, or the
+            `strictPublish` setting) answers 424 `INPUTS_REFUSED` on any
+            `error` finding, whatever `refuseOnDrift` says: the two settings
+            are independent. `warn` refuses nothing (`load-type-field-widened`,
             `load-type-field-precision`, `load-contract-large`); `info`
             refuses nothing and reports no fault
             (`load-input-columns-added`: the table or query gained columns
