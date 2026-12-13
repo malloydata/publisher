@@ -49,6 +49,18 @@ def compare(old, new, band, min_delta_ms=MIN_DELTA_MS, moved=None, expected=None
     return rows_lists(old, new, band, min_delta_ms, before, after, expected, touched, rewritten)
 
 
+_NO_SQL = unittest.mock.patch.object(qr, "compiled_sql", return_value=(None, "no server in this test"))
+
+
+def setUpModule():
+    # No test here reaches a server for a query's SQL unless it says so.
+    _NO_SQL.start()
+
+
+def tearDownModule():
+    _NO_SQL.stop()
+
+
 def result(qid, median, sha="s1", **kw):
     return {"qid": qid, "query": "run: t -> v", "givens": None, "median_ms": median,
             "rows_sha": sha, "error": None, **kw}
@@ -141,6 +153,21 @@ class Timing(unittest.TestCase):
             row = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
         self.assertEqual((row["median_ms"], row["result_cache"]), (250, "every call"))
         self.assertEqual(qr.summarize([row], None)["cached_every_call"], ["q"])
+
+    def test_a_row_keeps_a_hash_of_the_sql_its_query_compiles_to_or_why_not(self):
+        # The keep rule reads it (decide_rules.untouched): the same hash on
+        # both sides means the change cannot have touched the query.
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([90, 80, 85, 82], [1] * 4)), \
+                unittest.mock.patch.object(qr, "compiled_sql", return_value=("SELECT 1", None)) as cs:
+            row = qr.time_one({"qid": "q", "query": "run: t -> v", "modelPath": "m", "givens": {"g": 1}},
+                              self.a(), "2.0.0")
+        self.assertEqual(row["sql_sha"], __import__("hashlib").sha256(b"SELECT 1").hexdigest()[:16])
+        self.assertEqual(cs.call_args.args[3:5], ("m", "run: t -> v"))
+        self.assertEqual((cs.call_args.kwargs["givens"], cs.call_args.kwargs["version"]), ({"g": 1}, "2.0.0"))
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([90, 80, 85, 82], [1] * 4)), \
+                unittest.mock.patch.object(qr, "compiled_sql", return_value=(None, "HTTP 400: no")):
+            row = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
+        self.assertEqual((row["sql_sha"], row["sql_said"]), (None, "HTTP 400: no"))
 
     def test_bytes_not_reported_are_never_read_as_zero(self):
         # Through a proxy to a host every queryCostBytes is null: not
@@ -680,6 +707,32 @@ class Rest(unittest.TestCase):
                          (None, 12, "storage", [{"category": "a", "n": 1}]))
         self.assertIsInstance(r["roundTripMs"], float)
 
+
+    def test_compiled_sql_asks_the_compile_route_for_the_sql_of_the_same_query(self):
+        seen = []
+
+        class Compile(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"status": "success", "problems": [], "sql": "SELECT 1"}).encode())
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Compile)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            got = publisher_rest.compiled_sql(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
+                                              "run: t -> v", version="1.0.1", givens={"region": "west"})
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(got, ("SELECT 1", None))
+        self.assertEqual(seen, [("/api/v0/environments/e/packages/p/models/m.malloy/compile?versionId=1.0.1",
+                                 {"source": "run: t -> v", "scope": "append", "includeSql": True,
+                                  "givens": {"region": "west"}})])
 
     def test_a_refused_query_keeps_its_status_and_reason(self):
         srv = http.server.HTTPServer(("127.0.0.1", 0), StubPublisher)

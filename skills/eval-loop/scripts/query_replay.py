@@ -126,7 +126,7 @@ import run_baseline as rb  # noqa: E402
 from flip_table import verdicts  # noqa: E402
 import publisher_rest  # noqa: E402
 from publisher_rest import (materialization_state, package_version,  # noqa: E402
-                            package_versions, timed_query)
+                            package_versions, timed_query, compiled_sql)
 
 # The timing of one query and what it reads off each response live in the
 # Measure box, and the per-query answer check in the Score box
@@ -368,8 +368,9 @@ def stale_refusal(publisher: str, environment: str, package: str, st: dict[str, 
 
 def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> dict[str, Any]:
     """One query: a warm-up, then `a.repeats` timed calls (boxes/measure_replay.time_one),
-    each sent through this module's `timed_query`."""
-    return measure_replay.time_one(q, a, version, lambda *x, **k: timed_query(*x, **k))
+    each sent through this module's `timed_query`, and its SQL asked through its `compiled_sql`."""
+    return measure_replay.time_one(q, a, version, lambda *x, **k: timed_query(*x, **k),
+                                   lambda *x, **k: compiled_sql(*x, **k))
 
 
 def as_of_literal(ts: str) -> str:

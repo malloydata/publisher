@@ -295,6 +295,41 @@ def timed_query(base: str, environment: str, package: str, model: str,
     return out
 
 
+def compiled_sql(base: str, environment: str, package: str, model: str, malloy: str, timeout: int = 60,
+                 givens: dict[str, Any] | None = None, version: str | None = None) -> tuple[str | None, str | None]:
+    """The SQL Publisher compiles a query to, and None or why not. Never raises.
+
+    The query route returns no SQL, so this asks the compile route
+    (`POST …/models/{model}/compile`, scope `append`, `includeSql`) with the
+    same text, givens and `versionId`. That route compiles with the package's
+    connections and its fresh build manifest, the persist routing execution
+    uses (compile_source.ts), so a query answered live compiles to the SQL
+    it ran. Returns (sql, None), or (None, the reason): an HTTP error, no
+    `sql` in the answer (the text holds no runnable query, or an older
+    server), or a compile error."""
+    url = _query_url(base, environment, package, model).removesuffix("/query") + "/compile" + (
+        f"?versionId={urllib.parse.quote(version)}" if version else "")
+    body: dict[str, Any] = {"source": malloy, "scope": "append", "includeSql": True}
+    if givens:
+        body["givens"] = givens
+    req = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", **auth_headers(url)})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            payload = json.loads(r.read().decode())
+    except urllib.error.HTTPError as exc:
+        return None, f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:200]}"
+    except Exception as exc:                        # noqa: BLE001
+        return None, f"{exc}"[:200] or exc.__class__.__name__
+    sql = payload.get("sql") if isinstance(payload, dict) else None
+    if isinstance(sql, str) and sql:
+        return sql, None
+    errors = [p.get("message") for p in (payload.get("problems") or []) if isinstance(p, dict)
+              and p.get("severity") == "error"] if isinstance(payload, dict) else []
+    return None, ("compile error: " + "; ".join(map(str, errors))[:200] if errors
+                  else "the compile route returned no sql")
+
+
 def server_version(base: str) -> str | None:
     """The Publisher release answering at `base`, from `GET /api/v0/status`.
     None when the server does not say or cannot be reached. Never raises.

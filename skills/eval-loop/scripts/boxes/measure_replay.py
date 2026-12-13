@@ -157,10 +157,14 @@ def utc_now() -> str:
 
 
 def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
-             timed_query: Callable[..., dict[str, Any]] = publisher_rest.timed_query) -> dict[str, Any]:
-    """One query: a warm-up, then `a.repeats` timed calls. `timed_query` sends one call
-    (publisher_rest.timed_query); query_replay passes its own name for it, so a test that
-    replaces that name still reaches every call."""
+             timed_query: Callable[..., dict[str, Any]] = publisher_rest.timed_query,
+             compiled_sql: Callable[..., tuple[str | None, str | None]] = publisher_rest.compiled_sql
+             ) -> dict[str, Any]:
+    """One query: a warm-up, then `a.repeats` timed calls, then its SQL's hash
+    (`sql_identity`). `timed_query` sends one call (publisher_rest.timed_query)
+    and `compiled_sql` asks for the SQL (publisher_rest.compiled_sql);
+    query_replay passes its own names for them, so a test that replaces those
+    names still reaches every call."""
     cold = getattr(a, "cold", False) is True
 
     form: list[Callable[[str, str], str] | None] = [None]   # the cache-buster in use
@@ -330,7 +334,22 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
             row["timing"] = "not cold (no cache-buster compiled): " + row["timing"]
         row.update(result_cache(calls[0], timed, row))
     row["rows"] = calls[-1]["rows"][:ROWS_KEPT]
+    row.update(sql_identity(compiled_sql(a.publisher, a.environment, a.package, q["modelPath"],
+                                         q.get("sent") or q["query"], givens=q.get("givens"),
+                                         version=version)))
     return row
+
+
+def sql_identity(got: tuple[str | None, str | None]) -> dict[str, Any]:
+    """What a replay row keeps of the SQL its query compiles to: `sql_sha`, a
+    hash of the SQL text, or None with `sql_said`, why there is none. Two
+    replays whose `sql_sha` match ran the same SQL (decide_rules.untouched).
+    The text sent is compiled as written, without a cold replay's
+    cache-buster, so both sides hash the same query."""
+    sql, why = got
+    if sql:
+        return {"sql_sha": hashlib.sha256(sql.encode()).hexdigest()[:16]}
+    return {"sql_sha": None, "sql_said": why or "no sql"}
 
 
 COLD_NONCE = format(int(__import__("time").time()), "x")
@@ -492,7 +511,9 @@ def measure_run(run_dir: Any, w: values.Workload, subject: values.Subject) -> va
 def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str, *, repeats: int | None = None,
             cold: bool = False, timeout: int = QUERY_TIMEOUT_S,
             timed_query: Callable[..., dict[str, Any]] = publisher_rest.timed_query,
-            progress: Callable[[int, int], None] | None = None) -> values.Measurement:
+            progress: Callable[[int, int], None] | None = None,
+            compiled_sql: Callable[..., tuple[str | None, str | None]] = publisher_rest.compiled_sql
+            ) -> values.Measurement:
     """Time every item: a warm-up and `repeats` timed calls each (time_one),
     then count each source the queries read, once (query_replay.source_rows),
     so a later Score can tell a changed answer from data that moved. An item
@@ -510,7 +531,7 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
     for n, it in enumerate(items, 1):
         # time_one writes on the query it is given (a cut-off form it fell
         # back to); the workload's item is left as it was.
-        rows.append(time_one(json.loads(json.dumps(it)), a, None, timed_query))
+        rows.append(time_one(json.loads(json.dumps(it)), a, None, timed_query, compiled_sql))
         if progress:
             progress(n, len(items))
     counts = query_replay.source_rows(a, rows, None)
