@@ -11,6 +11,8 @@ import * as path from "path";
 import {
    BadRequestError,
    ConflictError,
+   InputsRefusedError,
+   internalErrorToHttpError,
    PackageAdmissionRefusedError,
 } from "../../errors";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
@@ -27,6 +29,7 @@ import { Environment } from "../environment";
 import * as locations from "./contract_location";
 import { parsePackageName, VersionRef } from "../identity";
 import { withSettings } from "../../test_helpers/settings_env";
+import { Package as PackageClass } from "../package";
 import type { Package } from "../package";
 
 const ENV_ID = "env-1";
@@ -357,7 +360,7 @@ describe("a version's input contract, standalone", () => {
       ).toBe("content-b");
    });
 
-   it("is kept by a strict capture when its first write was lost, and refused once kept", async () => {
+   it("is kept by a strict capture when its first write was lost, and answered from the store once kept", async () => {
       const env = await newEnvironment();
       const published = await publish(env, source("1.0.0"));
       expect(published.capturedInputContract()).toBe(true);
@@ -371,9 +374,16 @@ describe("a version's input contract, standalone", () => {
             (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))!.contract!,
          ),
       ).toEqual(answer.contract!.schema);
-      await expect(env.captureVersionContract(PKG, row)).rejects.toBeInstanceOf(
-         BadRequestError,
-      );
+      // Kept: a second capture load answers it again, and captures nothing.
+      const writes = spyOn(store, "putCapturedVersionContract");
+      try {
+         expect((await env.captureVersionContract(PKG, row)).contract).toEqual(
+            answer.contract,
+         );
+         expect(writes).not.toHaveBeenCalled();
+      } finally {
+         writes.mockRestore();
+      }
    });
 
    it("goes with its version", async () => {
@@ -902,33 +912,145 @@ describe("a version's input contract, behind a host", () => {
       ).toBeTruthy();
    });
 
-   it("stores a standalone version's capture once, and refuses a second, even two at once", async () => {
+   it("stores a standalone version's capture once, and answers a second from the store, even two at once", async () => {
       // A version published before contracts: no stored contract, and not
       // loaded on this server yet.
       await publish(await newEnvironment(), source("1.0.0"));
       await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
       const env = await newEnvironment();
       const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
-      const outcomes = await Promise.allSettled([
-         env.captureVersionContract(PKG, row),
-         env.captureVersionContract(PKG, row),
-      ]);
-      const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
-      const rejected = outcomes.filter((o) => o.status === "rejected");
-      expect(fulfilled.length).toBe(1);
-      expect(rejected.length).toBe(1);
-      expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+      const writes = spyOn(store, "putCapturedVersionContract");
+      let answers: Awaited<ReturnType<Environment["captureVersionContract"]>>[];
+      try {
+         answers = await Promise.all([
+            env.captureVersionContract(PKG, row),
+            env.captureVersionContract(PKG, row),
+         ]);
+         // Captured once: the second is the stored baseline, never a
+         // capture over it.
+         expect(writes).toHaveBeenCalledTimes(1);
+      } finally {
+         writes.mockRestore();
+      }
+      expect(answers[1].contract).toEqual(answers[0].contract);
+      const row2 = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
+      expect(JSON.parse(row2!.contract!)).toEqual(answers[0].contract!.schema);
+   });
+
+   it("answers a standalone version's own stored capture, in both forms, writing and compiling nothing, until a location is named", async () => {
+      // Published standalone: its first load captured and stored its
+      // contract, and no host named a location.
+      await publish(await newEnvironment(), source("1.0.0"));
+      const stored = (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))!;
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      expect(row.hostOwned).toBe(false);
+      const env = await newEnvironment();
+      // Served from the store, as any load of it is.
+      await version(env, "1.0.0");
+      const writes = spyOn(store, "putCapturedVersionContract");
+      const locate = spyOn(store, "setVersionContractLocation");
+      const compiles = spyOn(PackageClass, "create");
+      try {
+         for (let i = 0; i < 2; i++) {
+            const answer = await env.captureVersionContract(PKG, row);
+            expect(answer.contract?.schema).toEqual(
+               JSON.parse(stored.contract!),
+            );
+            expect(answer.contract?.contractsMalloy).toBe(
+               stored.contractsMalloy!,
+            );
+            expect(answer.inferredContracts?.length).toBe(1);
+            expect(answer.inputs?.map((i) => i.kind)).toEqual(["sql"]);
+         }
+         expect(writes).not.toHaveBeenCalled();
+         expect(locate).not.toHaveBeenCalled();
+         expect(compiles).not.toHaveBeenCalled();
+      } finally {
+         writes.mockRestore();
+         locate.mockRestore();
+         compiles.mockRestore();
+      }
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toEqual(
+         stored,
+      );
+      // Once a location is named and reads, it is refused.
+      const hosted = path.join(envPath, "kept-standalone.json");
+      fs.writeFileSync(
+         hosted,
+         JSON.stringify((await env.captureVersionContract(PKG, row)).contract),
+      );
+      await env.recordVersionContractLocation(PKG, row, hosted);
+      await expect(env.captureVersionContract(PKG, row)).rejects.toBeInstanceOf(
          BadRequestError,
       );
-      // The one capture answered is the stored baseline.
-      const answer = (
-         fulfilled[0] as PromiseFulfilledResult<
-            Awaited<ReturnType<Environment["captureVersionContract"]>>
-         >
-      ).value;
-      expect(answer.contract).toBeDefined();
-      const row2 = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
-      expect(JSON.parse(row2!.contract!)).toEqual(answer.contract!.schema);
+   });
+
+   it("captures a standalone copy's contract again once its recorded location cannot be read, though it stored its own", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const env = await newEnvironment();
+      const hosted = path.join(envPath, "hosted-gone.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      await env.recordVersionContractLocation(PKG, row, hosted);
+      // The location keeps the copy's same-content capture beside it.
+      const kept = (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))!;
+      expect(kept.contractLocation).toBe(hosted);
+      expect(kept.contract).toBeTruthy();
+      await expect(env.captureVersionContract(PKG, row)).rejects.toBeInstanceOf(
+         BadRequestError,
+      );
+      // The host's object is gone: the documented recovery is the capture
+      // load, which the stored copy no longer blocks.
+      fs.writeFileSync(hosted, "not a contract");
+      const answer = await (
+         await newEnvironment()
+      ).captureVersionContract(PKG, row);
+      expect(answer.contract?.contractsMalloy).toContain("answer :: number");
+   });
+
+   it("answers a capture its findings refused 424 INPUTS_REFUSED, with those findings, never as a server failure", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      await repo.markVersionHostOwned(ENV_ID, PKG, "1.0.0");
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+      const env = await newEnvironment();
+      // Served live, with no contract.
+      await version(env, "1.0.0");
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const finding = {
+         id: "f-1",
+         scope: "package",
+         cause: "contract",
+         code: "load-input-type-unchecked",
+         severity: "warn",
+         message:
+            "A declared input's type cannot be checked. Input events: payload.",
+         why: "Its columns run with no input checks.",
+      } as unknown as ReturnType<Package["getInputFindings"]>[number];
+      // The capture's own compile captured nothing, for that finding.
+      const compiles = spyOn(PackageClass, "create").mockImplementationOnce(
+         async () =>
+            ({
+               inputsAnswer: () => ({}),
+               getInputFindings: () => [finding],
+               releaseConnections: async () => {},
+            }) as unknown as Package,
+      );
+      let refused: unknown;
+      try {
+         refused = await env.captureVersionContract(PKG, row).catch((e) => e);
+      } finally {
+         compiles.mockRestore();
+      }
+      expect(refused).toBeInstanceOf(InputsRefusedError);
+      const answer = internalErrorToHttpError(refused as Error, { log: false });
+      expect(answer.status).toBe(424);
+      expect(answer.json).toMatchObject({
+         reason: "INPUTS_REFUSED",
+         inputFindings: [{ code: "load-input-type-unchecked" }],
+      });
+      expect(String(answer.json.message)).toContain(
+         "no contract could be captured",
+      );
    });
 });
 

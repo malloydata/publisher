@@ -6,9 +6,12 @@ import { type BindingRecord, recordVerdicts } from "./inputs/binding_record";
 import { recordInputCheckDuration } from "./inputs/inputs_metrics";
 import { settings } from "../settings";
 import {
+   contractForms,
    contractsMalloyText,
    ContractTypeUncheckedError,
    decodeContract,
+   inferredContractsOf,
+   inputRowsOf,
    type PackageLoadInputs,
    type VersionContract,
 } from "./inputs/contract";
@@ -70,6 +73,7 @@ import {
    type ExtractDeclarationFinding,
    ExtractDeclarationsRefusedError,
    InputsGenerationStaleError,
+   InputsRefusedError,
    InvalidModelPathError,
    ManifestBindFailedError,
    PackageAdmissionRefusedError,
@@ -4436,8 +4440,10 @@ export class Environment {
     * load of a published version that has no contract yet, from its own
     * folder, which captures the contract and returns it, in both forms, for
     * the host to keep and name as `contractLocation` from then on. The
-    * version being served is left as it is. Refused for a version that has a
-    * readable contract, stored or at a location.
+    * version being served is left as it is. A standalone version that
+    * stored its own contract, with no location named, answers that one,
+    * writing nothing. Refused for a version whose location reads, and for a
+    * standalone one whose stored contract is for other content.
     */
    public async captureVersionContract(
       packageName: string,
@@ -4499,9 +4505,31 @@ export class Environment {
               () => false,
            )
          : false;
+      // A standalone version that captured its own contract, with no
+      // location named: the capture load answers the contract it stored, as
+      // a host's capture answers its own, so a host can backfill it. Nothing
+      // is written, recompiled or re-baselined; it answers the same until a
+      // location is named.
+      if (
+         !version.hostOwned &&
+         !stored?.contractLocation &&
+         storedReadable &&
+         stored!.contentHash === version.contentHash
+      ) {
+         const contract = decodeContract(JSON.parse(stored!.contract!));
+         return {
+            inferredContracts: inferredContractsOf(contract),
+            inputs: inputRowsOf(contract),
+            contract: contractForms(contract),
+         };
+      }
+      // Once a location is recorded it is the version's contract, as a load
+      // reads it (`versionContractFor`): what this server stored, or a copy
+      // loaded, does not count, so an unreadable location is captured again.
       const hasContract =
          locationReadable ||
          (!version.hostOwned &&
+            !stored?.contractLocation &&
             (storedReadable || resident?.getInputContract() !== undefined));
       if (hasContract) {
          throw new BadRequestError(
@@ -4565,6 +4593,18 @@ export class Environment {
       );
       try {
          const answer = capture.inputsAnswer();
+         // A capture its findings refused (a declared type the check cannot
+         // declare): the author's to fix, answered with them, never as a
+         // server failure.
+         const findings = capture.getInputFindings();
+         if (!answer.contract && findings.length > 0) {
+            throw new InputsRefusedError(
+               findings.map(statusFinding),
+               `Version ${versionId} of package ${packageName} loaded, but no contract could be captured: ${findings
+                  .map((f) => `${f.message} ${f.why}`)
+                  .join(" ")}`,
+            );
+         }
          if (!answer.contract) {
             throw new Error(
                `Version ${versionId} of package ${packageName} loaded, but no contract was captured.`,

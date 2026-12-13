@@ -184,7 +184,15 @@ reload with `strict=true`, allowed only for this case and for a version whose co
 read, at its recorded location or in the store (decided item 26; [§4](#4-the-binding-check)). Its answer
 returns the contract, which the host stores and sends as `contractLocation` from then on; a worker
 given a `contractLocation` never infers its own. Standalone, the first load on a release that has
-contracts captures it into `publisher.db`. Either load counts it.
+contracts captures it into `publisher.db`. Either load counts it. A version that captured its own
+this way, with no `contractLocation` recorded, answers the capture load with the contract it
+stored, writing and recompiling nothing, so a host can still backfill it; each copy answers its own
+capture (copies can differ, at least in `capturedAt`), so the host keeps one and sends it to every
+copy. A recorded location that cannot be read is no contract, whatever a copy stored beside it, so
+the capture load runs for it. A capture the load's own findings refused (`load-input-type-unchecked`)
+answers 424 `INPUTS_REFUSED` with them: the model is the author's to fix. A dry-run publish
+(`?dryRun=true`) with no `contractLocation` is another way to obtain a version's contract: it
+captures one from the same files and returns it, and publishes nothing.
 
 **The type binds every provider, in Malloy types alone.** A provider whose own types differ fails
 the check; it does not widen the type. An ingest goes further: it passes the type's columns and
@@ -510,7 +518,7 @@ every table read compiles against its stored contract, a change in a database ne
 | 200 with `load-nothing-servable` | every part refused; the version stays loaded, serving nothing |
 | 422 `VERSION_LOAD_REFUSED` | refused whole: its `index.malloy` is refused (`load-curation-refused`) |
 | 400 with findings | a strict publish refused because the package text is wrong: an annotation, or `publisher.json` |
-| 424 with findings | a strict load refused because its inputs fail the binding check: `INPUTS_REFUSED`, every finding in `inputFindings` |
+| 424 with findings | a strict load refused because its inputs fail the binding check, or a capture load whose findings refused the capture: `INPUTS_REFUSED`, every finding in `inputFindings` |
 
 A strict publish's rejection says whose problem it is: 400 when the package's own text is wrong,
 424 when the text is fine and its inputs fail the binding check. Today some unusable
@@ -977,7 +985,8 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
 26. **No silent re-capture.** A contract that cannot be read (a recorded location, a stored contract,
     the store) reports the warning `load-contract-unreadable` (cause `contract`) and the version
     compiles live, unchecked. It is captured again only by a reload with `strict=true`, which is
-    allowed for it.
+    allowed for it. A stored contract this server captured itself is never captured over: the
+    capture load answers it as it is.
 27. **`MODEL_REFUSED` applies only where there is no previous model.** A reload whose file fails to
     compile keeps serving the model it compiled before, stale, as today.
 28. **I8's breaking changes ship in 0.25.0:** `stale_ok` retired, `EXTRACT_EXPIRED` replaced by

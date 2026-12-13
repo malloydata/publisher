@@ -2791,7 +2791,9 @@ export class SourceRefusedError extends Error {
 /**
  * A strict publish refused because its inputs fail their binding check
  * (docs/inputs.md, §4): 424 `INPUTS_REFUSED`, with every finding. The package
- * text is fine; what it reads is not. Nothing is published.
+ * text is fine; what it reads is not. Nothing is published. A capture load
+ * whose findings refused its capture (`load-input-type-unchecked`) answers
+ * the same, with those findings: nothing is captured.
  */
 export class InputsRefusedError extends Error {
    get kind(): "inputs_refused" {
@@ -2801,12 +2803,15 @@ export class InputsRefusedError extends Error {
    constructor(
       /** Every finding of the load, in the caller's form. */
       readonly findings: readonly LoadFinding[],
+      /** A capture load's own wording: its findings refused the capture. */
+      message?: string,
    ) {
       const errors = findings.filter((f) => f.severity === "error");
       super(
-         `The version's inputs fail their binding check (${errors.length} ${errors.length === 1 ? "error" : "errors"}): ${errors
-            .map((f) => f.message)
-            .join(" ")} Fix the tables it reads, or publish without strict.`,
+         message ??
+            `The version's inputs fail their binding check (${errors.length} ${errors.length === 1 ? "error" : "errors"}): ${errors
+               .map((f) => f.message)
+               .join(" ")} Fix the tables it reads, or publish without strict.`,
       );
       this.name = "InputsRefusedError";
    }

@@ -2098,10 +2098,32 @@ paths:
             contract captured and returned on the response as `contract` (both
             forms), with `inferredContracts` and `inputs`, for a host to keep
             and name as `contractLocation` from then on. The version being
-            served is left as it is. Refused with 400 for a version that has a
-            contract it can read (a recorded `contractLocation` that cannot be
-            read is no contract), for a package with no published versions, and
-            without `reload=true`. `true` and `false` only, as `reload`.
+            served is left as it is.
+
+            A version this server owns that captured and stored its own
+            contract (a standalone version's first load), with no
+            `contractLocation` recorded, answers that stored contract in the
+            same shape, writing, recompiling and re-baselining nothing; it
+            answers the same until a location is named, so a host can backfill
+            a version published before contracts. Each copy answers its OWN
+            stored capture, and two copies' captures can differ (at least in
+            `capturedAt`): a host keeps one of them and sends that one to every
+            copy as `contractLocation`.
+
+            A capture the load's own findings refused (a declared type the
+            check cannot declare, `load-input-type-unchecked`) answers 424
+            `INPUTS_REFUSED` with those findings, with their codes, in
+            `inputFindings`: the author must fix the model, and sending it
+            again answers the same. A model that does not compile answers its
+            compile problems, as any load does.
+
+            Refused with 400 ("already has a contract") for a version whose
+            recorded `contractLocation` reads, and for a version this server
+            owns whose stored contract is for other content; a recorded
+            location that cannot be read is no contract, whatever this server
+            or a copy holds, so its capture load runs. Refused with 400 too
+            for a package with no published versions, and without
+            `reload=true`. `true` and `false` only, as `reload`.
           required: false
           schema:
             type: boolean
@@ -13076,7 +13098,8 @@ components:
           type: array
           description: >-
             With `reason: INPUTS_REFUSED` (a 424): every finding of the strict
-            load, in the caller's form. With `reason: VERSION_LOAD_REFUSED` (a
+            load, or of a capture load whose findings refused its capture, in
+            the caller's form. With `reason: VERSION_LOAD_REFUSED` (a
             422): the `load-curation-refused` finding of a version whose
             `index.malloy` did not compile. Absent otherwise.
           items:
