@@ -403,12 +403,11 @@ re-check loads the version again against its contract: held inputs compile from 
 the warehouse, and every input is read fresh for the check. A check that reads without
 recompiling is a later follow-up. `mode: gates` is not supported yet: it answers 400 (decided
 2026-12-12). A crontab
-that re-checks refused handles every 15 minutes, and gate collations every hour:
+that re-checks refused handles every 15 minutes:
 
 ```
 V=http://localhost:4000/api/v0/environments/<env>/packages/<pkg>/versions/<v>
 */15 * * * *  curl -s -X POST "$V/checks" -H 'content-type: application/json' -d '{"mode":"refused"}'
-0    * * * *  curl -s -X POST "$V/checks" -H 'content-type: application/json' -d '{"mode":"gates"}'
 ```
 
 In this design the re-check route is unauthenticated, like every Publisher route, so it belongs

@@ -4433,7 +4433,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
-            "It answers again, with no reload, once the table is restored; or republish the package to adopt the change. The rest of the package still answers.",
+            'It answers again once the table is restored and the version\'s inputs are checked again (`POST …/versions/{v}/checks` with `{"mode":"refused"}`), with no republish; or republish the package to adopt the change. The rest of the package still answers.',
          ],
       },
    },

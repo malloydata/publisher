@@ -134,8 +134,14 @@ describe.skipIf(!url)("drift to refusal, on Postgres", () => {
       await w.run(
          "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
       );
+      // libpq quotes a keyword's value in single quotes, escaping `\` and
+      // `'`; the whole string is then a SQL literal, as is the data path.
+      const libpq = (v: string | number) =>
+         `'${String(v).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+      const literal = (v: string) => `'${v.replace(/'/g, "''")}'`;
+      const catalog = `ducklake:postgres:host=${libpq(pg.host)} port=${libpq(pg.port)} dbname=${libpq(catalogDb)} user=${libpq(pg.userName)} password=${libpq(pg.password)}`;
       await w.run(
-         `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}')`,
+         `ATTACH ${literal(catalog)} AS lake (DATA_PATH ${literal(dataPath)})`,
       );
       await w.run("CREATE SCHEMA lake.extracts");
       w.closeSync();

@@ -138,8 +138,9 @@ table it reads to it ([inputs](inputs.md#5-serving-and-refusal)).
 | The origin of an `#(extract)` cannot be described (its table is dropped) | Its file failed to compile on a restart, taking its other sources with it | Only the extract's readers are refused; the file compiles from the version's contract, even a definition that names one of the extract's columns, and its other sources serve | Restore the origin, or republish |
 | A query reads none of the changed columns of a refused source (`count()`) | Answered | Refused: refusal is whole-source, never per field | Nothing |
 
-A version published before 0.25.0 has its contract captured on its first load, from the tables as
-they are then.
+A standalone version published before 0.25.0 has its contract captured on its first load, from the
+tables as they are then. A host-owned version compiles live, unchecked, until its host runs the
+one-time capture load and names the contract it returns as `contractLocation` (below).
 
 ### A BigQuery build that reads two dataset locations (#2452)
 
@@ -312,7 +313,7 @@ file); with it unset or `0` nothing here changes.
   publish, and its dry run, refuse on an error finding; a request's `strict` overrides it.
 - **A contract that cannot be read is never captured again on its own.** It reports
   `load-contract-unreadable` and the version compiles live, unchecked; a reload with `strict=true`
-  captures it again, a recorded `contractLocation` that cannot be read included (inputs PR 2b).
+  captures it again, a recorded `contractLocation` that cannot be read included.
 - **A check that cannot finish by the load's deadline** reports `load-check-incomplete` and keeps
   the input's verdict: a refused source stays refused until a check completes.
 - **A query the warehouse rejects** because a column or table it read is gone starts a re-check of
