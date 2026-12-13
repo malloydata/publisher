@@ -214,7 +214,7 @@ class EditChecks(unittest.TestCase):
         got = pr.edit_refusals("curate", compile_errors=[], workload={
             "queries": 3, "failed": [{"qid": "wl-1", "why": "compile error: no field raw_ts"}]})
         self.assertEqual(self.checks(got), [("curate_workload", True)])
-        self.assertIn("1 of 3 queries people ran no longer compile", got[0]["said"])
+        self.assertIn("1 of 3 queries people ran no longer work", got[0]["said"])
         # No workload to check is said, and asks for a reason: it is not a pass.
         got = pr.edit_refusals("curate", compile_errors=[], workload={"queries": 0, "failed": [],
                                                                        "missing": "the set keeps no workload.jsonl"})

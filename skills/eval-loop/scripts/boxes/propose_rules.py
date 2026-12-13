@@ -112,7 +112,8 @@ EDIT_CHECK_WORDS = {
     "search_reaches": "the searches answerers already sent return every field of a route written for it "
                       "(free, before its answer run)",
     "package_compiles": "the whole package still compiles",
-    "workload_runs": "the queries people really ran still compile on the edit",
+    "workload_runs": "the queries people really ran still compile on the edit, each in a model file the "
+                     "package still serves",
     # What curation can break that a compile does not show: the compile route is not held to the
     # package's published surface, and a query over a source the edit took off it answers 404.
     "reports_load": "every report of the package still loads its tiles",
@@ -433,8 +434,10 @@ def edit_refusals(kind: str | None, *, diff: str | None = None, compile_errors: 
             f = failed[0]
             out.append(refusal("curate_workload",
                                f"{len(failed)} of {workload.get('queries')} queries people ran no longer "
-                               f"compile on the curate edit (first: {f.get('qid')}: {f.get('why')}).",
-                               "keep what those queries read in reach; or say why each was always wrong to run",
+                               f"work on the curate edit (first: {f.get('qid')}: {f.get('why')}).",
+                               "keep what those queries read in reach, in the model file they are sent to; or "
+                               "say why each was always wrong to run, or who moves them to the file the package "
+                               "now publishes",
                                passable=True))
         elif workload.get("missing"):
             out.append(refusal("curate_workload",

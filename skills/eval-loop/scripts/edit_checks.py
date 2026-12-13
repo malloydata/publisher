@@ -12,6 +12,10 @@ asks the model server the questions a curate edit needs, and judges nothing:
   workload_runs     each query people really ran (the latency loop's
                     workload file, one query a line) still compiles on the
                     edit. Compiled, never run: free, and no warehouse is read.
+                    A query whose model file the package no longer serves
+                    fails too, whatever it compiles to: once a package has an
+                    `index.malloy`, a query sent to any other model file
+                    answers 404, and the compile route does not show it.
   reports_load      every report of the package still loads its tiles: each
                     tile's query is run on the report's own path, with no
                     givens, as opening the report does. Run, not compiled:
@@ -95,6 +99,19 @@ def workload_file(set_dir: pathlib.Path, named: pathlib.Path | None) -> pathlib.
     return f if f.is_file() else None
 
 
+# How a package's served model files are listed: publisher_rest.model_paths, replaced in tests.
+MODEL_PATHS: Callable[..., list[str]] | None = None
+
+
+def served_models(s: Any) -> list[str]:
+    """The model files the package serves now; empty when the list cannot be read (then nothing is
+    said of a query's model file)."""
+    try:
+        return list((MODEL_PATHS or publisher_rest.model_paths)(s.publisher, s.environment, s.package))
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def check(set_dir: pathlib.Path, workload: pathlib.Path | None = None,
           publisher: str | None = None) -> tuple[list[str] | None, dict[str, Any]]:
     """(the package's compile errors, the workload's result) on the served
@@ -117,10 +134,16 @@ def check(set_dir: pathlib.Path, workload: pathlib.Path | None = None,
     except (SystemExit, OSError) as exc:
         return errors, {"queries": 0, "failed": [], "missing": f"{f} could not be read ({str(exc)[:160]})"}
     compile_one = COMPILE or publisher_rest.compiled_sql
+    served = served_models(s)
     failed = []
     for r in rows:
-        _, why = compile_one(s.publisher, s.environment, s.package, r.get("modelPath") or s.model_path,
-                             r["query"], givens=r.get("givens"))
+        path = r.get("modelPath") or s.model_path
+        if served and path and path not in served:
+            failed.append({"qid": r.get("qid"), "why": (
+                f"its model file {path} is no longer served (the package serves {', '.join(served[:4])}): a "
+                f"query sent there answers 404")})
+            continue
+        _, why = compile_one(s.publisher, s.environment, s.package, path, r["query"], givens=r.get("givens"))
         if why:
             failed.append({"qid": r.get("qid"), "why": why})
     return errors, {"queries": len(rows), "failed": failed, "missing": None, "file": str(f)}

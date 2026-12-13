@@ -1733,7 +1733,7 @@ class EditKindTest(ModelRepoBase):
         self.edit("// raw_ts is private now")
         self.query_errors = {"run: s -> { group_by: raw_ts }": "compile error: 'raw_ts' is not defined"}
         msg = self.refused("measure")
-        self.assertIn("1 of 2 queries people ran no longer compile on the curate edit (first: w2", msg)
+        self.assertIn("1 of 2 queries people ran no longer work on the curate edit (first: w2", msg)
         self.R("measure", "--why", "raw_ts is the unadjusted time, wrong for every report; the owner said so")
         self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "curate_workload")
         # With no workload to check, that is said and asks for a reason too.
@@ -1803,7 +1803,7 @@ class EditKindTest(ModelRepoBase):
         self.assertEqual(self.rows("opt_candidate__"), [])
         self.compile_errors = []
         self.query_errors = {"run: s -> { group_by: raw_ts }": "compile error: 'raw_ts' is not defined"}
-        self.assertIn("1 of 2 queries people ran no longer compile", self.refused(*argv))
+        self.assertIn("1 of 2 queries people ran no longer work", self.refused(*argv))
         self.R(*argv, "--why", "raw_ts is the unadjusted time; the owner says no report should read it")
         (row,) = self.rows("opt_candidate__")
         self.assertIn("curate_workload", row["gates"])

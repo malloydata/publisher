@@ -286,7 +286,7 @@ afterwards, before it is measured and again before it is decided (`propose_rules
 |---|---|
 | Structure | the searches answerers already sent return every field of a route written for it (free, before its answer run) |
 | Define | a definition or a default is stated in the model's files (a field's description), not only in a package guide; the searches answerers already sent return every field of a route written for it (free, before its answer run) |
-| Curate | the whole package still compiles; the queries people really ran still compile on the edit; every report of the package still loads its tiles; every model file a data app under public/ queries is still queryable |
+| Curate | the whole package still compiles; the queries people really ran still compile on the edit, each in a model file the package still serves; every report of the package still loads its tiles; every model file a data app under public/ queries is still queryable |
 | Every kind | the set's sign-off setting is as it was when the run began |
 <!-- end table -->
 

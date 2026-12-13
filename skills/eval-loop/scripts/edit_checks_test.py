@@ -45,6 +45,25 @@ class Check(unittest.TestCase):
         self.assertEqual(errors, ["m.malloy:3: 'gone' is not defined"])
         self.assertEqual(wl["failed"], [{"qid": "b", "why": "compile error: 'gone' is not defined"}])
 
+    def test_a_query_whose_model_file_is_no_longer_served_fails_whatever_it_compiles_to(self):
+        # A curate edit added an index.malloy: the package serves that file only, and a query people sent
+        # to m.malloy answers 404. The compile route is not held to the surface, so it would say "compiles".
+        self.workload({"qid": "a", "query": "run: s -> v"}, {"qid": "b", "query": "run: s -> v",
+                                                             "modelPath": "index.malloy"})
+        with mock.patch.object(edit_checks, "MODEL_PATHS", lambda *a: ["index.malloy", "overview.malloy"]):
+            _, wl = edit_checks.check(self.set)
+        self.assertEqual(wl["failed"], [{"qid": "a", "why": "its model file m.malloy is no longer served (the "
+                                         "package serves index.malloy, overview.malloy): a query sent there "
+                                         "answers 404"}])
+        self.assertEqual(self.asked, [("index.malloy", "run: s -> v", None)])
+        # A list that cannot be read says nothing of the file: the query is compiled as before.
+        self.asked.clear()
+
+        def down(*a):
+            raise OSError("connection refused")
+        with mock.patch.object(edit_checks, "MODEL_PATHS", down):
+            self.assertEqual(edit_checks.check(self.set)[1]["failed"], [])
+
     def test_no_workload_and_no_server_are_said_not_passed(self):
         errors, wl = edit_checks.check(self.set)
         self.assertEqual(errors, [])
