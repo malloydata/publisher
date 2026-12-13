@@ -6105,7 +6105,8 @@ components:
         the result, so the result could not be built; not the caller's to fix, and the server logs the cause.
         VERSION_ID_INVALID (400) means a version id that is not a version reference (`VersionRef`).
         CONTRACT_UNREADABLE (400) means a `contractLocation` a placement, a manifest bind or a reload names holds no
-        contract this server can read (nothing there, over the size limit, or not a contract); a malformed location,
+        contract this server can read (nothing there, over the size limit, or not a contract; any other read failure is
+        INTERNAL); a malformed location,
         or one outside the allowed roots, is INVALID_REQUEST."
       enum:
         - INVALID_REQUEST

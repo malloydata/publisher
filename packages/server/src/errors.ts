@@ -4099,7 +4099,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
-            "Clear the version's recorded contract, capture it again with the capture load (reload=true&strict=true), and send the new contract's location.",
+            "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns.",
          ],
       },
    },

@@ -188,7 +188,7 @@ returns the contract, which the host stores and sends as `contractLocation` from
 given a `contractLocation` never infers its own. Standalone, the first load on a release that has
 contracts captures it into `publisher.db`. Either load counts it. A version that captured its own
 this way, for this content, with no `contractLocation` that reads, answers the capture load with
-the contract it stored, writing and recompiling nothing, so a host can still backfill it; each copy answers its own
+the contract it stored, capturing and writing nothing (the response's metadata is the copy served, loaded as any reload loads it), so a host can still backfill it; each copy answers its own
 capture (copies can differ, at least in `capturedAt`), so the host keeps one and sends it to every
 copy. A recorded location that cannot be read is no contract, so the capture load runs for it: a
 copy that stored its own capture of this content beside it answers that capture, unchanged, and

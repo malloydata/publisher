@@ -2104,7 +2104,9 @@ paths:
             contract (a standalone version's first load), with no
             `contractLocation` recorded or one that cannot be read now,
             answers that stored contract in the
-            same shape, writing, recompiling and re-baselining nothing; it
+            same shape: nothing is captured, compiled for the capture, written
+            or re-baselined. The response's package metadata is the copy this
+            server serves, loaded as any reload of the version loads it. It
             answers the same until a location is named, so a host can backfill
             a version published before contracts. Each copy answers its OWN
             stored capture, and two copies' captures can differ (at least in
@@ -2142,7 +2144,8 @@ paths:
             `.` or `..` segment, percent-encoding, or a symlink leading out, is
             refused with 400. It is read now, so one that holds no contract,
             or one that cannot be read (nothing there, over the size limit, or
-            not a contract), is refused with 400 `CONTRACT_UNREADABLE`, and
+            not a contract; any other read failure, such as a permission
+            denial or a timeout, is a 500), is refused with 400 `CONTRACT_UNREADABLE`, and
             read in place of a capture at the version's next load
             (docs/inputs.md, §2). Only an absent parameter names none: an
             empty value is refused with 400.
@@ -5656,7 +5659,8 @@ components:
             `contractLocationRoots` setting (anything else is refused with
             400). It is read before anything is bound, so one that holds no
             contract, or one that cannot be read (nothing there, over the size
-            limit, or not a contract), is refused with 400
+            limit, or not a contract; any other read failure, such as a
+            permission denial or a timeout, is a 500), is refused with 400
             `CONTRACT_UNREADABLE` and binds nothing; the version's next load reads it in
             place of capturing its own.
         bindingRecord:
@@ -8177,7 +8181,8 @@ components:
             reads it in place of capturing its own, so every replica checks
             against the same capture. Anything else is refused with 400. One
             that holds no contract, or one that cannot be read (nothing there,
-            over the size limit, or not a contract), is refused with 400
+            over the size limit, or not a contract; any other read failure,
+            such as a permission denial or a timeout, is a 500), is refused with 400
             `CONTRACT_UNREADABLE`, and nothing is published.
         bindingRecord:
           allOf:
@@ -13429,10 +13434,15 @@ components:
             manifest bind or a reload that names a `contractLocation`, means
             the location holds no contract this server can read: nothing is
             there, it is over the size limit, or what is there is not a
-            contract; the message says which. A malformed location, or one
-            outside the allowed roots, is a 400 with no reason. A host starts
-            recovery on it: clear its record of the contract, capture it
-            again, and send the new location.
+            contract; the message says which. Any other read failure (a
+            permission denial, a timeout) is a 500, and a malformed location,
+            or one outside the allowed roots, a 400 with no reason. Nothing
+            the request names is recorded, so a location recorded before
+            stays in force: fix the location named (it must hold a contract a
+            publish or capture load returned) and send again. When the
+            recorded location can no longer be read either, run the capture
+            load (`reload=true&strict=true`) and name the location of the
+            contract it returns.
 
             BUILD_INSTRUCTIONS_INVALID, on a 400 from creating a
             materialization, means its body or build instructions are not a
