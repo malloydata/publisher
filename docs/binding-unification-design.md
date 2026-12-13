@@ -97,16 +97,30 @@ per-handle map; it does not sit beside it. What folds in:
 
 **PR A's end state: an internal relation map.** At the query pin, Publisher builds the same map it
 would hand Malloy: `source:` and `table:` keys, each to `table`, `table@snapshot`, `live` or
-`refused`. Until M0 ships, a translator turns that map into today's three delivery paths:
+`refused`. Until M0 ships, a translator delivers the map's entries through today's paths:
 
 - the filed build manifest (K-F);
 - the served copy's re-root;
 - `ExtractBoundConnection`.
 
-Serving then has one decision and one interface, with delivery still three ways underneath. When
-M0 lands, or under the pinned-patch fallback, only the translator changes: P1 and P2 become swaps of
-the translator, not redesigns. Running the internal map in production first also gives the API real
-use before it is proposed upstream.
+The filed manifest also still carries the persistent structs the map cannot key (the
+manifest-paths table below says which). Serving then has one decision; one map, delivered through
+today's paths, plus the filed manifest for structs the map cannot key.
+
+What the translator cannot express on today's paths:
+
+- **`refused`.** The manifest has no refused entry. Refusal stays enforced by admission, through
+  `Snapshot.refusing`, as today.
+- **Same-BuildID sources that resolve differently.** The manifest files one table per Malloy key:
+  `filings` (`domain/binding.ts` l.414–433) gives a shared key to the first address in plan order.
+  When two sources share a BuildID and the map resolves them differently, the translator needs a
+  rule: refuse the query, or answer it live (**decision pending**). Today's first-in-plan-order
+  filing is not kept for this case.
+
+When M0 lands, or under the pinned-patch fallback, P1 and P2 replace the translator's
+map-to-manifest and map-to-connection legs with Malloy's proposed `relationBindings`; the manifest
+leg for structs the map cannot key stays (K-F). Running the internal map in production first also
+gives the proposed API real use before it is proposed upstream.
 
 **The delivery: a relation map.**
 
@@ -159,25 +173,26 @@ Those stay as declaration rewrites. Their table handle still arrives through the
 
 ## What doesn't need Malloy
 
-The decision half of this work lands without M0:
+These land without M0:
 
-| Work | Why it needs no Malloy change |
-| --- | --- |
-| PR A, with the internal relation map | The map is built and translated inside Publisher. |
-| A2 | Build-run resolution is a store change. |
-| K-E | Generations are a run-store and instruction change. |
-| Row 5, the plan | A planning change in the load worker. |
-| Row 6, addressing (**decision pending**) | An address-scheme change. |
+| Work | Kind | Why it needs no Malloy change |
+| --- | --- | --- |
+| PR A, with the internal relation map | Binding work (the decision half) | The map is built and translated inside Publisher. |
+| A2 | Binding work | Build-run resolution is a store change. |
+| K-E | Binding work | Generations are a run-store and instruction change. |
+| Row 5, the plan | Independent of M0, not binding work | A planning change in the load worker. |
+| Row 6, addressing | Independent of M0, not binding work | An address-scheme change. It also waits on its decision (**decision pending**) and a breaking minor. |
 
-Rough split: the decision half is about 40–50% of the binding unification's savings and can land
-first. The delivery half (rows 1–3, P1 and P2) waits for M0 or the pinned patch. Because PR A
-already speaks the map, that wait costs a translator swap, not a redesign.
+The savings of the decision half are not measured here: PR A's state machine (about 400 lines)
+moves into the store rather than being deleted. The delivery half (rows 1–3, P1 and P2) waits for
+M0 or the pinned patch. Because PR A already speaks the map, P1 and P2 replace the translator's
+legs rather than redesign serving.
 
 ## The sequence
 
 | PR | What it does | Rows it deletes | Depends on |
 | --- | --- | --- | --- |
-| **PR A** | The binding store, grown from `Snapshot`: one `Resolution` per handle at the pin. Built tables (`stored:`), extract generations and refusals become handles. The extract state machine (`targetStates`, `generationOf`, `lastServed`) and compiler-key filing (K-3) move into it. Ends with the internal relation map: the pin builds the map Malloy would take, and a translator delivers it through today's three paths (manifest, served-copy re-root, `ExtractBoundConnection`). | none alone; prepares 1, 3 | K-1 (#2518) |
+| **PR A** | The binding store, grown from `Snapshot`: one `Resolution` per handle at the pin. Built tables (`stored:`), extract generations and refusals become handles. The extract state machine (`targetStates`, `generationOf`, `lastServed`) and compiler-key filing (K-3) move into it. Ends with the internal relation map: the pin builds the map Malloy would take, and a translator delivers it through today's paths (manifest, served-copy re-root, `ExtractBoundConnection`). | none alone; prepares 1, 3 | K-1 (#2518) |
 | **A2** | Build-run resolution joins the store. | none; prepares P4 | #2506, PR A |
 | **K-E** | Stored tables get generation = build. | 4 | #2506, A2 |
 | **M0** | The upstream Malloy proposal: `relationBindings`, snapshot reads, source lineage. **On hold.** The fallback is a pinned patch of Malloy, used only if P1 is ready before upstream ships, and dropped at the first release that ships it. | none | none |
@@ -285,6 +300,7 @@ parse-tree span finding in `extracts/extract_scan.ts`. The later M-4 step delete
 
 | Risk | Guard |
 | --- | --- |
+| Before M0, two sources share a BuildID and the map resolves them differently, so the filed manifest would serve one source's table for the other. | The translator applies the pending rule (refuse or live) and never files the shared key by plan order; a spec covers two same-SQL sources bound apart. |
 | The map leaks into an address, a BuildID or a compile key, so tables rebuild or compiles miss. | A spec beside `inputs/check_moves_no_address.spec.ts` for every built kind. |
 | P2's span move changes what readers compile. | A spec that every `ExtractDeclaration.reroot` edit, and the `rerootedFiles` output built from it, is byte-identical across the goldens before and after. |
 | A leg treats "bound" as "may answer", bypassing admission. | `admitRead` call sites stay; a spec asserts every leg answer passes admission. |
