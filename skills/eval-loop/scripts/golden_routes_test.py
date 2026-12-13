@@ -86,6 +86,73 @@ class Check(Base):
         [line] = ledger.read_jsonl(self.set / "routes.jsonl")
         self.assertEqual((line["state"], line["routes"]), ("nothing_to_find", []))
 
+    HAND_BUILT = "run: order_items -> { where: status = 'Complete'; aggregate: n is count(customers.customer_id) }"
+    LACKS = [{"term": "customer", "why": "no delivered field"}]
+
+    def no_route(self, **more):
+        return {"questions": [{"qid": "count", "routes": [], "missing": self.LACKS, **more}]}
+
+    def test_a_route_beside_a_missing_definition_is_refused_and_nothing_is_kept(self):
+        # Paid run 7: the base lines of summer sales and customer count held a hand-built route beside
+        # `missing`, so a wrong answer over the same fields read "route expected". One or the other.
+        self.answers[self.HAND_BUILT] = answer([{"n": 943}], filtered=["status"], measures=["customers.customer_id"])
+        res = gr.check(self.set, {"questions": [{"qid": "count", "routes": [{"query": self.HAND_BUILT}],
+                                                 "missing": self.LACKS}]}, self.server)
+        self.assertFalse((self.set / "routes.jsonl").exists())
+        [q] = res["questions"]
+        self.assertEqual((q["state"], q["kept"]), ("refused", False))
+        self.assertEqual(res["flagged"], [
+            "count: Invalid reply: 1 route(s) beside `missing` (customer). A question the model cannot answer as "
+            "its authority asks has no route. Fix: move the query that gives the golden's value to `derivation` "
+            "and leave `routes` empty; or, when the model does define the term, drop `missing`"])
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gr.print_result(res), 1)
+
+    def test_the_query_that_gives_the_value_is_kept_as_its_derivation_and_is_no_route(self):
+        self.answers[self.HAND_BUILT] = answer([{"n": 943}], filtered=["status"], measures=["customers.customer_id"])
+        res = gr.check(self.set, self.no_route(derivation=[{"query": self.HAND_BUILT, "why": "a status filter"}]),
+                       self.server)
+        self.assertEqual(res["flagged"], [])
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual((line["state"], line["routes"]), ("nothing_to_find", []))
+        # Run and checked like a route; kept without a source, fields or needs, so nothing reads it as one.
+        self.assertEqual(line["derivation"], [{"query": self.HAND_BUILT, "reading": 0, "why": "a status filter",
+                                               "state": "reproduces", "note": ""}])
+        w = pin.workload(self.set)
+        s = values.Subject(content_hash="hash-1", environment="e", package="p", model_path="m.malloy",
+                           mcp_url="", publisher="", search_mode="lexical")
+        [item] = pin.routes(self.set, w, s).items
+        self.assertEqual((item["routes"], [m["term"] for m in item["missing"]]), ([], ["customer"]))
+        self.assertNotIn("derivation", item)
+        # A wrong answer over the very fields of the derivation: no route to check, and nothing to find.
+        from boxes import score_rules
+        final = {"source": "order_items", "fields": ["status", "customers.customer_id"]}
+        self.assertEqual(score_rules.route_check(final, item),
+                         ("no_route", None, "no route to check: the model lacks customer"))
+        got = score_rules.route_search(item, ["dimension:order_items:status"])
+        self.assertEqual((got["status"], got["needs"]), ("nothing_to_find", []))
+
+    def test_a_derivation_that_gives_another_value_is_reported_and_no_golden_is_marked(self):
+        self.answers[self.HAND_BUILT] = answer([{"n": 974}], measures=["customers.customer_id"])
+        before = (self.set / "cases.jsonl").read_text()
+        res = gr.check(self.set, self.no_route(derivation=[{"query": self.HAND_BUILT}]), self.server)
+        self.assertEqual(len(res["flagged"]), 1)
+        self.assertEqual(res["flagged"], ["count: its derivation over the model's fields gives another value than "
+                                          "the golden's on this model version (n differ): check the query, or "
+                                          "the fields it reads"])
+        self.assertEqual((self.set / "cases.jsonl").read_text(), before)
+        self.assertEqual(ledger.read_jsonl(self.set / "routes.jsonl")[0]["state"], "nothing_to_find")
+
+    def test_a_derivation_beside_routes_is_not_kept(self):
+        q = "run: order_items -> { aggregate: revenue is total_sales }"
+        self.answers[q] = answer([{"revenue": 10.0}], measures=["total_sales"])
+        res = gr.check(self.set, {"questions": [{"qid": "rev", "routes": [{"query": q}],
+                                                 "derivation": [{"query": q}]}]}, self.server)
+        self.assertIn("`derivation` is only for a question with no route", res["flagged"][0])
+        self.assertNotIn("derivation", ledger.read_jsonl(self.set / "routes.jsonl")[0])
+
     def test_a_route_that_differs_puts_the_golden_up_for_review_with_both_values(self):
         q = "run: order_items -> { aggregate: revenue is total_sales }"
         self.answers[q] = answer([{"revenue": 12.0}], measures=["total_sales"])
@@ -177,6 +244,59 @@ class Rerun(Checked):
         res = gr.rerun(self.set, self.server, aims=["count"], from_model="hash-1")
         self.assertEqual((res["carried"], res["settled"], res["ask"]), ([], ["rev"], ["count"]))
 
+    def lacking(self, derivation=True):
+        """`count` as the model lacks its definition on hash-1, with or without a derivation; then hash-2."""
+        self.hash = "hash-1"
+        gr.check(self.set, {"questions": [{"qid": "count", "routes": [],
+                                           "missing": [{"term": "customer", "why": "no delivered field"}],
+                                           **({"derivation": [{"query": self.q_count}]} if derivation else {})}]},
+                 self.server)
+        self.hash = "hash-2"
+
+    def edit_items(self):
+        edit = values.Subject(content_hash="hash-2", environment="e", package="p", model_path="m.malloy",
+                              mcp_url="", publisher="", search_mode="lexical")
+        return {i["qid"]: i for i in pin.routes(self.set, pin.workload(self.set), edit).items}
+
+    def test_a_question_with_no_route_carries_over_and_is_read_on_the_new_version(self):
+        # With no route there is nothing to run. Before, such a line waited for the golden agent on every
+        # new version and nobody asked, so the question read "not checked" on every edit.
+        for derivation in (False, True):
+            with self.subTest(derivation=derivation):
+                self.lacking(derivation)
+                res = gr.rerun(self.set, self.server, from_model="hash-1")
+                self.assertEqual((sorted(res["carried"]), res["ask"], res["flagged"]), (["count", "rev"], [], []))
+                line = gr.routes_for(self.set, "hash-2")["count"]
+                self.assertEqual((line["state"], line["routes"], line["action"]), ("nothing_to_find", [], "carry"))
+                self.assertEqual([d["state"] for d in line.get("derivation") or []],
+                                 ["reproduces"] if derivation else [])
+                self.assertEqual([m["term"] for m in self.edit_items()["count"]["missing"]], ["customer"])
+                (self.set / "routes.jsonl").write_text("".join(
+                    json.dumps(x) + "\n" for x in gr.read_routes(self.set) if x["model"] == "hash-1"))
+
+    def test_an_aimed_question_with_no_route_is_asked_whether_the_model_now_defines_the_term(self):
+        self.lacking()
+        res = gr.rerun(self.set, self.server, aims=["count"], from_model="hash-1")
+        self.assertEqual((res["ask"], res["actions"]["count"]), (["count"], "rewrite"))
+        self.assertNotIn("count", self.edit_items())
+
+    def test_a_derivation_that_moved_goes_by_authority_and_one_that_stopped_running_is_reported(self):
+        self.lacking()
+        self.answers[self.q_count] = answer([{"n": 974}], measures=["customers.customer_id"])
+        res = gr.rerun(self.set, self.server, from_model="hash-1")
+        self.assertEqual(res["actions"]["count"], "wait_for_person")
+        self.assertIn("count: its derivation over the model's fields gives another value on this model version. "
+                      "The authority is a person or a document", res["flagged"][0])
+        (self.set / "routes.jsonl").write_text("".join(
+            json.dumps(x) + "\n" for x in gr.read_routes(self.set) if x["model"] == "hash-1"))
+        self.answers[self.q_count] = {"rows": [], "error": "HTTP 400: 'status' is not defined", "path": None}
+        res = gr.rerun(self.set, self.server, from_model="hash-1")
+        # The question still has no route, so nothing waits: the line is read, and the derivation is reported.
+        self.assertEqual((res["actions"]["count"], res["ask"]), ("carry", []))
+        self.assertIn("count: its derivation over the model's fields does not run on this model version "
+                      "(HTTP 400: 'status' is not defined)", res["flagged"][0])
+        self.assertIn("count", self.edit_items())
+
     def test_routes_start_from_the_nearest_version_that_holds_them(self):
         # An edit kept earlier in the run had `rev` written again; the next edit stands on it, not on the base.
         newer = "run: order_items -> { aggregate: revenue is net_sales }"
@@ -246,6 +366,14 @@ class Rewrite(Checked):
         self.said = self.reply(count={"missing": [{"term": "customer", "why": "still no delivered count"}]})
         got = gr.rewrite(self.set, self.server, ["count"], self.root / "work")
         self.assertEqual(got["written"], {"count": "nothing_to_find"})
+
+    def test_an_agent_that_gives_a_route_beside_a_missing_definition_is_not_written(self):
+        self.said = {"questions": [{"qid": "count", "routes": [{"query": self.NEW}],
+                                    "missing": [{"term": "customer", "why": "still no delivered count"}]}]}
+        got = gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual((got["written"], got["not_written"]), ({}, ["count"]))
+        self.assertTrue(any("route(s) beside `missing`" in f for f in got["flagged"]))
+        self.assertEqual(gr.routes_for(self.set, "hash-2")["count"]["action"], "rewrite")
 
     def test_a_question_the_agent_left_out_is_not_written(self):
         self.said = {"questions": []}

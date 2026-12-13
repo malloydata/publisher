@@ -17,7 +17,11 @@ It changes only what it can change without a judgement:
   first reading;
 - a convention written as a string becomes an object with an `id` and its
   `means`; its source is left out;
-- the conventions' question lists are written from the goldens.
+- the conventions' question lists are written from the goldens;
+- a routes line (`routes.jsonl`) that holds a route beside a `missing` entry
+  keeps no route: with a definition missing from the model there is none, so
+  its queries become the value's `derivation` (golden_rules.DERIVATION),
+  which nothing reads as a route. `golden_routes.py check` runs them again.
 
 Everything that needs a judgement it marks instead of guessing: a golden
 with no authority or no definitions gets `toSupply`, and so does a rubric whose
@@ -107,6 +111,36 @@ def convert_golden(g: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     return g, g.get("toSupply") or []
 
 
+# What a derivation keeps of the route it was: no source, fields or needs.
+DERIVATION_KEYS = ("query", "reading", "why", "state", "note", "rows")
+
+
+def convert_routes_line(line: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """(the routes line in the new shape, whether it changed). The old shape
+    kept a hand-built route beside a `missing` entry; a question the model
+    lacks a definition for has no route, so those routes become its
+    derivation and the line reads nothing to find."""
+    if not line.get("missing") or not line.get("routes"):
+        return line, False
+    derived = [{k: r[k] for k in DERIVATION_KEYS if k in r} for r in line["routes"] if isinstance(r, dict)]
+    return {**line, "routes": [], "state": "nothing_to_find",
+            golden_rules.DERIVATION: [*(line.get(golden_rules.DERIVATION) or []), *derived]}, True
+
+
+def convert_routes(set_dir: pathlib.Path, write: bool) -> list[str]:
+    """The questions whose routes lines were of the old shape, in both routes
+    files (the held-out one beside the sealed goldens); written with `write`."""
+    changed: list[str] = []
+    for f in (set_dir / "routes.jsonl", set_dir / ledger.SEALED / "routes.jsonl"):
+        if not f.is_file():
+            continue
+        lines = [convert_routes_line(x) if isinstance(x, dict) else (x, False) for x in ledger.read_jsonl(f)]
+        changed += [str(x.get("qid")) for x, was in lines if was]
+        if write and any(was for _, was in lines):
+            f.write_text("".join(json.dumps(x, ensure_ascii=False, sort_keys=True) + "\n" for x, _ in lines))
+    return changed
+
+
 def restamp(set_dir: pathlib.Path, cases: list[dict[str, Any]]) -> None:
     """A case pulled from storage names its stored golden row's hash
     (`goldenSha`); a converted golden is new content, so its stamp names the
@@ -140,12 +174,13 @@ def convert(set_dir: pathlib.Path, write: bool = False) -> dict[str, Any]:
     if conventions or "conventions" in meta:
         meta["conventions"] = conventions
     restamp(set_dir, cases)
+    routes = convert_routes(set_dir, write)
     if write:
         lines = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in cases)
         (set_dir / "cases.jsonl").write_text(lines)
         ledger.seal_set(set_dir)
         meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
-    return {"marked": marked, "conventions": conv_marks,
+    return {"marked": marked, "conventions": conv_marks, "routes": routes,
             "policy": None if meta.get("unclearPolicy") else golden_rules.DEFAULT_POLICY_NOTE}
 
 
@@ -165,6 +200,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"to supply, {m}")
     if res["policy"]:
         print(res["policy"])
+    if res["routes"]:
+        print(f"routes: {len(res['routes'])} line(s) held a route beside a missing definition. Each keeps no "
+              f"route and its queries as the value's derivation: {', '.join(sorted(set(res['routes'])))}")
     print("routes: none are written here. Fix: golden_routes.py ask (or request, then check) on the served "
           "model")
     if not a.write:

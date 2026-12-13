@@ -729,6 +729,29 @@ ROUTE_STATES = {
 ROUTE_STATE_ORDER = ("reproduces", "differs", "fails")
 
 
+# A question the model cannot answer as its authority asks has no route (GO6):
+# its routes line names the definition the model lacks (`missing`) and holds
+# no route. A query that still gives the golden's value on that model version
+# (a window, a filter or a join built by hand over the fields the model does
+# publish) is the value's DERIVATION there, kept on the line under this name.
+# It is checked like a route, so a change of value still shows, and it is
+# never a route: no route check compares with it, and it gives search no needs.
+DERIVATION = "derivation"
+
+
+def no_route_refusal(routes: list[Any] | None, missing: list[Any] | None) -> str | None:
+    """Why a reply's question is refused, or None: it gives a route beside a
+    `missing` entry. One or the other: with a definition missing from the
+    model there is no route, and a wrong answer over the same fields must
+    never read "route expected"."""
+    if not routes or not missing:
+        return None
+    terms = ", ".join(str(m.get("term") if isinstance(m, dict) else m) for m in missing)
+    return (f"Invalid reply: {len(routes)} route(s) beside `missing` ({terms}). A question the model cannot "
+            f"answer as its authority asks has no route. Fix: move the query that gives the golden's value to "
+            f"`{DERIVATION}` and leave `routes` empty; or, when the model does define the term, drop `missing`")
+
+
 def best_route_state(states: list[str]) -> str | None:
     """The best of a question's route states, in ROUTE_STATE_ORDER; None with none."""
     got = [s for s in ROUTE_STATE_ORDER if s in states]
@@ -800,14 +823,24 @@ ROUTES_REWRITE_USD = 1.0
 
 
 def after_change(authority: str | None, states: list[str], changed_by: str = "loop",
-                 aimed: bool = False) -> str:
+                 aimed: bool = False, missing: bool = False) -> str:
     """The CHANGE_ACTIONS name for a question whose stored routes gave `states`
     on the new model version. No route, or none that runs, is `rewrite`. So
     is a question the edit aims at (`aimed`: the edit changed the model's
     fields) whose old routes still give the value: the model may now publish
     the answer at a higher level, or define a term the old routes said it
-    lacked, and only the golden agent can say (FQ5)."""
+    lacked, and only the golden agent can say (FQ5).
+
+    A question with no route because the model lacks a definition (`missing`)
+    has no route to run: `states` are its derivation's (DERIVATION), or none.
+    Its line carries over unless the edit aims at it, since nothing a script
+    can run says the model now defines the term. A derivation that gives
+    another value is a change of value, and goes by authority as a route's
+    does. One that no longer runs changes nothing about the question: the
+    caller reports it."""
     best = best_route_state(states)
+    if missing and best != "differs":
+        return AWAITING_REWRITE if aimed else "carry"
     if best == "reproduces":
         return AWAITING_REWRITE if aimed else "carry"
     if best in (None, "fails"):

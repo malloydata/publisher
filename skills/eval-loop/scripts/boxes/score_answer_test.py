@@ -940,9 +940,14 @@ class RouteAndSearch(unittest.TestCase):
                               "right")
         self.assertEqual((got["retrieval"], got["stale_routes"], got["route_search"]),
                          ("complete", False, "no_routes"))
+        # A missing definition: no route, so no need of any route is counted, whatever else the line holds
+        # and whatever the answer read (paid run 7's base lines held a hand-built route beside `missing`).
         gap = {**self.ROUTES, "missing": [{"term": "customer", "why": "x"}]}
-        got, _ = sa.retrieval({"qid": "q"}, self.att(), gap, None, "right")
-        self.assertEqual(got["retrieval"], "nothing_to_find")
+        for outcome in ("right", "wrong"):
+            got, rows = sa.retrieval({"qid": "q"}, self.att("dimension:order_items:status"), gap,
+                                     {"source": "order_items", "fields": ["status"]}, outcome)
+            self.assertEqual((got["retrieval"], got["retrieval_needed"], got["entities_required"], rows),
+                             ("nothing_to_find", 0, None, []), outcome)
 
     def test_a_stale_route_is_a_finding_in_the_stale_golden_group_never_a_miss(self):
         from boxes import diagnose_answer, fixtures

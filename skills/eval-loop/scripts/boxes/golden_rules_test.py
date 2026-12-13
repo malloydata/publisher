@@ -280,6 +280,27 @@ class Routes(unittest.TestCase):
         for a in ("business_definition", "attested_value", "nobody"):
             self.assertEqual(k.after_change(a, ["differs"]), "wait_for_person")
 
+    def test_a_question_with_no_route_carries_over_unless_the_edit_aims_at_it(self):
+        """The model lacks a definition, so there is no route to run. Nothing a script can run says the
+        model now defines the term: only an edit aimed at the question sends it back to the golden agent."""
+        for states in ([], ["reproduces"], ["fails"]):
+            self.assertEqual(k.after_change("business_definition", states, missing=True), "carry", states)
+            self.assertEqual(k.after_change("business_definition", states, aimed=True, missing=True),
+                             k.AWAITING_REWRITE, states)
+        # Its derivation gives another value: a change of value, by authority, as for a route.
+        self.assertEqual(k.after_change("business_definition", ["differs"], missing=True), "wait_for_person")
+        self.assertEqual(k.after_change("data", ["differs"], missing=True), "flag_edit")
+        # Without `missing`, no route still waits for the golden agent.
+        self.assertEqual(k.after_change("business_definition", []), "rewrite")
+
+    def test_a_route_beside_a_missing_definition_is_refused(self):
+        lacks = [{"term": "summer", "why": "no season field"}]
+        self.assertIsNone(k.no_route_refusal([], lacks))
+        self.assertIsNone(k.no_route_refusal([{"query": "run: a"}], []))
+        why = k.no_route_refusal([{"query": "run: a"}], lacks)
+        self.assertIn("1 route(s) beside `missing` (summer)", why)
+        self.assertIn(f"Fix: move the query that gives the golden's value to `{k.DERIVATION}`", why)
+
 
 class Disagreement(unittest.TestCase):
     """GO2: model and raw disagree; both values kept; settled with a reason."""

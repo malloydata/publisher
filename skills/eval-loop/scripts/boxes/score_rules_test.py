@@ -264,6 +264,30 @@ class TryOutcomes(unittest.TestCase):
         self.assertIn("golden agent", note)
         self.assertEqual(R.route_check(None, self.ROUTES)[0], "unchecked")
 
+    def test_a_question_the_model_lacks_a_definition_for_has_no_route(self):
+        # Paid run 7, summer sales on the base: the routes line held a hand-built June to August window
+        # beside `missing: summer`, so a wrong answer over the same fields read "route expected". With a
+        # definition missing there is no route: nothing is compared, whatever the final query read.
+        lacking = {**self.ROUTES, "missing": [{"term": "summer", "why": "no season field"}]}
+        final = {"source": "orders", "fields": ["category", "total_sales"]}
+        self.assertEqual(R.route_check(final, lacking),
+                         ("no_route", None, "no route to check: the model lacks summer"))
+        self.assertEqual(R.route_check(None, {"qid": "q", "routes": [], "missing": [{"term": "summer"},
+                                                                                    {"term": "customer"}]}),
+                         ("no_route", None, "no route to check: the model lacks summer; customer"))
+        self.assertEqual(R.lacks(self.ROUTES), [])
+        self.assertEqual(R.lacks(None), [])
+        # A forbidden field is still wrong whatever the routes say.
+        self.assertEqual(R.route_check(final, lacking, ["gross_sales"])[0], "forbidden")
+        # The value decides, and a right value is plain right: there is no definition to go around.
+        self.assertEqual(R.try_outcome("match", route="no_route"), ("right", None))
+        self.assertEqual(R.try_outcome("no_match", route="no_route", tag="another_definition"),
+                         ("wrong", "another_definition"))
+        self.assertIn("no_route", R.ROUTE_CHECKS)
+        # Search reads the same rule: nothing to find, and no need of any route.
+        got = R.route_search(lacking, ["dimension:orders:category"])
+        self.assertEqual((got["status"], got["route"], got["needs"], got["missing"]), ("nothing_to_find", None, [], []))
+
     def test_each_outcome(self):
         t = R.try_outcome
         self.assertEqual(t("match", route="expected"), ("right", None))

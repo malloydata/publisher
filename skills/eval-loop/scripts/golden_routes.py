@@ -11,7 +11,12 @@
 A ROUTE is a query over what the model publishes that answers a question at
 the highest level the model publishes. Its NEEDS are the fields it reads, as
 the served model's own report of the query names them
-(boxes/measure_rules.query_shape). Routes and needs belong to a question AND a
+(boxes/measure_rules.query_shape). A question the model cannot answer as its
+authority asks has NO route: its line names the definition the model lacks
+(`missing`). A query that still gives the golden's value there is kept as the
+value's `derivation` (golden_rules.DERIVATION): it is run and checked like a
+route, and nothing reads it as one. `check` refuses a reply that gives a
+route beside a `missing` entry. Routes and needs belong to a question AND a
 model version, so they are kept outside the golden's fixed part
 (golden_rules.FIXED_PART): in `routes.jsonl` beside the set's cases, one line
 per question and model version (the served package's content hash), and in a
@@ -87,15 +92,20 @@ Answer with ONE JSON object and nothing after it:
     "routes": [{{"query": "run: <source> -> {{ ... }}", "reading": <index into rubric.readings, 0 for the
                  golden's own value>, "why": "<one sentence: why this is the highest level the model
                  publishes for it>"}}],
-    "missing": [{{"term": "<word>", "why": "<which definition the model lacks, in one sentence>"}}]}}
+    "missing": [{{"term": "<word>", "why": "<which definition the model lacks, in one sentence>"}}],
+    "derivation": [{{"query": "run: <source> -> {{ ... }}", "reading": <as for a route>,
+                     "why": "<one sentence: what you built by hand that the model lacks>"}}]}}
 ]}}
 
 - Name the answer's columns as the golden's value names them (alias them: `revenue is total_sales`).
-- Use only the sources, views and fields the model publishes. Never `.table(` or `.sql(`. Build a join or
-  a field inside the query (`extend`) only where the model lacks it, and then name what it lacks in
-  `missing`.
-- A question the model cannot answer as its authority asks: no route, and say in `missing` which
-  definition the model lacks. Then search has nothing to find for it, and that is the finding.
+- Use only the sources, views and fields the model publishes. Never `.table(` or `.sql(`.
+- A question the model cannot answer as its authority asks has NO route: leave `routes` empty and say in
+  `missing` which definition the model lacks. Then search has nothing to find for it, and that is the
+  finding. A route beside a `missing` entry is refused: give one or the other.
+- With a definition missing, a query that still gives the golden's value from the fields the model does
+  publish (a window, a filter, a join or a field you build by hand, `extend` included) goes in
+  `derivation`, never in `routes`. It shows the value still follows from the model's pieces. Nothing is
+  scored against it. Leave `derivation` out when the question has routes.
 - State the authority and definitions you read off the question, the set and the model. Where they
   differ from the golden's, the script reports it for a person; it never changes the golden.
 """
@@ -242,6 +252,28 @@ def run_route(route: dict[str, Any], golden: dict[str, Any], server: Server,
             **({"rows": (got.get("rows") or [])[:20]} if state == "differs" else {})}
 
 
+def derivation_run(route: dict[str, Any], golden: dict[str, Any], server: Server,
+                   entities: dict[str, set[str]]) -> dict[str, Any]:
+    """One query of a value's derivation (golden_rules.DERIVATION) run on the
+    served model: its text, the reading it gives, its state and why. It is
+    run as a route is, and kept without what a route is read for: no source,
+    no fields and no needs, so nothing can take it for a route."""
+    ran = run_route(route, golden, server, entities)
+    return {k: ran[k] for k in ("query", "reading", "why", "state", "note", "rows") if k in ran}
+
+
+def derivation_notes(derived: list[dict[str, Any]]) -> list[str]:
+    """What to say of a derivation that does not give the golden's value. A
+    note for a person: no golden is marked and no question waits on it."""
+    bad = [d for d in derived if d["state"] != "reproduces"]
+    if not bad:
+        return []
+    words = {"differs": "gives another value than the golden's", "fails": "does not run"}
+    return [f"its derivation over the model's fields {words[d['state']]} on this model version "
+            f"({d.get('note') or 'no reason given'}): check the query, or the fields it reads"
+            for d in bad[:3]]
+
+
 # ---------------------------------------------------------------- check
 
 def reported(case: dict[str, Any], said: dict[str, Any]) -> list[str]:
@@ -284,15 +316,29 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
             continue
         case = cases[qid]
         g = case.get("golden") or {}
-        ran = [run_route(r, g, server, entities) for r in q.get("routes") or [] if isinstance(r, dict)]
         missing = [m for m in q.get("missing") or [] if isinstance(m, dict) and m.get("term")]
+        said = [r for r in q.get("routes") or [] if isinstance(r, dict)]
+        refused = golden_rules.no_route_refusal(said, missing)
+        if refused:
+            # Nothing is run and nothing is kept: the agent says which of the two it means.
+            out["questions"].append({"qid": qid, "state": "refused", "routes": len(said),
+                                     "missing": [m["term"] for m in missing], "notes": [refused], "kept": False})
+            out["flagged"].append(f"{qid}: {refused}")
+            continue
+        ran = [run_route(r, g, server, entities) for r in said]
+        derived = [derivation_run(r, g, server, entities)
+                   for r in q.get(golden_rules.DERIVATION) or [] if isinstance(r, dict)] if missing else []
         best = golden_rules.best_route_state([r["state"] for r in ran])
         line = {"qid": qid, "model": model, "goldenSha": golden_sha(case), "checkedAt": now(), "by": by,
-                "routes": ran, "missing": missing, "state": best or ("nothing_to_find" if missing else "none")}
+                "routes": ran, "missing": missing, "state": best or ("nothing_to_find" if missing else "none"),
+                **({golden_rules.DERIVATION: derived} if derived else {})}
         kept = not only_reproducing or line["state"] in ("reproduces", "nothing_to_find")
         if kept:
             write_line(set_dir, case, line)
         notes = reported(case, q)
+        if q.get(golden_rules.DERIVATION) and not missing:
+            notes.append(f"`{golden_rules.DERIVATION}` is only for a question with no route: it was not kept")
+        notes += derivation_notes(derived)
         if best is None and not missing:
             notes.append("no route and no missing definition: the golden agent must say one or the other")
         if best == "fails":
@@ -305,7 +351,8 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
         if best == "differs" and mark and golden_rules.status_of(g) in golden_rules.SCORED:
             disagreed[qid] = next(r for r in ran if r["state"] == "differs")
         out["questions"].append({"qid": qid, "state": line["state"], "routes": len(ran),
-                                 "missing": [m["term"] for m in missing], "notes": notes, "kept": kept})
+                                 "missing": [m["term"] for m in missing], "notes": notes, "kept": kept,
+                                 golden_rules.DERIVATION: [d["state"] for d in derived]})
         out["flagged"] += [f"{qid}: {n}" for n in notes]
     if disagreed:
         mark_disagreed_in_set(set_dir, disagreed)
@@ -379,16 +426,22 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
             out["settled"].append(qid)
             continue
         g = case.get("golden") or {}
-        ran = [run_route(r, g, server, entities) for r in old.get("routes") or []]
-        states = [r["state"] for r in ran]
+        missing = old.get("missing") or []
+        # With a definition missing the question has no route: its derivation is what is run again.
+        ran = [] if missing else [run_route(r, g, server, entities) for r in old.get("routes") or []]
+        derived = [derivation_run(r, g, server, entities)
+                   for r in old.get(golden_rules.DERIVATION) or []] if missing else []
+        states = [r["state"] for r in (derived if missing else ran)]
         aimed = qid in (aims or [])
-        action = golden_rules.after_change(golden_rules.authority_of(g), states, changed_by, aimed=aimed)
-        if not ran and not old.get("missing"):
+        action = golden_rules.after_change(golden_rules.authority_of(g), states, changed_by, aimed=aimed,
+                                           missing=bool(missing))
+        if not ran and not missing:
             action = waits
-        best = golden_rules.best_route_state(states)
+        best = golden_rules.best_route_state([r["state"] for r in ran])
         line = {"qid": qid, "model": model, "goldenSha": golden_sha(case), "checkedAt": now(),
-                "by": f"rerun from {old.get('model')}", "routes": ran, "missing": old.get("missing") or [],
-                "state": best or ("nothing_to_find" if old.get("missing") else "none"), "action": action}
+                "by": f"rerun from {old.get('model')}", "routes": ran, "missing": missing,
+                "state": best or ("nothing_to_find" if missing else "none"), "action": action,
+                **({golden_rules.DERIVATION: derived} if derived else {})}
         write_line(set_dir, case, line)
         out["actions"][qid] = action
         if action == "carry":
@@ -397,7 +450,11 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
             if ran or aimed:
                 out["ask"].append(qid)
         else:
-            out["flagged"].append(f"{qid}: {golden_rules.CHANGE_ACTIONS[action]}")
+            out["flagged"].append(f"{qid}: " + ("its derivation over the model's fields gives another value on "
+                                                "this model version. " if missing else "")
+                                  + golden_rules.CHANGE_ACTIONS[action])
+        if action in ("carry", waits):
+            out["flagged"] += [f"{qid}: {n}" for n in derivation_notes(derived)]
     for qid in aims or []:
         if qid in cases and qid not in out["ask"] and qid not in out["settled"]:
             out["ask"].append(qid)
@@ -515,7 +572,8 @@ def resolve(set_dir: pathlib.Path, qid: str, side: str, by: str, why: str) -> di
 def print_result(res: dict[str, Any]) -> int:
     for q in res.get("questions") or []:
         print(f"  {q['qid']:44s} {q['state']:16s} {q['routes']} route(s)"
-              + (f"; missing: {', '.join(q['missing'])}" if q["missing"] else ""))
+              + (f"; missing: {', '.join(q['missing'])}" if q["missing"] else "")
+              + (f"; derivation: {', '.join(q[golden_rules.DERIVATION])}" if q.get(golden_rules.DERIVATION) else ""))
     if res.get("carried") is not None:
         print(f"  carried over: {len(res['carried'])}; ask the golden agent again: "
               f"{', '.join(res['ask']) or 'none'}")

@@ -173,6 +173,7 @@ ROUTE_CHECKS = {
     "expected": "the final query read a route's fields on that route's source",
     "other": "the final query read no route's fields on its source",
     "forbidden": "the final query used a field the golden says must not be used",
+    "no_route": "no route to check: the model lacks a definition the question rests on",
     "unchecked": "no route to compare with: the golden has no routes for this model version, or the final "
                  "query's fields are unknown",
 }
@@ -180,6 +181,17 @@ ROUTE_CHECKS = {
 # model version: the golden agent writes them; the script never guesses.
 NO_ROUTES = ("no routes for this model version: ask the golden agent "
              "(golden_routes.py request --set <set>, then golden_routes.py check)")
+
+
+def lacks(routes: dict[str, Any] | None) -> list[str]:
+    """The definitions the model lacks for a question, as its item of the
+    Routes value names them (`missing`); empty when it names none. The one
+    rule for "this question has no route": a question the model cannot answer
+    as its authority asks has no route on that model version, whatever else
+    its routes line holds. A query that still gives the golden's value there
+    is the value's derivation (golden_routes.py), which nothing here reads.
+    `route_check` and `route_search` both ask this, so the two agree."""
+    return [str(m.get("term") if isinstance(m, dict) else m) for m in (routes or {}).get("missing") or []]
 
 
 def route_check(final: dict[str, Any] | None, routes: dict[str, Any] | None,
@@ -192,19 +204,24 @@ def route_check(final: dict[str, Any] | None, routes: dict[str, Any] | None,
     when the final query entered that route's source and read every field the
     route reads; reading more (a filter, a sort) is still the route. A field
     in `forbidden` (the golden's mustNotUse, which the veto found) is wrong
-    whatever the number."""
+    whatever the number. A question whose routes say the model lacks a
+    definition it rests on (`lacks`) has no route: `no_route`, and the note
+    names the term. Nothing is compared, so a wrong answer never reads
+    "route expected" there."""
     hits = [h for h in forbidden if h]
     if hits:
         return "forbidden", None, "it uses " + ", ".join(hits)
     if routes is None:
         return "unchecked", None, NO_ROUTES
+    terms = lacks(routes)
+    if terms:
+        return "no_route", None, "no route to check: the model lacks " + "; ".join(terms)
     if not final or not final.get("source"):
         return "unchecked", None, "the final query's fields are unknown: the server sent no report of them"
     usable = [(i, r) for i, r in enumerate(routes.get("routes") or []) if r.get("state") in ("reproduces", "")]
     if not usable:
-        missing = "; ".join(str(m.get("term") if isinstance(m, dict) else m) for m in routes.get("missing") or [])
         return "other", None, ("no route reproduces on this model version" if routes.get("routes") else
-                               "the model publishes no route" + (f": it lacks {missing}" if missing else ""))
+                               "the model publishes no route")
     read = set(final.get("fields") or [])
     for i, r in usable:
         if r.get("source") == final["source"] and set(r.get("fields") or []) <= read:
@@ -222,7 +239,9 @@ def try_outcome(verdict: str | None, *, counts: bool = True, route: str = "unche
     the set's policy for an unclear question applies, the judge's `policy`
     reply decides; otherwise the value does, and the route labels a right
     answer. A route that could not be checked labels it plain right: both
-    count as right, and the verdict's `route` says it was not checked."""
+    count as right, and the verdict's `route` says it was not checked. So
+    does a question with no route (`no_route`): the model defines nothing
+    the answer could have gone around, so a right value is plain right."""
     if verdict in (None, "") or not counts or verdict == UNSURE:
         return None, None
     tag = tag if tag in WRONG_TAGS else None
@@ -449,10 +468,16 @@ def route_search(routes: dict[str, Any] | None, returned: Iterable[str]) -> dict
 
     `status` is ROUTE_SEARCH. `route` is the route search found whole (its
     index), else the one with the fewest needs missed; `needs` and `missing`
-    are that route's. Only a route that reproduces the golden's value is read."""
+    are that route's. Only a route that reproduces the golden's value is read.
+    A question the model lacks a definition for (`lacks`) has no route, so no
+    needs: search has nothing to find."""
     got = list(returned)
     if routes is None:
         return {"status": "no_routes", "route": None, "needs": [], "missing": [], "note": NO_ROUTES}
+    terms = lacks(routes)
+    if terms:
+        return {"status": "nothing_to_find", "route": None, "needs": [], "missing": [],
+                "note": "the model lacks a definition the question rests on: " + "; ".join(terms)}
     usable = [(i, r) for i, r in enumerate(routes.get("routes") or []) if r.get("state") in ("reproduces", "")]
     best = None
     for i, r in usable:
@@ -461,10 +486,6 @@ def route_search(routes: dict[str, Any] | None, returned: Iterable[str]) -> dict
         if best is None or len(miss) < len(best[2]):
             best = (i, needs, miss)
     i, needs, miss = best if best else (None, [], [])
-    if routes.get("missing"):
-        terms = "; ".join(str(m.get("term") if isinstance(m, dict) else m) for m in routes["missing"])
-        return {"status": "nothing_to_find", "route": i, "needs": needs, "missing": miss,
-                "note": f"the model lacks a definition the question rests on: {terms}"}
     if best is None:
         return {"status": "no_routes", "route": None, "needs": [], "missing": [],
                 "note": "no route reproduces on this model version: " + NO_ROUTES}

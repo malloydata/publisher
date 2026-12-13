@@ -77,11 +77,15 @@ you rebuild, the source whose rows are the population the question means. Write 
 that has a value, and name the reading it answers (`reading`, an index into `rubric.readings`).
 
 - Name the answer's columns as the golden's value names them: `revenue is total_sales`.
-- Read only what the model publishes. Never `.table(` or `.sql(`. A join or a field built inside the query
-  (`extend`) is allowed only where the model lacks it, and then you name what it lacks.
-- Where the model cannot answer the question as its authority asks (the summer window is in no field), give
-  the route that composes the pieces it does have, if any, and say in `missing` which definition the model
-  lacks. With no route at all, search has nothing to find for the question, and that is the finding.
+- Read only what the model publishes. Never `.table(` or `.sql(`.
+- Where the model cannot answer the question as its authority asks (the summer window is in no field), the
+  question has no route. Leave `routes` empty and say in `missing` which definition the model lacks. Search
+  then has nothing to find for the question, and that is the finding.
+- With a definition missing, a query that still gives the golden's value from the pieces the model does
+  have (a window, a filter, a join or a field you build by hand, `extend` included) is the value's
+  `derivation`, not a route. Give it under `derivation`. The script runs it and keeps whether it gives the
+  value. No route check compares an answer with it, and it gives search nothing to find.
+- Never give a route beside a `missing` entry: the script refuses the question's reply.
 
 Reply with the JSON object the request shows (`golden_routes.py`, `REQUEST`). The script runs each route
 on the served model, reads the fields it reads from the model's own report (its needs), and keeps whether

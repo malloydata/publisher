@@ -60,6 +60,32 @@ class Convert(unittest.TestCase):
         self.assertEqual((conv["id"], conv["term"], conv["questions"]), ("summer", "Summer", []))
         self.assertNotIn("source", conv)
 
+    def test_a_route_beside_a_missing_definition_becomes_the_values_derivation(self):
+        # The old shape (paid run 7's base lines): a hand-built route beside `missing`.
+        route = {"query": "run: o -> { where: d ? @2025-06 to @2025-09; aggregate: s is total }", "reading": 0,
+                 "why": "w", "source": "o", "view": "", "joins": [], "fields": ["d", "total"],
+                 "needs": ["dimension:o:d", "measure:o:total"], "state": "reproduces", "note": ""}
+        old = [{"qid": "a", "model": "m1", "state": "reproduces", "routes": [route],
+                "missing": [{"term": "summer", "why": "no season field"}]},
+               {"qid": "b", "model": "m1", "state": "reproduces", "routes": [route], "missing": []},
+               {"qid": "d", "model": "m1", "state": "nothing_to_find", "routes": [], "missing": [{"term": "x"}]}]
+        (self.set / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in old))
+        (self.set / "held-out").mkdir(exist_ok=True)
+        (self.set / "held-out" / "routes.jsonl").write_text(json.dumps({**old[0], "qid": "c"}) + "\n")
+        self.assertEqual(convert_set.convert(self.set)["routes"], ["a", "c"])
+        self.assertEqual(ledger.read_jsonl(self.set / "routes.jsonl"), old)        # nothing written yet
+        convert_set.convert(self.set, write=True)
+        a, b, d = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual((a["routes"], a["state"], [m["term"] for m in a["missing"]]),
+                         ([], "nothing_to_find", ["summer"]))
+        self.assertEqual(a["derivation"], [{"query": route["query"], "reading": 0, "why": "w",
+                                            "state": "reproduces", "note": ""}])
+        self.assertEqual((b, d), (old[1], old[2]))
+        [c] = ledger.read_jsonl(self.set / "held-out" / "routes.jsonl")
+        self.assertEqual((c["routes"], len(c["derivation"])), ([], 1))
+        # Converted once, it is left as it is.
+        self.assertEqual(convert_set.convert(self.set, write=True)["routes"], [])
+
     def test_a_converted_set_is_left_as_it_is(self):
         convert_set.convert(self.set, write=True)
         once = (self.set / "cases.jsonl").read_text(), (self.set / "set.json").read_text()

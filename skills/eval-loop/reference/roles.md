@@ -62,12 +62,15 @@ of edit. Each role reads only the sections named here. The page names three role
   queries that answer it on this model). It is the golden deriver above; `golden_routes.py` asks it for
   routes and checks its reply. After an edit that changed the model's fields, `R measure` has it write
   again the routes of the questions the edit aims at, before the edit is scored, and keeps a route only
-  when it gives the golden's value (`workflows/improve-quality.md`, step 2.4). It holds Read, Grep and
-  Glob, and no other tool. It is never the improver of the same edit.
+  when it gives the golden's value (`workflows/improve-quality.md`, step 2.4). For a question the model
+  cannot answer as its authority asks it writes no route: it names the definition the model lacks, and
+  gives the query that still reaches the value as the value's derivation, which nothing reads as a
+  route. It holds Read, Grep and Glob, and no other tool. It is never the improver of the same edit.
 - **Review agent**: signs off a change to a golden's fixed part, when a person has turned it on for the set
   (`[signoff]` in eval.toml). No script starts it yet.
 - **Model reader**: reads the whole model before an answer run, with the compiler and search at hand, using
-  the malloy-review skill. It holds no shell and no query tool. `read_model.py ask` starts it, checks each
+  the malloy-review skill. It holds no shell and no query tool: of the Publisher tools only `get_context`
+  and `compile_model` exist in its session. `read_model.py ask` starts it, checks each
   claim it makes (a shared expression is in the model text; an example fails to compile; two queries it
   names return different numbers, which the script runs) and stores what holds as Findings of the model
   version, which `R show` lists. It prints what the call cost and keeps that and the transcript in
