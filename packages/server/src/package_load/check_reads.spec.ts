@@ -5,7 +5,11 @@
 // load's deadline is never started, and a table whose native-type read
 // failed is unknown, never taken as unchanged.
 import { describe, expect, it } from "bun:test";
-import type { LiveRelation } from "../service/inputs/binding_check";
+import {
+   affirmativeUnreadCode,
+   checkReadInput,
+   type LiveRelation,
+} from "../service/inputs/binding_check";
 import {
    applyNativeReadings,
    beforeDeadline,
@@ -84,7 +88,10 @@ describe("a check read the database turned away", () => {
          "canceling statement due to statement timeout",
          "Error fetching schema for public.t: sorry, too many clients already",
       ]) {
-         expect(unreadForNow({ error })).toEqual({ incomplete: ["structure"] });
+         expect(unreadForNow({ error })).toEqual({
+            incomplete: ["structure"],
+            error,
+         });
       }
    });
 
@@ -103,6 +110,49 @@ describe("a check read the database turned away", () => {
       }
    });
 
+   it("refuses each dialect's missing table, in the driver's own words", () => {
+      for (const [error, code] of [
+         // db-postgres: postgres_connection.js:291 throws it when
+         // information_schema has no rows, and :336 prefixes it.
+         [
+            "Error fetching schema for public.t: Unable to read schema.",
+            "load-table-missing",
+         ],
+         // Databricks: as database_swap.spec.ts:374 records it.
+         [
+            "Error fetching schema for main.s.orders: [TABLE_OR_VIEW_NOT_FOUND] The table or view `orders` cannot be found.",
+            "load-table-missing",
+         ],
+         // SQL Server: as sqlserver_describe.spec.ts:155 records it.
+         ["Invalid object name 'dbo.missing'.", "load-table-missing"],
+         // BigQuery: as errors.spec.ts:1197 records it.
+         [
+            "Not found: Table proj:dataset.table was not found in location US",
+            "load-table-missing",
+         ],
+         // Snowflake: as errors.spec.ts:1076 records it.
+         [
+            "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
+            "load-table-missing",
+         ],
+         // SQL Server: as connection.controller.spec.ts:2825 records it.
+         [
+            "Error fetching schema for table dbo.t: 229: The SELECT permission was denied",
+            "load-table-unreadable",
+         ],
+         // BigQuery: as bigquery_describe.spec.ts:45 records it.
+         ["Access Denied: Table p:d.t", "load-table-unreadable"],
+         // Snowflake: as upstream_unread_plan.spec.ts:67 records it.
+         [
+            "SQL access control error: Insufficient privileges to operate on schema 'ANALYTICS'",
+            "load-table-unreadable",
+         ],
+      ] as const) {
+         expect(unreadForNow({ error })).toEqual({ error });
+         expect(affirmativeUnreadCode(error)).toBe(code);
+      }
+   });
+
    it("is incomplete for any failure that does not say the table is gone or not permitted", () => {
       for (const error of [
          "getaddrinfo ENOTFOUND db.example.com",
@@ -115,9 +165,36 @@ describe("a check read the database turned away", () => {
          "Snowflake request timed out",
          "Warehouse 'W' is resuming",
          "something this check has never seen",
+         // Logins refused, as errors.spec.ts:765 and :774 record them: a bad
+         // credential refuses no input.
+         "Access denied for user 'root'@'192.168.215.1' (using password: YES)",
+         "Login failed for user 'sa'.",
+         'password authentication failed for user "reader"',
       ]) {
-         expect(unreadForNow({ error })).toEqual({ incomplete: ["structure"] });
+         expect(unreadForNow({ error })).toEqual({
+            incomplete: ["structure"],
+            error,
+         });
       }
+      // An input stuck as incomplete says why, redacted.
+      const input = {
+         connectionName: "pg",
+         handle: "public.t",
+         kind: "table" as const,
+         origin: "inferred" as const,
+         columns: [],
+      };
+      const [finding] = checkReadInput(
+         input,
+         unreadForNow({
+            error: "getaddrinfo ENOTFOUND db.example.com (postgres://u:hunter2@db.example.com/x)",
+         }),
+         ["s"],
+         ["s"],
+      ).findings;
+      expect(finding.code).toBe("load-check-incomplete");
+      expect(finding.why).toContain("getaddrinfo ENOTFOUND db.example.com");
+      expect(finding.why).not.toContain("hunter2");
       // A read that answered neither a schema nor an error is unknown too.
       expect(unreadForNow({})).toEqual({ incomplete: ["structure"] });
    });

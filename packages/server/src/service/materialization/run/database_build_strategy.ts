@@ -17,6 +17,7 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
+import { isTableNotFound } from "../../../relation_errors";
 import { TablePath } from "../../quoting";
 import { builtTableSchema } from "./database_schema_capture";
 import { capturedNativeSchema } from "./database_native_types";
@@ -492,23 +493,7 @@ export function dependedOn(err: unknown): boolean {
    );
 }
 
-/**
- * Whether a statement failed because the table it names does not exist.
- * Liberal by design: the swap reads a not-found as "nothing there" only where
- * being wrong makes a later rename onto an occupied name fail, never a table
- * be dropped (see {@link swapByRenamingAside}). Snowflake's "does not exist or
- * not authorized" is one such case.
- */
-export function isTableNotFound(err: unknown): boolean {
-   const code = (err as { code?: unknown } | null)?.code;
-   // Postgres's undefined_table; MySQL's ER_NO_SUCH_TABLE.
-   if (code === "42P01" || code === "ER_NO_SUCH_TABLE" || code === 1146) {
-      return true;
-   }
-   return /does not exist|doesn't exist|not found|cannot be found|no such table|invalid object name|TABLE_OR_VIEW_NOT_FOUND/i.test(
-      errMessage(err),
-   );
-}
+export { isTableNotFound };
 
 /**
  * The swap where DDL is not transactional: the served table is renamed aside

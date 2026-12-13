@@ -854,6 +854,19 @@ describe("a warehouse rejection that starts an input re-check", () => {
          "Not found: Table my-proj:sales.orders was not found in location US",
          "Unrecognized name: amount at [1:8]",
          "SQL compilation error: invalid identifier 'AMOUNT'",
+         "Catalog Error: Table with name orders does not exist!",
+         "Unknown column 'amount' in 'field list'",
+         // SQL Server, as sqlserver_describe.spec.ts:155 records it.
+         "Invalid object name 'dbo.missing'.",
+         "Invalid column name 'amount'.",
+         // Databricks: database_swap.spec.ts:374, and its column form.
+         "[TABLE_OR_VIEW_NOT_FOUND] The table or view `orders` cannot be found.",
+         "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `amount` cannot be resolved.",
+         // Trino.
+         "line 1:15: Table 'hive.s.orders' does not exist",
+         "line 1:8: Column 'amount' cannot be resolved",
+         // BigQuery, as target_container_read.spec.ts:74 records it.
+         "Not found: Dataset",
       ]) {
          expect(isMissingRelationError(new Error(message))).toBe(true);
       }

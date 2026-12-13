@@ -36,6 +36,11 @@ import { spelledType } from "../materialization/domain/column_contract";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
 import { redactSecrets } from "../../redaction";
 import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
+import {
+   isLoginFailure,
+   isPostgresSchemaUnread,
+   isTableNotFound,
+} from "../../relation_errors";
 
 /**
  * Whether a failed binding check refuses what it breaks (`enforce`) or is
@@ -335,6 +340,16 @@ function nestedShape(field: unknown): string {
 }
 
 /**
+ * What a `load-table-missing` from db-postgres's empty schema read adds to
+ * its `why`: Postgres answers a missing table and a missing grant alike.
+ */
+function postgresUnreadNote(error: string | undefined): string {
+   return error !== undefined && isPostgresSchemaUnread(error)
+      ? " Postgres reports a table that does not exist and one the connection may not read the same way, so either may be the cause."
+      : "";
+}
+
+/**
  * The code of a failed read of a bound relation that says something of the
  * relation itself: `load-table-missing` when the database says it is not
  * there, `load-table-unreadable` when it says the read is not permitted.
@@ -346,10 +361,12 @@ export function affirmativeUnreadCode(
    error: string | undefined,
 ): "load-table-missing" | "load-table-unreadable" | undefined {
    if (!error) return undefined;
+   // A login refused says nothing of the table: every input would refuse.
+   if (isLoginFailure(error)) return undefined;
    if (
-      /\b(does not exist|doesn't exist|not found|no files found|no such (table|file)|catalog error)\b/i.test(
-         error,
-      )
+      isTableNotFound(error) ||
+      isPostgresSchemaUnread(error) ||
+      /\b(no files found|no such file|catalog error)\b/i.test(error)
    ) {
       return "load-table-missing";
    }
@@ -421,10 +438,12 @@ export function checkInferred(
    if (live.schema === undefined) {
       const code = affirmativeUnreadCode(live.error);
       // A failure that says nothing of the table is unknown, never a refusal.
-      if (!code) return checkIncomplete(input, ["structure"], sources);
+      if (!code) {
+         return checkIncomplete(input, ["structure"], sources, live.error);
+      }
       return drafts(input, sources, code, "error", {
          // The driver's text, with any credential or storage URL in it redacted.
-         why: `${wording(code, sources[0] ?? "").why} The read failed: ${redactSecrets(live.error ?? "no schema")}`,
+         why: `${wording(code, sources[0] ?? "").why}${postgresUnreadNote(live.error)} The read failed: ${redactSecrets(live.error ?? "no schema")}`,
       });
    }
    const liveColumns: ContractColumn[] = [];
@@ -673,11 +692,15 @@ export function checkIncomplete(
    input: InputContract,
    unread: readonly ("structure" | "native")[],
    sources: readonly string[],
+   /** The read's own failure, when one said why: redacted into `why`. */
+   error?: string,
 ): FindingDraft[] {
    return drafts(input, sources, "load-check-incomplete", "warn", {
       why: `${wording("load-check-incomplete", sources[0] ?? "").why} Not read: ${unread
          .map((u) => (u === "structure" ? "its columns" : "its native types"))
-         .join(" and ")}.`,
+         .join(
+            " and ",
+         )}.${error ? ` The read failed: ${redactSecrets(error)}` : ""}`,
    }).map((d) => ({ ...d, cause: "origin" }));
 }
 
@@ -716,7 +739,7 @@ export function checkReadInput(
    untypedSources: readonly string[],
 ): { findings: FindingDraft[]; declared: boolean } {
    const incomplete = relation.incomplete?.length
-      ? checkIncomplete(input, relation.incomplete, sources)
+      ? checkIncomplete(input, relation.incomplete, sources, relation.error)
       : [];
    if (relation.incomplete?.includes("structure")) {
       return { findings: incomplete, declared: false };
@@ -835,9 +858,9 @@ export function declaredDrafts(
    sources: readonly string[],
 ): FindingDraft[] {
    return problems.flatMap((p) => {
-      const code = /not found|does not exist|catalog error/i.test(p.message)
-         ? "load-table-missing"
-         : declaredProblemCode(p.code);
+      const code = p.code?.startsWith("user-type-")
+         ? declaredProblemCode(p.code)
+         : (affirmativeUnreadCode(p.message) ?? declaredProblemCode(p.code));
       // Malloy's message, redacted (it may quote a driver's text); never
       // parsed for a field name.
       return drafts(input, sources, code, "error", {
