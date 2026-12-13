@@ -1799,6 +1799,59 @@ describe("SessionBroker", () => {
       await m.close();
    });
 
+   it("refuses a queued federated attach when the cap drops below 4 while it waits", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 2_000 }),
+      );
+      const m = member(broker, f.driver);
+      // The build lane's one attach at cap 5: the next build's waits.
+      const releaseFirst = await withSessionScope({ lane: "build" }, () =>
+         m.reserve("build", 1, "attach"),
+      );
+      const second = withSessionScope({ lane: "build" }, () =>
+         m.reserve("build", 1, "attach"),
+      ).catch((e) => e);
+      await tick();
+      expect(m.waiting()).toBe(1);
+      // Another connection to the database lowers its cap to 2.
+      const low = member(broker, f.driver, { name: "low", sessionLimit: 2 });
+      releaseFirst();
+      expect(await second).toBeInstanceOf(SessionsCapTooSmallError);
+      await low.close();
+      await m.close();
+   });
+
+   it("admits a second build's attach at cap 6 while the first build's statement runs", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase: 6, waitMs: 50 }));
+      const m = member(broker, f.driver);
+      const reservations = new Map<string, { k: number; active: number }>();
+      const releaseFirst = await withSessionScope(
+         { lane: "build", reservations },
+         () => m.reserve("build", 1, "attach"),
+      );
+      reservations.set("db1", { k: 1, active: 0 });
+      const statement = await withSessionScope(
+         { lane: "build", reservations },
+         () => m.acquire("build", "b"),
+      );
+      // The first build's statement is not a second build: the lane's
+      // ceiling of 2 still has room for one more attach.
+      const releaseSecond = await withSessionScope({ lane: "build" }, () =>
+         m.reserve("build", 1, "attach"),
+      );
+      // A third build's attach is past the ceiling.
+      const third = await withSessionScope({ lane: "build" }, () =>
+         m.reserve("build", 1, "attach").catch((e) => e),
+      );
+      expect(third).toBeInstanceOf(ConnectionPoolExhaustedError);
+      releaseSecond();
+      statement.release();
+      releaseFirst();
+      await m.close();
+   });
+
    it("runs a build's own statement past another build's queued attach", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(

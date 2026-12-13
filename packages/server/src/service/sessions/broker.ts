@@ -327,6 +327,8 @@ interface Database<S> {
    breakerCap?: number;
    breakerTimer?: ReturnType<typeof setTimeout>;
    /** Sessions long-lived attaches hold, within `reserved`. */
+   /** Of `inUse.build`, builds' own statements under their reservations. */
+   grantedBuild: number;
    longLived: number;
    /** Connections whose long-lived attach found no room, to the attaches then declared. */
    refusedAttaches: Map<string, RefusedAttach>;
@@ -446,6 +448,7 @@ export class SessionBroker {
             longLived: 0,
             refusedAttaches: new Map(),
             inUse: { query: 0, metadata: 0, build: 0 },
+            grantedBuild: 0,
             statements: 0,
             metadataStatements: 0,
             queues: { query: [], metadata: [], build: [] },
@@ -780,35 +783,7 @@ export class SessionBroker {
             // beside the floors: below that cap it is refused, never waited.
             const cap = this.attachCap(db);
             if (cap < FEDERATED_BUILD_MIN_CAP) {
-               db.refusedAttaches.set(
-                  refusalKey(member.spec.environment, member.connectionName),
-                  {
-                     ...(member.spec.environment !== undefined
-                        ? { environment: member.spec.environment }
-                        : {}),
-                     connection: member.connectionName,
-                     attaches: 1,
-                     build: true,
-                  },
-               );
-               logger.warn(
-                  "Database session cap too small for a federated build",
-                  {
-                     code: SESSIONS_CAP_TOO_SMALL,
-                     connection: member.connectionName,
-                     cap,
-                     needed: FEDERATED_BUILD_MIN_CAP,
-                  },
-               );
-               reject(
-                  new SessionsCapTooSmallError(
-                     buildSessionCapMessage(
-                        member.connectionName,
-                        cap,
-                        FEDERATED_BUILD_MIN_CAP,
-                     ),
-                  ),
-               );
+               reject(this.refuseFederatedBuild(db, member, cap));
                return;
             }
          }
@@ -1014,10 +989,54 @@ export class SessionBroker {
       }
    }
 
+   /** Record, log and answer a federated build's attach on a database whose cap is below {@link FEDERATED_BUILD_MIN_CAP}. */
+   private refuseFederatedBuild<S>(
+      db: Database<S>,
+      member: Member<S>,
+      cap: number,
+   ): SessionsCapTooSmallError {
+      db.refusedAttaches.set(
+         refusalKey(member.spec.environment, member.connectionName),
+         {
+            ...(member.spec.environment !== undefined
+               ? { environment: member.spec.environment }
+               : {}),
+            connection: member.connectionName,
+            attaches: 1,
+            build: true,
+         },
+      );
+      logger.warn("Database session cap too small for a federated build", {
+         code: SESSIONS_CAP_TOO_SMALL,
+         connection: member.connectionName,
+         cap,
+         needed: FEDERATED_BUILD_MIN_CAP,
+      });
+      return new SessionsCapTooSmallError(
+         buildSessionCapMessage(
+            member.connectionName,
+            cap,
+            FEDERATED_BUILD_MIN_CAP,
+         ),
+      );
+   }
+
    private tryServe<S>(waiter: Waiter<S>): "served" | ExhaustionCause {
       const db = waiter.db;
       const cap = this.effectiveCap(db);
       const { lane, k } = waiter;
+      // A federated build's attach still has its minimum: the cap may have
+      // dropped (a new sessionLimit) while it waited.
+      if (waiter.reservation && lane === "build") {
+         const attachCap = this.attachCap(db);
+         if (attachCap < FEDERATED_BUILD_MIN_CAP) {
+            this.served(waiter);
+            waiter.settle({
+               error: this.refuseFederatedBuild(db, waiter.member, attachCap),
+            });
+            return "served";
+         }
+      }
       // A long-lived attach still has room above the query floor: the
       // cap may have dropped (a new sessionLimit) while it waited.
       if (waiter.reservation && waiter.member.spec.longLivedAttach) {
@@ -1064,7 +1083,13 @@ export class SessionBroker {
       } else if (
          waiter.reservation && lane === "build"
             ? // A federated build's attach: only with room for its statement.
-              !buildAttachAdmits(k, cap, db.inUse, db.longLived)
+              !buildAttachAdmits(
+                 k,
+                 cap,
+                 db.inUse,
+                 db.longLived,
+                 db.grantedBuild,
+              )
             : !laneAdmits(
                  lane,
                  k,
@@ -1073,6 +1098,7 @@ export class SessionBroker {
                  db.longLived,
                  waiter.reservation &&
                     waiter.member.spec.longLivedAttach === true,
+                 db.grantedBuild,
               )
       ) {
          if (
@@ -1255,7 +1281,10 @@ export class SessionBroker {
       db.inUse[waiter.lane]++;
       db.statements++;
       if (waiter.lane === "metadata") db.metadataStatements++;
-      if (waiter.grant) waiter.grant.active++;
+      if (waiter.grant) {
+         waiter.grant.active++;
+         if (waiter.lane === "build") db.grantedBuild++;
+      }
    }
 
    /** Give back a statement's slot. */
@@ -1264,7 +1293,10 @@ export class SessionBroker {
       db.inUse[waiter.lane]--;
       db.statements--;
       if (waiter.lane === "metadata") db.metadataStatements--;
-      if (waiter.grant) waiter.grant.active--;
+      if (waiter.grant) {
+         waiter.grant.active--;
+         if (waiter.lane === "build") db.grantedBuild--;
+      }
    }
 
    private served<S>(waiter: Waiter<S>): void {
