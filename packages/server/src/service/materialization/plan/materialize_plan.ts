@@ -2927,10 +2927,9 @@ const MAX_JOIN_DEPTH = 16;
  * Give each plan the planned sources its build reaches through a join, at
  * any depth (`joinedStored`), so its build copy re-roots each on its build
  * source and the build reads that side's table rather than recomputing it
- * from its origin. The joins a build reads are those its stored columns
- * read through (`inline=`), those its `where:` reads, and every join of a
- * query-shaped source; a join it does not read is no input of its build,
- * so its side neither orders the build nor moves its address. Within a
+ * from its origin. The joins a build reads are {@link joinsTheBuildReads}'s;
+ * a join it does not read is no input of its build, so its side neither
+ * orders the build nor moves its address. Within a
  * join it reads, every join of the joined side counts. A side is recorded
  * when it is planned, declared in the
  * plan's own file (the copy re-roots it in that file's text), not the plan
@@ -2981,37 +2980,44 @@ function recordJoinedStored(plans: MaterializePlan[], map: SourceMap): void {
             });
          }
       };
-      const read = joinsTheBuildReads(plan, map);
-      visit(
-         map
-            .joinsOf(plan.sourceID)
-            .filter((j) => read === "all" || read.has(j.name)),
-         0,
-      );
+      visit(joinsTheBuildReads(plan, map), 0);
       if (sides.size > 0) plan.joinedStored = [...sides.values()];
    }
 }
 
 /**
- * The names of `plan`'s own joins its build reads, or `"all"` when that
- * cannot be told: a query source (its query decides), or a `where:`
- * whose reads the compiler did not record.
+ * The joins `plan`'s build reads. A query source's build runs its query, so
+ * it reads the joins of the source its query reads from (its input), and
+ * of the joins its trailing `extend` adds only those it stores (`inline=`),
+ * since a query over its table reads the rest; an input written in place is
+ * not read for joins, and its joined sides stay on their origins. Any other source's build reads the
+ * joins its stored columns read through (`inline=`) and those its `where:`
+ * reads, or all of its joins when the compiler did not record what its
+ * `where:` reads.
  */
 function joinsTheBuildReads(
    plan: MaterializePlan,
    map: SourceMap,
-): Set<string> | "all" {
-   const def = map.node(plan.sourceID)?.def as { type?: unknown } | undefined;
-   if (def?.type === "query_source") return "all";
-   const filtered = map.filterJoinsOf(plan.sourceID);
-   if (!filtered) return "all";
-   return new Set([
-      ...filtered.joins,
+): readonly SourceJoin[] {
+   const joins = map.joinsOf(plan.sourceID);
+   const stored = new Set([
       ...(plan.inline ?? []).map((path) => path.split(".")[0]),
       ...plan.columns.flatMap((c) =>
          c.join === undefined ? [] : [c.path?.[0] ?? c.join],
       ),
    ]);
+   const node = map.node(plan.sourceID);
+   if (node?.base?.hop === "query") {
+      const input = node.base.sourceID;
+      return [
+         ...(input !== undefined && map.node(input) ? map.joinsOf(input) : []),
+         ...joins.filter((j) => stored.has(j.name)),
+      ];
+   }
+   const filtered = map.filterJoinsOf(plan.sourceID);
+   if (!filtered) return joins;
+   const read = new Set([...filtered.joins, ...stored]);
+   return joins.filter((j) => read.has(j.name));
 }
 
 /**

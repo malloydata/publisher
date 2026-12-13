@@ -159,4 +159,38 @@ describe("a build over a joined stored side", () => {
       },
       { timeout: 30000 },
    );
+
+   it(
+      "reads a joined side through a query source's input, and not one its trailing extend adds",
+      async () => {
+         const p = await planned(`##! experimental.persistence
+source: orders_raw is duckdb.sql("""
+  select * from (values (1, 'east', 10.5), (2, 'west', 20.0)) as t(id, region, amount)
+""")
+source: regions_raw is duckdb.sql("""
+  select * from (values ('east', 'East coast'), ('west', 'West coast')) as t(code, label)
+""")
+
+#(materialize)
+source: regions is regions_raw extend { primary_key: code }
+
+source: joined is orders_raw extend { join_one: regions with region }
+
+#(materialize)
+source: by_label is joined -> { group_by: regions.label; aggregate: n is count() }
+
+#(materialize)
+source: by_region is orders_raw -> { group_by: region } extend {
+  join_one: regions with region
+}
+`);
+         expect(
+            p.plan("by_label").joinedStored?.map((j) => j.sourceName),
+         ).toEqual(["regions"]);
+         expect(p.dependsOn("by_label")).toEqual([p.plan("regions").sourceID]);
+         expect(p.plan("by_region").joinedStored).toBeUndefined();
+         expect(p.dependsOn("by_region")).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
 });
