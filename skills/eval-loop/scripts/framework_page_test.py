@@ -29,7 +29,7 @@ class Page(unittest.TestCase):
                 self.assertTrue(hasattr(importlib.import_module(f"boxes.{module}"), name), f"{box}: {ref}")
 
     def test_no_em_dash(self):
-        self.assertNotIn("—", fp.PAGE.read_text())
+        self.assertNotIn("\u2014", fp.PAGE.read_text())
 
 
 if __name__ == "__main__":
