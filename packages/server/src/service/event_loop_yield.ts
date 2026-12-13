@@ -12,6 +12,8 @@
  * next call may yield once more than needed; that costs one macrotask.
  */
 
+import { assertTestSeam } from "../test_seam";
+
 /** Wall-clock time since a loop last yielded before it yields again, in ms. */
 const DEFAULT_BUDGET_MS = 10;
 let budgetMs = DEFAULT_BUDGET_MS;
@@ -43,6 +45,7 @@ export function createEventLoopYielder(): EventLoopYielder {
  * previous budget. Do NOT call from production code.
  */
 export function setEventLoopYieldBudgetMsForTesting(ms: number): number {
+   assertTestSeam("setEventLoopYieldBudgetMsForTesting");
    const previous = budgetMs;
    budgetMs = ms;
    return previous;

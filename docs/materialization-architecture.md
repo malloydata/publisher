@@ -65,6 +65,9 @@ What a host asks one run to build. Defined today by:
 One build: its states, trigger, cancellation, and the slot it holds. Defined today by:
 
 - v0 `Materialization` and `MaterializationStatus`, v1 `Run` and `RunStatus`;
+- one walk of the run's build graph (`materialization/run/run_walk.ts`): every table, whatever
+  its kind, after every table of the run it reads, each built by its mechanism's builder (stored
+  or extract); a cancel stops the walk before its next table of any kind;
 - [build a materialization](materialization.md#build-a-materialization): states, the auto-load,
   cancellation, one active run per slot;
 - [package versions](package-versions.md#materializations): per-version slots;
@@ -132,6 +135,18 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   (`PackageMaterialization.serveVerdicts`). v0 keeps the `/status` entry's `extracts[]` as an
   extract's generation detail; v1 has `VersionStatus.serveVerdicts` alone, each extract's row
   carrying its `ExtractStatus`.
+- **Divergence 3. Instruction: the generation is the instruction's and the entry's own** (removed in
+  0.25.0, the generation only). `BuildInstruction.generation` and `ManifestEntry.generation` name
+  it for every kind built in generations; v0 reads `extract.generation` as a deprecated alias for
+  one release, and v1 has no alias (`materialization/domain/extract_instructions.ts`;
+  `namedGeneration` in `materialization/domain/extract_generation.ts`). The fixed table name and the destination stay the extract's, below.
+- **Divergence 4. Run: one walk of the build graph** (removed in 0.25.0). A run walks its tables once
+  (`materialization/run/run_walk.ts`), a builder per mechanism (the stored tables' in
+  `materialization/run/instructed_build.ts`, the extracts' `extractBuilder`), so a table of any
+  kind follows every table of the run it reads, a cancel stops the walk before its next table of
+  any kind, and a pipeline built in place is one more builder, with no pass of its own. Auto mode's
+  choice of an extract's generation (`materialization/run/extract_auto_orders.ts`) stays, a property
+  of the generational builder.
 - **Divergence 2. Plan: `neverLive` was set only on extracts** (removed in 0.25.0). It is now
   derived from the entry's resolved `freshness.fallback`, never its kind, by one call where the plan
   attaches freshness (`materialization/domain/never_live.ts` `neverLiveOf`, from
@@ -174,18 +189,13 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   built table (see the principle). The plan lists indexes in `indexes[]`, and re-embedding after a
   run is a step the host follows
   ([re-embedding dimensional indexes](materialization.md#re-embedding-dimensional-indexes-after-a-run)).
+- **Divergence 3 (the rest). Instruction: only an extract carries a fixed table name or a
+  destination.** An extract's instruction names `<address>__g<n>`, where other kinds take the table
+  name the host chooses (`materialization/domain/extract_instructions.ts`), and only an extract's
+  instruction may carry a `destination`, a fact of the managed catalog its generations are written
+  to: on a stored table it is retired, and refused (`materialization/run/run_instructions.ts`).
 
 ### Open
-
-- **Divergence 3. Instruction: only an extract carries a generation, a fixed table name, or a destination.**
-  An extract's instruction requires `extract.generation` and the name `<address>__g<n>`; other
-  kinds take the table name the host chooses
-  (`materialization/domain/extract_instructions.ts`). Only an extract's instruction may carry a
-  `destination`: on a stored table it is retired, and refused
-  (`materialization/run/run_instructions.ts`).
-- **Divergence 4. Run: extracts build in a pass of their own** after the stored tables
-  (`materialization/run/materialization_service.ts`, `withExtractBuilds`), and in auto mode only an
-  extract chooses its generation (`materialization/run/extract_auto_orders.ts`).
 
 Number 10, an index over extracts listing no upstreams, was a bug, fixed by #2462 before this
 audit (`materialization/plan/index_upstreams.ts` counts the package's extracts).

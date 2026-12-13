@@ -20,6 +20,7 @@ import { getMaxConcurrentQueries, getQueryTimeoutMs } from "./config";
 import { DEFAULT_QUERY_TIMEOUT_MS } from "./constants";
 import { ServiceUnavailableError } from "./errors";
 import { logger } from "./logger";
+import { assertTestSeam } from "./test_seam";
 
 /**
  * The pool `publisher_query_active_slots` reports: the one the composition root
@@ -94,6 +95,7 @@ const queryConcurrencyGauges = lazyInstrument(() => {
 
 /** Test-only: kept for component specs; drops every lazily created instrument. */
 export function resetQueryConcurrencyTelemetryForTesting(): void {
+   assertTestSeam("resetQueryConcurrencyTelemetryForTesting");
    designated = null;
    lastUsed = null;
    resetInstrumentsForTesting();

@@ -18,7 +18,7 @@
  * reads: the proxy's dialect is the remote's, and does not tell its type.
  */
 
-import { externalEnv } from "../settings/external";
+import { assertTestSeam } from "../test_seam";
 
 const recorded = new WeakMap<object, string>();
 /** The remote connection type of each `publisher` proxy ({@link remoteConnectionTypeOf}). */
@@ -120,11 +120,7 @@ export function recordConnectionsAsForTests(
 ): () => void {
    // Never in production: a recorded type decides whether a `storage=`
    // source is built, so only a test process may change it.
-   if (externalEnv("NODE_ENV") !== "test") {
-      throw new Error(
-         "recordConnectionsAsForTests is a test seam: it runs only under NODE_ENV=test",
-      );
-   }
+   assertTestSeam("recordConnectionsAsForTests");
    return pushOverrides(types);
 }
 
@@ -163,11 +159,7 @@ function pushOverrides(types: Record<string, string>): () => void {
 export function recordConnectionsManagedForTests(
    names: readonly string[],
 ): () => void {
-   if (externalEnv("NODE_ENV") !== "test") {
-      throw new Error(
-         "recordConnectionsManagedForTests is a test seam: it runs only under NODE_ENV=test",
-      );
-   }
+   assertTestSeam("recordConnectionsManagedForTests");
    const layer = new Set(names);
    managedOverrides.push(layer);
    return () => {

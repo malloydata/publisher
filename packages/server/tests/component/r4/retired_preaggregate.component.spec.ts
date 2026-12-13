@@ -81,7 +81,7 @@ function rewriteOf(failure: string): string {
 describe("the retired rollup spellings, as a package loads them", () => {
    let restore: () => void = () => {};
    beforeAll(async () => {
-      restore = withSwitch("cutover");
+      restore = withSwitch();
       await freshLoadPool();
    });
    afterAll(async () => {

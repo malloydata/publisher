@@ -3889,8 +3889,8 @@
       ]
     }
   },
-  "ExtractUnavailableError not built": {
-    "class": "ExtractUnavailableError",
+  "SourceRefusedError extract not built": {
+    "class": "SourceRefusedError",
     "http": {
       "status": 409,
       "json": {
@@ -3986,8 +3986,8 @@
       ]
     }
   },
-  "ExtractUnavailableError refused": {
-    "class": "ExtractUnavailableError",
+  "SourceRefusedError extract refused": {
+    "class": "SourceRefusedError",
     "http": {
       "status": 409,
       "json": {

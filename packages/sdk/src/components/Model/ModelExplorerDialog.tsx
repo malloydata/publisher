@@ -25,6 +25,8 @@ interface ModelExplorerDialogProps {
       managed: readonly string[],
    ) => void;
    startingGivens?: Record<string, string>;
+   /** Read and run a file the package's `index.malloy` hides (see `ModelExplorer`). */
+   includeHiddenFilesAndSources?: boolean;
 }
 
 export function ModelExplorerDialog({
@@ -41,6 +43,7 @@ export function ModelExplorerDialog({
    givens,
    onGivensChange,
    startingGivens,
+   includeHiddenFilesAndSources,
 }: ModelExplorerDialogProps) {
    return (
       <Dialog open={open} onClose={onClose} fullScreen>
@@ -68,6 +71,7 @@ export function ModelExplorerDialog({
                   givens={givens}
                   onGivensChange={onGivensChange}
                   startingGivens={startingGivens}
+                  includeHiddenFilesAndSources={includeHiddenFilesAndSources}
                />
             ) : (
                <div>No valid import statement found in cell</div>

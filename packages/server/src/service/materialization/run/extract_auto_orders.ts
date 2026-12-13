@@ -11,6 +11,7 @@
 import {
    autoGeneration,
    autoMode,
+   entryGeneration,
    generationPrefix,
    generationTable,
    type EchoedGeneration,
@@ -80,8 +81,7 @@ export async function autoExtractOrders(
       const newestTable = Object.values(prior)
          .filter((e) => e.extract?.address === p.address)
          .sort(
-            (a, b) =>
-               (b.extract?.generation ?? 0) - (a.extract?.generation ?? 0),
+            (a, b) => (entryGeneration(b) ?? 0) - (entryGeneration(a) ?? 0),
          )[0]?.physicalTableName;
       const { listed, tagged, head } = await withDestinationSession(
          site,

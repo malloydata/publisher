@@ -298,6 +298,43 @@ export interface EchoedGeneration {
 export const isGeneration = (n: unknown): n is number =>
    typeof n === "number" && Number.isSafeInteger(n) && n >= 1;
 
+/** A build instruction or a manifest entry: what names a generation. */
+type GenerationCarrier = { generation?: unknown; extract?: object };
+
+/**
+ * The generation a manifest entry names, read as {@link namedGeneration}
+ * reads it (the top-level field first), or undefined when it names none or
+ * its two fields differ.
+ */
+export function entryGeneration(entry: GenerationCarrier): number | undefined {
+   const named = namedGeneration(entry);
+   return "problem" in named || typeof named.generation !== "number"
+      ? undefined
+      : named.generation;
+}
+
+/**
+ * The generation a build instruction or a manifest entry names: its
+ * top-level `generation`, else `extract.generation`, the deprecated alias
+ * read for one release (`viaAlias`). A problem when both are present and
+ * differ. Neither is checked here to be a generation ({@link isGeneration}).
+ */
+export function namedGeneration(
+   x: GenerationCarrier,
+): { generation: unknown; viaAlias: boolean } | { problem: string } {
+   const top = x.generation;
+   const alias = (x.extract as { generation?: unknown } | undefined)
+      ?.generation;
+   if (top !== undefined && alias !== undefined && top !== alias) {
+      return {
+         problem: `its generation ${String(top)} and its extract.generation ${String(alias)} differ: send generation alone (extract.generation is its deprecated alias)`,
+      };
+   }
+   return top !== undefined
+      ? { generation: top, viaAlias: false }
+      : { generation: alias, viaAlias: alias !== undefined };
+}
+
 /**
  * The generation an auto-mode build of `address` writes: one past the
  * highest it finds in its manifest store (`stored`), in a listing of the
@@ -416,6 +453,7 @@ export function extractManifestEntry(
    const extract: ExtractFields = {
       target: planned.target,
       address: planned.address,
+      // The deprecated mirror of the entry's `generation`, for one release.
       generation: order.generation,
       // Every generation names the snapshot it is read at: a full one the
       // snapshot that created its table, an incremental one the snapshot
@@ -435,6 +473,7 @@ export function extractManifestEntry(
    return {
       sourceEntityId: planned.sourceEntityId,
       sourceName: planned.queryName,
+      generation: order.generation,
       origin: extractOriginOf(planned),
       materializedTableId: order.instruction.materializedTableId,
       physicalTableName: order.table,

@@ -30,6 +30,7 @@ import {
    upstreamSchemaFold,
    upstreamSchemasOf,
 } from "../domain/upstream_schemas";
+import { assertTestSeam } from "../../../test_seam";
 
 /** Project Malloy's targets for one connection into a {@link SourceBuild}. */
 function sourceBuildOf(
@@ -160,6 +161,7 @@ let forcedUnkeyable:
 export function forceUnkeyableForTests(
    force: ((source: PersistSource) => string | undefined) | undefined,
 ): void {
+   assertTestSeam("forceUnkeyableForTests");
    forcedUnkeyable = force;
 }
 
@@ -168,6 +170,7 @@ export function setTestAddressForTarget(
    target: BuildTarget,
    address: string,
 ): void {
+   assertTestSeam("setTestAddressForTarget");
    testAddresses.set(target, address);
 }
 

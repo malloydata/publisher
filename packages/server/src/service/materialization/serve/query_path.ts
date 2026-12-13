@@ -972,8 +972,6 @@ function verdictWarningMessage(reason: string): string {
          return "This table's connection cannot hold a table, so its queries are answered live.";
       case "incompatible":
          return "This table no longer matches the column contract its build recorded, so its queries are answered live until a build rebuilds it.";
-      case "upstream_unread":
-         return "A warehouse table this table was built from could not be read, so whether it changed is not known; its queries are answered live until a read of it succeeds.";
       case "contract_missing":
          return "This table carries no column contract, so its queries are answered live until a build rebuilds it in full.";
       default:
