@@ -912,6 +912,29 @@ class Main(unittest.TestCase):
 
 
 class Calibrate(unittest.TestCase):
+    def test_a_forecast_is_held_to_the_keep_rule_s_floor_and_a_reused_build_says_so(self):
+        # FeederWatch run 2: "0 of 9 table reads warm inside their forecast
+        # band" for 5 to 40 ms forecasts against 3 to 31 ms measured, and
+        # "the build took None ms" for tables an earlier build made.
+        t = {"kind": "materialized", "source": "order_items", "tier": "dry-run", "name": "copy of order_items"}
+        opts, preds = sim.options(ROWS, [t], OBJ, candidate=True)
+        s = {"objective": OBJ, "options": opts, "predictions": preds}
+        # The copy's forecast band starts at 3.3 ms; each read took 1 ms.
+        replay = [{**r, "median_ms": 1, "served_by": {"kind": "materialized"}} for r in ROWS]
+        builds = [{"source": "order_items", "buildMs": 50, "builtAt": "2026-12-13T04:21:24Z"}]
+        meta = {"materialization": {"latestMaterialization": {"completedAt": "2026-12-13T04:32:01Z"}}}
+        got = sim.check(s, replay, builds, meta=meta, min_delta_ms=30)
+        self.assertEqual((got["table_reads_in_band"], got["table_reads"]), (4, 4))
+        self.assertEqual(sim.check(s, replay, builds, meta=meta, min_delta_ms=0)["table_reads_in_band"], 0)
+        self.assertEqual((got["measured_build_ms"], got["build_reused"]), (50, True))
+        said = "\n".join(sim.check_lines(got, "perf-02"))
+        self.assertIn("the tables were reused from an earlier build, which took 50 ms", said)
+        self.assertIn("inside their forecast band, give or take 30 ms", said)
+        self.assertNotIn("None", said)
+        # Written within the materialization that finished: its own build.
+        fresh = {"materialization": {"latestMaterialization": {"completedAt": "2026-12-13T04:21:24.040Z"}}}
+        self.assertFalse(sim.check(s, replay, builds, meta=fresh)["build_reused"])
+
     def test_the_check_ranks_each_guess_and_a_calibration_replaces_them(self):
         t = {"kind": "rollup", "source": "order_items", "grain": ["category", "region"],
              "measures": ["total_sales"], "tier": "dry-run", "name": "tbl"}

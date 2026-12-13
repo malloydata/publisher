@@ -147,7 +147,7 @@ import extracts  # noqa: E402
 import reconcile_jobs  # noqa: E402
 import rules  # noqa: E402
 import ledger  # noqa: E402
-from boxes import diagnose_rules  # noqa: E402
+from boxes import decide_rules, diagnose_rules  # noqa: E402
 
 OBJECTIVES = ("targets", "latency", "weighted_ms", "p95_ms")
 MAX_GRAIN = 6
@@ -2828,9 +2828,48 @@ def stored_read_speeds(per_query: list[dict[str, Any]], tables: list[dict[str, A
     return out
 
 
+def build_names(t: dict[str, Any]) -> set[str]:
+    """The names a build report may give an option's table: its own name,
+    the plan's (`plan_name`), a stored copy's source, and Publisher's name
+    for a stored view or named query (`<source>__<view>__view`,
+    `<query>__query`), read from a forecast's "stored view s.v" name too."""
+    names = {str(x) for x in (t.get("name"), t.get("plan_name")) if x}
+    if t.get("kind") == "materialized" and t.get("source"):
+        names.add(str(t["source"]))
+    hit = re.fullmatch(r"stored view (\w+)\.(\w+)", str(t.get("name") or ""))
+    if hit:
+        names.add(f"{hit.group(1)}__{hit.group(2)}__view")
+    hit = re.fullmatch(r"stored query (\w+)", str(t.get("name") or ""))
+    if hit:
+        names.add(f"{hit.group(1)}__query")
+    return names
+
+
+def builds_reused(built: list[dict[str, Any]], meta: dict[str, Any] | None) -> bool:
+    """Whether a replay's tables were reused from an earlier build, so their
+    build times are that build's: the server's latest materialization
+    finished longer after the newest of them was written than all their
+    builds took together, which a build of its own cannot do. A replay's
+    run.json records when the latest materialization completed, not when it
+    started."""
+    done = (((meta or {}).get("materialization") or {}).get("latestMaterialization") or {}).get("completedAt")
+    stamps = [b.get("builtAt") for b in built]
+    if not built or not done or not all(stamps):
+        return False
+
+    def at(x: str) -> datetime.datetime:
+        return datetime.datetime.fromisoformat(str(x).replace("Z", "+00:00"))
+    try:
+        gap_ms = (at(done) - max(at(x) for x in stamps)).total_seconds() * 1000
+    except ValueError:
+        return False
+    return gap_ms > sum(b.get("buildMs") or 0 for b in built)
+
+
 def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
           builds: list[dict[str, Any]] | None = None, option: str | None = None,
-          replay: str | None = None, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+          replay: str | None = None, meta: dict[str, Any] | None = None,
+          min_delta_ms: float = decide_rules.MIN_DELTA_MS) -> dict[str, Any]:
     """Each guess of the simulation's first non-baseline option against a
     replay of the built candidate: which table answered each query and in how
     long, and what each table took to build (`builds`, the replay's
@@ -2840,7 +2879,10 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
     warehouse time a day, so the one to improve first is on top. `calibration`
     is what was measured, for the next `simulate --calibrate`: with a
     stored copy answered, its read speeds (stored_read_speeds), with the
-    replay (`replay`) and the thread count its run.json (`meta`) records."""
+    replay (`replay`) and the thread count its run.json (`meta`) records.
+    A table read is inside its forecast band when it misses the band by no
+    more than `min_delta_ms`, the keep rule's floor ([performance]
+    min_delta_ms): below it a fast query's calls differ by noise alone."""
     opt = next((o for o in sim["options"] if (o["option"] == option if option
                                               else o["option"] != "baseline")), None)
     if not opt:
@@ -2940,7 +2982,7 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
                     "warm_ms": warm,
                     # A table read is forecast warm, so its band is checked
                     # against the warm call.
-                    "in_band": None if lo is None or hi is None else lo <= warm <= hi,
+                    "in_band": None if lo is None or hi is None else lo - min_delta_ms <= warm <= hi + min_delta_ms,
                     "error_ms": round(m["median_ms"] - p["predicted_ms"], 1)})
     wrong = [c for c in out if c["predicted_covered"] != c["answered_by_table"]]
     # Why the router passed over the tables it was predicted to use: its own
@@ -2957,7 +2999,7 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
                 refused.setdefault(m["shape"]["sourceName"], set()).add(hit.group(1))
     hits = [c for c in out if c["answered_by_table"] and c["predicted_covered"]]
     read = sorted(c["measured_ms"] for c in hits)
-    served = {t.get("name") for t in opt.get("tables") or [] if t.get("kind") != "refused"}
+    served = set().union(*[build_names(t) for t in opt.get("tables") or [] if t.get("kind") != "refused"])
     built = [b for b in builds or [] if b.get("source") in served and b.get("buildMs") is not None]
     measured_build = sum(b["buildMs"] for b in built) if built else None
     per_day = opt.get("refreshes_per_day") or 1
@@ -3005,8 +3047,31 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
             "measured_table_read_ms": calibration.get("table_read_ms"),
             "assumed_table_read_ms": sim["objective"]["table_read_ms"],
             "predicted_build_ms": opt.get("build_ms"), "measured_build_ms": measured_build,
+            "build_reused": builds_reused(built, meta), "min_delta_ms": min_delta_ms,
             "read_speeds": speeds if read_speeds or speeds["too_fast"] else None,
             "guesses": guesses, "calibration": calibration, "per_query": out}
+
+
+def check_lines(got: dict[str, Any], against: str) -> list[str]:
+    """What `check` found, for the person: the table reads inside their
+    forecast band (give or take the floor), the ones outside, and the
+    predictions checked, with the build."""
+    floor = got.get("min_delta_ms") or 0
+    lines = [f"{got['table_reads_in_band']} of {got['table_reads']} table reads warm inside their forecast band"
+             + (f", give or take {floor:g} ms" if floor else "")]
+    for c in got["out_of_band"][:10]:
+        lines.append(f"  outside: {c['qid']}: forecast {c['predicted_ms']} ms ({c['method']}), "
+                     f"measured warm {c['warm_ms']} ms")
+    ms, assumed = got.get("measured_build_ms"), got.get("predicted_build_ms")
+    build = ("no build of its tables was reported" if ms is None else
+             f"the tables were reused from an earlier build, which took {ms:g} ms" if got.get("build_reused")
+             else f"the build took {ms:g} ms") + (f" (assumed {assumed:g})" if assumed is not None else "")
+    read = got.get("measured_table_read_ms")
+    lines.append(f"{got['queries']} predictions checked against {against}: {len(got['coverage_wrong'])} wrong "
+                 f"about which table answers; "
+                 + (f"a table answered in {read:g} ms" if read is not None else "no table read was timed")
+                 + f" (assumed {got['assumed_table_read_ms']:g}); {build}")
+    return lines
 
 
 def read_speed_lines(got: dict[str, Any]) -> list[str]:
@@ -3964,7 +4029,8 @@ def main(argv: list[str] | None = None) -> int:
                              f"table read to check a forecast against. Fix: build the option and "
                              f"replay it with simulation off, then --against that replay")
         got = check(sim, against_rows,
-                    (meta.get("materialization") or {}).get("builds"), a.option, a.against, meta)
+                    (meta.get("materialization") or {}).get("builds"), a.option, a.against, meta,
+                    min_delta_ms=decide_rules.min_delta_of(cfg))
         got["against"] = a.against
         if a.reconcile_jobs:
             # Optional, read-only: the bytes the calls reported beside what
@@ -3987,15 +4053,7 @@ def main(argv: list[str] | None = None) -> int:
         out.write_text(json.dumps(got, indent=1))
         for line in reconcile_jobs.lines(got.get("jobs_reconcile")):
             print(line)
-        print(f"{got['table_reads_in_band']} of {got['table_reads']} table reads warm inside their "
-              f"forecast band")
-        for c in got["out_of_band"][:10]:
-            print(f"  outside: {c['qid']}: forecast {c['predicted_ms']} ms ({c['method']}), "
-                  f"measured warm {c['warm_ms']} ms")
-        print(f"{got['queries']} predictions checked against {a.against}: "
-              f"{len(got['coverage_wrong'])} wrong about which table answers; a table answered in "
-              f"{got['measured_table_read_ms']} ms (assumed {got['assumed_table_read_ms']:g}); "
-              f"the build took {got['measured_build_ms']} ms (assumed {got['predicted_build_ms']})")
+        print("\n".join(check_lines(got, a.against)))
         if got["tables_not_in_replay"]:
             print(f"  ! the replay never used {', '.join(got['tables_not_in_replay'])}: "
                   f"{len(got['skipped'])} predictions about them (or about tables the option does "
