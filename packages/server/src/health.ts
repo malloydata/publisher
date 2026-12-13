@@ -386,12 +386,20 @@ export function exitStuckProcess(
    // backstop is unref'd), it still exits non-zero.
    setExitCode(code);
    // The graceful wait, the store's close bound, and the rest of shutdown.
+   // Clamped to the largest delay a timer takes: past it, Node fires at 1 ms.
    setTimer(
       () => exit(code),
-      (gracefulCloseTimeoutSeconds + STUCK_EXIT_BACKSTOP_MARGIN_SECONDS) * 1000,
+      Math.min(
+         (gracefulCloseTimeoutSeconds + STUCK_EXIT_BACKSTOP_MARGIN_SECONDS) *
+            1000,
+         MAX_TIMER_DELAY_MS,
+      ),
    );
    void shutdown();
 }
+
+/** The largest delay `setTimeout` honours (2^31 - 1 ms); a larger one fires at once. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 /** How long past the graceful-close wait a stuck exit waits for shutdown before exiting anyway. */
 const STUCK_EXIT_BACKSTOP_MARGIN_SECONDS = 60;
