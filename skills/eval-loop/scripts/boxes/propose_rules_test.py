@@ -160,3 +160,10 @@ class OptionMatch(unittest.TestCase):
         self.assertEqual(pr.option_mismatch(opt, self.NONE, self.after(materialized={"users": ""},
                                                                          rollups=[("orders", ("month",))])),
                          ["the edit declares a stored copy of users, which the option mix did not cost"])
+
+
+class KindsOfEdit(unittest.TestCase):
+    def test_only_a_define_edit_needs_an_attested_source(self):
+        names = [x["name"] for x in pr.KINDS_OF_EDIT.values()]
+        self.assertEqual(names, ["describe", "structure", "define", "curate", "index"])
+        self.assertEqual(pr.NEEDS_ATTESTED_SOURCE, ("define",))

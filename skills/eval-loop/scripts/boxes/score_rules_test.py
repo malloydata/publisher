@@ -244,5 +244,18 @@ class CheckFailures(unittest.TestCase):
         self.assertEqual(R.check_failures(items=0, unscored=1, doubted=0, voided=0), ["unscored"])
 
 
+class TryOutcomes(unittest.TestCase):
+    def test_every_judge_verdict_reads_as_an_outcome_and_a_known_tag(self):
+        names = {o["name"] for o in R.TRY_OUTCOMES.values()}
+        self.assertEqual(set(R.VERDICT_TRY_OUTCOME), set(R.JUDGE_VERDICTS))
+        for verdict, (outcome, tag) in R.VERDICT_TRY_OUTCOME.items():
+            self.assertTrue(outcome is None or outcome in names, verdict)
+            self.assertTrue(tag is None or tag in R.WRONG_TAGS, verdict)
+
+    def test_a_near_match_is_wrong_just_outside_the_tolerance(self):
+        self.assertEqual(R.VERDICT_TRY_OUTCOME["near_match"], ("wrong", "outside_tolerance"))
+        self.assertNotIn("wrong", R.RIGHT_OUTCOMES)
+
+
 if __name__ == "__main__":
     unittest.main()

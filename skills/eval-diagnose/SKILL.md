@@ -162,6 +162,12 @@ skipped is `get_context/retrieval` once the request was on target.
 
 Use these codes verbatim.
 
+Each code belongs to one failure group, or is named as outside the groups with
+a reason: the eval-loop skill's `reference/framework.md`, "The failure groups",
+which also says where to look first (the queries that were run, before the
+transcript). The group names the usual owner and kind of edit; the code you
+pick still carries its own owner.
+
 ### Dataset first
 
 | Code | When | Owner |
@@ -211,6 +217,8 @@ population, what this business calls things.
 | `GUIDANCE-NOT-RETRIEVED` | entities came back, governing guidance did not | model. package-skill when the guidance governs several sources and belongs on none |
 | `GUIDANCE-DECLINED` | guidance was retrieved and judged inapplicable | model. package-skill if the default is a house rule rather than a property of one field |
 | `UNDEFINED-TERM` | the judge named a term in `model_gap`: the answer depended on a term the model does not define as one thing, whatever the verdict. `diagnose.py` writes these itself, one issue per term, with no agent and no probe, so their sufficiency is `unknown`. Never yours to choose: a diagnosis that probes the term writes `AMBIGUOUS` when the model defines several candidates, and `MISSING` or `RULE_UNWRITTEN` when it defines none | model |
+| `CONFLICTING-DEFINITIONS` | two fields define one thing, or two descriptions disagree (one says sales include tax, another says they never do), so tries split between them | model |
+| `REACHABLE-WRONG-ROUTE` | a field or source that is always wrong to query directly is public (`created_at_raw` beside the time-zone-adjusted `created_at`), and the agent used it | model |
 
 **Before a `NOT-RETURNED`, check the call returned nothing.** A `rankedSummary`
 of `null` means the response could not be read (a body too large for the
@@ -238,6 +246,7 @@ Otherwise it is `NOT-RETURNED` or `LOW-RANK`.
 |---|---|---|
 | `WRONG-PICK` | needed entity returned, used a different one | model if indistinguishable; package-skill if choosing between them is a rule of this package; agent-skill if the docs already distinguished them |
 | `SCOPE` | right entities, wrong population | model if the scope rule was undocumented |
+| `WENT-AROUND` | a defined field answers it and the agent rebuilt it from lower fields (`sum(sale_price)` beside a defined `net_revenue`), skipping the business logic in the definition | model: hide the lower route, else say when it is right |
 | `GRAIN` | right entities, wrong grain | model or agent-skill |
 | `FILTER-LITERAL` | filter literal did not match stored values | model (document the stored form) and agent-skill |
 | `SYNTAX` | could not express it; execute errors; never submitted | agent-skill |
@@ -258,6 +267,7 @@ what sent the agent the wrong way, and quote it.
 | Code | When | Owner |
 |---|---|---|
 | `WRONG-DEFINITION` | the entity was found and used, and its definition or the data behind it is wrong (bad grain, wrong join key, inverted filter), or its doc makes a factual claim the data contradicts (a population statement, a grain claim) | model |
+| `OVERFIT` | a kept edit fits only the question it was aimed at: a sibling question (same pattern, another family) fails at the final check, for example a `summer_sales_2025` view while "summer sales in 2024" stays wrong | model: replace the canned view with reusable pieces |
 
 A false doc is a wrong definition even when the field computes correctly. Probe
 the claim before writing the issue.

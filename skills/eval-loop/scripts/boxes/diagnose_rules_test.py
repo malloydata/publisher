@@ -260,5 +260,33 @@ class TableMiss(unittest.TestCase):
         self.assertNotIn("f\"GRAIN_TOO_COARSE", simulate)
 
 
+class FailureGroups(unittest.TestCase):
+    """The groups X1 to X15 are groups over the cause codes: every code is in one group, or outside them
+    with a reason, and no group has a blank."""
+
+    def test_every_code_is_in_one_group_or_outside_with_a_reason(self):
+        seen = {}
+        for gid, g in dr.FAILURE_GROUPS.items():
+            for code in g["codes"]:
+                self.assertNotIn(code, seen, f"{code} is in {seen.get(code)} and {gid}")
+                seen[code] = gid
+        self.assertEqual(set(seen) & set(dr.CODES_OUTSIDE_GROUPS), set())
+        self.assertEqual(set(dr.CODES) - set(seen) - set(dr.CODES_OUTSIDE_GROUPS), set(), "a code in no group")
+        self.assertEqual((set(seen) | set(dr.CODES_OUTSIDE_GROUPS)) - set(dr.CODES), set(), "a code the skill lacks")
+        self.assertTrue(all(r.strip() for r in dr.CODES_OUTSIDE_GROUPS.values()))
+        self.assertEqual(dr.group_of("SCOPE"), "X15")
+        self.assertIsNone(dr.group_of("SLOW-QUERY"))
+
+    def test_no_group_has_a_blank(self):
+        from boxes import propose_rules
+        self.assertEqual(sorted(dr.GROUP_ORDER), sorted(dr.FAILURE_GROUPS))
+        for gid, g in dr.FAILURE_GROUPS.items():
+            for field in ("name", "words", "shows", "owner", "fix", "example"):
+                self.assertTrue(str(g[field]).strip(), f"{gid} has no {field}")
+            self.assertTrue(g["codes"], f"{gid} has no code")
+            self.assertTrue(set(g["evidence"]) <= set(dr.EVIDENCE), gid)
+            self.assertTrue(set(g["kinds"]) <= set(propose_rules.KINDS_OF_EDIT), gid)
+
+
 if __name__ == "__main__":
     unittest.main()

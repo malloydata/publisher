@@ -52,6 +52,33 @@ NO_EDIT_CODES = ("TABLE-NOT-BUILT", "LIVE-FALLBACK")
 WORKING_SPLITS = ("dev", None, "")
 CHECKS = ("not_working", "not_actionable", "leaked_golden", "repeated_edit", "golden_read")
 
+# The kinds of edit (K1 to K5), as the framework names them (eval-loop
+# reference/framework.md). When an agent goes around a definition, prefer
+# hiding the wrong route, then saying when it is right; never rely on the
+# agent remembering. `source` says whether the edit needs an attested source
+# (a person or a document that says the business means it). Round F4 makes
+# every edit state its kind and checks it against this list; nothing reads it yet.
+KINDS_OF_EDIT = {
+    "K1": {"name": "describe", "words": "Describe", "does": "Says what exists, in more or better words",
+           "source": "No", "checks": "The free search check"},
+    "K2": {"name": "structure", "words": "Structure",
+           "does": "Builds from defined pieces: a measure over existing fields, a rule moved into a source",
+           "source": "No, unless the rule itself is new", "checks": "The package compiles"},
+    "K3": {"name": "define", "words": "Define",
+           "does": "Adds business meaning: a definition, or the default among similar terms",
+           "source": "Yes. The loop flags it to a person when there is none.",
+           "checks": "The source is recorded with the edit"},
+    "K4": {"name": "curate", "words": "Curate",
+           "does": "Removes a wrong route from reach: a private field, a source the package does not publish",
+           "source": "Lightly: \"always wrong\" is a business claim",
+           "checks": "The whole package still compiles, and the queries people really ran still work "
+                     "(the latency loop's workload)"},
+    "K5": {"name": "index", "words": "Index", "does": "Makes a field's values searchable",
+           "source": "No", "checks": "The free search check"},
+}
+# The kinds that need an attested source before they are kept.
+NEEDS_ATTESTED_SOURCE = ("define",)
+
 
 # ------------------------------------------------------------------ which findings
 

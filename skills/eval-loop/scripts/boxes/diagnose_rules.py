@@ -169,6 +169,149 @@ CODES: dict[str, str] = load_codes()
 STORED_CODES: tuple[str, ...] = (*sorted(CODES), OTHER)
 
 
+# ------------------------------------------------------------------ the framework's groups
+# Where to look for a failure, cheapest first (V1 to V4). The query log shows
+# a failure; a transcript can only explain it, so the log is read first.
+EVIDENCE = {
+    "V1": {"name": "model_read", "words": "An agent reads the model",
+           "how": "It reads all of it, with the compiler and search at hand. A script only checks what the agent "
+                  "claims (that two fields share an expression, that an example fails to compile).",
+           "catches": "Conflicting descriptions, two definitions of one thing, a default that is not stated, a "
+                      "wrong route left reachable, an example that does not compile",
+           "cost": "One agent call. Before any paid step."},
+    "V2": {"name": "search_probed", "words": "Search, probed",
+           "how": "Send the words people use (from the questions, from the logs, from the model's own names) "
+                  "and read what comes back.",
+           "catches": "A field not returned, a field ranked under a near-duplicate, two results that cannot be "
+                      "told apart, a value that is not searchable",
+           "cost": "Free, seconds."},
+    "V3": {"name": "queries_run", "words": "The queries that were run",
+           "how": "The query log: each `execute_query` with its source, its fields, and whether it failed. It "
+                  "exists for live traffic as well as for an eval run, and needs no transcript.",
+           "catches": "Going around a definition, the right field from the wrong source, tries that split "
+                      "between two fields, the same error again and again, a rule left out",
+           "cost": "Free to read. Live logs cost nothing to collect."},
+    "V4": {"name": "answer_vs_truth", "words": "The answer against the truth",
+           "how": "The judge compares the answer with the golden.",
+           "catches": "A wrong value, an unclear question answered against the set's policy",
+           "cost": "The paid part."},
+}
+
+# The failure groups (X1 to X15), as groups over the cause codes above (the
+# tables of eval-diagnose's SKILL.md). Each says the evidence that shows it,
+# its usual owner and kind of edit (Propose's KINDS_OF_EDIT, by id), an example
+# on a simple store model, and the codes in it. A code's own owner still
+# decides who fixes one finding. Being right on some tries and wrong on others
+# is not a group: it is a symptom whose cause is one of these.
+FAILURE_GROUPS = {
+    "X1": {"name": "search_missed_field", "words": "Search did not return a field that exists",
+           "evidence": ["V2"], "shows": "Asked for, not returned or ranked low",
+           "owner": "The model's descriptions", "fix": "Describe", "kinds": ["K1"],
+           "example": "Asked for \"order total\", search returned `order_count` and not `total_sales`.",
+           "codes": ["NOT-RETURNED", "LOW-RANK", "QUESTION-VOCAB", "GUIDANCE-NOT-RETRIEVED", "RETRIEVAL"]},
+    "X2": {"name": "value_not_searchable", "words": "A value is not searchable",
+           "evidence": ["V2"], "shows": "A value search came back empty",
+           "owner": "The model", "fix": "Index", "kinds": ["K5"],
+           "example": "\"How is Facebook going?\" finds nothing: `traffic_source` holds the value and is not indexed.",
+           "codes": ["FILTER-LITERAL"]},
+    "X3": {"name": "wrong_similar_term", "words": "Picked the wrong one of several defined terms",
+           "evidence": ["V3"], "shows": "The fields its queries used. A sibling question that asks for the other term.",
+           "owner": "The model (state the default)", "fix": "Define", "kinds": ["K3"],
+           "example": "\"Sales last month\" used `gross_revenue`; the business means `net_revenue`, and the model "
+                      "does not say so.",
+           "codes": ["AMBIGUOUS", "WRONG-PICK", "GUIDANCE-DECLINED"]},
+    "X15": {"name": "wrong_source", "words": "The right field from the wrong source",
+            "evidence": ["V3"], "shows": "The source and join path its queries used",
+            "owner": "The model (say which source answers which population; hide the one that never should)",
+            "fix": "Describe or curate", "kinds": ["K1", "K4"],
+            "example": "`customer_count` on `customers` gives 1,000; through `order_items` it gives 974, the "
+                       "customers with an order.",
+            "codes": ["SCOPE"]},
+    "X4": {"name": "went_around", "words": "Went around a definition",
+           "evidence": ["V3"], "shows": "The fields used are not the golden's",
+           "owner": "The model", "fix": "Curate, else describe", "kinds": ["K4", "K1"],
+           "example": "Revenue as `sum(sale_price)`, where the model defines `net_revenue` with returns taken out.",
+           "codes": ["WENT-AROUND"]},
+    "X5": {"name": "pieces_composed_wrongly", "words": "Composed defined pieces wrongly",
+           "evidence": ["V3", "V4"], "shows": "The queries, and the answer against the truth",
+           "owner": "The model's descriptions, or a rule to move into the model",
+           "fix": "Describe or structure", "kinds": ["K1", "K2"],
+           "example": "Sales net of returns combined `total_sales` with `is_cancelled` instead of `is_returned`.",
+           "codes": ["GRAIN"]},
+    "X6": {"name": "rule_not_in_model", "words": "A rule every query needs is not in the model",
+           "evidence": ["V3"], "shows": "Right when the rule is applied by hand, wrong when not",
+           "owner": "The model", "fix": "Structure", "kinds": ["K2"],
+           "example": "Every query must leave out test orders (`is_test = false`); the agent forgot it.",
+           "codes": ["RULE_UNWRITTEN"]},
+    "X7": {"name": "business_definition_missing", "words": "A business definition is missing from the model",
+           "evidence": [], "shows": "The golden says the authority is an attested definition and the model has no "
+                                    "field for it",
+           "owner": "The model", "fix": "Define, from the attested source", "kinds": ["K3"],
+           "example": "\"Summer sales\": the question list says summer is 4 June to 12 September, and the model "
+                      "has no season field.",
+           "codes": ["MISSING"]},
+    "X8": {"name": "unclear_against_policy", "words": "An unclear question handled against the set's policy",
+           "evidence": ["V4"], "shows": "The answer against the set's policy",
+           "owner": "The model (say the term is undefined), or the agent's guide", "fix": "Describe", "kinds": ["K1"],
+           "example": "\"Who are our best customers?\" got one confident list, with no word on what \"best\" meant.",
+           "codes": ["UNDEFINED-TERM", "ASSUMED"]},
+    "X9": {"name": "wrong_route_reachable", "words": "A wrong route is reachable",
+           "evidence": ["V1", "V3"], "shows": "The model read, or a query that used it",
+           "owner": "The model", "fix": "Curate", "kinds": ["K4"],
+           "example": "The agent grouped by `created_at_raw`, a timestamp in the wrong time zone that the model "
+                      "left public.",
+           "codes": ["REACHABLE-WRONG-ROUTE"]},
+    "X10": {"name": "definitions_conflict", "words": "Two definitions or two descriptions conflict",
+            "evidence": ["V1", "V2", "V3"],
+            "shows": "The agent's read; two search results that cannot be told apart; tries split between two fields",
+            "owner": "The model", "fix": "Structure or curate", "kinds": ["K2", "K4"],
+            "example": "`total_sales` says it includes tax and `net_revenue` says sales never include tax.",
+            "codes": ["CONFLICTING-DEFINITIONS"]},
+    "X11": {"name": "description_misleads", "words": "A description teaches something that fails",
+            "evidence": ["V1", "V3"], "shows": "Its examples do not compile; the same error across questions",
+            "owner": "The model's descriptions", "fix": "Describe", "kinds": ["K1"],
+            "example": "A description's example filter `status = 'Complete'` matches nothing: the stored value is "
+                       "`complete`.",
+            "codes": ["MISLED"]},
+    "X12": {"name": "fits_one_question", "words": "A fix that fits only the question asked",
+            "evidence": [], "shows": "A sibling question fails at the final check",
+            "owner": "The edit", "fix": "Replace a canned view with reusable pieces", "kinds": ["K2"],
+            "example": "A `summer_sales_2025` view answers its question; \"summer sales in 2024\" still fails.",
+            "codes": ["OVERFIT"]},
+    "X13": {"name": "golden_wrong", "words": "The golden is wrong, stale or unstructured",
+            "evidence": [], "shows": "A route no longer gives the value; the needs name what the model no longer offers",
+            "owner": "The set", "fix": "Repair, signed off by a person when it favours an edit", "kinds": [],
+            "example": "The golden for orders per customer counts every customer; the question list says a customer "
+                       "is someone we delivered to.",
+            "codes": ["BAD-GOLDEN", "AMBIGUOUS-GOLDEN", "BAD-QUESTION", "UNDERSPECIFIED"]},
+    "X14": {"name": "judge_inconsistent", "words": "The judge is inconsistent",
+            "evidence": [], "shows": "Same answer, different verdicts",
+            "owner": "The set (the rubric) or the judge", "fix": "Repair the rubric", "kinds": [],
+            "example": "The same list of top products was called right on one try and wrong on the next.",
+            "codes": ["UNSTABLE-JUDGE", "CORRECT-SUPERSET"]},
+}
+# The order the groups are read in: X15 sits beside X3, the failure it is most
+# often taken for.
+GROUP_ORDER = ("X1", "X2", "X3", "X15", "X4", "X5", "X6", "X7", "X8", "X9", "X10", "X11", "X12", "X13", "X14")
+# The codes in no group, each with why.
+_AGENT = "the agent's own call or query: the shared answering skills, which the loop does not edit"
+_SPEED = "a speed finding from a query replay, not a quality failure"
+_SYMPTOM = "a symptom (a question right on some tries): its cause is one of the groups, found by diagnosing the tries"
+CODES_OUTSIDE_GROUPS = {
+    "NEVER-ASKED": _AGENT, "VAGUE": _AGENT, "WRONG-TYPE-OR-SCOPE": _AGENT, "SYNTAX": _AGENT, "STUMBLED": _AGENT,
+    "WRONG-DEFINITION": ("a bug in the model's definition: Golden settles it when the model and the raw data "
+                         "disagree, before the question is scored"),
+    "UNSTABLE-ANSWER": _SYMPTOM, "UNSTABLE-UNSORTED": _SYMPTOM,
+    "TABLE-REFUSED": _SPEED, "TABLE-NOT-BUILT": _SPEED, "SLOW-QUERY": _SPEED, "LIVE-FALLBACK": _SPEED,
+    "GATE-BLOCKED": _SPEED, "HOT-SOURCE": _SPEED,
+}
+
+
+def group_of(code: str | None) -> str | None:
+    """The failure group (X1 to X15) a cause code is in; None for a code in no group."""
+    return next((g for g, x in FAILURE_GROUPS.items() if code in x["codes"]), None)
+
+
 def code_legal(code: Any, kind: str) -> bool:
     """A code is legal only for its own kind of case: a speed code is never
     a quality case's, and a quality code never a speed finding's."""

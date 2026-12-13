@@ -88,5 +88,33 @@ class NoSecondCopy(unittest.TestCase):
         self.assertIn("no absolute floor", rule5)
 
 
+class UnclearPolicy(unittest.TestCase):
+    """A set states its policy for an unclear question; a question may override it."""
+
+    def test_a_set_with_none_gets_the_default_and_a_note(self):
+        self.assertEqual(k.unclear_policy(None), ("answer_and_state", k.DEFAULT_POLICY_NOTE))
+
+    def test_the_question_wins_over_the_set(self):
+        self.assertEqual(k.unclear_policy("ask", "every_reading"), ("every_reading", None))
+        self.assertEqual(k.unclear_policy("ask"), ("ask", None))
+
+    def test_an_unknown_policy_falls_back_and_says_so(self):
+        policy, note = k.unclear_policy("guess")
+        self.assertEqual(policy, "answer_and_state")
+        self.assertIn("'guess'", note)
+
+
+class SignOff(unittest.TestCase):
+    def test_a_person_signs_anything(self):
+        self.assertTrue(k.may_sign(None, "attest_value"))
+        self.assertTrue(k.may_sign("person", "signer"))
+
+    def test_the_review_agent_signs_a_repair_and_never_an_attestation(self):
+        self.assertTrue(k.may_sign("review_agent", "repair"))
+        for act in k.REVIEW_AGENT_MAY_NOT:
+            self.assertFalse(k.may_sign("review_agent", act), act)
+        self.assertFalse(k.may_sign("someone", "repair"))
+
+
 if __name__ == "__main__":
     unittest.main()

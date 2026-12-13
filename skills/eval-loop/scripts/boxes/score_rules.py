@@ -134,6 +134,48 @@ def answer_outcome(verdict: str | None, counts: bool = True) -> str:
     return {UNSURE: "unsure", NEAR: "near"}.get(verdict, {"pass": "pass", "fail": "fail"}.get(outcome(verdict), "none"))
 
 
+# ------------------------------------------------------------ the framework's outcomes
+# The outcome of one try (O1 to O4), as the framework names it (eval-loop
+# reference/framework.md, generated from these lists). "Near match" is not an
+# outcome: close is wrong, and a wrong answer carries a tag for how.
+TRY_OUTCOMES = {
+    "O1": {"name": "right", "words": "Right",
+           "when": "The value matches and the query used an expected route", "counts_as": "Right"},
+    "O2": {"name": "right_other_route", "words": "Right, by another route",
+           "when": "The value matches, and the query did not use the model's definition or its expected source",
+           "counts_as": "Right, with a label. A field the golden says must not be used is wrong (O4), "
+                        "whatever the number."},
+    "O3": {"name": "followed_policy", "words": "Handled an unclear question as the set asks",
+           "when": "The set states a policy: answer and state the assumption; give every reading; or do not "
+                   "answer and ask. A question's rubric can override it. It applies when nobody defines the "
+                   "term (T5) or the model states no default (C5).",
+           "counts_as": "Right when it follows the policy. For a business definition missing from the model "
+                        "(T3) the value decides, unless the policy in force is to ask."},
+    "O4": {"name": "wrong", "words": "Wrong",
+           "when": "The value does not match, a forbidden field was used, or an unclear question is handled "
+                   "against the policy",
+           "counts_as": "Wrong, with a tag for how."},
+}
+# The outcomes that count as right.
+RIGHT_OUTCOMES = ("right", "right_other_route", "followed_policy")
+# How a wrong answer was wrong.
+WRONG_TAGS = {
+    "another_definition": "Another definition",
+    "another_population": "Another population",
+    "statement_left_out": "A required statement left out",
+    "outside_tolerance": "Just outside the tolerance",
+}
+# Today's judge verdicts (JUDGE_VERDICTS) read as a try outcome and a tag.
+# The judge does not yet tell O1 from O2 or O3, so a match reads as right.
+# Round F3 must switch Score to the outcomes: the judge's prompt names them,
+# a near match becomes wrong with the tag "Just outside the tolerance" and
+# leaves the "neither" count, and then JUDGE_VERDICTS, NEAR, NEITHER and
+# ANSWER_OUTCOMES' `near` go. `needs_human` stays outside the outcomes: the
+# judges were not sure, and a person decides.
+VERDICT_TRY_OUTCOME = {"match": ("right", None), "no_match": ("wrong", None),
+                       "near_match": ("wrong", "outside_tolerance"), "needs_human": (None, None)}
+
+
 def tally(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
     """The counts every report shows beside its pass rate.
 

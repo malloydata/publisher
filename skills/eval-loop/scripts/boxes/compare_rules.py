@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
-from boxes.score_rules import outcome  # noqa: F401  (Score owns pass, fail or neither)
+from boxes.score_rules import RIGHT_OUTCOMES, outcome  # noqa: F401  (Score owns pass, fail or neither)
 
 Tally = tuple[int, int, int]
 
@@ -120,3 +120,73 @@ def set_aside(sources: dict[str, str | None], moved_sources: Iterable[str]) -> l
     since the base) is `flip_table.incomparable`."""
     moved_ = set(moved_sources)
     return sorted(q for q, s in sources.items() if s in moved_)
+
+
+# ------------------------------------------------------------ a question's series of tries
+# The reading of a question's tries, in order (O5): Compare is the first box
+# that sees several tries of one question. Each try is an outcome of Score's
+# (score_rules.TRY_OUTCOMES, by name); None is a try with no outcome, which is
+# not a try. Steady right by another route is watched, not a failure;
+# right every time by changing routes is a warning.
+SERIES_READINGS = {
+    "steady_right": {"words": "Steady right", "failure": False,
+                     "when": "Every try right by an expected route, or as the set's policy asks"},
+    "steady_other_route": {"words": "Steady right by another route", "failure": False,
+                           "when": "Every try right by the same other route"},
+    "changing_routes": {"words": "Right every time by changing routes", "failure": False,
+                        "when": "Every try right, by more than one route. A warning."},
+    "some_tries": {"words": "Right on some tries", "failure": True,
+                   "when": "Some tries right and some wrong"},
+    "steady_wrong": {"words": "Steady wrong", "failure": True, "when": "No try right"},
+}
+# The overfit note on a kept define or structure edit (O6): a report line, never a rule.
+OVERFIT_WORDS = {"overfit": "overfit: a sibling question failed at the final check",
+                 "held": "a sibling question was right at the final check",
+                 "not_checked": "not checked for overfit"}
+
+
+def series_reading(outcomes: Iterable[str | None]) -> str | None:
+    """SERIES_READINGS for one question's tries (Score's outcome names, in
+    order); None with no try. A route is told apart by the outcome alone, so
+    O1 then O2 is changing routes and O2 on every try is steady."""
+    xs = [o for o in outcomes if o is not None]
+    if not xs:
+        return None
+    right = [o for o in xs if o in RIGHT_OUTCOMES]
+    if not right:
+        return "steady_wrong"
+    if len(right) < len(xs):
+        return "some_tries"
+    other = {o == "right_other_route" for o in right}
+    if other == {True}:
+        return "steady_other_route"
+    return "changing_routes" if len(other) > 1 else "steady_right"
+
+
+# Where a question stands on the newest check of the current model: the loop's
+# "all right" stop and every summary count these. They read SERIES_READINGS
+# over today's verdicts (pass, fail, neither): a pass is right, and a fail or
+# a neither is not. A question is "right" only when every try was; an unstable
+# one is never rounded into a half. Round F3 counts the readings themselves.
+QUESTION_STANDINGS = ("right", "unstable", "wrong", "unscored")
+QUESTION_STANDING_WORDS = {"right": "right on every try", "unstable": "unstable", "wrong": "right on no try",
+                           "unscored": "with no verdict"}
+_STANDING_OF_READING = {None: "unscored", "steady_right": "right", "steady_other_route": "right",
+                        "changing_routes": "right", "some_tries": "unstable", "steady_wrong": "wrong"}
+
+
+def question_standing(outcomes: Iterable[str | None]) -> str:
+    """One question's standing from its tries' outcomes (pass, fail, neither;
+    None, a try with no verdict, is not a try)."""
+    tries = [None if o is None else "right" if o == "pass" else "wrong" for o in outcomes]
+    return _STANDING_OF_READING[series_reading(tries)]
+
+
+def standings_line(standings: dict[str, str]) -> str:
+    """"9 of 15 right on every try; 3 unstable; 3 right on no try": every
+    question counted whole, in QUESTION_STANDINGS order, a standing no
+    question holds left out (right always said)."""
+    n = list(standings.values())
+    parts = [f"{n.count('right')} of {len(n)} {QUESTION_STANDING_WORDS['right']}"]
+    parts += [f"{n.count(s)} {QUESTION_STANDING_WORDS[s]}" for s in QUESTION_STANDINGS[1:] if n.count(s)]
+    return "; ".join(parts)

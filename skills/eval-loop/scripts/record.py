@@ -204,7 +204,7 @@ csv.field_size_limit(sys.maxsize)
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
-from boxes import diagnose_rules, golden_rules, propose_rules, score_rules  # noqa: E402
+from boxes import compare_rules, diagnose_rules, golden_rules, propose_rules, score_rules  # noqa: E402
 from boxes import decide_rules  # noqa: E402  (the keep rules, their numbers and words)
 from boxes import measure_rules  # noqa: E402
 EVAL_PY = HERE / "eval.py"
@@ -6029,12 +6029,11 @@ def ranges_line(side: list[dict]) -> str:
 
 def tries_line(sides: list[list[dict]]) -> str | None:
     """A check's number over its tries: each question counted whole, right
-    only when every try was (loop_rules.standings_line), then the answers
+    only when every try was (compare_rules.standings_line), then the answers
     left out of the rate in whole answers over the tries
     (score_rules.score_line with `tries`): '8 of 10 right on every try; 1
     unstable; 1 right on no try; over its two tries, 2 near match and 2
     unsure were left out of the rate'. None with fewer than two tries."""
-    from boxes import loop_rules
     sides = [s for s in sides if s]
     if len(sides) < 2:
         return None
@@ -6047,8 +6046,8 @@ def tries_line(sides: list[list[dict]]) -> str | None:
         for r in side:
             for q, v in (r.get("verdicts") or {}).items():
                 tries.setdefault(q, []).append(try_outcome(v))
-    stand = {q: loop_rules.question_standing(o) for q, o in tries.items()}
-    return loop_rules.standings_line(stand) + "; " + score_rules.score_line(left, tries=len(sides))
+    stand = {q: compare_rules.question_standing(o) for q, o in tries.items()}
+    return compare_rules.standings_line(stand) + "; " + score_rules.score_line(left, tries=len(sides))
 
 
 def try_outcome(verdict: str | None) -> str | None:
@@ -6060,7 +6059,7 @@ def try_outcome(verdict: str | None) -> str | None:
 def current_check(st: State) -> tuple[int, list[str]]:
     """The newest check of the current model, and its runs: the confirm check
     once it kept the edits it measured, else the base's (base_check). What
-    "right" is counted on: every try of it (loop_rules.question_standing)."""
+    "right" is counted on: every try of it (compare_rules.question_standing)."""
     cf = st.get("confirm") or {}
     if cf.get("decided") == "kept" and cf.get("a") and cf.get("b"):
         return int(cf["check"]), list(cf["a"]) + list(cf["b"])
@@ -6077,17 +6076,17 @@ def tries_of(a, st: State, labels: list[str]) -> dict[str, list]:
 
 
 def standing_report(a, st: State, labels: list[str], n: int) -> dict:
-    """Where each question stands over these runs (loop_rules.question_standing):
+    """Where each question stands over these runs (compare_rules.question_standing):
     the line that counts every question, and each working question's standing,
     passes and tries. A holdout or test question is counted, never named."""
     from boxes import loop_rules
     splits = case_splits(a.set_dir)
     tries = tries_of(a, st, labels)
-    stand = {q: loop_rules.question_standing(o) for q, o in tries.items()}
+    stand = {q: compare_rules.question_standing(o) for q, o in tries.items()}
     own = (st.get("checks") or {}).get(str(n)) or {}
     return {"check": n, "reruns": max(len(labels) - len((own.get("a") or []) + (own.get("b") or [])), 0),
             "tries": max((len([x for x in o if x is not None]) for o in tries.values()), default=0),
-            "line": loop_rules.standings_line(stand), "all_right": loop_rules.all_right(
+            "line": compare_rules.standings_line(stand), "all_right": loop_rules.all_right(
                 {q: x for q, x in stand.items() if splits.get(q, "") in WORKING_SPLITS}),
             "questions": {q: {"standing": stand[q], "right": o.count("pass"),
                               "tries": len([x for x in o if x is not None])}
