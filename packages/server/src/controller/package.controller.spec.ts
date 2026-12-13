@@ -1639,7 +1639,9 @@ describe("PackageController.dryRunPackage", () => {
       const plan = {
          graphs: [],
          sources: {},
-         omittedFiles: [{ modelPath: "m.malloy", reason: "companion_failed" }],
+         omittedFiles: [
+            { file: "file:///pkg/m.malloy", reason: "rollup_companion_failed" },
+         ],
       };
       const { controller } = controllerWith(async (options) =>
          options.describe(

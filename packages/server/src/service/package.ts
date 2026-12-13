@@ -781,10 +781,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
    // The load path is the only writer of these; the accessors let a spec that
    // isolates a filter set them on the package.
-   private get buildPlan(): BuildPlan | null {
-      return this.mz.plan.buildPlan;
-   }
-   private set buildPlan(plan: BuildPlan | null) {
+   protected set buildPlan(plan: BuildPlan | null) {
       this.mz.plan.buildPlan = plan;
    }
    protected set databaseSourceEligibility(
@@ -2586,7 +2583,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** Its stored entries alone, for code that must skip extracts; null when none. */
    public getBuildPlan(only: StoredEntriesOnly): BuildPlan | null;
    public getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null {
-      return only ? this.mz.getBuildPlan(only) : this.mz.getBuildPlan();
+      return only?.mechanism === "stored"
+         ? this.mz.getBuildPlan({ mechanism: "stored" })
+         : this.mz.getBuildPlan();
    }
 
    /**
@@ -3151,9 +3150,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // The deprecated inline fields, added while
          // PUBLISHER_PACKAGE_INLINE_FIELDS is on: the serving and binding
          // fields (getOperationalFields, also at `GET …/packages/{pkg}/status`)
-         // and the build plan (also at its own route).
+         // and the build plan (also at its own route). That plan is its
+         // stored entries alone, as it always was: a metadata read must not
+         // wait on, or fail for, an extract plan still being made. The one
+         // plan, extracts included, is at `GET …/build-plan`.
          Object.assign(metadata, this.getOperationalFields(), {
-            buildPlan: this.buildPlan,
+            buildPlan: this.getBuildPlan({ mechanism: "stored" }),
          });
          // Never stored in `packageMetadata` (see storableMetadata): memoized
          // per models map and frozen, so it is returned by reference. Left
@@ -4602,7 +4604,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          this.packageName,
          (connectionName) => this.getMalloyConnection(connectionName),
          entries,
-         Package.planConnectionsOf(this.buildPlan),
+         // Stored entries alone: the names quoted here are the stored
+         // tables'; an extract's readers name their generation themselves.
+         Package.planConnectionsOf(this.getBuildPlan({ mechanism: "stored" })),
          this.mz.plan.withheldKeys,
          await digestSharedConnections(this.malloyConfig),
       );

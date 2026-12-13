@@ -16,6 +16,7 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
+import { plansAnyTable } from "../domain/one_plan";
 import {
    BadRequestError,
    BuildInstructionsInvalidError,
@@ -2871,19 +2872,10 @@ export function incompatibleTablesOf(
  */
 function declaredSourceNames(
    sourceNames: readonly string[],
-   plan: {
-      sources?: Readonly<Record<string, { name: string; authorName?: string }>>;
-      refusedSources?: Readonly<Record<string, { name: string }>>;
-   } | null,
+   plan: BuildPlan | null,
    packageName: string,
 ): string[] {
-   if (
-      !plan ||
-      (Object.keys(plan.sources ?? {}).length === 0 &&
-         Object.keys(plan.refusedSources ?? {}).length === 0)
-   ) {
-      return [...sourceNames];
-   }
+   if (!plan || !plansAnyTable(plan)) return [...sourceNames];
    /** Each name a caller may write, to the name the run builds by. */
    const named = new Map<string, string>();
    for (const s of Object.values(plan.sources ?? {})) {

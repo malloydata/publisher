@@ -218,7 +218,7 @@ const ENTRY_EXPORTS = [
    "./plan/addressing:withheldKeysOf",
    "./plan/addressing:withoutWithheldKeys",
    "./plan/load_gate_text:withNameProblems",
-   "./plan/extract_plan:plansAnyTable",
+   "./domain/one_plan:plansAnyTable",
    "./plan_lifecycle:BUILD_PLAN_REFRESH_WAIT_MS",
    "./plan_lifecycle:reportRefusedLoadPlan",
    "./reads/gate_reads:gateReadsOfSource",
