@@ -81,10 +81,10 @@ describe("exactJson", () => {
    });
 });
 
-/** A coordinator answering `pages` in turn, recording each request. */
 /** A last page whose statement finished, with no rows. */
 const FINISHED = JSON.stringify({ stats: { state: "FINISHED" } });
 
+/** A coordinator answering `pages` in turn, recording each request. */
 function coordinator(
    pages: (object | string)[],
    headers: Record<string, string> = {},
@@ -185,12 +185,14 @@ describe("trinoPages", () => {
       for (const server of [
          "https://gw.internal/clusterA",
          "https://gw.internal/clusterA/",
+         "https://gw.internal/clusterA//",
       ]) {
          await trinoQuery(trinoSessionOf(trino({ server })), "SELECT 1", {
             fetchImpl,
          });
       }
       expect(urls).toEqual([
+         "https://gw.internal/clusterA/v1/statement",
          "https://gw.internal/clusterA/v1/statement",
          "https://gw.internal/clusterA/v1/statement",
       ]);
@@ -247,6 +249,54 @@ describe("trinoPages", () => {
          trinoQuery(session, "SELECT 1", { fetchImpl: once }),
       ).rejects.toThrow("Trino answered 503");
       expect(posts).toBe(1);
+   });
+
+   it("stops asking after three retries, a 4xx is never asked again, and a cancel ends the wait", async () => {
+      const paged = (status: number) => {
+         const urls: string[] = [];
+         const fetchImpl = (async (url: string, init: RequestInit) => {
+            // A cancel's DELETE is not an ask for the page.
+            if (init.method === "DELETE") return new Response("{}");
+            urls.push(url);
+            return urls.length === 1
+               ? new Response(
+                    JSON.stringify({ nextUri: "http://coord:8080/q/1" }),
+                 )
+               : new Response("", { status });
+         }) as unknown as typeof fetch;
+         return { urls, fetchImpl };
+      };
+      // Exhausted: the first ask and three more, then unreachable.
+      const busy = paged(503);
+      const exhausted = await trinoQuery(session, "SELECT 1", {
+         fetchImpl: busy.fetchImpl,
+      }).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(busy.urls.filter((u) => u.endsWith("/q/1"))).toHaveLength(4);
+      expect((exhausted as Error).message).toBe("Trino answered 503");
+      expect(isTransientDatabaseError(exhausted)).toBe(true);
+      // A 4xx on a next page is the coordinator's answer: asked once.
+      const gone = paged(410);
+      await expect(
+         trinoQuery(session, "SELECT 1", { fetchImpl: gone.fetchImpl }),
+      ).rejects.toThrow("Trino answered 410");
+      expect(gone.urls.filter((u) => u.endsWith("/q/1"))).toHaveLength(1);
+      // A cancel during the wait ends it, and the page is not asked again.
+      const cancel = new AbortController();
+      const waiting = paged(502);
+      const read = trinoQuery(session, "SELECT 1", {
+         fetchImpl: waiting.fetchImpl,
+         signal: cancel.signal,
+      }).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      cancel.abort(new Error("the build was cancelled"));
+      expect(((await read) as Error).message).toBe("the build was cancelled");
+      expect(waiting.urls.filter((u) => u.endsWith("/q/1"))).toHaveLength(1);
    });
 
    it("fails a last page whose statement did not finish, never reading it as whole", async () => {

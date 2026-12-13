@@ -564,6 +564,10 @@ describe("an extract's connection identity", () => {
       );
       expect(gatewayA).not.toBe(trino({ server: "https://gw.internal" }));
       expect(trino({ server: "https://gw.internal/clusterA/" })).toBe(gatewayA);
+      // Trailing slashes are read as the session reads them: one route.
+      expect(trino({ server: "https://gw.internal/clusterA//" })).toBe(
+         gatewayA,
+      );
       // One cluster, however its URL is spelled.
       expect(trino({ server: "http://trino-a.internal", port: 8080 })).toBe(
          base,

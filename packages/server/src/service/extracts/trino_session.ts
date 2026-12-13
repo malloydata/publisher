@@ -71,6 +71,17 @@ const APPLIED = new Set([
 ]);
 
 /**
+ * A Trino server URL's path prefix (a gateway routing by prefix), its
+ * trailing slashes dropped: `""` for none. The one reading of it, for both
+ * the session's requests and the extract's address
+ * (extract_connection_identity.ts), so two servers with one address reach
+ * one route.
+ */
+export function trinoPathPrefix(url: URL): string {
+   return url.pathname.replace(/\/+$/, "");
+}
+
+/**
  * The session `config` (a `trino` connection) reaches its coordinator with,
  * from its core entry; throws for a setting this session cannot apply.
  */
@@ -107,7 +118,8 @@ export function trinoSessionOf(config: ApiConnection): TrinoSession {
    }
    // A path (a gateway routing to the coordinator by prefix) is kept, as the
    // driver keeps it: `v1/statement` resolves beneath it, never beside it.
-   if (!base.pathname.endsWith("/")) base.pathname = `${base.pathname}/`;
+   // Its trailing slashes are read as the address reads them.
+   base.pathname = `${trinoPathPrefix(base)}/`;
    const user = str("user");
    const headers: Record<string, string> = {
       "X-Trino-Source": "malloy-publisher-extract",

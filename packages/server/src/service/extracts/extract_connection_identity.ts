@@ -64,6 +64,7 @@ import type { components } from "../../api";
 import { logger } from "../../logger";
 import { toPublicConnection } from "../connection_public_view";
 import { snowflakeSettingName } from "./snowflake_table_path";
+import { trinoPathPrefix } from "./trino_session";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -317,7 +318,7 @@ export function trinoCoordinator(
    const effective =
       url.port ||
       (port ? String(port) : url.protocol === "https:" ? "443" : "80");
-   const path = url.pathname.replace(/\/+$/, "");
+   const path = trinoPathPrefix(url);
    return {
       server: url.hostname.toLowerCase(),
       port: effective,
