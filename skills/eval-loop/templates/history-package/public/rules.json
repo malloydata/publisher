@@ -89,7 +89,7 @@
   },
   "compare_unreadable": {
    "result": "undecided",
-   "words": "its comparison with the baseline (summary.json) could not be read"
+   "words": "there was no comparison with its baseline replay to read"
   },
   "constraint": {
    "result": "dropped",

@@ -144,7 +144,7 @@ class Referee(unittest.TestCase):
                          "undecided: an answer could not be checked: a call was missing or cut off or hashed at "
                          "another precision: c")
         self.assertEqual(boxes_outcome(BASE, [row("a", 50, by=T), *BASE[1:]], readable=False)[1].reason,
-                         "undecided: its comparison with the baseline (summary.json) could not be read")
+                         "undecided: there was no comparison with its baseline replay to read")
 
 
 class Verdicts(unittest.TestCase):

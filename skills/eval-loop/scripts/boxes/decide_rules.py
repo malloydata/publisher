@@ -162,7 +162,7 @@ REASONS: dict[str, tuple[str, str]] = {
     "none_from_storage": ("undecided", "no stored table answered the calls it was aimed at"),
     "answerer_unknown": ("undecided", "the server did not say what answered the calls it was aimed at"),
     "simulated": ("undecided", "its After replay ran under simulated materialization which builds no table"),
-    "compare_unreadable": ("undecided", "its comparison with the baseline (summary.json) could not be read"),
+    "compare_unreadable": ("undecided", "there was no comparison with its baseline replay to read"),
     "other": ("dropped", "another reason (see the pull request or notes)"),
 }
 REASON_WORDS = {k: w for k, (_, w) in REASONS.items()}
