@@ -36,7 +36,7 @@ import {
    setMemoryStuckProbe,
    type StoreCloser,
 } from "./health";
-import { logListening, longTimeouts } from "./listen";
+import { logListening, longTimeouts, querySocketTimeoutMs } from "./listen";
 import { getPrometheusMetricsHandler } from "./instrumentation";
 import { logger } from "./logger";
 import {
@@ -647,8 +647,15 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    removeStaleBuildDirs();
 
    function listen(): RunningServers {
+      // A query may ask for up to query.maxTimeoutMs: its socket stays open
+      // that long, and a margin, past the ten minutes every listener keeps.
+      const querySocketMs = querySocketTimeoutMs(
+         settings.get("query.maxTimeoutMs"),
+      );
       const mainServer = longTimeouts(
          http.createServer({ maxHeaderSize: 262144 }, app),
+         undefined,
+         { requestTimeoutMs: querySocketMs },
       );
 
       // The .mcp.json write waits on this, so a process whose REST port fails to
@@ -761,7 +768,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          fatalListenError("MCP", MCP_PORT, "--mcp-port", mainServer),
       );
 
-      longTimeouts(mcpServer);
+      // MCP execute_query takes timeoutMs too.
+      longTimeouts(mcpServer, undefined, { requestTimeoutMs: querySocketMs });
 
       const adminServer =
          adminApp === null || ADMIN_PORT === null

@@ -98,6 +98,9 @@ describe.skipIf(!PG_URL)(
             const { session, dispose } = createIsolatedBuildSession(
                `fedalias_${mode}`,
             );
+            // What the federation holds outside the session (its session
+            // reservation), released as a build's session releases it.
+            let close: (() => Promise<void>) | undefined;
             try {
                await (
                   mode === "read-only"
@@ -109,6 +112,7 @@ describe.skipIf(!PG_URL)(
                   "postgres",
                   { name: SHARED, postgresConnection: source },
                );
+               close = federated.close;
                const attached = rowsOf(
                   await runInternalSQL(
                      session,
@@ -138,6 +142,7 @@ describe.skipIf(!PG_URL)(
                   ),
                ).toEqual([{ who: "warehouse" }]);
             } finally {
+               await close?.();
                await dispose();
             }
          });

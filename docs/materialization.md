@@ -974,6 +974,7 @@ words and, where a client may branch on it, a `code`:
 | `table_ownership_unverified` | Who holds the build's `name=` could not be read. | no |
 | `incremental_merge_key_null` | A stored incremental build's delta held a NULL merge key; nothing was written. | no |
 | `extract_finding` | An extract's build failed; `extractFinding` carries the finding, its `code` saying which ([extracts.md](extracts.md)). | only `extract-build-conflict` |
+| `connection_pool_exhausted` | The session broker had no database session for one of the build's statements; that statement wrote nothing. An earlier step of the build may have written its staging table: if its drop could not get a session either, the table is left and the next build of that source drops it first. `pool` says why (its `cause`: `queue_full`, `cap`, `breaker`, `lane`, `statements`, `login_rate` or `total`; see [connections.md](connections.md#sizing-the-session-budget)), and `retryAfterSeconds` when to build again, the 503's `Retry-After`. Also on an extract's failure. | yes |
 
 ## Fails the load, or refused alone
 
@@ -2275,7 +2276,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 | `merge`                         | **yes**              | **yes**            | yes?          | yes?        | no           | no      | no       | no      | no          |
 | `mergeGatedByServerVersion`     | no                   | **yes**            | no            | no          | no           | no      | no       | no      | no          |
 | `mixedBigintKeys`               | **yes**              | no                 | no            | no          | no           | no      | no       | no      | no          |
-| `naiveWatermarkExact`           | yes?                 | yes?               | yes?          | yes?        | no           | no      | no       | no      | yes?        |
+| `naiveWatermarkExact`           | yes?                 | yes?               | yes?          | yes?        | no           | no      | no       | **yes** | yes?        |
 | `needsQualifiedTable`           | no                   | no                 | yes?          | no          | no           | no      | no       | no      | no          |
 | `nestedColumns`                 | **yes**              | no                 | yes?          | no          | no           | no      | no       | no      | no          |
 | `onlyBigIntegerType`            | none                 | none               | `INT64`?      | none        | none         | none    | none     | none    | none        |

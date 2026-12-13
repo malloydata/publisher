@@ -106,12 +106,17 @@ export const DEFAULT_QUERY_TIMEOUT_MS = 300_000;
  */
 export const DEFAULT_MAX_CONCURRENT_QUERIES = 32;
 /**
- * Default cap on open database sessions for one Postgres
- * connection in one publisher process. Override at startup via
- * `PUBLISHER_POSTGRES_POOL_MAX`. Kept small because a role's CONNECTION LIMIT
- * is shared by every pod serving the environment.
+ * Default cap on open database sessions for one database in one publisher
+ * process (`sessions.perDatabase`, once `postgres.poolMax`). Kept small
+ * because a database's `max_connections` and a role's CONNECTION LIMIT are
+ * shared by every server that reaches it.
  */
-export const DEFAULT_POSTGRES_POOL_MAX = 5;
+export const DEFAULT_SESSIONS_PER_DATABASE = 5;
+/**
+ * Default `statement_timeout` of a session lent to a catalog read
+ * (`sessions.metadataStatementTimeoutMs`): shorter than a query's.
+ */
+export const DEFAULT_METADATA_STATEMENT_TIMEOUT_MS = 30_000;
 /**
  * Default request header the per-query access record copies as `caller`.
  * Override at startup via `PUBLISHER_CALLER_HEADER`.

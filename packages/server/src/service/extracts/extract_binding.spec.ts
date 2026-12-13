@@ -2663,6 +2663,34 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       );
    });
 
+   it("reads a MySQL path by MySQL's names: a backticked part holding a dot is one part, and a path that is no name names no database", async () => {
+      const unqualified = "without naming its database";
+      expect(await errorFor("mysql", "orders")).toContain(
+         "[extract-table-unqualified] q_extract reads orders on src without naming its database: an extract's table name hashes the dataset src reaches, never a default schema or search path, so name the table in full, as src.table('<database>.orders')",
+      );
+      expect(await errorFor("mysql", "`sales.orders`")).toContain(unqualified);
+      expect(await errorFor("mysql", '"sales"."orders"')).toContain(
+         unqualified,
+      );
+      expect(await errorFor("mysql", "sales.orders.csv")).not.toContain(
+         "extract-file-outside-package",
+      );
+      // A bare MySQL name may begin with a digit, but not be all digits.
+      expect(await errorFor("mysql", "sales.123")).toContain(unqualified);
+      for (const named of [
+         "sales.orders",
+         "`my.db`.orders",
+         " sales . `o` ",
+         "sales.2024orders",
+         "`sales`.`2024orders`",
+      ]) {
+         expect([named, await errorFor("mysql", named)]).not.toEqual([
+            named,
+            expect.stringContaining(unqualified),
+         ]);
+      }
+   });
+
    it("reads a SQL Server path by its bracketed parts, and refuses a four-part name, which reads through a linked server", async () => {
       expect(await errorFor("sqlserver", "[sales.db].orders")).toContain(
          "without naming its database and schema",

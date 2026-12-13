@@ -893,7 +893,10 @@ export class Environment {
                   mergedConnections,
                   this.environmentPath,
                   isUpdateConnectionRequest,
-                  { destinations: nextDestinations ?? this.destinations },
+                  {
+                     destinations: nextDestinations ?? this.destinations,
+                     environmentName: this.environmentName,
+                  },
                );
             } else if (
                nextDestinations &&
@@ -905,18 +908,33 @@ export class Environment {
                   this.apiConnections,
                   this.environmentPath,
                   true,
-                  { destinations: nextDestinations },
+                  {
+                     destinations: nextDestinations,
+                     environmentName: this.environmentName,
+                  },
                );
             }
 
             // Everything that can refuse runs before anything is assigned, and the lock keeps a connection add from checking against the pair this replaces.
-            refuseListedDestinationSchema(
-               nextMalloyConfig?.apiConnections ?? this.apiConnections,
-               nextDestinations ?? this.destinations,
-            );
-            if (payload.readme !== undefined) {
-               await this.writeEnvironmentReadme(payload.readme);
-               this.metadata.readme = payload.readme;
+            // A candidate that is not adopted leaves the session broker with
+            // its connections (registered at build).
+            try {
+               refuseListedDestinationSchema(
+                  nextMalloyConfig?.apiConnections ?? this.apiConnections,
+                  nextDestinations ?? this.destinations,
+               );
+               if (payload.readme !== undefined) {
+                  await this.writeEnvironmentReadme(payload.readme);
+                  this.metadata.readme = payload.readme;
+               }
+            } catch (error) {
+               await nextMalloyConfig
+                  ?.releaseConnections()
+                  .catch(() => undefined);
+               await nextConnectionsOnly
+                  ?.releaseConnections()
+                  .catch(() => undefined);
+               throw error;
             }
             if (nextDestinations) {
                this.applyStorageDestinations(nextDestinations);
@@ -964,7 +982,7 @@ export class Environment {
          connections,
          environmentPath,
          false,
-         { destinations: storageDestinations },
+         { destinations: storageDestinations, environmentName },
       );
 
       logger.info(
@@ -977,13 +995,26 @@ export class Environment {
          },
       );
 
-      const environment = new Environment(
-         environmentName,
-         environmentPath,
-         malloyConfig,
-         malloyConfig.apiConnections,
-         storageDestinations,
-      );
+      let environment: Environment;
+      try {
+         environment = new Environment(
+            environmentName,
+            environmentPath,
+            malloyConfig,
+            malloyConfig.apiConnections,
+            storageDestinations,
+         );
+      } catch (error) {
+         // Nobody else holds the config: its connections' broker members
+         // would otherwise keep their databases' caps lowered.
+         await malloyConfig.releaseConnections().catch((releaseError) => {
+            logger.warn("Releasing a failed environment's connections failed", {
+               environmentName,
+               errorCode: errorCodeOf(releaseError),
+            });
+         });
+         throw error;
+      }
 
       // Best-effort cleanup of orphans from a crashed install or delete. Takes
       // the validated argument, not `this`, which CodeQL treats as tainted.
@@ -1270,7 +1301,10 @@ export class Environment {
             named,
             destinationRoot,
             false,
-            { origin: "storage-destination" },
+            {
+               origin: "storage-destination",
+               environmentName: this.environmentName,
+            },
          );
       } catch (error) {
          logger.error(
