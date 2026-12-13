@@ -1028,8 +1028,8 @@ a generation of it is bound, else `awaiting_build` (`serves` `after_build`: its 
 generation its readers accept now, by the read path's own check of its manifest entry and its
 `freshness.max=`; one past it reads `awaiting_build`, as its readers answer `EXTRACT_EXPIRED`. The
 state is read from the manifest, not the catalog, so
-[`/status`'s `extracts`](#status-extracts-per-version) remains the word on which generation serves. The dry run's
-`serveVerdicts` also judge each extract its load did not refuse (`tier` `extract`, `origin`
+[`/status`'s `extracts`](#status-extracts-per-version) remains the word on which generation serves. A dry run's
+and the served package's `serveVerdicts` also judge each extract its load did not refuse (`tier` `extract`, `origin`
 `extract`).
 
 The freshness window is the plan entry's own `freshness` window (v0 `freshness.window`, v1

@@ -1161,7 +1161,10 @@ a working one: the build succeeds, the manifest binds, and every query is quietl
 
 `GET …/packages/{pkg}/status` reports the verdicts as `serveVerdicts`, recomputed from the build
 plan and the binding on every read. Its `tier` is where queries read the table: `database`, the
-source's own connection.
+source's own connection. Since 0.25.0 the list also has a row for each `#(extract)` its load did
+not refuse, `tier` and `origin` `extract`: `serves` while a generation its readers accept is
+bound, else `awaiting_build`, and never `live`, since an extract is never answered live
+([extracts](extracts.md#status-extracts-per-version)).
 
 | `verdict`        | Meaning                                                                                                                                                                                                               |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

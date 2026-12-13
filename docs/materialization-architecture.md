@@ -118,62 +118,62 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
 
 ### Removed
 
-1. **Plan: one plan for every kind** (removed in 0.25.0). The extract planner stays where it is,
-   since it needs origin and destination I/O under a bound after the stored plan crosses the load
-   worker, but callers read one plan: `PackageMaterialization.getBuildPlan()` returns stored entries
-   and extracts together (`materialization/package_materialization.ts`, joined by
-   `materialization/plan/extract_plan.ts`). Code that must not see extracts says so, with
-   `getBuildPlan({ mechanism: "stored" })`; the run's freshness index, instruction checks and
-   reclaim targets read it that way. The content addresses are unchanged: neither address function
-   moved, and the materialization goldens read the one plan.
-2. **Status: one verdict list** (removed in 0.25.0). Every planned table has a row in the live
-   `serveVerdicts`, an extract's `serves` or `awaiting_build` and never `live`
-   (`PackageMaterialization.serveVerdicts`). v0 keeps the `/status` entry's `extracts[]` as an
-   extract's generation detail; v1 has `VersionStatus.serveVerdicts` alone, each extract's row
-   carrying its `ExtractStatus`.
+- **Divergence 1. Plan: one plan for every kind** (removed in 0.25.0). The extract planner stays where it is,
+  since it needs origin and destination I/O under a bound after the stored plan crosses the load
+  worker, but callers read one plan: `PackageMaterialization.getBuildPlan()` returns stored entries
+  and extracts together (`materialization/package_materialization.ts`, joined by
+  `materialization/plan/extract_plan.ts`). Code that must not see extracts says so, with
+  `getBuildPlan({ mechanism: "stored" })`; the run's freshness index, instruction checks and
+  reclaim targets read it that way. The content addresses are unchanged: neither address function
+  moved, and the materialization goldens read the one plan.
+- **Divergence 7. Status: one verdict list** (removed in 0.25.0). Every planned table has a row in the live
+  `serveVerdicts`, an extract's `serves` or `awaiting_build` and never `live`
+  (`PackageMaterialization.serveVerdicts`). v0 keeps the `/status` entry's `extracts[]` as an
+  extract's generation detail; v1 has `VersionStatus.serveVerdicts` alone, each extract's row
+  carrying its `ExtractStatus`.
 
 ### Kept, with the mechanism as the reason
 
-6. **Binding: extract entries are bound into a map of their own**
-   (`materialization/binding_lifecycle.ts`, `extractEntries`). The two mechanisms bind differently:
-   a stored entry is admitted and its served copies recompile over the new snapshot, while a
-   never-live generation needs no served copy, since its readers compile to a stable name and are
-   pinned per query. The query pin is already one: a `Snapshot` holds both.
-7. **Ownership and reclaim: generational tables follow their own retention.** Generations are
-   write-once and may be the host's; an incremental generation shares its base's table; dropping a
-   DuckLake table frees no files until its snapshots expire. So the reclaimer keeps them except when
-   their version is archived or deleted, and expires their snapshots when it drops them
-   (`materialization/domain/table_ledger.ts`, `materialization/run/reclaimer.ts`). Stored tables
-   take this rule when they move onto generations, and an ingest shares it.
-8. **Index: `#(index)` has no plan entry, instruction or manifest entry**, because it is not a
-   built table (see the principle). The plan lists indexes in `indexes[]`, and re-embedding after a
-   run is a step the host follows
-   ([re-embedding dimensional indexes](materialization.md#re-embedding-dimensional-indexes-after-a-run)).
+- **Divergence 6. Binding: extract entries are bound into a map of their own**
+  (`materialization/binding_lifecycle.ts`, `extractEntries`). The two mechanisms bind differently:
+  a stored entry is admitted and its served copies recompile over the new snapshot, while a
+  never-live generation needs no served copy, since its readers compile to a stable name and are
+  pinned per query. The query pin is already one: a `Snapshot` holds both.
+- **Divergence 8. Ownership and reclaim: generational tables follow their own retention.** Generations are
+  write-once and may be the host's; an incremental generation shares its base's table; dropping a
+  DuckLake table frees no files until its snapshots expire. So the reclaimer keeps them except when
+  their version is archived or deleted, and expires their snapshots when it drops them
+  (`materialization/domain/table_ledger.ts`, `materialization/run/reclaimer.ts`). Stored tables
+  take this rule when they move onto generations, and an ingest shares it.
+- **Divergence 9. Index: `#(index)` has no plan entry, instruction or manifest entry**, because it is not a
+  built table (see the principle). The plan lists indexes in `indexes[]`, and re-embedding after a
+  run is a step the host follows
+  ([re-embedding dimensional indexes](materialization.md#re-embedding-dimensional-indexes-after-a-run)).
 
 ### Open
 
-2. **Plan: `neverLive` is set only on extracts** (`materialization/plan/extract_plan.ts`;
-   false in `materialization/plan/build_plan.ts` and
-   `materialization/plan/eligibility_collect.ts`). It follows from an extract never being live;
-   the open question is whether it should be a property of the freshness rule instead of the kind
-   ([freshness](freshness.md), Decision 6).
-3. **Instruction: only an extract carries a generation, a fixed table name, or a destination.**
-   An extract's instruction requires `extract.generation` and the name `<address>__g<n>`; other
-   kinds take the table name the host chooses
-   (`materialization/domain/extract_instructions.ts`). Only an extract's instruction may carry a
-   `destination`: on a stored table it is retired, and refused
-   (`materialization/run/run_instructions.ts`).
-4. **Run: extracts build in a pass of their own** after the stored tables
-   (`materialization/run/materialization_service.ts`, `withExtractBuilds`), and in auto mode only an
-   extract chooses its generation (`materialization/run/extract_auto_orders.ts`).
-5. **Manifest: freshness is stamped on every entry but an extract's**
-   (`materialization/run/freshness_stamp.ts`), so an extract's entry has `dataAsOf` and no window,
-   fallback or max ([extracts](extracts.md#manifest-entries)).
-6. **Serving verdict: a rollup answers live on any store failure, whatever its fallback.** A
-   stored table answers live on a run-time read failure only under `freshness.fallback="live"`,
-   and returns the error otherwise; a rollup always degrades to its base, "since a rollup only
-   accelerates" (`materialization/serve/leg.ts`;
-   [materialization](materialization.md#freshness-a-window-and-a-fallback)).
+- **Divergence 2. Plan: `neverLive` is set only on extracts** (`materialization/plan/extract_plan.ts`;
+  false in `materialization/plan/build_plan.ts` and
+  `materialization/plan/eligibility_collect.ts`). It follows from an extract never being live;
+  the open question is whether it should be a property of the freshness rule instead of the kind
+  ([freshness](freshness.md), Decision 6).
+- **Divergence 3. Instruction: only an extract carries a generation, a fixed table name, or a destination.**
+  An extract's instruction requires `extract.generation` and the name `<address>__g<n>`; other
+  kinds take the table name the host chooses
+  (`materialization/domain/extract_instructions.ts`). Only an extract's instruction may carry a
+  `destination`: on a stored table it is retired, and refused
+  (`materialization/run/run_instructions.ts`).
+- **Divergence 4. Run: extracts build in a pass of their own** after the stored tables
+  (`materialization/run/materialization_service.ts`, `withExtractBuilds`), and in auto mode only an
+  extract chooses its generation (`materialization/run/extract_auto_orders.ts`).
+- **Divergence 5. Manifest: freshness is stamped on every entry but an extract's**
+  (`materialization/run/freshness_stamp.ts`), so an extract's entry has `dataAsOf` and no window,
+  fallback or max ([extracts](extracts.md#manifest-entries)).
+- **Divergence 11. Serving verdict: a rollup answers live on any store failure, whatever its fallback.** A
+  stored table answers live on a run-time read failure only under `freshness.fallback="live"`,
+  and returns the error otherwise; a rollup always degrades to its base, "since a rollup only
+  accelerates" (`materialization/serve/leg.ts`;
+  [materialization](materialization.md#freshness-a-window-and-a-fallback)).
 
 Number 10, an index over extracts listing no upstreams, was a bug, fixed by #2462 before this
 audit (`materialization/plan/index_upstreams.ts` counts the package's extracts).
