@@ -6004,6 +6004,58 @@ components:
                   sandbox is down; a package is listed once per version. Absent
                   for a package held in the single unversioned slot, and for
                   the other kinds.
+        duckdbMemoryOvercommit:
+          type: object
+          readOnly: true
+          description: >-
+            Present only when the DuckDB instances this process holds could
+            together hold more memory than it has: the sum of each instance's
+            `memory_limit` (the open instances, a package sandbox built and
+            still opening, the native instances it holds outside its cache, the
+            dead ones not yet closed, and the metadata store) exceeds the
+            memory ceiling (`memory.maxBytes`, else the tightest cgroup limit
+            on the process, else the host's memory). Each instance
+            stays inside its own limit while the process is OOM-killed. Lower
+            `duckdb.memoryLimit`, raise `duckdb.memoryBudgetInstances` when the
+            limit is derived, or give the process more memory. Absent when the
+            caps fit.
+          required:
+            - memoryLimitSource
+            - instances
+            - committedBytes
+            - memoryCeilingBytes
+            - memoryCeilingSource
+          properties:
+            memoryLimit:
+              type: string
+              description: >-
+                The `memory_limit` every instance but a storage destination's
+                opens with, as DuckDB reads it (`256MiB`). Absent under `off`,
+                where each instance takes DuckDB's own default.
+            memoryLimitSource:
+              type: string
+              enum: [configured, derived, "off"]
+              description: >-
+                `configured`: the operator set `duckdb.memoryLimit`.
+                `derived`: unset, so half the memory ceiling divided by
+                `duckdb.memoryBudgetInstances`. `off`: DuckDB's per-instance
+                default, counted at 80% of the memory DuckDB detects (the
+                cgroup or host memory, independent of `memory.maxBytes`) each.
+            instances:
+              type: integer
+              description: The DuckDB instances counted.
+            committedBytes:
+              type: integer
+              format: int64
+              description: The sum of their memory limits, in bytes.
+            memoryCeilingBytes:
+              type: integer
+              format: int64
+              description: The memory the process may use, in bytes.
+            memoryCeilingSource:
+              type: string
+              enum: [memory.maxBytes, cgroup, host]
+              description: Where the memory ceiling came from.
         frozenConfig:
           type: boolean
           description:
@@ -6832,8 +6884,9 @@ components:
             catalog; its verdict is `serves` while a generation of it is
             bound that its readers accept, within its `freshness.max=`,
             else `awaiting_build`, and its queries are never answered
-            live). An extract refused at load has no verdict; its
-            `MaterializationItem` says why.
+            live), in a dry run's preview and, since 0.25.0, in a served
+            package's `serveVerdicts` too. An extract refused at load has no
+            verdict; its `MaterializationItem` says why.
         verdict:
           type: string
           description: >-
@@ -7229,12 +7282,16 @@ components:
           type: array
           readOnly: true
           description: >-
-            Server-computed, read-only: for each source the package
-            materializes (each `#@ persist` source and each synthesized
-            rollup), whether queries are answered from its table, and when
-            not, why and what to change. Recomputed on every read from the
-            build plan and the binding as they stand, so it moves with each
-            bind. Absent when the package materializes nothing.
+            Server-computed, read-only: for each table the package plans, of
+            every kind (each stored source, persisted view or query and
+            synthesized rollup, and, since 0.25.0, each `#(extract)` its load
+            did not refuse, `tier` `extract`), whether queries are answered
+            from its table, and when not, why and what to change. An
+            extract's row is `serves` or `awaiting_build`, never `live`; its
+            generation facts stay on the `/status` entry's `extracts`.
+            Recomputed on every read from the build plan and the binding as
+            they stand, so it moves with each bind. Absent when the package
+            materializes nothing.
 
 
             A `live` verdict is the package-level form of a live fallback
