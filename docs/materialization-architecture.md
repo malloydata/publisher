@@ -133,8 +133,8 @@ three modules, one per kind (`packages/server/src/service/`):
 | Kind | Made only by | Becomes SQL only in | What comes out |
 |---|---|---|---|
 | `CallerRunnable` | `QueryGovernor.govern()` | `query_execution.ts` | a caller's rows (`prepareAndRun`); that run's SQL (`preparedSQL`); `/compile`'s `sql` (`compiledSQL`) |
-| `BuildRunnable` | `declaredBuild()` (an author's declaration) and `QueryGovernor.governBuild()` (an extract's query routed over stored tables) | `build_statement.ts` | the SQL a build runs to fill a table, and the checks it runs before writing |
-| inspection (`CompileFacts`) | `compileFacts()` | `compile_facts.ts` | facts only, never SQL text: the result's shape, which tables the SQL reads, its digest, and the build IDs it looks up. Through `readMetadata`, a describe's column types or a column's collation (never a row value), and a package data file's row count |
+| `BuildRunnable` | `declaredBuild()` (an author's declaration, or a model's `BuildTarget`) and `QueryGovernor.governBuild()` (an extract's query routed over stored tables) | `build_statement.ts` | the SQL a build runs to fill a table and the checks it runs before writing (`buildSQL`, `buildPrepared`), a build target's key SQL and build SQL (`targetKeySQL`, `targetBuildSQL`), and a model's build targets (`buildTargetsOf`) |
+| inspection (`CompileFacts`) | `compileFacts()` | `compile_facts.ts` | facts only, never SQL text: the result's shape, which tables the SQL reads, its digest, the build IDs it looks up, and a persistent struct's build ID (`persistBuildIdOf`). Through `readMetadata` (imported only by the extract binder and the collation reads), a describe's column types or a column's collation, typed so no row value can leave. A package data file's row count (`rawTableFacts`, imported only by the package), withheld from the listing when any model of the package carries a gate |
 
 - **Neither brand can generate SQL by itself.** Neither is assignable to a Malloy
   `QueryMaterializer`.

@@ -241,7 +241,9 @@ const TEXT_MAY_IMPORT = (m) =>
    // The one Malloy lexer core, shared with the caller-text reader.
    m === "service/malloy_lexer_core" ||
    // The one sourceID reader, a leaf that imports nothing.
-   m === "service/source_identity";
+   m === "service/source_identity" ||
+   // Inspection compiles (rule K-1): facts, never SQL text; pure.
+   m === "service/compile_facts";
 // What the read walkers lean on besides domain/ and governance/ir: the
 // authorize grammar's routes, the gate classifier, and the query-text and
 // Malloy-text readers.
@@ -304,7 +306,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_TEXT.test(m) && !TEXT_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts and source_identity.ts",
+         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts and compile_facts.ts (K-1 inspection facts)",
    },
    {
       id: "R11",

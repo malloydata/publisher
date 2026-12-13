@@ -87,6 +87,8 @@ type PrepareOptions = NonNullable<
 
 export interface PreparedRun {
    result: Result;
+   /** The SQL the run executed: governed, the caller's own. */
+   sql: string;
    rowLimit: number;
    rowLimitSource: QueryRowLimitSource;
    queryMetadata: QueryMetadata | undefined;
@@ -241,6 +243,7 @@ async function prepareAndRunUntraced(
       const measured = timing;
       return {
          result,
+         sql: result.sql,
          rowLimit,
          rowLimitSource,
          queryMetadata,

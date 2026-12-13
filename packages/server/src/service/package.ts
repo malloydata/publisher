@@ -4128,8 +4128,31 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
    }
 
+   /**
+    * The package's data files, each with its columns and row count. A raw
+    * file may back a gated source, and its count is read with no model, so
+    * no gate (rule K-1): it is withheld from every file when any model of
+    * the package carries a gate, or cannot say whether it does.
+    */
    public listDatabases(): ApiDatabase[] {
-      return this.databases;
+      if (!this.anyModelMayGate()) return this.databases;
+      return this.databases.map((database) => {
+         if (!database.info) return database;
+         const { rowCount: _withheld, ...info } = database.info;
+         return { ...database, info };
+      });
+   }
+
+   /** Whether any model carries a gate; true when one cannot say (fail closed). */
+   private anyModelMayGate(): boolean {
+      for (const model of this.models.values()) {
+         try {
+            if (model.governance().declaresAnyGate()) return true;
+         } catch {
+            return true;
+         }
+      }
+      return false;
    }
 
    public getModel(modelPath: string): Model | undefined {

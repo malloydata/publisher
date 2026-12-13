@@ -24,6 +24,7 @@
  */
 
 import type {
+   PersistSource,
    PreparedQuery,
    PreparedResult,
    QueryMaterializer,
@@ -31,7 +32,11 @@ import type {
 } from "@malloydata/malloy";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { computeSqlFingerprint } from "./entities/dim_index_entity_id";
-import { unfinalizedPostgresSQL } from "./materialization/domain/collation";
+import {
+   type Collation,
+   type DryRunGap,
+   unfinalizedPostgresSQL,
+} from "./materialization/domain/collation";
 import type { GeneratedDescription } from "./extracts/storage_rewrite";
 
 declare const PROBE: unique symbol;
@@ -54,20 +59,34 @@ function probeOf(sql: string): ProbeSql {
 }
 
 /**
- * What a metadata read may return: an extract's describe (its columns'
- * types and the findings about them), a BigQuery dry run's result
- * collations, or Postgres columns' judged collations. No row value.
+ * A collation's identity as the warehouse's catalog names it (Postgres's
+ * `PG_COLLATION_IDENTITY`, BigQuery's `binary` or `bigquery:<name>`): read
+ * from catalog metadata, never from a row of the query.
+ */
+export type CollationIdentity = string;
+
+/**
+ * What a metadata read may return, and nothing else, so no row of the
+ * probed query leaves {@link readMetadata}:
+ *
+ * - an extract's describe: its columns' names and types (the origin's
+ *   schema), and its findings, whose `detail` may quote the probe's own SQL
+ *   and the origin's error, never a row;
+ * - a BigQuery dry run's result collations, by column key, and why it could
+ *   not read them (a fixed {@link DryRunGap});
+ * - Postgres columns' judged collations ({@link Collation}, a fixed union)
+ *   and identities.
  */
 export type MetadataFacts =
    | GeneratedDescription
    | {
-        readonly identities: ReadonlyMap<string, string>;
-        readonly gap?: string;
+        readonly identities: ReadonlyMap<string, CollationIdentity>;
+        readonly gap?: DryRunGap;
      }
-   | readonly (
-        | { readonly collation: string; readonly identity?: string }
-        | undefined
-     )[]
+   | readonly {
+        readonly collation: Collation;
+        readonly identity?: CollationIdentity;
+     }[]
    | undefined;
 
 /**
@@ -234,4 +253,18 @@ export async function rawTableFacts(
       .run();
    const rowCount = result.data.value[0].row_count?.valueOf() as number;
    return { fields, rowCount };
+}
+
+/**
+ * The build ID Malloy files a persistent struct's table under
+ * (`persistedTableFor`): its compiled SQL hashed with its connection's
+ * digest. The SQL never leaves; only the ID does.
+ */
+export function persistBuildIdOf(
+   persist: Pick<PersistSource, "makeBuildId" | "_compileSQL">,
+   digest: string,
+): string {
+   // MALLOY-GAP: `persistedTableFor` keys a struct by `_compileSQL`, which
+   // Malloy exposes no public form of; moved here from text/persist_build_ids.ts.
+   return persist.makeBuildId(digest, persist._compileSQL({}));
 }

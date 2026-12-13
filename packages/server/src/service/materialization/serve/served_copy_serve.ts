@@ -2113,8 +2113,7 @@ export class ServedCopyServe {
             inline("inline", "compiled");
             return {
                materializer,
-               // eslint-disable-next-line @typescript-eslint/no-explicit-any
-               def: modelDefOf(model as any),
+               def: modelDefOf(model as Parameters<typeof modelDefOf>[0]),
                runtime: runtime as unknown as GraftRuntime,
             };
          } catch (err) {

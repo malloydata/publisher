@@ -35,7 +35,7 @@
  */
 
 import type { SqlBuildSource } from "../../governance/governed_runnable";
-import { buildSQL, declaredBuild } from "../../build_statement";
+import { buildSQL, declaredBuild, buildTargetsOf } from "../../build_statement";
 import { mkSourceID } from "../../source_identity";
 import type {
    Model as MalloyModel,
@@ -570,7 +570,7 @@ async function compileOverStoredBases(args: {
       }
       const compiled = await files.compile(url, overlay);
       const sources = plannedSources(
-         await compiled.runtime.getBuildTargets(compiled.model),
+         await buildTargetsOf(compiled.runtime, compiled.model),
       );
       // Each rollup base's stored bases, each with its build source as this
       // compile holds it.

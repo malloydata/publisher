@@ -29,7 +29,11 @@
  * modules turn a compiled query into SQL.
  */
 
-import type { PreparedResult, QueryMaterializer } from "@malloydata/malloy";
+import type {
+   BuildTarget,
+   PreparedResult,
+   QueryMaterializer,
+} from "@malloydata/malloy";
 
 declare const CALLER: unique symbol;
 declare const BUILD: unique symbol;
@@ -66,7 +70,7 @@ export interface PreparedBuildSource {
 }
 
 /** What a build's SQL is made from. */
-export type BuildSource = SqlBuildSource | PreparedBuildSource;
+export type BuildSource = SqlBuildSource | PreparedBuildSource | BuildTarget;
 
 /** A build's query or source; see the module doc. Opaque. */
 export type BuildRunnable<S extends BuildSource = BuildSource> = {

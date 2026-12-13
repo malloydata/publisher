@@ -13329,7 +13329,11 @@ components:
           description:
             If true, returns the generated SQL alongside compilation results
             (only available at scope "append"/"file", when compilation succeeds
-            and the source contains a runnable query).
+            and the source contains a runnable query). The SQL is made only
+            from the query as governance admitted it. In a package that serves
+            no model yet there is nothing to govern the query with, so the SQL
+            is withheld and the problems carry a warning with code
+            `compile-sql-withheld` (name pending: Kyle).
         givens:
           $ref: "#/components/schemas/GivenValues"
         files:

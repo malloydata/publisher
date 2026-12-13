@@ -19,7 +19,16 @@
  * request can never reach these functions.
  */
 
-import type { PreparedResult, QueryMaterializer } from "@malloydata/malloy";
+import type {
+   BuildManifest,
+   BuildTarget,
+   BuildTargetOptions,
+   BuildTargets,
+   Model,
+   PreparedResult,
+   QueryMaterializer,
+   Runtime,
+} from "@malloydata/malloy";
 import {
    buildSourceOf,
    mintBuildRunnable,
@@ -55,29 +64,60 @@ export async function buildSQL(
    return options === undefined ? source.getSQL() : source.getSQL(options);
 }
 
-/** `build` prepared: its SQL with its result's shape and connection. */
+/** A build's statement: its SQL, the connection it runs on, its result's shape. */
+export interface BuildStatement {
+   readonly sql: string;
+   readonly connectionName: string;
+   readonly resultExplore: PreparedResult["resultExplore"];
+}
+
+/** `build` prepared: its statement. */
 export async function buildPrepared(
    build: BuildRunnable<PreparedBuildSource>,
    options?: BuildOptions,
-): Promise<PreparedResult> {
+): Promise<BuildStatement> {
    const source = buildSourceOf(build);
-   return options === undefined
+   const prepared = await (options === undefined
       ? source.getPreparedResult()
-      : source.getPreparedResult(options);
+      : source.getPreparedResult(options));
+   return {
+      sql: prepared.sql,
+      connectionName: prepared.connectionName,
+      resultExplore: prepared.resultExplore,
+   };
 }
 
 /**
- * {@link buildPrepared} of a query already compiled (a `PreparedQuery`),
- * synchronously.
+ * A model's build targets (`Runtime.getBuildTargets`): what each persisted
+ * source builds, on which connection, and in what order. Each target's SQL
+ * is read only through {@link targetKeySQL} and {@link targetBuildSQL}.
  */
-export function buildPreparedNow(
-   build: BuildRunnable<{
-      getPreparedResult(options?: BuildOptions): PreparedResult;
-   }>,
-   options?: BuildOptions,
-): PreparedResult {
-   const source = buildSourceOf(build);
+export function buildTargetsOf(
+   runtime: Pick<Runtime, "getBuildTargets">,
+   model: Model,
+   options?: BuildTargetOptions,
+): Promise<BuildTargets> {
    return options === undefined
-      ? source.getPreparedResult()
-      : source.getPreparedResult(options);
+      ? runtime.getBuildTargets(model)
+      : runtime.getBuildTargets(model, options);
+}
+
+/**
+ * The SQL a build target's table is keyed by (`BuildTarget.sql`): fully
+ * inlined, no manifest substitution, so it addresses what the source
+ * computes whatever else is built. Never executed.
+ */
+export function targetKeySQL(build: BuildRunnable<BuildTarget>): string {
+   return buildSourceOf(build).sql;
+}
+
+/**
+ * The SQL a build target's build executes (`BuildTarget.buildSQL`): the
+ * dependencies `manifest` holds read from their tables.
+ */
+export function targetBuildSQL(
+   build: BuildRunnable<BuildTarget>,
+   manifest: BuildManifest,
+): string {
+   return buildSourceOf(build).buildSQL(manifest);
 }

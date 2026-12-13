@@ -30,33 +30,56 @@ import { beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
-
-const SERVER = path.resolve(__dirname, "..", "..", "..");
-const SRC = path.join(SERVER, "src");
-const rel = (file: string) =>
-   path.relative(SRC, file).split(path.sep).join("/");
+import {
+   importsOf,
+   probeProgram,
+   SRC,
+   serverProgram,
+   srcRel as rel,
+} from "../../test_helpers/server_program";
 
 const CALLER_MODULE = "service/query_execution.ts";
 const BUILD_MODULE = "service/build_statement.ts";
 const FACTS_MODULE = "service/compile_facts.ts";
 const SQL_MODULES = [CALLER_MODULE, BUILD_MODULE, FACTS_MODULE];
 
-/** The Malloy members that generate or run a compiled query's SQL. */
-const SQL_MEMBERS = new Set([
-   "run",
-   "runStream",
-   "getPreparedResult",
-   "getSQL",
-   "loadPreparedResult",
-   "estimateQueryCost",
-   "preparedResult",
-]);
-/** A receiver with any of these compiles a query. */
+/**
+ * Every `@malloydata/malloy` member that generates, runs or hands out a
+ * compiled query's SQL, by the class or interface that declares it. A read
+ * is matched by the member's DECLARING symbol, so a `Pick<>`, an alias or an
+ * intersection of these types is caught whatever its apparent type.
+ */
+const MALLOY_SQL_MEMBERS: Record<string, readonly string[]> = {
+   QueryMaterializer: [
+      "run",
+      "runStream",
+      "loadPreparedResult",
+      "getPreparedResult",
+      "getSQL",
+      "estimateQueryCost",
+   ],
+   PreparedResultMaterializer: [
+      "run",
+      "runStream",
+      "getPreparedResult",
+      "getSQL",
+   ],
+   PreparedQuery: ["preparedResult", "getPreparedResult"],
+   PreparedResult: ["sql", "toStableResult"],
+   PersistSource: ["getSQL", "_compileSQL"],
+   Runtime: ["getBuildTargets"],
+   BuildTarget: ["sql", "buildSQL"],
+};
+/** Each name above: a structural or `any` receiver is matched by name. */
+const SQL_MEMBERS = new Set(Object.values(MALLOY_SQL_MEMBERS).flat());
+/** A receiver with any of these compiles a query (a structural stand-in). */
 const COMPILES = [
    "getPreparedResult",
    "getPreparedQuery",
    "getSQL",
    "loadPreparedResult",
+   "buildSQL",
+   "getBuildTargets",
 ];
 
 /** Every production module that may import `build_statement.ts`: builds and declarations. */
@@ -68,41 +91,80 @@ const BUILD_IMPORTERS = [
    /^service\/model_serving\.ts$/,
 ];
 
-function productionFiles(dir: string): string[] {
-   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-         return entry.name === "node_modules" ? [] : productionFiles(full);
-      }
-      return /\.ts$/.test(full) && !/\.spec\.ts$/.test(full) ? [full] : [];
-   });
-}
+/** The only modules that may read a warehouse's metadata about a compile. */
+const METADATA_READERS = [
+   "service/extracts/extract_binding.ts",
+   "service/materialization/serve/source_capability.ts",
+];
 
-let program: ts.Program;
 let checker: ts.TypeChecker;
 let files: ts.SourceFile[];
 
 beforeAll(() => {
-   const config = ts.readConfigFile(
-      path.join(SERVER, "tsconfig.json"),
-      ts.sys.readFile,
-   );
-   const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, SERVER);
-   const roots = productionFiles(SRC).filter(
-      (f) => !rel(f).startsWith("test_helpers/"),
-   );
-   program = ts.createProgram(roots, { ...parsed.options, noEmit: true });
-   checker = program.getTypeChecker();
-   files = roots.map((f) => program.getSourceFile(f)!).filter(Boolean);
+   ({ checker, files } = serverProgram());
 }, 180_000);
 
-/** Whether `type` (or a member of its union) compiles a query, or is `any`. */
+/** `Class.member` when `symbol` is one of {@link MALLOY_SQL_MEMBERS}. */
+function malloySqlMember(symbol: ts.Symbol | undefined): string | undefined {
+   for (const decl of symbol?.declarations ?? []) {
+      if (
+         !/[\\/]@malloydata[\\/]malloy[\\/]/.test(decl.getSourceFile().fileName)
+      ) {
+         continue;
+      }
+      const owner = decl.parent;
+      const name =
+         (ts.isClassDeclaration(owner) || ts.isInterfaceDeclaration(owner)) &&
+         owner.name
+            ? owner.name.text
+            : undefined;
+      if (name && MALLOY_SQL_MEMBERS[name]?.includes(symbol!.name)) {
+         return `${name}.${symbol!.name}`;
+      }
+   }
+   return undefined;
+}
+
+const isAny = (type: ts.Type) => (type.flags & ts.TypeFlags.Any) !== 0;
+
+/**
+ * Whether `type` (or a member of its union) compiles a query: it has a
+ * method named as a compile's (a structural stand-in for one), or is `any`.
+ */
 function compilesOrAny(type: ts.Type): boolean {
-   if (type.flags & ts.TypeFlags.Any) return true;
+   if (isAny(type)) return true;
    const parts = type.isUnion() ? type.types : [type];
    return parts.some((t) =>
-      COMPILES.some((name) => checker.getPropertyOfType(t, name) !== undefined),
+      COMPILES.some((name) => {
+         const p = checker.getPropertyOfType(t, name);
+         return (
+            p !== undefined &&
+            checker.getTypeOfSymbol(p).getCallSignatures().length > 0
+         );
+      }),
    );
+}
+
+/** Whether `type`, never `any`, carries a SQL member: it compiles, or holds one. */
+function sqlBearing(type: ts.Type): boolean {
+   if (isAny(type)) return false;
+   if (compilesOrAny(type)) return true;
+   const parts = type.isUnion() ? type.types : [type];
+   return parts.some((t) =>
+      checker
+         .getPropertiesOfType(t)
+         .some((p) => malloySqlMember(p) !== undefined),
+   );
+}
+
+/** The SQL member a read of `name` on `receiver` is, if it is one. */
+function sqlMemberOf(receiver: ts.Type, name: string): string | undefined {
+   const parts = receiver.isUnion() ? receiver.types : [receiver];
+   for (const t of parts) {
+      const found = malloySqlMember(checker.getPropertyOfType(t, name));
+      if (found) return found;
+   }
+   return SQL_MEMBERS.has(name) && compilesOrAny(receiver) ? name : undefined;
 }
 
 interface Site {
@@ -112,9 +174,9 @@ interface Site {
 }
 
 /**
- * Every read of a SQL member of something that compiles a query: a property
- * access (`x.getSQL`), an element access by a literal (`x["getSQL"]`), or a
- * destructuring (`const { getSQL } = x`, `{ getSQL: f }`).
+ * Every read of a SQL member: a property access (`x.getSQL`), an element
+ * access by a literal or a constant (`x["getSQL"]`, `x[K]`) or computed on a
+ * type that holds one (`x[k]`), and a destructuring (`const { run } = x`).
  */
 function sqlSites(): Site[] {
    const sites: Site[] = [];
@@ -126,35 +188,45 @@ function sqlSites(): Site[] {
             line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1,
          });
       const visit = (node: ts.Node): void => {
-         if (
-            ts.isPropertyAccessExpression(node) &&
-            SQL_MEMBERS.has(node.name.text) &&
-            compilesOrAny(checker.getTypeAtLocation(node.expression))
-         ) {
-            at(node, node.name.text);
+         if (ts.isPropertyAccessExpression(node)) {
+            const member =
+               malloySqlMember(checker.getSymbolAtLocation(node.name)) ??
+               sqlMemberOf(
+                  checker.getTypeAtLocation(node.expression),
+                  node.name.text,
+               );
+            if (member) at(node, member);
          }
+         if (ts.isElementAccessExpression(node)) {
+            const receiver = checker.getTypeAtLocation(node.expression);
+            const key = checker.getTypeAtLocation(node.argumentExpression);
+            if (key.isStringLiteral()) {
+               const member = sqlMemberOf(receiver, key.value);
+               if (member) at(node, member);
+            } else if (
+               !(key.flags & ts.TypeFlags.NumberLike) &&
+               sqlBearing(receiver)
+            ) {
+               at(node, "[computed]");
+            }
+         }
+         // A SQL-bearing value cast to `any` escapes every check above.
          if (
-            ts.isElementAccessExpression(node) &&
-            ts.isStringLiteralLike(node.argumentExpression) &&
-            SQL_MEMBERS.has(node.argumentExpression.text) &&
-            compilesOrAny(checker.getTypeAtLocation(node.expression))
+            (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) &&
+            node.type.kind === ts.SyntaxKind.AnyKeyword &&
+            sqlBearing(checker.getTypeAtLocation(node.expression))
          ) {
-            at(node, node.argumentExpression.text);
+            at(node, "[as any]");
          }
          if (ts.isObjectBindingPattern(node)) {
             const from = checker.getTypeAtLocation(node);
             for (const element of node.elements) {
                const key = element.propertyName ?? element.name;
-               const member =
-                  ts.isIdentifier(key) || ts.isStringLiteralLike(key)
-                     ? key.text
-                     : undefined;
-               if (
-                  member !== undefined &&
-                  SQL_MEMBERS.has(member) &&
-                  compilesOrAny(from)
-               ) {
-                  at(element, member);
+               if (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) {
+                  const member = sqlMemberOf(from, key.text);
+                  if (member) at(element, member);
+               } else if (sqlBearing(from)) {
+                  at(element, "[computed]");
                }
             }
          }
@@ -184,27 +256,16 @@ function firstParameterTypes(file: string): Map<string, string> {
    return out;
 }
 
-/** Production modules importing `module` (a path under src), with what they import. */
+/**
+ * Production modules importing `module` (a path under src), by an import, a
+ * re-export or a dynamic `import()`, with the names each binds.
+ */
 function importersOf(module: string): Map<string, string[]> {
-   const target = path.join(SRC, module).replace(/\.ts$/, "");
+   const target = path.join(SRC, module);
    const out = new Map<string, string[]>();
    for (const sf of files) {
-      for (const statement of sf.statements) {
-         if (
-            !ts.isImportDeclaration(statement) ||
-            !ts.isStringLiteral(statement.moduleSpecifier)
-         ) {
-            continue;
-         }
-         const spec = statement.moduleSpecifier.text;
-         if (!spec.startsWith(".")) continue;
-         const resolved = path.resolve(path.dirname(sf.fileName), spec);
-         if (resolved !== target) continue;
-         const names: string[] = [];
-         const bindings = statement.importClause?.namedBindings;
-         if (bindings && ts.isNamedImports(bindings)) {
-            for (const el of bindings.elements) names.push(el.name.text);
-         }
+      for (const { file, names } of importsOf(sf)) {
+         if (file !== target) continue;
          out.set(rel(sf.fileName), [
             ...(out.get(rel(sf.fileName)) ?? []),
             ...names,
@@ -247,7 +308,12 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
 
    it("build_statement.ts takes only a BuildRunnable", () => {
       const params = firstParameterTypes(BUILD_MODULE);
-      for (const name of ["buildSQL", "buildPrepared", "buildPreparedNow"]) {
+      for (const name of [
+         "buildSQL",
+         "buildPrepared",
+         "targetKeySQL",
+         "targetBuildSQL",
+      ]) {
          expect(params.get(name)?.startsWith("BuildRunnable<")).toBe(true);
       }
    });
@@ -305,5 +371,77 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
          "service/compile_source.ts",
          "service/model_serving.ts",
       ]);
+   });
+
+   it("only the two metadata readers read a compile's metadata, and only the package listing counts a raw file", () => {
+      const users = (name: string) =>
+         [...importersOf(FACTS_MODULE)]
+            .filter(([, names]) => names.includes(name) || names.includes("*"))
+            .map(([file]) => file)
+            .sort();
+      // Each hands SQL to its reader; the reader returns facts only.
+      expect(users("readMetadata")).toEqual([...METADATA_READERS].sort());
+      expect(users("rawTableFacts")).toEqual(["service/package.ts"]);
+   });
+});
+
+/**
+ * Every bypass form the scan must catch, in a probe module compiled beside
+ * the real ones (so its imports resolve), scanned by the same code.
+ */
+const PROBE = path.join(SRC, "service", "zz_k1_probe.ts");
+const PROBE_TEXT = `
+import type {
+   BuildTarget, Model, PersistSource, PreparedQuery, PreparedResult,
+   QueryMaterializer, Runtime,
+} from "@malloydata/malloy";
+export { buildSQL } from "./build_statement.js";
+export function pick(q: Pick<QueryMaterializer, "getSQL">) { return q.getSQL(); }
+export function constKey(q: QueryMaterializer) { const K = "run"; return q[K](); }
+export function computed(q: QueryMaterializer, k: "x" | string) { return q[k as keyof QueryMaterializer]; }
+export function targets(r: Runtime, m: Model) { return r.getBuildTargets(m); }
+export function keySql(t: BuildTarget) { return t.sql; }
+export function resultSql(p: PreparedResult) { return p["sql"]; }
+export function destructured(q: QueryMaterializer) { const { getPreparedResult } = q; return getPreparedResult; }
+export function anyCast(q: QueryMaterializer) { return (q as any).run(); }
+export function structural(q: { getSQL(): Promise<string> }) { return q.getSQL(); }
+export function persist(p: PersistSource) { return p.getSQL(); }
+export function prepared(p: PreparedQuery) { return p.preparedResult; }
+export const dynamic = () => import("./build_statement");
+`;
+
+describe("K-1: the scan catches every bypass form", () => {
+   it("finds each probe's SQL read and its imports of the build module", () => {
+      const probe = probeProgram(PROBE, PROBE_TEXT);
+      const saved = { checker, files };
+      checker = probe.checker;
+      files = [probe.sourceFile];
+      try {
+         expect(
+            sqlSites()
+               .map((s) => `${s.line}:${s.member}`)
+               .sort((a, b) => parseInt(a) - parseInt(b) || a.localeCompare(b)),
+         ).toEqual([
+            "7:QueryMaterializer.getSQL",
+            "8:QueryMaterializer.run",
+            "9:[computed]",
+            "10:Runtime.getBuildTargets",
+            "11:BuildTarget.sql",
+            "12:PreparedResult.sql",
+            "13:QueryMaterializer.getPreparedResult",
+            "14:[as any]",
+            "14:run",
+            "15:getSQL",
+            "16:PersistSource.getSQL",
+            "17:PreparedQuery.preparedResult",
+         ]);
+         // A re-export with a .js specifier and a dynamic import both count.
+         const probeImports = importsOf(files[0])
+            .filter((i) => i.file === path.join(SRC, BUILD_MODULE))
+            .map((i) => i.names.join(","));
+         expect(probeImports).toEqual(["buildSQL", "*"]);
+      } finally {
+         ({ checker, files } = saved);
+      }
    });
 });

@@ -10,7 +10,7 @@
  * against the author's edits.
  */
 
-import { buildSQL, declaredBuild } from "../../build_statement";
+import { buildSQL, declaredBuild, buildTargetsOf } from "../../build_statement";
 import { mkSourceID, parseSourceID } from "../../source_identity";
 import { storesOwnOutput } from "../domain/identity_build";
 import { errorCodeOf } from "../../../error_code";
@@ -975,7 +975,7 @@ async function copyDeclaredBuilds(
       }),
    );
    const urlOf = (id: string) => parseSourceID(id)?.url;
-   const targets = await generated.runtime.getBuildTargets(generated.model);
+   const targets = await buildTargetsOf(generated.runtime, generated.model);
    const groups = [
       ...targets.connections.flatMap((c) =>
          c.targets.map((t) => t.sources.map((s) => s.sourceID)),
@@ -2057,7 +2057,7 @@ export async function otherFileBases(
       // files' bases stay available to their downstreams.
       let targets;
       try {
-         targets = await generated.runtime.getBuildTargets(generated.model);
+         targets = await buildTargetsOf(generated.runtime, generated.model);
       } catch (error) {
          reportPlanDiagnostic(
             "warn",

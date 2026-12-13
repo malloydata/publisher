@@ -4,7 +4,9 @@
 /**
  * `CallerRunnable` and `BuildRunnable` are type brands, so the compiler
  * cannot stop a file from minting or unwrapping one: this spec does (rule
- * K-1, docs/materialization-architecture.md, "Policy over data").
+ * K-1, docs/materialization-architecture.md, "Policy over data"). It reads
+ * the type-checked program, so an import alias, a re-export or an
+ * angle-bracket cast is resolved to what it names.
  *
  * - Only `QueryGovernor.authorizeAndBindRunnable` (which holds the explicit
  *   bypass branch too) calls `mintCallerRunnable`, and only
@@ -14,182 +16,251 @@
  * - Only `query_execution.ts` and the governor unwrap a CallerRunnable;
  *   only `build_statement.ts` unwraps a BuildRunnable.
  * - `governBuild` is called only by `ModelServing.compileStoredRoute`.
- * - No production file casts to either brand.
+ * - No production file casts to either brand, and none passes a minter or
+ *   an unwrapper around as a value.
  *
  * A new minter or unwrapper is a new way to run a query nobody governed;
  * adding one means changing this spec on purpose.
  */
-import { describe, expect, it } from "bun:test";
-import * as fs from "fs";
+import { beforeAll, describe, expect, it } from "bun:test";
+import * as ts from "typescript";
 import * as path from "path";
+import {
+   probeProgram,
+   resolved,
+   serverProgram,
+   SRC,
+   srcRel,
+} from "../../test_helpers/server_program";
 
-/** Source text with LF line endings, whatever the checkout (Windows uses CRLF). */
-function readSource(file: string): string {
-   return fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+const MODULE = "service/governance/governed_runnable.ts";
+const GOVERNOR = "service/governance/query_governor.ts";
+const BUILD = "service/build_statement.ts";
+const EXECUTION = "service/query_execution.ts";
+const SERVING = "service/model_serving.ts";
+
+const BRANDS: ReadonlySet<string> = new Set([
+   "CallerRunnable",
+   "BuildRunnable",
+]);
+const GUARDED: ReadonlySet<string> = new Set([
+   "mintCallerRunnable",
+   "callerMaterializer",
+   "mintBuildRunnable",
+   "buildSourceOf",
+]);
+
+let checker: ts.TypeChecker;
+let files: ts.SourceFile[];
+
+beforeAll(() => {
+   ({ checker, files } = serverProgram());
+}, 180_000);
+
+/** `symbol`'s name, through aliases, when it is one of `names` declared in `file`. */
+function declaredIn(
+   symbol: ts.Symbol | undefined,
+   file: string,
+   names: ReadonlySet<string>,
+): string | undefined {
+   const target = resolved(checker, symbol);
+   if (!target || !names.has(target.name)) return undefined;
+   return target.declarations?.some(
+      (d) => srcRel(d.getSourceFile().fileName) === file,
+   )
+      ? target.name
+      : undefined;
 }
 
-const SRC = path.resolve(__dirname, "..", "..");
-const MODULE = path.join("service", "governance", "governed_runnable.ts");
-const GOVERNOR = path.join("service", "governance", "query_governor.ts");
-
-function sourceFiles(dir: string): string[] {
-   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) return sourceFiles(full);
-      return full.endsWith(".ts") && !full.endsWith(".spec.ts") ? [full] : [];
-   });
-}
-
-const production = () =>
-   sourceFiles(SRC)
-      .map((file) => path.relative(SRC, file))
-      .filter((file) => !file.startsWith("test_helpers"))
-      .map((file) => ({
-         file,
-         text: readSource(path.join(SRC, file)),
-      }));
-
-/** The body of `QueryGovernor.authorizeAndBindRunnable`, up to its closing brace. */
-function authorizeAndBindBody(text: string): { start: number; end: number } {
-   const start = text.indexOf("   private async authorizeAndBindRunnable(");
-   expect(start).toBeGreaterThan(-1);
-   const end = text.indexOf("\n   }\n", start);
-   expect(end).toBeGreaterThan(start);
-   return { start, end };
-}
-
-describe("CallerRunnable minting", () => {
-   it("only the QueryGovernor calls mintCallerRunnable", () => {
-      const callers = production()
-         .filter(
-            ({ file, text }) =>
-               file !== MODULE && text.includes("mintCallerRunnable("),
-         )
-         .map(({ file }) => file);
-      expect(callers).toEqual([GOVERNOR]);
-   });
-
-   it("every mint in the governor is inside authorizeAndBindRunnable", () => {
-      const text = readSource(path.join(SRC, GOVERNOR));
-      const { start, end } = authorizeAndBindBody(text);
-      const sites: number[] = [];
-      for (
-         let i = text.indexOf("mintCallerRunnable(");
-         i !== -1;
-         i = text.indexOf("mintCallerRunnable(", i + 1)
+/** `Class.method` (or the function) enclosing `node`. */
+function enclosing(node: ts.Node): string {
+   const names: string[] = [];
+   for (let p: ts.Node | undefined = node.parent; p; p = p.parent) {
+      if (
+         (ts.isMethodDeclaration(p) || ts.isFunctionDeclaration(p)) &&
+         p.name
       ) {
-         sites.push(i);
+         names.unshift(p.name.getText());
+      } else if (ts.isClassDeclaration(p) && p.name) {
+         names.unshift(p.name.text);
       }
+   }
+   return names.join(".");
+}
+
+interface Use {
+   name: string;
+   at: string;
+   call: boolean;
+}
+
+/**
+ * Every reference to a guarded function outside the brand module (an
+ * import or export specifier is not one), and every cast to a brand.
+ */
+function scan(): { uses: Use[]; casts: string[] } {
+   const uses: Use[] = [];
+   const casts: string[] = [];
+   for (const sf of files) {
+      const file = srcRel(sf.fileName);
+      if (file === MODULE) continue;
+      const visit = (node: ts.Node): void => {
+         if (
+            ts.isIdentifier(node) &&
+            !ts.isImportSpecifier(node.parent) &&
+            !ts.isExportSpecifier(node.parent)
+         ) {
+            const name = declaredIn(
+               checker.getSymbolAtLocation(node),
+               MODULE,
+               GUARDED,
+            );
+            if (name) {
+               uses.push({
+                  name,
+                  at: `${file} ${enclosing(node)}`,
+                  call:
+                     ts.isCallExpression(node.parent) &&
+                     node.parent.expression === node,
+               });
+            }
+         }
+         if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) {
+            let type = node.type;
+            while (ts.isParenthesizedTypeNode(type)) type = type.type;
+            if (ts.isTypeReferenceNode(type)) {
+               const name = declaredIn(
+                  checker.getSymbolAtLocation(type.typeName),
+                  MODULE,
+                  BRANDS,
+               );
+               if (name) {
+                  const line =
+                     sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+                  casts.push(`${file}:${line} ${name}`);
+               }
+            }
+         }
+         ts.forEachChild(node, visit);
+      };
+      visit(sf);
+   }
+   return { uses, casts };
+}
+
+/** `${file} ${enclosing}` of each call of a method named `method`. */
+function callsOfMethod(method: string): string[] {
+   const out: string[] = [];
+   for (const sf of files) {
+      const visit = (node: ts.Node): void => {
+         if (
+            ts.isCallExpression(node) &&
+            ts.isPropertyAccessExpression(node.expression) &&
+            node.expression.name.text === method
+         ) {
+            out.push(`${srcRel(sf.fileName)} ${enclosing(node)}`);
+         }
+         ts.forEachChild(node, visit);
+      };
+      visit(sf);
+   }
+   return out.sort();
+}
+
+describe("CallerRunnable and BuildRunnable minting and unwrapping", () => {
+   it("each guarded function is called only where the rule allows, never passed as a value", () => {
+      const { uses } = scan();
+      const values = uses
+         .filter((u) => !u.call)
+         .map((u) => `${u.name} @ ${u.at}`);
+      expect(values).toEqual([]);
+      const where = (name: string) =>
+         uses
+            .filter((u) => u.name === name)
+            .map((u) => u.at)
+            .sort();
       // The bypass branch and the one non-bypass exit (`bound`).
-      expect(sites).toHaveLength(2);
-      for (const site of sites) {
-         expect(site > start && site < end).toBe(true);
-      }
-   });
-
-   it("authorizeAndBindRunnable is private and called only by govern()", () => {
-      const text = readSource(path.join(SRC, GOVERNOR));
-      expect(text).not.toContain("public async authorizeAndBindRunnable(");
-      const govern = text.indexOf("   public async govern(");
-      expect(govern).toBeGreaterThan(-1);
-      const governEnd = text.indexOf("\n   }\n", govern);
-      const calls: number[] = [];
-      for (
-         let i = text.indexOf("this.authorizeAndBindRunnable(");
-         i !== -1;
-         i = text.indexOf("this.authorizeAndBindRunnable(", i + 1)
-      ) {
-         calls.push(i);
-      }
-      expect(calls).toHaveLength(1);
-      expect(calls[0] > govern && calls[0] < governEnd).toBe(true);
-      // Nothing outside the governor reaches the bind.
-      const outside = production()
-         .filter(
-            ({ file, text }) =>
-               file !== GOVERNOR && text.includes(".authorizeAndBindRunnable("),
-         )
-         .map(({ file }) => file);
-      expect(outside).toEqual([]);
+      expect(where("mintCallerRunnable")).toEqual([
+         `${GOVERNOR} QueryGovernor.authorizeAndBindRunnable`,
+         `${GOVERNOR} QueryGovernor.authorizeAndBindRunnable`,
+      ]);
+      expect(where("mintBuildRunnable")).toEqual(
+         [
+            `${BUILD} declaredBuild`,
+            `${GOVERNOR} QueryGovernor.decideBuild`,
+         ].sort(),
+      );
+      const files = (name: string) =>
+         [...new Set(where(name).map((w) => w.split(" ")[0]))].sort();
+      expect(files("callerMaterializer")).toEqual([GOVERNOR, EXECUTION].sort());
+      expect(files("buildSourceOf")).toEqual([BUILD]);
    });
 
    it("no production file casts to CallerRunnable or BuildRunnable", () => {
-      const casts = production()
-         .filter(
-            ({ file, text }) =>
-               file !== MODULE &&
-               /as\s+(?:unknown\s+as\s+)?(?:CallerRunnable|BuildRunnable)\b/.test(
-                  text,
-               ),
-         )
-         .map(({ file }) => file);
-      expect(casts).toEqual([]);
+      expect(scan().casts).toEqual([]);
    });
 
-   it("only the SQL modules and the governor unwrap a brand", () => {
-      const callersOf = (fn: string) =>
-         production()
-            .filter(
-               ({ file, text }) => file !== MODULE && text.includes(`${fn}(`),
-            )
-            .map(({ file }) => file)
-            .sort();
-      expect(callersOf("callerMaterializer")).toEqual(
-         [GOVERNOR, path.join("service", "query_execution.ts")].sort(),
-      );
-      expect(callersOf("buildSourceOf")).toEqual([
-         path.join("service", "build_statement.ts"),
+   it("authorizeAndBindRunnable is private and called only by govern()", () => {
+      const governor = files.find((f) => srcRel(f.fileName) === GOVERNOR)!;
+      let modifiers: string[] | undefined;
+      const visit = (node: ts.Node): void => {
+         if (
+            ts.isMethodDeclaration(node) &&
+            node.name.getText() === "authorizeAndBindRunnable"
+         ) {
+            modifiers = node.modifiers?.map((m) => m.getText());
+         }
+         ts.forEachChild(node, visit);
+      };
+      visit(governor);
+      expect(modifiers).toContain("private");
+      expect(callsOfMethod("authorizeAndBindRunnable")).toEqual([
+         `${GOVERNOR} QueryGovernor.govern`,
+      ]);
+   });
+
+   it("only decideBuild makes a governed build, and only compileStoredRoute asks for one", () => {
+      expect(callsOfMethod("decideBuild")).toEqual([
+         `${GOVERNOR} QueryGovernor.governBuild`,
+      ]);
+      expect(callsOfMethod("governBuild")).toEqual([
+         `${SERVING} ModelServing.compileStoredRoute`,
       ]);
    });
 });
 
-describe("BuildRunnable minting", () => {
-   it("only decideBuild and declaredBuild call mintBuildRunnable", () => {
-      const callers = production()
-         .filter(
-            ({ file, text }) =>
-               file !== MODULE && text.includes("mintBuildRunnable("),
-         )
-         .map(({ file }) => file)
-         .sort();
-      expect(callers).toEqual(
-         [GOVERNOR, path.join("service", "build_statement.ts")].sort(),
+describe("the audit catches every way around it", () => {
+   it("an aliased or angle-bracket cast, and an aliased minter called or passed", () => {
+      const probe = probeProgram(
+         path.join(SRC, "service", "zz_k1_audit_probe.ts"),
+         [
+            `import type { QueryMaterializer } from "@malloydata/malloy";`,
+            `import {`,
+            `   mintCallerRunnable as mint,`,
+            `   type CallerRunnable as C,`,
+            `   type BuildRunnable,`,
+            `} from "./governance/governed_runnable";`,
+            `export const a = (q: QueryMaterializer) => q as unknown as C;`,
+            `export const b = (q: unknown) => <BuildRunnable>q;`,
+            `export function c(q: QueryMaterializer) { return mint(q); }`,
+            `export const d = [mint];`,
+         ].join("\n"),
       );
-      const governor = readSource(path.join(SRC, GOVERNOR));
-      const decide = governor.indexOf("   private async decideBuild(");
-      expect(decide).toBeGreaterThan(-1);
-      const decideEnd = governor.indexOf("\n   }\n", decide);
-      const mints = [...governor.matchAll(/mintBuildRunnable\(/g)].map(
-         (m) => m.index!,
-      );
-      // The import names it without a call; the one call is in decideBuild.
-      expect(mints.filter((i) => i > decide && i < decideEnd)).toHaveLength(1);
-      expect(mints.filter((i) => i < decide || i > decideEnd)).toHaveLength(0);
-      expect(governor.match(/this\.decideBuild\(/g)).toHaveLength(1);
-   });
-
-   it("only compileStoredRoute calls governBuild", () => {
-      const callers = production()
-         .filter(
-            ({ file, text }) =>
-               file !== MODULE && text.includes(".governBuild("),
-         )
-         .map(({ file }) => file);
-      expect(callers).toEqual([path.join("service", "model_serving.ts")]);
-      const serving = readSource(path.join(SRC, "service", "model_serving.ts"));
-      const route = serving.indexOf("   async compileStoredRoute(");
-      const routeEnd = serving.indexOf("\n   }\n", route);
-      const call = serving.indexOf(".governBuild(");
-      expect(call > route && call < routeEnd).toBe(true);
-   });
-
-   it("prepareAndRun accepts only a CallerRunnable", () => {
-      const text = fs.readFileSync(
-         path.join(SRC, "service", "query_execution.ts"),
-         "utf8",
-      );
-      expect(text).toMatch(
-         /export async function prepareAndRun\(\s*(?:\/\*\*[^]*?\*\/\s*)?runnable: CallerRunnable,/,
-      );
+      const saved = { checker, files };
+      checker = probe.checker;
+      files = [probe.sourceFile];
+      try {
+         const { uses, casts } = scan();
+         expect(casts).toEqual([
+            "service/zz_k1_audit_probe.ts:7 CallerRunnable",
+            "service/zz_k1_audit_probe.ts:8 BuildRunnable",
+         ]);
+         expect(uses.map((u) => `${u.name} ${u.at} ${u.call}`)).toEqual([
+            "mintCallerRunnable service/zz_k1_audit_probe.ts c true",
+            "mintCallerRunnable service/zz_k1_audit_probe.ts  false",
+         ]);
+      } finally {
+         ({ checker, files } = saved);
+      }
    });
 });

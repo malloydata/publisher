@@ -1499,7 +1499,7 @@ export class ModelServing {
          );
          // AFTER run(), so it includes the warehouse round trip.
          executionTime = performance.now() - ctx.startTime;
-         if (answer.leg !== "live") tableSql = run.result.sql;
+         if (answer.leg !== "live") tableSql = run.sql;
          answer = answeredWith(answer, readAddresses(routed, runRead));
       } catch (error) {
          // `freshnessFallback=live` marks the tier as an optimisation, not a
