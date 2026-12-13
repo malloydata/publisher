@@ -606,8 +606,8 @@ when the broken binding is upstream, the input a build reads:
     upstream is healthy. If the upstream is broken (it fails its own contract), the source is
     refused. Under `freshness.fallback="refuse"`, the opt-out for a source whose live query costs
     too much, it is refused, `409 SOURCE_REFUSED`, instead of running live: with
-    `load-table-unbuilt` before its first build, and `load-table-expired` past its bound or once
-    its table is taken out of serving. A declared `refuse` is tighten-only: a host's manifest entry
+    `load-table-unbuilt` before its first build, `load-table-withdrawn` once its table is taken
+    out of serving for drift or an incompatibility, and `load-table-expired` past its bound. A declared `refuse` is tighten-only: a host's manifest entry
     cannot loosen it to `live` (on the bind, a host-run's committed entries, the stored-answer retry
     and a covering rollup, view or query alike), as it cannot loosen `freshness.max`. A table
     several sources share takes the strictest fallback: one that declares `refuse` refuses for all
@@ -1026,7 +1026,8 @@ code upper-cased.
 | `load-table-missing` | error | the bound table does not exist | the sources on the handle, with dependents |
 | `load-table-unreadable`, `load-connection-unavailable` | error | the bound table, or its connection, cannot be read | the same |
 | `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, so no stored table satisfies its source's contract | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |
-| `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock; also, for now, a `refuse` table built before but taken out of serving for drift or an incompatibility | an extract or ingest source, with dependents, until a new build lands and passes the check; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal)) |
+| `load-table-withdrawn` | error | a stored table whose `freshness.fallback` is `refuse` was built here but taken out of serving for drift or an incompatibility (its table no longer holds what its contract records, or could not be read) | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check, or a read finds it unchanged: never answered live ([§5](#5-serving-and-refusal)) |
+| `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | an extract or ingest source, with dependents, until a new build lands and passes the check; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal)) |
 | `load-gate-collation-unsafe` | error | a column a gate compares has a non-deterministic collation | the gated source, with dependents |
 | `load-virtual-source-bound-twice` | error | the package provides the handle and the environment binds it too | the load |
 | `load-virtual-source-unbound` | error | an author's literal `conn.virtual()` handle whose binding the runtime could not apply (Malloy's `runtime-virtual-map-missing` or `-invalid`). Never a `conn.table()` handle, and never a handle left without a binding | the sources on the handle |

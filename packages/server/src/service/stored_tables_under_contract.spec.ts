@@ -328,13 +328,13 @@ describe("a refusing stored table with no table serving", () => {
       );
    });
 
-   it("refuses once its table is withdrawn for drift or an incompatibility (built, no binding left), load-table-expired", async () => {
+   it("refuses once its table is withdrawn for drift or an incompatibility (built, no binding left), load-table-withdrawn", async () => {
       const refused = await refusalOf(
          undefined,
          LIVE,
          pin(snapshotWith([], true), NOW),
       );
-      expect(refused?.finding.code).toBe("load-table-expired");
+      expect(refused?.finding.code).toBe("load-table-withdrawn");
    });
 
    it("refuses before its first build with load-table-unbuilt", async () => {
@@ -513,6 +513,18 @@ describe("a refusing rollup, persisted view or persisted query with no table", (
             ),
          );
          expect(refused?.finding.code).toBe("load-table-expired");
+      });
+   }
+
+   for (const kind of ["rollup", "view", "query"] as const) {
+      it(`refuses the ${kind}'s query once its table is withdrawn, load-table-withdrawn`, async () => {
+         // Built (the manifest named it), and the bind left it out.
+         const refused = await refusalOf(
+            undefined,
+            liveAfter(kind, `${kind}_not_built`),
+            pin(snapshotOf(true), NOW),
+         );
+         expect(refused?.finding.code).toBe("load-table-withdrawn");
       });
    }
 

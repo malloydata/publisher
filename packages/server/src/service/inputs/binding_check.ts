@@ -235,6 +235,11 @@ function wording(
             message: `The stored table of ${source} is past its freshness bound.`,
             why: "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
          };
+      case "load-table-withdrawn":
+         return {
+            message: `The stored table of ${source} was taken out of serving.`,
+            why: "Its freshness.fallback is refuse, so it never answers live, and its table no longer holds what its contract records (a column or the table changed since its build), or could not be read, so no stored table of it serves. It answers again once a build lands and passes its check, or a read finds it unchanged.",
+         };
       case "load-table-unbuilt":
          return {
             message: `No stored table of ${source} is built yet.`,
@@ -802,6 +807,12 @@ export function finishFinding(
    };
 }
 
+/** The finding code of a `refuse` table no stored table serves. */
+export type UnservedTableCode =
+   | "load-table-expired"
+   | "load-table-unbuilt"
+   | "load-table-withdrawn";
+
 /**
  * The `load-table-expired` finding for `sourceName`, whose stored table (or
  * extract generation) is past its freshness bound and has no live answer
@@ -812,8 +823,12 @@ export function tableExpiredFinding(
    where: { environment: string; package: string; versionId?: string },
    at: Date,
    detail?: LoadFinding["detail"],
-   /** `load-table-unbuilt` for a `refuse` table before its first build. */
-   code: "load-table-expired" | "load-table-unbuilt" = "load-table-expired",
+   /**
+    * `load-table-unbuilt` for a `refuse` table before its first build,
+    * `load-table-withdrawn` for one taken out for drift or an
+    * incompatibility.
+    */
+   code: UnservedTableCode = "load-table-expired",
 ): LoadFinding {
    const words = wording(code, `source ${sourceName}`);
    return statusFinding(

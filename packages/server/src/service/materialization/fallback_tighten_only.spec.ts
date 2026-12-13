@@ -284,3 +284,44 @@ describe("a refuse table whose age cannot be read", () => {
       ).toBe("fresh");
    });
 });
+
+describe("a refuse table the bind takes out of serving", () => {
+   it("is carried as withdrawn, not unbuilt, and refuses with load-table-withdrawn", async () => {
+      const m = await facade("refuse");
+      await m.bindCompiled({
+         database: hosted("refuse", 60),
+         databaseAsGiven: true,
+         // Its column is retyped since its build: it no longer holds what
+         // its contract records, so the bind leaves it out.
+         observed: new Map([
+            [ADDRESS, { columns: [{ name: "id", type: "VARCHAR" }] }],
+         ]),
+      });
+      const snapshot = m.snapshot();
+      expect(snapshot.entries[ADDRESS]).toBeUndefined();
+      expect(snapshot.refusing?.get(ADDRESS)).toMatchObject({
+         built: true,
+         withdrawn: true,
+      });
+      const runnable = {
+         getPreparedQuery: async () => ({
+            _query: { structRef: { sourceID: SOURCE_ID }, pipeline: [] },
+            _modelDef: { name: "m", exports: [], contents: {} },
+         }),
+      };
+      const refused = await stage()
+         .assertNotRefused(
+            { request: {} },
+            { liveRunnable: runnable },
+            { leg: "live", considered: [], databaseRead: new Set() } as never,
+            pin(snapshot, new Date()),
+         )
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      expect((refused as SourceRefusedError).finding.code).toBe(
+         "load-table-withdrawn",
+      );
+   });
+});

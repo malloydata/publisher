@@ -138,7 +138,10 @@ import {
    freshnessOf,
    refusesPastBound,
 } from "./materialization/domain/freshness";
-import { tableExpiredFinding } from "./inputs/binding_check";
+import {
+   tableExpiredFinding,
+   type UnservedTableCode,
+} from "./inputs/binding_check";
 import type { ServedCopyServe } from "./materialization/serve/served_copy_serve";
 import type { ApiQueryPath } from "./materialization/serve/query_path";
 import {
@@ -990,20 +993,16 @@ export class ModelServing {
 
    /**
     * 409 `SOURCE_REFUSED` for a refusing table no stored table serves:
-    * `load-table-unbuilt` before its first build, `load-table-expired` past
-    * its bound.
+    * `load-table-unbuilt` before its first build, `load-table-withdrawn`
+    * once taken out for drift or an incompatibility, `load-table-expired`
+    * past its bound.
     */
    private throwUnserved(
       ctx: QueryContext,
-      table: { sourceName: string; unbuilt: boolean },
+      table: { sourceName: string; code: UnservedTableCode },
       asOf: Date,
    ): never {
-      this.throwExpired(
-         ctx,
-         table.sourceName,
-         asOf,
-         table.unbuilt ? "load-table-unbuilt" : "load-table-expired",
-      );
+      this.throwExpired(ctx, table.sourceName, asOf, table.code);
    }
 
    /** 409 `SOURCE_REFUSED` with `load-table-expired` (or `code`) for `sourceName`. */
@@ -1011,7 +1010,7 @@ export class ModelServing {
       ctx: QueryContext,
       sourceName: string,
       asOf: Date,
-      code: "load-table-expired" | "load-table-unbuilt" = "load-table-expired",
+      code: UnservedTableCode = "load-table-expired",
    ): never {
       recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
       throw new SourceRefusedError(
@@ -2299,7 +2298,7 @@ const EXTRACT_UNAVAILABLE_REASON: Record<
  */
 function unservedRefusingTables(
    pinned: Pinned,
-): (RefusingTable & { unbuilt: boolean })[] {
+): (RefusingTable & { code: UnservedTableCode })[] {
    const { snapshot, asOf } = pinned;
    const tables = new Map<string, RefusingTable>(snapshot.refusing ?? []);
    for (const b of snapshot.bindings) {
@@ -2314,7 +2313,7 @@ function unservedRefusingTables(
          });
       }
    }
-   const out: (RefusingTable & { unbuilt: boolean })[] = [];
+   const out: (RefusingTable & { code: UnservedTableCode })[] = [];
    for (const [address, table] of tables) {
       const bound = snapshot.bindings.filter(
          (b) => b.virtualHandle === address,
@@ -2323,16 +2322,29 @@ function unservedRefusingTables(
       const served =
          bound.some((b) => pinned.serves(b)) ||
          (entry !== undefined && freshnessOf(entry, asOf) !== "expired");
-      // Never built here (load-table-unbuilt); one withdrawn for drift or
-      // an incompatibility, or past its bound, was (load-table-expired).
       if (!served) {
          out.push({
             ...table,
-            unbuilt: !table.built && bound.length === 0 && entry === undefined,
+            code: unservedCode(table, bound.length > 0 || entry !== undefined),
          });
       }
    }
    return out;
+}
+
+/**
+ * Why no stored table of a refusing `table` serves: never built
+ * (`load-table-unbuilt`), built and taken out of serving for drift or an
+ * incompatibility (`load-table-withdrawn`), or bound and past its bound
+ * (`load-table-expired`).
+ */
+function unservedCode(
+   table: Pick<RefusingTable, "built" | "withdrawn">,
+   held: boolean,
+): UnservedTableCode {
+   if (held) return "load-table-expired";
+   if (table.withdrawn || table.built) return "load-table-withdrawn";
+   return "load-table-unbuilt";
 }
 
 /**
@@ -2357,7 +2369,7 @@ const COVERING_DECLINES = new Set([
 function refusingCoveringTable(
    answer: Answer,
    snapshot: Pinned["snapshot"],
-): { sourceName: string; unbuilt: boolean } | undefined {
+): { sourceName: string; code: UnservedTableCode } | undefined {
    for (const c of answer.considered) {
       const declines = [
          ...(c.code !== undefined
@@ -2385,11 +2397,12 @@ function refusingCoveringTable(
                      planned?.sourceName ??
                      binding?.sourceName ??
                      ("name" in d ? d.name : id),
-                  unbuilt:
-                     planned !== undefined &&
-                     !planned.built &&
-                     entry === undefined &&
-                     binding === undefined,
+                  code: planned
+                     ? unservedCode(
+                          planned,
+                          entry !== undefined || binding !== undefined,
+                       )
+                     : "load-table-expired",
                };
             }
          }

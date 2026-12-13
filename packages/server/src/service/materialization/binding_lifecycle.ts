@@ -849,7 +849,12 @@ export class BindingLifecycle implements BoundTables {
          this.servedContracts(bindings, servedEntries, entries),
          this.mode(),
          Object.values(this.extractEntries),
-         this.refusingTables(),
+         this.refusingTables(
+            new Set([
+               ...bindings.map((b) => b.virtualHandle),
+               ...Object.keys(servedEntries),
+            ]),
+         ),
       );
       return { snapshot, signature, outcome };
    }
@@ -859,10 +864,18 @@ export class BindingLifecycle implements BoundTables {
     * the sources it stores (`Snapshot.refusing`). An extract's entry is the
     * extract binder's to refuse, so it is left out.
     */
-   private refusingTables(): Map<string, RefusingTable> {
+   private refusingTables(
+      /** The addresses the snapshot serves a binding or entry for. */
+      held: ReadonlySet<string>,
+   ): Map<string, RefusingTable> {
       const out = new Map<
          string,
-         { sourceName: string; sourceIDs: string[]; built: boolean }
+         {
+            sourceName: string;
+            sourceIDs: string[];
+            built: boolean;
+            withdrawn?: boolean;
+         }
       >();
       // What the bound manifest names, before the bind left anything out:
       // a table withdrawn for drift or an incompatibility was built.
@@ -880,6 +893,11 @@ export class BindingLifecycle implements BoundTables {
                sourceName: source.name,
                sourceIDs: [sourceID],
                built: Object.hasOwn(named, source.sourceEntityId),
+               // Built, and left out of the snapshot by the bind.
+               ...(Object.hasOwn(named, source.sourceEntityId) &&
+               !held.has(source.sourceEntityId)
+                  ? { withdrawn: true }
+                  : {}),
             });
          }
       }

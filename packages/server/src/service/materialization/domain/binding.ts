@@ -220,6 +220,12 @@ export interface RefusingTable {
     * incompatibility). False only before its first build.
     */
    readonly built: boolean;
+   /**
+    * Built, but taken out of serving: the bind left its table out for drift,
+    * an incompatibility or a failed read, so the snapshot holds no binding
+    * or entry for it (`load-table-withdrawn`).
+    */
+   readonly withdrawn?: boolean;
 }
 
 /** How a package's tables came to be, as the summary names it. */
