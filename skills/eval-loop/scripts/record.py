@@ -1502,11 +1502,12 @@ def expand(words: list[str], env_file: pathlib.Path) -> list[str]:
 
 def call(words: list[str], env_file: pathlib.Path, capture: bool = False) -> tuple[int, str]:
     """Run a command. Its output goes to stderr, so stdout holds only the
-    JSON lines of the tables written. Tests replace this function."""
+    JSON lines of the tables written; with `capture` it is returned instead.
+    Tests replace this function."""
     argv = expand(words, env_file)
     if capture:
+        # Returned, not printed: the caller prints what is true of what it decides.
         p = subprocess.run(argv, stdout=subprocess.PIPE, text=True)
-        sys.stderr.write(p.stdout)
         return p.returncode, p.stdout
     return subprocess.run(argv, stdout=sys.stderr).returncode, ""
 
@@ -6559,6 +6560,7 @@ def cmd_decide(a) -> int:
              "--no-record", "--rules-only", "--result", str(result), *(["--final"] if final else [])]
     rc, out = call(words, a.env_file, capture=True)
     if rc not in (0, 1, 4, 5):
+        sys.stderr.write(out)
         raise Refused(f"eval.py accept could not check (exit {rc}); nothing recorded.",
                       "read its message above; usually a run to measure again, or a rerun served "
                       "the wrong model")
@@ -6578,6 +6580,10 @@ def cmd_decide(a) -> int:
         sd = decide_rules.confirm_quality(r.get("rules") or {}, r.get("score") or {}, search_kept=True)
         if sd["result"] == "dropped" and d["result"] != "dropped":
             d = {**d, "result": "dropped", "reason": "lost_with_search_edits", "detail": sd["detail"]}
+    # The keep rule's lines, when they are this decision's: set aside by the
+    # rule of the edits beneath it, they would say kept or undecided.
+    if d["reason"] != "lost_with_search_edits":
+        sys.stderr.write(out)
     explain = d["explain"] if r.get("result") == "kept" and d["reason"] != "lost_with_search_edits" else {}
     if d["reason"] == "needs_reason":
         sc = r.get("score") or {}
@@ -7319,10 +7325,14 @@ def decide_confirm(a, st: State, cf: dict) -> int:
              *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none",
              *(["--targets", ",".join(targets)] if targets else []), "--no-record", "--rules-only",
              "--result", str(result), "--final"]
-    rc, _ = call(words, a.env_file, capture=True)
+    # Accept's own lines are not printed: they are the keep rule's (targets
+    # short of tries, say), and the confirm check is decided by its own rule,
+    # whose lines follow.
+    rc, out = call(words, a.env_file, capture=True)
     got = read_result(result)
     rules_ = got.get("rules") or {}
     if rc not in (0, 1, 5) or not all("ok" in (rules_.get(k) or {}) for k in ("score rises", "no held-out question broke")):
+        sys.stderr.write(out)
         raise Refused(f"eval.py accept could not check the confirm check (exit {rc}); nothing recorded.",
                       "read its message above; usually a run to measure again")
     sc = got.get("score") or {}

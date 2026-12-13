@@ -553,7 +553,10 @@ class ImproveQualityTest(Base):
             {**tries, "qid": "q4", "split": "dev", "role": "target", "moved": "same"},
             {**tries, "qid": "q3", "split": "dev", "role": "regression", "moved": "lost", "baseFailures": 0,
              "baseFails": 0}]
+        self.fake.accept_out = "  FAIL score rises       net +0\n"
         self.R("decide")
+        # The keep rule's lines are this decision's, so they are printed.
+        self.assertIn("FAIL score rises", self.err)
         wf = self.state()["workflow"]
         self.assertIn(f"# {wf}_c1 carried fixes for 3 targets in one edit: it fixed q1; it did not fix q2, q4; it "
                       f"lost q3. Split it", self.err)
@@ -1624,11 +1627,16 @@ class SearchFirstTest(Base):
         # when their answer check loses no question; the score need not rise.
         self.fake.accept_rules = {"score rises": {"ok": False, "detail": "net +0"}, "no held-out question broke": {"ok": True}}
         self.fake.accept_score = {"rise": 0, "gained": [], "lost": [], "net": 0}
+        # The keep rule's own line about targets short of tries is not this check's rule, so it is not printed
+        # beside a keep (paid run 3 printed it, then kept).
+        self.fake.accept_out = ("  MORE targets tried     undecided: each target needs 5 tries on each side and the "
+                                "reruns allowed are done\n")
         for side in "ab":
             self.fake.run_meta[f"q-{wf}-2{side}-k"] = {"modelSha": "hash-best"}
         self.R("measure"), self.R("measure"), self.R("check")
         self.assertEqual(len(self.answer_runs()), paid + 2)
         self.R("decide")
+        self.assertNotIn("targets tried", self.err)
         st = self.state()
         self.assertEqual((st["confirm"]["decided"], st["confirmed"]), ("kept", [f"{wf}_c2", f"{wf}_c3"]))
         self.assertIn("kept at search for what search gained and its answer check lost no question", self.err)
