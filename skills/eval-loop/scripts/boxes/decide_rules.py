@@ -549,6 +549,15 @@ def _record_words(name: str) -> dict[str, str]:
     return dict(getattr(record, name))
 
 
+def _kinds() -> list[dict[str, Any]]:
+    """The kinds of work a run does, in the runs table's column order, with
+    their words and whether the runs table gives each a column (record.KINDS,
+    KIND_LABEL, KINDS_NO_COLUMN)."""
+    import record  # here: record imports this module
+    return [{"kind": k, "kind_label": record.KIND_LABEL[k], "ord": i, "is_column": k not in record.KINDS_NO_COLUMN}
+            for i, k in enumerate(record.KINDS)]
+
+
 def _loop_numbers() -> dict[str, Any]:
     from boxes import loop_rules  # here: loop_rules imports this module
     return {"max_candidates": loop_rules.MAX_CANDIDATES}
@@ -612,6 +621,7 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
         "gates": _gate_words(),
         "check_tests": _record_words("TEST_LABEL"),
         "flip_classes": _record_words("FLIP_LABEL"),
+        "kinds": _kinds(),
         "score_line": _score_line(),
         "search": _search_rules(),
         "framework": _framework_words(),

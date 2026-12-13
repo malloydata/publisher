@@ -122,6 +122,44 @@
    "repaired"
   ]
  },
+ "kinds": [
+  {
+   "is_column": true,
+   "kind": "measure_quality",
+   "kind_label": "Measure quality",
+   "ord": 0
+  },
+  {
+   "is_column": true,
+   "kind": "improve_quality",
+   "kind_label": "Improve quality",
+   "ord": 1
+  },
+  {
+   "is_column": true,
+   "kind": "measure_latency",
+   "kind_label": "Measure latency",
+   "ord": 2
+  },
+  {
+   "is_column": true,
+   "kind": "improve_latency",
+   "kind_label": "Improve latency",
+   "ord": 3
+  },
+  {
+   "is_column": false,
+   "kind": "report",
+   "kind_label": "Report",
+   "ord": 4
+  },
+  {
+   "is_column": false,
+   "kind": "review_set",
+   "kind_label": "Review the set",
+   "ord": 5
+  }
+ ],
  "latency_objective": {
   "aims": [
    "slow_share",
