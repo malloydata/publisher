@@ -5353,7 +5353,7 @@ class UnstableQuestionTest(ModelRepoBase):
         return [r for r in self.rows("opt_finding__") if r["code"].startswith("UNSTABLE-")]
 
     def test_different_answers_make_the_answer_flaky_and_the_model_owns_it(self):
-        self.check(text_b="It is 9 for q1.")
+        self.check(text_b="It is 9,100 for q1.")
         (f,) = self.unstable()
         self.assertEqual((f["qids"], f["code"], f["owner"]), ("q1", "UNSTABLE-ANSWER", "model"))
         self.assertIn("the answer is flaky", f["cause"])
@@ -5377,17 +5377,17 @@ class UnstableQuestionTest(ModelRepoBase):
         self.assertEqual(self.unstable()[0]["code"], "UNSTABLE-ANSWER")
 
     def test_a_near_match_beside_a_pass_is_unstable_too(self):
-        self.check(text_b="It is 9 for q1.", verdict_b="near_match")
+        self.check(text_b="It is 9,100 for q1.", verdict_b="near_match")
         self.assertEqual([f["qids"] for f in self.unstable()], ["q1"])
 
     def test_the_check_counts_a_question_right_only_on_every_try(self):
-        self.check(text_b="It is 9 for q1.")
+        self.check(text_b="It is 9,100 for q1.")
         self.assertIn("# check 1, its two tries: 8 of 10 right on every try; 1 unstable; 1 right on no try",
                       self.err)
         self.assertNotIn("on average", self.err)
 
     def test_r_show_lists_unstable_questions_apart_from_ones_wrong_on_every_try(self):
-        self.check(text_b="It is 9 for q1.")
+        self.check(text_b="It is 9,100 for q1.")
         shown = self.R("show")[1]
         self.assertIn("where the base model stands, check 1 (2 tries): 8 of 10 right on every try; 1 unstable; "
                       "1 right on no try", shown)
@@ -5400,14 +5400,14 @@ class UnstableQuestionTest(ModelRepoBase):
         self.assertEqual([(u["qid"], u["finding"]) for u in rep["unstable"]], [("q1", fid)])
 
     def test_r_end_counts_right_only_on_every_try_and_names_the_unstable(self):
-        self.check(text_b="It is 9 for q1.")
+        self.check(text_b="It is 9,100 for q1.")
         fid = self.unstable()[0]["finding_id"]
         self.R("end")
         self.assertIn(f"Where the model stands, check 1 (2 tries): 8 of 10 right on every try; 1 unstable; 1 right "
                       f"on no try. Unstable, each a failure with a finding: q1 (finding {fid}).", self.err)
 
     def test_r_candidate_takes_an_unstable_question_with_no_reason(self):
-        self.check(text_b="It is 9 for q1.")
+        self.check(text_b="It is 9,100 for q1.")
         st = self.state()
         run = self.work / "runs" / st["checks"][str(st["baseline_check"])]["a"][0]
         with (run / "findings.jsonl").open("a") as f:
@@ -5430,7 +5430,7 @@ class UnstableSetAsideTest(Base):
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
         wf = self.state()["workflow"]
         self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q4": "no_match"}
-        self.fake.answers[f"q-{wf}-1b"] = {"q4": "It is 9 for q4."}
+        self.fake.answers[f"q-{wf}-1b"] = {"q4": "It is 9,100 for q4."}
         self.R("measure"), self.R("measure"), self.R("check")
         (fid,) = [r["finding_id"] for r in self.rows("opt_finding__") if r["code"] == "UNSTABLE-ANSWER"]
         self.R("candidate", "--targets", "q1", "--title", "t")

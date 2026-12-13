@@ -273,9 +273,10 @@ and is not a try.
 | `UNSTABLE-UNSORTED` | the script could not tell whether the answers differ | model, until you diagnose both runs and say which half |
 
 The script compares each right try with each other try. Two answers are
-different when their result cells, or the figures their prose quotes, share
-under half their values; the same when the cells match and so do the
-figures. Anything between, it cannot tell, and says so. The flip classifier's
+different when their result cells, or the key figures their prose quotes (a
+number with a decimal part, or 100 and over), share under half their values.
+They are the same when the cells match and so do the key figures. Anything
+between, it cannot tell, and says so. The flip classifier's
 `answerer_slip` or `model_ambiguous` counts as different answers.
 
 ### performance (a query replay, not an answer)

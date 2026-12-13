@@ -39,7 +39,7 @@ HOMES = {
                        "finding_key", "FLIP_CLASSES", "FLIP_OWNER", "FLIP_DIMENSIONS", "flip_owner", "flip_class",
                        "table_miss", "TABLE_MISS_ORDER", "SEARCH_TESTABLE_CAUSES", "search_testable",
                        "UNSTABLE_HALVES", "UNSTABLE_CODE", "UNSTABLE_OWNER", "UNSTABLE_COMPONENT", "UNSTABLE_CAUSE",
-                       "UNSTABLE_FIX", "UNSTABLE_FROM_FLIP", "SAME_ANSWER_SHARE", "unstable_tries", "same_answer",
+                       "UNSTABLE_FIX", "UNSTABLE_FROM_FLIP", "SAME_ANSWER_SHARE", "KEY_FIGURE_MIN", "unstable_tries", "same_answer",
                        "unstable_half"],
     "propose_rules": ["ACTIONABLE_OWNERS", "NO_EDIT_CODES", "WORKING_SPLITS", "is_open", "open_findings",
                       "golden_keys", "sealed_leaks", "HELD_OUT_LEAK", "golden_reads", "not_working", "check_candidate"],

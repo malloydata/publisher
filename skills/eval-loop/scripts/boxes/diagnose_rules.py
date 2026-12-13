@@ -361,6 +361,7 @@ UNSTABLE_FROM_FLIP = ("answerer_slip", "model_ambiguous")
 # figures quoted in the prose): different answers. All of them: the same.
 # Anything between: the script cannot tell. Chosen by judgement.
 SAME_ANSWER_SHARE = 0.5
+KEY_FIGURE_MIN = 100
 FIGURE = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?")
 
 
@@ -401,13 +402,18 @@ def answer_values(rows: Any) -> set[str] | None:
 
 
 def answer_figures(text: str | None) -> set[str]:
-    """The figures an answer's prose quotes, as numbers to two places."""
+    """The key figures an answer's prose quotes, as numbers to two places: a
+    number with a decimal part, or one of KEY_FIGURE_MIN or more. A small
+    whole number ("4 rows", "top 10") says how the answer is laid out, not
+    what it found."""
     out = set()
     for m in FIGURE.findall(text or ""):
         try:
-            out.add(_value(float(m.replace(",", ""))))
+            x = float(m.replace(",", ""))
         except ValueError:
             continue
+        if "." in m or abs(x) >= KEY_FIGURE_MIN:
+            out.add(_value(x))
     return out
 
 
@@ -425,17 +431,20 @@ def _compare(a: set[str] | None, b: set[str] | None) -> str:
 def same_answer(x: dict[str, Any], y: dict[str, Any]) -> str:
     """Whether two stored answers are the same answer: `same`, `different`, or
     `` when the stored data cannot tell. Different when the result cells or the
-    quoted figures share under SAME_ANSWER_SHARE; the same when the result
-    cells match and the figures do too (or neither quotes one), or, with no
-    result stored, when the figures match."""
-    rows = _compare(answer_values(x.get("rows")), answer_values(y.get("rows")))
+    key figures share under SAME_ANSWER_SHARE; the same when the result cells
+    match and the key figures do too (or neither quotes one), or, with no
+    result stored, when the key figures match or the prose is word for word
+    the same."""
+    vx, vy = answer_values(x.get("rows")), answer_values(y.get("rows"))
+    rows = _compare(vx, vy)
     fx, fy = answer_figures(x.get("answer_text")), answer_figures(y.get("answer_text"))
     figs = _compare(fx, fy)
     if "different" in (rows, figs):
         return "different"
     if rows == "same" and (figs == "same" or not (fx or fy)):
         return "same"
-    if not rows and answer_values(x.get("rows")) is None and figs == "same":
+    words = [" ".join(str(t.get("answer_text") or "").split()) for t in (x, y)]
+    if vx is None and vy is None and (figs == "same" or (words[0] and words[0] == words[1])):
         return "same"
     return ""
 

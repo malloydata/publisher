@@ -165,6 +165,14 @@ class Unstable(unittest.TestCase):
         self.assertEqual(half, "judge")
         self.assertEqual((dr.UNSTABLE_CODE[half], dr.UNSTABLE_OWNER[half]), ("UNSTABLE-JUDGE", "dataset"))
 
+    def test_a_small_whole_number_is_layout_not_a_key_figure(self):
+        # The paid run's top region: the same result cells, and one answer also said "4 rows".
+        rows = [{"region": "South", "total_sales": 781182.08}]
+        half, _ = dr.unstable_half(self.tries(("pass", rows, "It has 4 rows. South: 781,182.08."),
+                                              ("near", rows, "South: 781,182.08.")))
+        self.assertEqual(half, "judge")
+        self.assertEqual(dr.answer_figures("top 10, 4 rows, $7,736.59, 2025, 9.5%"), {"7736.59", "2025.00", "9.50"})
+
     def test_when_the_script_cannot_tell_it_says_so(self):
         # Half the figures shared: neither the same answer nor plainly another.
         half, why = dr.unstable_half(self.tries(("pass", None, "It is 7."), ("fail", None, "It is 7 or 8.")))

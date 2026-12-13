@@ -1782,7 +1782,7 @@ def cmd_show(a) -> int:
                 out.append(f"  {q}: " + "; ".join(f"{k} {' '.join(v)}" for k, v in by.items()))
     if rep["standing"]:
         sd = rep["standing"]
-        out.append(f"where the base model stands, check {sd['check']} ({sd['tries']} tries): {sd['line']}")
+        out.append(f"where the base model stands, {standing_of(sd)}: {sd['line']}")
         for u in rep["unstable"]:
             out.append(f"  unstable, a failure to fix: {u['qid']}: right on {u['right']} of {u['tries']} tries; "
                        f"{u['cause']} (finding {u['finding']}, owner {u['owner']}); fix: {u['fix']}")
@@ -2863,9 +2863,16 @@ def standing_now(a, st: State) -> dict | None:
         un = [unstable_row(f) for f in unstable_findings(a, st, labels)]
     except Refused:
         return None
-    return {"check": n, "tries": sd["tries"], "line": sd["line"], "all_right": sd["all_right"],
+    return {"check": n, "reruns": sd["reruns"], "tries": sd["tries"], "line": sd["line"], "all_right": sd["all_right"],
             "unstable": [{"qid": u["qid"], "finding": u["finding"], "right": u["right"], "tries": u["tries"]}
                          for u in un]}
+
+
+def standing_of(sd: dict) -> str:
+    """'check 3 (2 tries)', or 'check 3 and 1 rerun (up to 3 tries)': what a standing was counted over."""
+    reruns = sd.get("reruns") or 0
+    return (f"check {sd['check']}" + (f" and {reruns} rerun{'s' if reruns != 1 else ''} (up to {sd['tries']} tries)"
+                                      if reruns else f" ({sd['tries']} tries)"))
 
 
 def standing_words(a, st: State) -> str:
@@ -2875,7 +2882,7 @@ def standing_words(a, st: State) -> str:
     sd = standing_now(a, st)
     if sd is None:
         return ""
-    return (f"Where the model stands, check {sd['check']} ({sd['tries']} tries): {sd['line']}."
+    return (f"Where the model stands, {standing_of(sd)}: {sd['line']}."
             + (" Unstable, each a failure with a finding: "
                + ", ".join(f"{u['qid']} (finding {u['finding']})" for u in sd["unstable"]) + "."
                if sd["unstable"] else ""))
@@ -5556,7 +5563,9 @@ def standing_report(a, st: State, labels: list[str], n: int) -> dict:
     splits = case_splits(a.set_dir)
     tries = tries_of(a, st, labels)
     stand = {q: loop_rules.question_standing(o) for q, o in tries.items()}
-    return {"check": n, "tries": max((len([x for x in o if x is not None]) for o in tries.values()), default=0),
+    own = (st.get("checks") or {}).get(str(n)) or {}
+    return {"check": n, "reruns": max(len(labels) - len((own.get("a") or []) + (own.get("b") or [])), 0),
+            "tries": max((len([x for x in o if x is not None]) for o in tries.values()), default=0),
             "line": loop_rules.standings_line(stand), "all_right": loop_rules.all_right(
                 {q: x for q, x in stand.items() if splits.get(q, "") in WORKING_SPLITS}),
             "questions": {q: {"standing": stand[q], "right": o.count("pass"),
