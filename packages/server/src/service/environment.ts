@@ -4100,19 +4100,27 @@ export class Environment {
          );
       }
       // The load just above captured it (a standalone version's first load):
-      // that is the capture, kept before it is answered.
+      // that is the capture, kept before it is answered. That load kept it
+      // already unless its write failed: written once, strictly, only then.
       if (
          !version.hostOwned &&
          served.capturedInputContract() &&
          served.getInputContract() !== undefined
       ) {
-         await this.keepVersionContract(
-            packageName,
-            version,
-            served,
-            undefined,
-            true,
-         );
+         const kept = await this.storedContractOf(packageName, versionId);
+         const keptAlready =
+            kept !== "unread" &&
+            kept?.contentHash === version.contentHash &&
+            kept.contract === JSON.stringify(served.getInputContract());
+         if (!keptAlready) {
+            await this.keepVersionContract(
+               packageName,
+               version,
+               served,
+               undefined,
+               true,
+            );
+         }
          return served.inputsAnswer();
       }
       // A second full compile of the version beside the copy it serves:

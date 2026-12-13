@@ -613,6 +613,30 @@ describe("a version's input contract, behind a host", () => {
       );
    });
 
+   it("writes a cold standalone capture once, the load's own write standing", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      expect(first.capturedInputContract()).toBe(true);
+      // Its stored contract is gone: the version has none.
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const env = await newEnvironment();
+      const writes = spyOn(store, "putCapturedVersionContract");
+      try {
+         const answer = await env.captureVersionContract(PKG, {
+            versionId: "1.0.0",
+            contentHash: row.contentHash,
+            hostOwned: false,
+         });
+         expect(answer.contract).toBeDefined();
+         expect(writes).toHaveBeenCalledTimes(1);
+      } finally {
+         writes.mockRestore();
+      }
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contract,
+      ).toBeTruthy();
+   });
+
    it("stores a standalone version's capture once, and refuses a second, even two at once", async () => {
       // A version published before contracts: no stored contract, and not
       // loaded on this server yet.
