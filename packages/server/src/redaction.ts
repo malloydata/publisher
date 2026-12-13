@@ -44,8 +44,9 @@
 // The scheme before a `://` has no leading `\b`/anchor on purpose: a scheme
 // abutting a word char (`x_postgres://u:pw@h`) should still redact. A special
 // scheme without `//` is anchored, or `rows:2024:q1@v2` would open at its
-// `ws:`. A connection digest's opener is stricter still (DIGEST_URL_OPENER). Over-matching is the
-// safe direction; usernames stay visible to aid debugging. Over-redacted
+// `ws:`; a connection digest's opener is stricter still (DIGEST_URL_OPENER).
+// Over-matching is the safe direction; usernames stay visible to aid
+// debugging. Over-redacted
 // non-secret shapes include `?password=a&sslmode=b` (loses `&sslmode=b`), a
 // passwordless `@`-username URI with a raw `@` later in its query/fragment
 // (`postgres://u@srv:5432/db?x=a@b`, tail replaced by `***`), and a special
@@ -64,7 +65,8 @@
 // retried at every position of a long run of letters; pass 2's password class
 // crosses `/`, so each of many `postgres://` with no `@` rescans to the end.
 // Each scanner matches exactly what its regex
-// (`(?:(?<![a-z0-9+.-])(?:https?|wss?|ftp):[/\\]*|[a-z][a-z0-9+.-]*://)[^:/?#\s]*:[^/\s]+@`
+// (`(?:(?<![a-z0-9+.-])(?:https?|wss?|ftp):[/\\]*|[a-z][a-z0-9+.-]*://)[^:/?#\s]*:[^/\s]+@`,
+// whose special alternative the digest replaces with DIGEST_URL_OPENER's,
 // and `(?:postgres|postgresql)://[^:/?#\s]*:[^@\s]+@`, case-insensitive)
 // matches, in one left-to-right pass (40,000 letters: 1.6s for the pass-1 regex, under
 // 1ms for its scanner). The keyword pass is linear and stays a regex.
@@ -543,8 +545,8 @@ const DIGEST_BARE = secretBarePattern(DIGEST_FIELD_NAMES);
  * The shape pass a connection digest's inputs take: the passes, and the
  * names, as they stood when digests were first computed (no bare JWT, no
  * unquoted `:` values, {@link DIGEST_FIELD_NAMES}), so that no stored
- * table's address moves when a pass is added for output. Its special-scheme
- * opener needs a URL start ({@link DIGEST_URL_OPENER}).
+ * table's address moves when a pass is added for output; the one change since
+ * is a special scheme's password at a URL start ({@link DIGEST_URL_OPENER}).
  */
 function digestSecretShapes(s: string): string {
    return redactPgSecrets(

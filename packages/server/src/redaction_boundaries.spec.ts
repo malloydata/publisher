@@ -311,8 +311,8 @@ describe("a caller's text loses storage locations, not every link", () => {
 
 /**
  * A connection digest is hashed into every stored table's address, so its input
- * masking moves only for a special scheme's userinfo with no `//` after the
- * scheme (`https:///u:pw@h`), and only where a URL can start, so a path
+ * masking moves only for a special scheme's userinfo after other than exactly
+ * `//` (`https:u:pw@h`, `https:///u:pw@h`), and only where a URL can start, so a path
  * (`/data/ws:2024:q1@v2`) keeps its text: each input's masked form as the digest
  * computes it, the passes added since (a bare JWT, unquoted `:` values, new
  * names) included in the inputs to show they do not apply, and look-alikes with
