@@ -2549,7 +2549,7 @@ query: n_extract is gone.table('main.t') -> { select: * }
             `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
          ),
       );
-      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect(legacyReasonOf(error)).toBe("EXTRACT_REFUSED");
       expect((error as Error).message).toContain(
          "extract-origin-unreachable: gone could not describe n_extract: no connection gone",
       );
