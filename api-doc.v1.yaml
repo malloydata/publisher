@@ -6458,14 +6458,12 @@ components:
         which an extract's entry always carries and from which its age is
         measured. A host echoes `dataAsOf` with `extract`, unchanged, on
         every manifest it binds, an external one included: it is required on
-        an extract's entry. A standalone run stamps it by the one freshness
-        rule every kind's entry follows: its declared window, its fallback,
-        `refuse`, fixed, and its declared max (v0
+        an extract's entry. Its freshness is decided by the one rule every
+        kind follows, from its declaration alone: its declared window, its
+        fallback, `refuse`, fixed, and its declared max (v0
         `PersistSourcePlan.freshnessMaxSeconds`, v1
-        `BuildPlanEntry.freshness.maxSeconds`). The declaration owns the
-        bound: a max a host sends only tightens it, and a looser one is
-        clamped to the declaration's. A generation's echo is read without
-        its freshness fields. The entry carries no `neverLive` (Publisher
+        `BuildPlanEntry.freshness.maxSeconds`), aged from the entry's
+        `dataAsOf`. A window, fallback or max an entry carries is ignored. The entry carries no `neverLive` (Publisher
         derives it from the resolved fallback).
 
 
@@ -7370,7 +7368,7 @@ components:
             (`BuildPlanEntry.freshness`), for every kind: a stored source, a rollup, a persisted view or query, and an
             extract. Never inherited from a model file or a package, and never on a refused source. The declaration's
             `freshness.max=`, in seconds: the table's freshness bound, measured from its manifest entry's `dataAsOf`,
-            past which it loses its binding. The declaration owns it: a host may tighten it, never loosen it. Absent: the
+            past which it loses its binding. The declaration alone decides it: no manifest changes it. Absent: the
             bound is twice the freshness window, and with no window the table never expires."
       readOnly: true
 
@@ -7866,8 +7864,8 @@ components:
               $ref: "#/components/schemas/Freshness"
               readOnly: true
               description: "The freshness objective the entry was built under, resolved as on `BuildPlanEntry.freshness`.
-                Its `maxSeconds`, when a host sends one, only tightens the declaration's `freshness.max=`: a larger value
-                is clamped to the declaration's, which owns the bound."
+                It never carries `maxSeconds`, and enforcement never reads it: the declaration alone decides a table's
+                freshness, and one a host sends is ignored."
             incremental:
               $ref: "#/components/schemas/IncrementalBoundary"
               readOnly: true

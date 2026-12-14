@@ -29,7 +29,7 @@ the full note for each change.
 Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
 made it: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479, #2480, #2482,
 #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506,
-#2507, #2528 and #2534. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
+#2507, #2528, #2534 and #2537. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
 0.24.0. Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
 issue lists every merged change, including those that need no action.
 
@@ -176,8 +176,9 @@ one-time capture load and names the contract it returns as `contractLocation` (b
 A stored table (`#(materialize)`, `#@ persist`, a rollup, a persisted view or query, an extract)
 now has three states: fresh within its `freshness.window`, stale from the window to its bound, and
 expired past the bound. The bound is the declaration's `freshness.max=`, or twice its declared window when
-it declares none; a host may tighten it, but neither a host's wider window nor a manifest entry with
-no window loosens it (#2503). Within the bound the table serves, marked stale past the window; past it, the
+it declares none. The declaration alone decides the window, the fallback and the bound: a build
+manifest gives a table only its `dataAsOf`, and a window or fallback a host's manifest still
+carries is ignored (#2503, #2537). Within the bound the table serves, marked stale past the window; past it, the
 source answers per its `freshness.fallback`. See [inputs.md §5](inputs.md#5-serving-and-refusal)
 and [freshness.md](freshness.md).
 
@@ -194,9 +195,10 @@ and [freshness.md](freshness.md).
 | A `#(rollup)` past its window | Skipped (`rollup_stale`): the query fell to the base | Answers within its bound. Past it, a query the rollup covers falls to the base under `live`, and under `refuse` is refused (`409 SOURCE_REFUSED`, `load-table-expired`); a query it does not cover goes to the base, which follows its own fallback | Nothing |
 | The `*_stale` decline codes (`rollup_stale`, `view_stale`, `query_stale`, `served_copy_stale`), the serve verdict's `stale` reason and the path report's `STALE` skip reason | Meant past the table's `freshness.window` | **[breaking] Mean past its bound** (its `freshness.max=`, or twice its window): a table between its window and its bound serves, marked `stale: true` on the path report, and is never declined. The metric `publisher_materialization_pin_excluded_total{reason}` reads `expired` where it read `stale` | Read a `*_stale` code as "past the bound"; read `servedBy.stale` for a table served past its window. Move dashboards and alerts on `pin_excluded{reason="stale"}` to `reason="expired"` |
 
-**Rolling back.** A 0.24.x server rejects a build manifest that a 0.25.0 run wrote when any entry
-carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest written by a
-0.25.0 run. To roll back, serve from a manifest a 0.24.x run wrote, or rebuild under 0.24.x.
+**Rolling back.** A 0.25.0 run writes no `freshnessWindowSeconds` or `freshnessFallback` on its
+entries (#2537), so a 0.24.x server that binds its manifest reads every table as never stale.
+Don't point a 0.24.x reader at a manifest written by a 0.25.0 run. To roll back, serve from a
+manifest a 0.24.x run wrote, or rebuild under 0.24.x.
 
 ### A BigQuery build that reads two dataset locations (#2452)
 
@@ -292,9 +294,9 @@ carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest
 | `RefusedSource.reason` | No `stored_join_cycle` | `stored_join_cycle`: `#(materialize)` sources whose builds read each other's tables in a cycle (section 1) | A client that switches over the reason handles the new value | #2503 |
 | A publish's answer and its dry run (`POST …/packages`) | No input contract | Additive: `inferredContracts`, `inputs` (each with `findings`) and, from a load that captured one, `contract` (`contractsMalloy` and `schema`, the machine form). See [inputs.md](inputs.md) | Nothing | #2452 |
 | `QueryPathServer.stale` (the path report's `servedBy`), and the access record's `path.servedBy.stale` | Absent | `true` when a table the answer read (the one that answered, a joined side, or another `%{}` embed) is past its window and within its bound (section 1) | Nothing; show it if you show freshness | #2503 |
-| `PersistSourcePlan.freshnessMaxSeconds` | Only on an extract's entry | On every entry whose declaration writes `freshness.max=`: the table's bound. The declaration owns it; a host may only tighten it with `ManifestEntry.freshnessMaxSeconds` (new, optional), and a larger value is clamped to the declaration's | A host that stamps freshness may send a smaller max; it can never loosen the declaration's | #2503 |
+| `PersistSourcePlan.freshnessMaxSeconds` | Only on an extract's entry | On every entry whose declaration writes `freshness.max=`: the table's bound. The declaration alone decides it; no manifest entry changes it | Nothing; a host may schedule builds by it | #2503, #2537 |
 | `PersistSourcePlan.neverLive` | Only on an extract's entry | Also on every entry whose `freshness.fallback` is `refuse` (or the retired `stale_ok`): derived from the fallback, not the kind | A host must not plan or serve such an entry with a live fallback | #2503 |
-| `freshness.fallback` (plan, manifest entry, `publisher.json`, `#(index)` policy) | `live`, `stale_ok` | `live`, `refuse`; `stale_ok` still accepted and read as `refuse` | Send `refuse` | #2503 |
+| `freshness.fallback` (plan, `publisher.json`, `#(index)` policy) | `live`, `stale_ok` | `live`, `refuse`; `stale_ok` still accepted and read as `refuse` | Send `refuse` | #2503 |
 | Serve verdicts and path-report skips `upstream_unread`, and the `incompatible` verdict's `upstream_altered` code | Produced for a table built over a changed or unread upstream | No longer produced: such a table keeps serving within its bound. The `*_upstream_unread` leg declines are removed | Stop matching on them | #2503 |
 | **[breaking]** A `/status` `loadErrors` entry with `stale: true, transient: true` and `sources`, for a serving package whose stored tables' upstream could not be read; the upstream sentences in the failed-reload stale message and the `model-recompile-failed` warning | Reported, and the upstream re-read in the background until a read succeeded | Not reported: such a table keeps serving within its bound, and nothing re-reads its upstream. `loadErrors[].sources` is removed. The `/status` stale message for a failed reload of an unversioned package no longer names changed or unread upstream tables; the compile error stands alone. The `model-recompile-failed` warning names the file, its sources and the compile error. The log lines a failed publish and the background re-read wrote about changed or unread upstreams are gone. After a failed reload, a re-derivation that does not refresh (a connection edit, a bind's incompatibility, a container replan) plans from the columns recorded before that reload, so a stored source whose upstream column changed keeps its address and serves its stored table within its bound, where it used to move and answer live (or be refused `load-table-unbuilt` under `refuse`) | Read a version's upstream drift from `/status` `inputFindings`; reload once the model compiles to pick up an upstream change | #2534 |
 | `/status` `appliedGeneration` | Absent | On each version's entry under `environments`, and on each `degraded` entry: the generation of the binding record this server applied to the version; absent when none was. A host routes to a replica once it reports the generation the host sent | A host gates routing on it | #2503 |
@@ -316,7 +318,9 @@ carries `freshnessFallback: "refuse"`. Don't point a 0.24.x reader at a manifest
 | A connection's `sessionLimit`, `pooler` and `buildStatementTimeoutMs` | — | New, optional connection fields | Nothing, unless you need them | #2461 |
 | **[breaking]** `ManifestEntry.error` | A failed or refused source was also written into `entries`, carrying `error` and naming a table its build never created | Removed from the API: a source that failed or was refused has no entry, and is reported only in `BuildManifest.failures`. An entry with `error` that a run before 0.25.0 stored in `publisher.db` is dropped when the run is read back, so it is never served. A standalone `manifestLocation` file hand-exported from a run before 0.25.0 that still carries `error` entries is no longer filtered when it is bound: export it again from a 0.25.0 run | Read a source's failure from `failures` | #2528 |
 | **[breaking]** `storageDestinationName` on an extract's `ManifestEntry` | Read as `destination` (renamed in 0.19.0) | Not read: an extract's entry that names its place only there is not bound, and its readers answer `409 SOURCE_REFUSED` with `load-table-unbuilt` | Send `destination` | #2528 |
-| `serveVerdicts` and `materializationSummary` for an extract past its bound when it declares a window and no `freshness.max=`, or when its host tightened the max | `serves` and `bound`, while its readers answered `409 SOURCE_REFUSED` (`load-table-expired`) | `awaiting_build`, as its readers are answered | Nothing | #2528 |
+| **[breaking]** `ManifestEntry.freshnessWindowSeconds` and `freshnessFallback` on a manifest a host binds (`manifestLocation`, a version's manifest bind) | Decided the table's window and fallback, whatever the model declared; a `freshnessFallback` of `fail` or any other value outside the enum, or a `freshnessWindowSeconds` that is not a whole number greater than zero, answered `422 MANIFEST_UNAVAILABLE` | Ignored: neither read nor refused, so such a manifest now binds. The table is held to its declaration's `freshness.window`, `freshness.fallback` and `freshness.max=` (the plan's `freshness` and `freshnessMaxSeconds`), aged from the entry's `dataAsOf`. Both fields stay in the v0 schema, marked deprecated | Declare in the model the window and fallback each table should have (on its annotation, the model file's `##` layer or `publisher.json`); a host stops sending the two fields | #2537 |
+| **[breaking]** `freshnessWindowSeconds` and `freshnessFallback` on the entries a run writes | A standalone run stamped the declared window and fallback; a host's run stamped neither | Neither writes them: an entry carries `dataAsOf` and nothing else about freshness | A client that read a table's window or fallback from a run's manifest reads the plan's `freshness` instead | #2537 |
+| `serveVerdicts` and `materializationSummary` for an extract past its bound when it declares a window and no `freshness.max=` | `serves` and `bound`, while its readers answered `409 SOURCE_REFUSED` (`load-table-expired`) | `awaiting_build`, as its readers are answered | Nothing | #2528 |
 
 ### Run outcomes (#2506)
 
@@ -605,3 +609,8 @@ file); with it unset or `0` nothing here changes.
 21. **Find clients and alerts that read a `/status` `loadErrors` entry's `transient` with `sources`**,
     or match upstream-table sentences in a stale message or a `model-recompile-failed` warning, and
     read upstream drift from `/status` `inputFindings` instead ([section 2](#response-fields)).
+22. **Find hosts that set a table's freshness through the build manifest** (`freshnessWindowSeconds`
+    or `freshnessFallback` on its entries) where the model declares a different window or fallback,
+    or none: 0.25.0 ignores the manifest's, so declare the window and fallback in the model before
+    the upgrade, and find clients that read either field from a run's manifest
+    ([section 2](#response-fields)).

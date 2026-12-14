@@ -1123,8 +1123,8 @@ The max is the plan entry's own too, beside the window rather than in `extract`:
 `PersistSourcePlan.freshnessMaxSeconds`, v1 `BuildPlanEntry.freshness.maxSeconds` (v1 nests it
 in the `freshness` object, as it does `windowSeconds`). It is the declaration's `freshness.max=` in
 seconds, optional, and read from the tag only: never inherited from the model file or the
-package. The declaration owns it, as it does for every stored table: a host may tighten it, never
-loosen it. Absent, the bound is twice the extract's window; with no window either, the last good
+package. The declaration alone decides it, as it does for every stored table: no manifest entry
+changes it. Absent, the bound is twice the extract's window; with no window either, the last good
 table serves while refreshes fail. Stored tables declare their own `freshness.max` the same way
 ([materialization](materialization.md#freshness-a-window-and-a-fallback)).
 
@@ -1296,12 +1296,10 @@ version's included, as it does `ledger`.
 | `extract.watermark` | | the high-water mark an incremental extract reached, informational (the next delta starts from the boundary its generation recorded in its snapshot's tag): Publisher's own rendering, echoed unchanged and never parsed by a host |
 | `extract.upstreams` | with a chained extract, or one over a stored source | each upstream read: an extract generation (`kind` `extract`) or a stored table (`kind` `stored`) |
 
-A standalone run stamps the entry by the one freshness rule every kind's entry follows: its
-declared window as `freshnessWindowSeconds`, `freshnessFallback` `refuse`, fixed, and its declared
-max as `freshnessMaxSeconds`. The declaration owns the bound: a `freshnessMaxSeconds` a host sends
-only tightens it, and a looser one is clamped to the declaration's. Reading a generation's echo
-ignores these fields. The entry carries no `neverLive` (Publisher derives it from the resolved
-fallback).
+The entry carries `dataAsOf` and nothing else about its freshness: the one freshness rule every
+kind follows reads the window, the fallback (`refuse`, fixed) and the max from the declaration
+alone. A window, fallback or max a host still sends on the entry is ignored, neither obeyed nor
+refused. The entry carries no `neverLive` (Publisher derives it from the resolved fallback).
 A manifest names at most one generation per target, and a version's manifest may name a generation
 built for another version with the same `address`. An entry Publisher cannot accept (an `address`
 that is not this version's, an entry with no `snapshot`, a full generation's name that is not
