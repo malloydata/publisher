@@ -192,6 +192,19 @@ const VERDICT = { wrong: 'wrong', human: 'left for a person to decide, so neithe
  * uses (null when it used none: the two bubbles about it then say only what the change did and that the answer was
  * right), `lacks` the terms the model did not define when the first answer had nothing to find.
  */
+/**
+ * What became, at the later answer, of the field search missed at the first: search returned it this time, still did
+ * not, or the ways to answer the question on the changed model no longer read it. From the later answer's needs
+ * (`p.lateNeeds`, retrieval_needs rows), so the guide claims only what the record holds. Empty with no missed field, and when the later answer's needs were not recorded.
+ */
+export function missedLater(p) {
+  if (!p?.missed || !arr(p.lateNeeds).length) return ''
+  const id = (x) => String(x ?? '').split('|')[0].trim()
+  const name = `\`${p.missed.name}\``
+  const n = arr(p.lateNeeds).find((x) => id(x.need) === id(p.missed.need))
+  if (!n) return ` The ways to answer it on the changed model do not read ${name}.`
+  return n.found === true || n.found === 'true' ? ` Search returned ${name} this time.` : ` Search still did not return ${name}: the agent got there with other fields.`
+}
 export function qualitySteps(p) {
   const tries = String(p.first.right_tries || '').split(',').filter(Boolean).length
   const steps = [
@@ -217,11 +230,11 @@ export function qualitySteps(p) {
       ? { at: ['candidate', p.candidateId], find: { diff: p.addition },
         // The field search missed and the field the change added can be two fields: say so, or the
         // reader expects the change to have made search return the first.
-        say: `${p.missed && p.missed.name !== p.addition.name ? `This change did not make search return \`${p.missed.name}\`. It` : 'This change'} added a new field, \`${p.addition.name}\`${p.addition.doc ? `, with a description that says what it ${p.addition.kind === 'measure' ? 'counts' : 'means'}` : ''}. The later answer used ${p.missed && p.missed.name !== p.addition.name ? 'that instead' : 'it'}.` }
+        say: `${p.missed && p.missed.name !== p.addition.name ? `The field search missed was \`${p.missed.name}\`. This change added another one` : 'This change added a new field'}, \`${p.addition.name}\`${p.addition.doc ? `, with a description that says what it ${p.addition.kind === 'measure' ? 'counts' : 'means'}` : ''}. The later answer used ${p.missed && p.missed.name !== p.addition.name ? 'the new one' : 'it'}.` }
       : { at: ['candidate', p.candidateId], find: { guide: 'change-lead', title: true },
         say: `This is what ${p.change} did. What it changed in the model’s files is below.` },
     { at: ['answer', p.latestKey], find: { guide: 'answer-verdict', title: true },
-      say: `Asked again at the latest measurement: right.${p.addition ? ` The agent’s query used \`${p.addition.name}\`.` : ''}` },
+      say: `Asked again at the latest measurement: right.${p.addition ? ` The agent’s query used \`${p.addition.name}\`.` : ''}${missedLater(p)}` },
     { at: ['overview'], find: { guide: 'quality-latest-number' },
       say: `The loop does this for every question, and keeps a change only when more answers come out right: ${avgText(p.first.right_avg)} → ${ofN(p.latest)} here.` },
   ]

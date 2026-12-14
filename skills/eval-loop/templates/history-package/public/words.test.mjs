@@ -1558,7 +1558,12 @@ test('the quality guide\'s steps say what really happened', () => {
   assert.deepEqual(steps[1].find, { guide: 'not-right', qid: 'cats' })
   assert.match(steps[3].say, /`site_count`, a measure on observations\. Search did not return it/)
   // The field search missed is not the one the change added: the step says so, and that the answer used the new one.
-  assert.equal(steps[5].say, 'This change did not make search return `site_count`. It added a new field, `sites_with_cats`, with a description that says what it counts. The later answer used that instead.')
+  assert.equal(steps[5].say, 'The field search missed was `site_count`. This change added another one, `sites_with_cats`, with a description that says what it counts. The later answer used the new one.')
+  // What became of the missed field at the later answer is read from that answer's needs, never assumed.
+  assert.equal(steps[6].say, 'Asked again at the latest measurement: right. The agent’s query used `sites_with_cats`.')
+  assert.match(qualitySteps({ ...pick, lateNeeds: [{ need: 'measure:observations:sites_with_cats', found: true }] })[6].say, /The ways to answer it on the changed model do not read `site_count`\.$/)
+  assert.match(qualitySteps({ ...pick, lateNeeds: [{ need: 'measure:observations:site_count', found: true }] })[6].say, /Search returned `site_count` this time\.$/)
+  assert.match(qualitySteps({ ...pick, lateNeeds: [{ need: 'measure:observations:site_count', found: false }] })[6].say, /Search still did not return `site_count`: the agent got there with other fields\.$/)
   // The change added the very field search missed.
   assert.equal(qualitySteps({ ...pick, missed: { ...pick.missed, name: 'sites_with_cats' } })[5].say, 'This change added a new field, `sites_with_cats`, with a description that says what it counts. The later answer used it.')
   assert.deepEqual(steps[5].find, { diff: pick.addition })
