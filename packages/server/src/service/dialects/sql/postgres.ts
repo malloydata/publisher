@@ -280,13 +280,13 @@ export const POSTGRES_SQL: DialectSql = Object.freeze({
             const out = new Map<string, NativeColumn[]>();
             for (const r of rows) {
                const key = String(field(r, "key"));
-               out.set(key, [
-                  ...(out.get(key) ?? []),
-                  {
-                     name: String(field(r, "name")),
-                     type: String(field(r, "type")),
-                  },
-               ]);
+               const column: NativeColumn = {
+                  name: String(field(r, "name")),
+                  type: String(field(r, "type")),
+               };
+               const columns = out.get(key);
+               if (columns) columns.push(column);
+               else out.set(key, [column]);
             }
             return out;
          },
