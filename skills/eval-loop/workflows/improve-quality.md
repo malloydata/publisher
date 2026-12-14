@@ -111,8 +111,12 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    the calls its own agent made. The search check reads it from those
    calls sent again on the model now served, so it says, for free, what an
    answer run on that model would read if the agent searched the same way.
-   On the base the two agree. After an edit an agent may search in other
-   words, which only an answer run shows. The number says how much work
+   After an edit an agent may search in other words, which only an answer
+   run shows. An answer the judges called right is also read by the fields
+   its own final query read, so a right answer reads "never got it" only
+   when that query read a field no call returned. The check waits until
+   the server ranks a search, and R refuses to compare a check in which a
+   call errored: run it again, it is free. The number says how much work
    search saved the agent. It is not a count of right answers.
 
 2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),

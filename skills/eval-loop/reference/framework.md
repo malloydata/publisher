@@ -347,15 +347,21 @@ sent with, and says how the try got its fields (`score_rules.search_ladder`):
 The number is in questions, and it is said in one sentence: "The first search put everything a right answer
 reads on one source for N of M questions (K on the first source returned). A more needed a second search,
 B a listing, C never got it. D questions have no field to search for." M leaves out the questions with no
-route. It says how much work search saves the agent. It is not a measure of answers being right.
+route. When a try that never got a field read its name in a description that came back, the sentence says
+how many did. The number says how much work search saves the agent, not how many answers are right.
 
-A question that needed a listing is the signal of a search failure worth fixing: a field its answer read
-came back from no search, and listing does not scale to a large package. The sentence also says how the
-searches were ranked (lexical or embeddings), and two numbers ranked differently are never compared.
+A question has several routes: the golden agent's, and the source and fields a right answer's final query
+read. A try the judges called right is also read by its own final query's fields, so it reads "never" only
+when that query read a field no call returned. A question the model lacks a definition for is on the
+ladder once a right answer gave it a route. One the data has nothing for never is.
+
+A question that needed a listing is the signal of a search failure worth fixing. The sentence also says
+how the searches were ranked (lexical or embeddings), and two numbers ranked differently are never compared.
 
 The search check sends each stored try's calls again, each under its own scope, on the edited model, and
 reads the same measure. So it says, for free, what an answer run on that model would read if the agent
-searched the same way.
+searched the same way. It waits until the server ranks a search, and a check with a call that errored is
+not compared.
 
 ### A question's series of tries
 

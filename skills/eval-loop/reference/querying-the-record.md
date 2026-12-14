@@ -154,6 +154,11 @@ got its fields: `first_search`, `later_search`, `listing`, `never`,
 
         run: question_routes -> of_question + { where: qid = '<qid>' }
 
+14. Which routes rest on the judges: taken from a right answer, value not
+    checked by a script.
+
+        run: question_routes -> attested
+
 ## Writing a source of the model
 
 One rule keeps every pair of sources joinable. A `where:` is never written

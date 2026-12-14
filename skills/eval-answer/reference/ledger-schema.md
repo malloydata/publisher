@@ -120,9 +120,12 @@ of the set's version (`dataset_sha`).
 A question has several routes. Each is a source and the fields read on it, and `origin` says where it
 came from: `golden_agent` (the golden agent wrote it), `copy` (the same query on a published source
 built on a route's source: `from` names that source, `model_path` the file the query went to, `built` how
-the copy is built) or `answer` (a right answer's final query read it, and `golden_routes.py answers` found
-the golden's value in that query's rows: `from` names the run). Search is judged against every route that
-`reproduces` or `runs`. The route check of an answer reads the golden agent's routes alone.
+the copy is built) or `answer` (a right answer's final query read it: `from` names the run). An `answer`
+route `reproduces` when `golden_routes.py answers` found the golden's value in that query's rows. When no
+script could, it is kept in state `runs` with `attested_by: "judges"`: it rests on the judges who called
+the answer right, and a person can look. A question whose `missing` names a definition gets such a route
+too, and is then searched for like any other; one whose `missing` says the data has no such thing never
+does. Search is judged against every route that `reproduces` or `runs`. The route check of an answer reads the golden agent's routes alone.
 
 ## Term files (`eval-retrieval` only)
 
