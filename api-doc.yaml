@@ -2143,8 +2143,8 @@ paths:
             absolute path), matched by whole path segments. Anything else, a
             `.` or `..` segment, percent-encoding, or a symlink leading out, is
             refused with 400. It is read now, so one that holds no contract,
-            or one that cannot be read (nothing there, over the size limit, or
-            not a contract; any other read failure, such as a permission
+            or one that cannot be read (nothing there, a directory or other
+            non-file, over the size limit, or not a contract; any other read failure, such as a permission
             denial or a timeout, is a 500), is refused with 400 `CONTRACT_UNREADABLE`, and
             read in place of a capture at the version's next load
             (docs/inputs.md, §2). Only an absent parameter names none: an
@@ -5664,8 +5664,8 @@ components:
             under this server's package storage or a root of the
             `contractLocationRoots` setting (anything else is refused with
             400). It is read before anything is bound, so one that holds no
-            contract, or one that cannot be read (nothing there, over the size
-            limit, or not a contract; any other read failure, such as a
+            contract, or one that cannot be read (nothing there, a directory or
+            other non-file, over the size limit, or not a contract; any other read failure, such as a
             permission denial or a timeout, is a 500), is refused with 400
             `CONTRACT_UNREADABLE` and binds nothing; the version's next load reads it in
             place of capturing its own.
@@ -8172,7 +8172,8 @@ components:
             reads it in place of capturing its own, so every replica checks
             against the same capture. Anything else is refused with 400. One
             that holds no contract, or one that cannot be read (nothing there,
-            over the size limit, or not a contract; any other read failure,
+            a directory or other non-file, over the size limit, or not a
+            contract; any other read failure,
             such as a permission denial or a timeout, is a 500), is refused with 400
             `CONTRACT_UNREADABLE`, and nothing is published.
         bindingRecord:
@@ -13424,8 +13425,8 @@ components:
             CONTRACT_UNREADABLE, on a 400 from a placement (publish), a
             manifest bind or a reload that names a `contractLocation`, means
             the location holds no contract this server can read: nothing is
-            there, it is over the size limit, or what is there is not a
-            contract; the message says which. Any other read failure (a
+            there, it is a directory or other non-file, it is over the size
+            limit, or what is there is not a contract; the message says which. Any other read failure (a
             permission denial, a timeout) is a 500, and a malformed location,
             or one outside the allowed roots, a 400 with no reason. Nothing
             the request names is recorded, so a location recorded before

@@ -191,6 +191,17 @@ export class LocationTooLargeError extends Error {
    }
 }
 
+/** A local location that names something other than a regular file: a directory, a FIFO, a device. */
+export class LocationNotAFileError extends Error {
+   constructor(
+      uri: string,
+      readonly directory: boolean,
+   ) {
+      super(`${uri} is ${directory ? "a directory, " : ""}not a regular file`);
+      this.name = "LocationNotAFileError";
+   }
+}
+
 /**
  * Read `uri` (gs://, s3://, file://, or a local path) as `readManifestBytes`
  * does, streamed: refused once it passes `maxBytes`, and refused after
@@ -237,8 +248,9 @@ export async function readLocationBounded(
             fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
          );
          try {
-            if (!(await handle.stat()).isFile()) {
-               throw new Error(`${uri} is not a regular file`);
+            const stat = await handle.stat();
+            if (!stat.isFile()) {
+               throw new LocationNotAFileError(uri, stat.isDirectory());
             }
          } catch (error) {
             await handle.close();

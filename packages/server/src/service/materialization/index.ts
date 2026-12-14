@@ -40,6 +40,7 @@ export { gateReadsOfSource, queryFilterReadsOfQuery } from "./reads/gate_reads";
 export type { OriginDescribe } from "./host";
 export {
    isUsableTableName,
+   LocationNotAFileError,
    LocationTooLargeError,
    readLocationBounded,
    readManifestBytes,

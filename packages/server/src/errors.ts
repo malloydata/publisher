@@ -199,8 +199,9 @@ export type ErrorReason =
    | "BUILD_INSTRUCTIONS_INVALID"
    // 400: a `contractLocation` a request named (a placement, a manifest
    // bind, a reload) holds no contract, or one that cannot be read: nothing
-   // is there, it is over the size limit, or it is not a contract. A host
-   // starts recovery on it: clear its record, capture again, send again.
+   // is there, it is a directory or other non-file, it is over the size
+   // limit, or it is not a contract. A host starts recovery on it: clear
+   // its record, capture again, send again.
    | "CONTRACT_UNREADABLE"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
@@ -1038,9 +1039,9 @@ export class BuildInstructionsInvalidError extends BadRequestError {
 
 /**
  * A `contractLocation` that holds no contract, or one that cannot be read
- * (docs/inputs.md, §2): nothing is at it, it is over the size limit, or what
- * is there is not a contract. 400 with `reason: CONTRACT_UNREADABLE`; the
- * message says which. A malformed location, or one outside the allowed
+ * (docs/inputs.md, §2): nothing is at it, it is a directory or other
+ * non-file, it is over the size limit, or what is there is not a contract.
+ * 400 with `reason: CONTRACT_UNREADABLE`; the message says which. A malformed location, or one outside the allowed
  * roots, is a plain 400.
  */
 export class ContractLocationUnreadableError extends BadRequestError {

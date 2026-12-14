@@ -895,6 +895,79 @@ describe("a version's input contract, behind a host", () => {
          expectUnreadable(error, /^No contract at /);
       });
 
+      describe("a contractLocation that is a directory", () => {
+         const directory = () => {
+            const dir = path.join(envPath, "contract-dir");
+            fs.mkdirSync(dir, { recursive: true });
+            return dir;
+         };
+         const isDirectory = /^No contract at .*: it is a directory\.$/;
+
+         it("on a placement (publish)", async () => {
+            const error = await publish(
+               await newEnvironment(),
+               source("1.0.0"),
+               directory(),
+            ).then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+            expectUnreadable(error, isDirectory);
+         });
+
+         it("on a manifest bind", async () => {
+            const env = await newEnvironment();
+            await publish(env, source("1.0.0"));
+            const error = await env
+               .getVersionService()!
+               .setManifest(PKG, "1.0.0", null, directory())
+               .then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+            expectUnreadable(error, isDirectory);
+         });
+
+         it("on a reload", async () => {
+            const env = await newEnvironment();
+            await publish(env, source("1.0.0"));
+            const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+            const error = await env
+               .reloadVersionInputs(PKG, row, { contractLocation: directory() })
+               .then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+            expectUnreadable(error, isDirectory);
+         });
+
+         it("recorded, and a directory since: the next load compiles live and the capture load captures", async () => {
+            const first = await publish(
+               await newEnvironment(),
+               source("1.0.0"),
+            );
+            const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+            await repo.markVersionHostOwned(ENV_ID, PKG, "1.0.0");
+            await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+            const hosted = path.join(envPath, "hosted-then-dir.json");
+            fs.writeFileSync(
+               hosted,
+               JSON.stringify(first.inputsAnswer().contract),
+            );
+            const env = await newEnvironment();
+            const hostRow = { ...row, hostOwned: true };
+            await env.recordVersionContractLocation(PKG, hostRow, hosted);
+            fs.rmSync(hosted);
+            fs.mkdirSync(hosted);
+            const served = await version(env, "1.0.0");
+            expect(served.getInputContract()).toBeUndefined();
+            const answer = await env.captureVersionContract(PKG, hostRow);
+            expect(answer.contract?.contractsMalloy).toContain(
+               "answer :: number",
+            );
+         });
+      });
+
       it("but not on a location outside where this server reads, which stays a plain 400", async () => {
          const env = await newEnvironment();
          await publish(env, source("1.0.0"));
