@@ -146,7 +146,9 @@ import type { RunManifestLoad } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import { ApiConnection } from "./model";
 import {
+   DESTINATION_BUILDS_INTO_MAIN,
    destinationOverlaps,
+   destinationsInManagedMain,
    extractSchemasCurrent,
    refuseListedDestinationSchema,
 } from "./destination_overlap";
@@ -1228,6 +1230,21 @@ export class Environment {
     * them by name. A warning only: the operator's configuration decides.
     */
    private warnOnDestinationOverlap(): void {
+      // 0.25.1 warns; from 0.26.0 this configuration fails the load.
+      for (const { connection, destination } of destinationsInManagedMain(
+         this.apiConnections ?? [],
+         this.destinations ?? [],
+      )) {
+         logger.warn(
+            `${DESTINATION_BUILDS_INTO_MAIN}: storage destination "${destination}" builds into main, the schema managed connection "${connection}" reads as the database's own. Its tables in main (extracts and stored tables) are not protected from other packages' model text until it sets ducklakeConnection.destinationSchema to a schema of its own (create it with PUT /catalogs/{catalog}/schemas/{schema}). From 0.26.0 this configuration fails the environment's load.`,
+            {
+               environmentName: this.environmentName,
+               code: DESTINATION_BUILDS_INTO_MAIN,
+               connection,
+               destinationName: destination,
+            },
+         );
+      }
       for (const overlap of destinationOverlaps(
          this.apiConnections ?? [],
          this.destinations ?? [],
