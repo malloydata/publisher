@@ -1329,6 +1329,130 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          );
          expect(await countOf("rc_empty")).toBe(0);
       });
+
+      describe("when the metadata gives no exact count", () => {
+         const FALLBACK = (table: string) =>
+            new RegExp(`count\\(\\*\\) AS n FROM "lake"\\."s"\\."${table}"`);
+
+         /** Five rows, two of them rewritten. */
+         async function seeded(table: string): Promise<void> {
+            await merge(table, [
+               await parquet(
+                  "SELECT i AS id, 'v' || i AS v FROM range(1, 6) t(i)",
+               ),
+            ]);
+            await merge(table, [
+               await parquet(
+                  "SELECT * FROM (VALUES (1, 'a'), (2, 'b')) t(id, v)",
+               ),
+            ]);
+         }
+
+         /** Runs `run` with the catalog's file totals unreadable, so the metadata gives no count; the statements it ran come back. */
+         async function unreadable<T>(
+            run: () => Promise<T>,
+            onStatement: (sql: string) => void = () => undefined,
+         ) {
+            const original = DuckDBConnection.prototype.runSQL;
+            const seen: string[] = [];
+            const spy = spyOn(
+               DuckDBConnection.prototype,
+               "runSQL",
+            ).mockImplementation(function (
+               this: DuckDBConnection,
+               ...args: Parameters<typeof original>
+            ) {
+               seen.push(args[0]);
+               onStatement(args[0]);
+               if (args[0].includes("uncounted_files")) {
+                  return Promise.reject(new Error("metadata unreadable"));
+               }
+               return original.apply(this, args);
+            });
+            try {
+               return { value: await run(), seen };
+            } finally {
+               spy.mockRestore();
+            }
+         }
+
+         it("counts the rows, holding a load slot", async () => {
+            await seeded("rc_scan");
+            const read = await unreadable(async () => {
+               const counted = await countOf("rc_scan");
+               // The one slot is held, so the scan is refused as a load is.
+               await admin.withLoadSlot(async () => {
+                  const error = await refusal(countOf("rc_scan"));
+                  expect([error.status, error.reason]).toEqual([
+                     503,
+                     "LOAD_BUSY",
+                  ]);
+               });
+               return counted;
+            });
+            expect(read.value).toBe(5);
+            expect(
+               read.seen.filter((t) => FALLBACK("rc_scan").test(t)),
+            ).toHaveLength(1);
+            // A table the metadata counts takes no slot: it reads while the one slot is held.
+            expect(await admin.withLoadSlot(() => countOf("rc_merge"))).toBe(7);
+         });
+
+         it("stops with the request, and frees the slot", async () => {
+            await seeded("rc_abort");
+            const controller = new AbortController();
+            await unreadable(
+               () =>
+                  expect(
+                     admin.getTable(
+                        CATALOG,
+                        "s",
+                        "rc_abort",
+                        controller.signal,
+                     ),
+                  ).rejects.toBeDefined(),
+               (sql) => {
+                  if (FALLBACK("rc_abort").test(sql)) controller.abort();
+               },
+            );
+            await admin.withLoadSlot(async () => undefined);
+         });
+
+         it("counts the rows when a commit lands while the metadata is read", async () => {
+            await merge("rc_race", [
+               await parquet(
+                  "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
+               ),
+            ]);
+            const original = DuckDBConnection.prototype.runSQL;
+            let committed = false;
+            // After every count is read, before the last modification is.
+            const spy = spyOn(
+               DuckDBConnection.prototype,
+               "runSQL",
+            ).mockImplementation(async function (
+               this: DuckDBConnection,
+               ...args: Parameters<typeof original>
+            ) {
+               if (!committed && args[0].includes("snapshot_time")) {
+                  committed = true;
+                  await sql(
+                     writer,
+                     `DELETE FROM ${CATALOG}.s.rc_race WHERE id = 1`,
+                  );
+               }
+               return original.apply(this, args);
+            });
+            let table;
+            try {
+               table = await admin.getTable(CATALOG, "s", "rc_race");
+            } finally {
+               spy.mockRestore();
+            }
+            expect(committed).toBe(true);
+            expect(table.rowCount).toBe(2);
+         });
+      });
    });
 
    describe("the schema contract", () => {

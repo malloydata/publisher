@@ -154,6 +154,47 @@ describe("the admin listener", () => {
       expect(ifAbsent).toBe(true);
    });
 
+   it("hands a table read the request's disconnect signal, which fires when the client goes away", async () => {
+      let arrived!: (signal: AbortSignal) => void;
+      const read = new Promise<AbortSignal>((resolve) => (arrived = resolve));
+      const app = createAdminApp(
+         catalogs({
+            getTable: async (_c, _s, t, signal) => {
+               arrived(signal!);
+               await new Promise<void>((resolve) =>
+                  signal!.addEventListener("abort", () => resolve()),
+               );
+               return {
+                  schema: "s",
+                  name: t,
+                  columns: [],
+                  rowCount: 0,
+                  partitionedBy: [],
+               };
+            },
+         }),
+         watch,
+      );
+      const server = app.listen(0, "127.0.0.1");
+      try {
+         const { port } = server.address() as AddressInfo;
+         const socket = connect(port, "127.0.0.1");
+         socket.write(
+            "GET /api/v0/catalogs/ds_x/schemas/s/tables/t HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+         );
+         const signal = await read;
+         expect(signal.aborted).toBe(false);
+         const aborted = new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve()),
+         );
+         socket.destroy();
+         await aborted;
+         expect(signal.aborted).toBe(true);
+      } finally {
+         server.close();
+      }
+   });
+
    it("routes a define PUT to the service with its body, If-None-Match and Idempotency-Key as given, and answers its 201", async () => {
       const seen: unknown[] = [];
       const app = createAdminApp(

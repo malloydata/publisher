@@ -32,6 +32,7 @@ import { parseLimitParam } from "../query_param_utils";
 import { redactSecrets, redactSecretsDeep } from "../redaction";
 import {
    apiRoute,
+   disconnectSignal,
    logRefusal,
    sendRouteError,
    unhandledErrorMiddleware,
@@ -179,11 +180,12 @@ export function registerAdminRoutes(
    );
    app.get(
       table,
-      adminRoute(catalogs, (c, req) =>
+      adminRoute(catalogs, (c, req, res) =>
          c.getTable(
             req.params.catalogName,
             req.params.schemaName,
             req.params.tableName,
+            disconnectSignal(res),
          ),
       ),
    );
@@ -197,6 +199,7 @@ export function registerAdminRoutes(
             req.body ?? {},
             req.get("If-None-Match") === "*",
             req.get("Idempotency-Key"),
+            disconnectSignal(res),
          );
          res.status(created ? 201 : 200).json(result);
       }),
