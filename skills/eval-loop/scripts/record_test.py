@@ -7561,6 +7561,49 @@ class UnstableQuestionTest(ModelRepoBase):
         self.assertEqual((f["code"], f["owner"]), ("UNSTABLE-JUDGE", "dataset"))
         self.assertIn("a golden repair whose rubric says what counts", self.err)
 
+    def limit(self, verdict_b="no_match"):
+        """Paid run 9, item 6: both tries of q1 lead with one figure; one says what it covers and is right,
+        the other does not and is wrong, and the judge was sure both times (one vote each, as stored)."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q1": verdict_b}
+        self.fake.answers[f"q-{wf}-1a"] = {"q1": "Of the four seasons the data holds, 2022-23 leads with 18,273 "
+                                                 "sites. It has no season before 2020-21."}
+        self.fake.answers[f"q-{wf}-1b"] = {"q1": "2022-23 leads with 18,273 sites. That covers 2016-17 on."}
+        self.fake.classes["q1"] = "question_or_rubric"   # as run 9's classifier said: no evidence the answers differ
+        self.R("measure"), self.R("measure")
+        self.R("check")
+        return wf
+
+    def test_the_same_figure_judged_surely_both_ways_is_diagnosed_not_repaired(self):
+        self.limit()
+        (f,) = self.unstable()
+        self.assertEqual((f["code"], f["owner"]), ("UNSTABLE-UNSORTED", "model"))
+        self.judged()
+        out = self.R("show")[1]
+        self.assertIn("each was judged with no doubt", json.loads(self.R("show", "--json")[1])["unstable"][0]["why"])
+        self.assertIn("fix: diagnose both runs (diagnose --both-arms)", out)
+        self.assertNotIn("the repair agent for each question whose judging is the flaky half", out)
+
+    def test_a_repair_agent_that_found_nothing_is_not_asked_for_again_and_what_it_found_is_said(self):
+        # The judges of one try were not sure, so the script reads the judge's half and R show asks for the
+        # repair agent.
+        self.limit(verdict_b="needs_human")
+        self.judged()
+        self.assertIn("the repair agent for each question whose judging is the flaky half (q1", self.R("show")[1])
+        found = "The rubric is right: one answer says which seasons its ranking covers and the other does not."
+        self.assertIn("no doubt to clear", self.refused("repair", "--qid", "q2", "--clear", "--reason", found))
+        self.R("repair", "--qid", "q1", "--clear", "--reason", found)
+        self.assertIn("q1: nothing to repair in its golden, as the repair agent found", self.err)
+        self.assertFalse(list((self.work / "runs").glob("*-cl*")))   # no copy, no revision: nothing changed
+        out = self.R("show")[1]
+        self.assertNotIn("the repair agent for each question whose judging is the flaky half", out)
+        [line] = [x for x in out.splitlines() if x.strip().startswith("unstable, a failure to fix: q1")]
+        self.assertIn(f"the repair agent found nothing to repair in its golden ({found}), so the judge is not "
+                      f"the flaky half and no repair is asked for again", line)
+        self.assertIn("UNSTABLE-UNSORTED", line)
+        self.assertIn("fix: diagnose both runs", line)
+
     def test_when_the_script_cannot_tell_it_asks_the_diagnoser(self):
         self.check(text_b="It is 7 or 8 for q1.")
         (f,) = self.unstable()

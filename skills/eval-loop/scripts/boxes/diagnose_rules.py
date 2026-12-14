@@ -691,7 +691,13 @@ def failed_run(side: dict[str, Any]) -> bool:
 #   judge    the tries gave the same answer and the judging differs: a
 #            verdict, or judges that were not sure, about the same evidence.
 #            The golden and its rubric: a repair that says what counts, which
-#            a person signs off.
+#            a person signs off. Never read off the leading figure alone when
+#            each try was judged with no doubt (judged_without_doubt): two
+#            answers that lead with one figure and were each judged surely,
+#            one right and one wrong, differ in something the figure does not
+#            carry, and that is `unknown` (paid run 9: one answer said its
+#            ranking covered four seasons, the other eight; the judge was
+#            right both times, and the finding said "the judge is flaky").
 #   evidence the tries gave the same answer, and the judges of a try they
 #            left for a person were shown rows that do not hold the figure
 #            that answer leads with (mismatched_evidence). The harness ran
@@ -724,7 +730,8 @@ UNSTABLE_FIX = {"answer": "a model or package-skill edit that makes one answer t
                             "<the question>: one judge call, on a server that serves the model the try was "
                             "measured on). A person then records the outcome with R override. No rubric repair "
                             "and no model edit",
-                "unknown": "diagnose both runs (diagnose --both-arms) and say which half is flaky"}
+                "unknown": "diagnose both runs (diagnose --both-arms) and say which half is flaky. No rubric "
+                           "repair until a diagnosis says the judge is"}
 # The flip classifier read both answers: these classes say they differ.
 UNSTABLE_FROM_FLIP = ("answerer_slip", "model_ambiguous")
 # Two answers that quote figures are told apart by the figure each leads
@@ -782,6 +789,22 @@ def same_answer(x: dict[str, Any], y: dict[str, Any]) -> str:
     return ""
 
 
+def judged_without_doubt(t: dict[str, Any]) -> bool | None:
+    """Whether one try was judged with no doubt: it is right or wrong, not left for a person, and every
+    vote the judge took gave the same verdict (`judge_votes`, the votes comma-joined, as Score stores
+    them). None when its votes are not stored: then nothing is known of how sure the judging was."""
+    votes = [v.strip() for v in str(t.get("judge_votes") or "").split(",") if v.strip()]
+    if not votes:
+        return None
+    return t.get("outcome") in ("pass", "fail") and len(set(votes)) == 1
+
+
+def same_words(x: dict[str, Any], y: dict[str, Any]) -> bool:
+    """Whether two answers' prose is word for word the same."""
+    words = [" ".join(str(t.get("answer_text") or "").split()) for t in (x, y)]
+    return bool(words[0]) and words[0] == words[1]
+
+
 def mismatched_evidence(right: list[dict[str, Any]], other: list[dict[str, Any]]) -> tuple[dict[str, Any], str] | None:
     """(try, the figure its answer leads with) for the first try the judges
     left for a person whose stored rows do not hold the figure its answer
@@ -811,6 +834,12 @@ def unstable_half(tries: list[dict[str, Any]], flip_classes: Iterable[str] = ())
     judge's half, unless the judges of that try were shown rows that do not
     hold its leading figure (mismatched_evidence): then the evidence was
     mismatched, and the try is scored again.
+    A right try and a wrong try that read the same by their figures, each
+    judged with no doubt (judged_without_doubt) on prose that is not word
+    for word the same, are not the judge's half: the judges, sure both
+    times, read something in the answers the figure does not carry. The
+    script cannot tell what, so the half is unknown and the fix is to
+    diagnose both tries, not to repair the rubric.
     The flip classifier's classes in UNSTABLE_FROM_FLIP are evidence of
     different answers: they settle a pair the script cannot tell, and
     against stored answers that read the same they leave it untold."""
@@ -835,6 +864,16 @@ def unstable_half(tries: list[dict[str, Any]], flip_classes: Iterable[str] = ())
             return "evidence", (f"every try leads with the same figure ({fig}), and the rows the judges of "
                                 f"{t.get('run')} were shown do not hold it: they are another query's result")
         lead = {x for x in leads.values() if x}
+        sure = [(x, y) for x in right for y in other
+                if judged_without_doubt(x) and judged_without_doubt(y) and not same_words(x, y)]
+        if sure:
+            x, y = sure[0]
+            return "unknown", ((f"{x.get('run')} and {y.get('run')} lead with the same figure ({sorted(lead)[0]})"
+                                if len(lead) == 1 else f"{x.get('run')} and {y.get('run')} read the same by their "
+                                "figures") + ", and each was judged with no doubt, one right and one wrong, every "
+                               "vote the same. So the judges read more in the two answers than the figure, such as "
+                               "what each says the figure covers: the same figure is not the same answer, and the "
+                               "script cannot tell which half is flaky")
         return "judge", ((f"every try leads with the same figure ({sorted(lead)[0]})" if len(lead) == 1
                           and all(leads.values()) else "the same result cells and figures in every try")
                          + ", and the judging differs")

@@ -296,9 +296,9 @@ tries, so it is unstable too (`compare_rules.series_reading`, the one reading
 | Code | When | Owner |
 |---|---|---|
 | `UNSTABLE-ANSWER` | the tries gave different answers: other numbers, another measure, another reading of the question. Usually a term the model leaves undefined, or two fields that can both answer | model; package-skill when the rule spans sources |
-| `UNSTABLE-JUDGE` | the tries gave the same answer and the judging differs (a verdict, or judges that were not sure): the rubric does not say what counts | dataset: a golden repair, which a person signs off, or a judge rule. No model edit. For an ambiguous question the rubric expects each reading, labelled, or a stated caveat |
+| `UNSTABLE-JUDGE` | the tries gave the same answer and the judging differs: judges that were not sure of a try, votes that split, or two verdicts on the same words. The rubric does not say what counts | dataset: a golden repair, which a person signs off, or a judge rule. No model edit. For an ambiguous question the rubric expects each reading, labelled, or a stated caveat |
 | `UNSTABLE-EVIDENCE` | the tries gave the same answer, and the judges of a try they left for a person were shown rows that do not hold the figure its answer leads with: the harness ran another query again than the one the answer rests on | dataset: the try is scored again (`eval.py run --from`), and a person records the outcome with `R override`. No rubric repair and no model edit |
-| `UNSTABLE-UNSORTED` | the script could not tell whether the answers differ | model, until you diagnose both runs and say which half |
+| `UNSTABLE-UNSORTED` | the script could not tell whether the answers differ. This includes two tries that lead with the same figure and were each judged with no doubt, one right and one wrong | model, until you diagnose both runs and say which half. No rubric repair before that |
 
 The script compares each right try with each other try. When both answers
 quote a key figure (a number with a decimal part, or 100 and over; a year is
@@ -311,6 +311,17 @@ share under half their values, and the same when the cells match and so do
 the key figures. Anything between, it cannot tell, and says so. The flip
 classifier's `answerer_slip` or `model_ambiguous` counts as different
 answers.
+
+The same leading figure is not enough to blame the judge. When a right try
+and a wrong try lead with one figure, their words differ, and each was
+judged with no doubt (every vote the judge took agreed), the judges read
+something the figure does not carry: what the answer says the figure
+covers, a caveat the golden asks for, a limit it left out. The script
+cannot read that, so the code is `UNSTABLE-UNSORTED` and the fix is your
+diagnosis of both tries. A repair agent that reads such a question and
+finds the rubric right stores that with `R repair --qid <qid> --clear
+--reason "..."`: `R show` then says what it found and stops asking for a
+repair.
 
 ### performance (a query replay, not an answer)
 

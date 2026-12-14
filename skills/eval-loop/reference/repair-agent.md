@@ -90,7 +90,9 @@ lead as something to check.
      answerer is at fault; the improve loop owns it. When the judge doubted
      the golden (`suspect`), store that the doubt is cleared: `R repair --qid
      <qid> --clear --reason "..."`. Until then the question is left out of
-     the targets.
+     the targets. When no judge doubted it and `R show` sent you because its
+     judging read as the flaky half, the same command stores that you found
+     nothing to repair: `R show` then says so and stops asking for you.
 4. **Store what you settled**, one command each. (Started by `R`: skip the
    commands; derive as in 4.1 and reply.) You write for the conductor, under
    its lock. In the conductor's Claude Code session, run `R repair` as it is:

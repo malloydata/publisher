@@ -288,6 +288,41 @@ class Unstable(unittest.TestCase):
          "**Summer 2025 sales were $267,422.53.** That is the model's `total_sales` across 1,392 orders. If you "
          "want realised revenue, the figure is $243,317.77 across 1,260 orders.")]
 
+    # Paid run 9, item 6: two tries led with the same figure. One said its ranking covered only the four
+    # seasons the data holds; the other presented it as covering all eight. The judge was right both
+    # times, every vote the same, and the finding said "the judge is flaky" and asked for a rubric repair.
+    LIMIT = [("pass", None, "Among the seasons the data holds, 2022-23 leads with 18,273 sites. The data has "
+                            "no season before 2020-21, so this is not a top three for the whole period."),
+             ("fail", None, "The three seasons with the most sites: 2022-23 leads with 18,273 sites. That "
+                            "covers 2016-17 through 2023-24.")]
+
+    def voted(self, tries, *votes):
+        return [{**t, "judge_votes": v} for t, v in zip(tries, votes)]
+
+    def test_the_same_figure_judged_surely_right_and_wrong_is_not_the_judge_s_half(self):
+        tries = self.voted(self.tries(*self.LIMIT), "match", "no_match,no_match,no_match")
+        self.assertEqual(dr.same_answer(*tries), "same")   # by the figure alone
+        half, why = dr.unstable_half(tries)
+        self.assertEqual((half, dr.UNSTABLE_CODE[half]), ("unknown", "UNSTABLE-UNSORTED"))
+        self.assertIn("r0 and r1 lead with the same figure (18273.00), and each was judged with no doubt", why)
+        self.assertIn("the same figure is not the same answer", why)
+        self.assertIn("diagnose both runs", dr.UNSTABLE_FIX[half])
+        self.assertIn("No rubric repair until a diagnosis says the judge is", dr.UNSTABLE_FIX[half])
+
+    def test_a_judge_that_was_not_sure_or_the_same_words_is_still_the_judge_s_half(self):
+        # Votes that split on one try: the judging is what moved.
+        split = self.voted(self.tries(*self.LIMIT), "match", "no_match,match,no_match")
+        self.assertEqual(dr.unstable_half(split)[0], "judge")
+        # A try left for a person is not a sure verdict.
+        left = self.voted(self.tries(self.LIMIT[0], ("neither", None, self.LIMIT[1][2])), "match", "needs_human")
+        self.assertEqual(dr.unstable_half(left)[0], "judge")
+        # Word for word the same answer, judged surely both ways: only the judge can have moved.
+        words = self.voted(self.tries(self.LIMIT[0], ("fail", None, self.LIMIT[0][2])), "match", "no_match")
+        self.assertEqual(dr.unstable_half(words)[0], "judge")
+        # No votes stored: nothing is known of how sure the judging was, so the reading is as before.
+        self.assertEqual(dr.unstable_half(self.tries(*self.LIMIT))[0], "judge")
+        self.assertIsNone(dr.judged_without_doubt({"outcome": "pass"}))
+
     def test_answers_that_lead_with_the_same_figure_are_the_same_answer(self):
         # The same answer, judged on the same evidence: the third try's rows hold the leading figure too.
         same_rows = [*self.SUMMER[:2], ("neither", self.SUMMER[1][1], self.SUMMER[2][2])]

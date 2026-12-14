@@ -1920,7 +1920,9 @@ def show_report(a, st: State) -> dict:
         rep["stale_routes"] = stale_route_lines(a, st, labels_now)
         rep["questions"] = question_lines(a, st, labels_now)
         rep["failing_searches"] = failing_searches(a, st, labels_now)
-        rep["unstable"] = [unstable_row(f) for f in unstable_findings(a, st, labels_now)]
+        # With what a repair agent that stored nothing found, so R show says it and stops asking for one.
+        rep["unstable"] = [{**u, "repair_found": nothing_to_repair(st, u["qid"])}
+                           for u in map(unstable_row, unstable_findings(a, st, labels_now))]
     issues: dict[str, dict] = {}
     rep["diagnose"] = base_check(st)[0] if base else None
     # As soon as the reading is stored, before any check (paid run 7, item 13): improve-quality reads the
@@ -2129,7 +2131,10 @@ def cmd_show(a) -> int:
         out += [f"  {x}" for x in rep.get("stale_routes") or []]
         for u in rep["unstable"]:
             out.append(f"  unstable, a failure to fix: {u['qid']}: {tries_words(u)}; "
-                       f"{u['cause']} (finding {u['finding']}, {u['code']}, owner {u['owner']}); fix: {u['fix']}")
+                       f"{u['cause']} (finding {u['finding']}, {u['code']}, owner {u['owner']})"
+                       + (f"; the repair agent found nothing to repair in its golden ({u['repair_found']}), so the "
+                          f"judge is not the flaky half and no repair is asked for again"
+                          if u.get("repair_found") else "") + f"; fix: {u['fix']}")
         for q, x in sd["questions"].items():
             if x["reading"] == "steady_wrong":
                 out.append(f"  steady wrong: {q}: right on 0 of {x['tries']} tries")
@@ -2696,6 +2701,8 @@ def stored_answers(rows_dir: pathlib.Path, run_id: str) -> list[dict]:
              "no_golden": bool(v.get("no_golden")), "judge_reason": v.get("reason"), "model_gap": "; ".join((v.get("judge") or {}).get("model_gap") or []),
              "answer_text": items.get(v["qid"], {}).get("answer_text"),
              "final_query": items.get(v["qid"], {}).get("final_query"),
+             # Each vote the judge took, comma-joined: one vote, or several when it asked again.
+             "judge_votes": (v.get("judge") or {}).get("judge_votes"),
              "rows": items.get(v["qid"], {}).get("rows")} for v in sc.items]
 
 
@@ -5441,6 +5448,13 @@ def held_package(a) -> pathlib.Path | None:
     return held if held and (held / "publisher.json").is_file() else None
 
 
+def nothing_to_repair(st: State, qid: str) -> str:
+    """What the repair agent said when it found nothing to repair in a question's golden (R repair --clear
+    on a question no judge doubted); "" when no repair of this run said so."""
+    last = next((r for r in reversed(st.get("repairs") or []) if r.get("qid") == qid), None)
+    return str(last.get("reason") or "nothing to repair") if last and last.get("changed") == "nothing" else ""
+
+
 def settled_repairs(st: State) -> set[str]:
     """The questions a repair of this run settled: repaired, held for a
     person, or the doubt cleared."""
@@ -5484,6 +5498,8 @@ def repair_words(st: State, qid: str) -> str:
         return "held for a person, not scored until a person decides it (the run ends incomplete)"
     if last and last.get("changed") == "cleared":
         return "the doubt was cleared: the golden stands, and nothing waits"
+    if last and last.get("changed") == "nothing":
+        return "the repair agent found nothing to repair: the golden stands, and nothing waits"
     if last and last.get("changed") in REPAIR_CHANGED:
         return f"repaired ({REPAIR_CHANGED[last['changed']]}): {REVIEW_WAITS}"
     if qid in (st.get("repaired") or []):
@@ -8049,7 +8065,7 @@ def run_tries(a, st: State, label: str) -> list[dict]:
     rows = run_answers(a, label, st.get("rows_dir"))
     if rows:
         return [{"run": label, "qid": r["qid"], **try_of(compare_rules.series_try(r.get("try_outcome"), r.get("outcome"))),
-                 "rows": r.get("rows"),
+                 "rows": r.get("rows"), "judge_votes": r.get("judge_votes"),
                  "answer_text": r.get("answer_text"), "final_query": r.get("final_query")} for r in rows]
     import ledger
     d = run_dir(a, label)
@@ -8063,7 +8079,7 @@ def run_tries(a, st: State, label: str) -> list[dict]:
     counts = lambda x: score_rules.counts(x.get("score") or {})  # noqa: E731
     return [{"run": label, "qid": q, **try_of(compare_rules.series_try(
                 score_rules.try_outcome(v(x), counts=counts(x))[0], score_rules.answer_outcome(v(x), counts(x)))),
-             "rows": None,
+             "rows": None, "judge_votes": (x.get("score") or {}).get("judge_votes"),
              "answer_text": (x.get("attempt") or {}).get("answer_text"),
              "final_query": (x.get("attempt") or {}).get("final_query")} for q, x in by.items()]
 
@@ -8100,6 +8116,12 @@ def unstable_findings(a, st: State, labels: list[str]) -> list:
         if not compare_rules.unstable_series(t["try"] for t in tries):
             continue
         half, why = diagnose_rules.unstable_half(tries, classes.get(q, []))
+        found = nothing_to_repair(st, q)
+        if half == "judge" and found:
+            # The repair agent read the rubric and both answers and stored nothing: the rubric is not what
+            # is flaky. R show stops asking for a repair and says what it found; a diagnosis says the rest.
+            half, why = "unknown", (f"{why}; and the repair agent found nothing to repair in its golden "
+                                    f"({found}), so the judge is not the flaky half")
         out.append(values.Finding(
             instrument="answer", scorecard_id=sc.id if sc else "", measurement_id=sc.measurement_id if sc else "",
             need="", cause=diagnose_rules.UNSTABLE_CAUSE[half], code=diagnose_rules.UNSTABLE_CODE[half],
@@ -11407,7 +11429,10 @@ def cmd_repair(a) -> int:
     --clear: the judge doubted the golden, and the question, its rubric and its
       golden are all right. No new revision: the base's runs are copied
       (<run>-cl<n>) without that doubt, and the keep rule and R candidate read
-      the copies, so both count the question by its results.
+      the copies, so both count the question by its results. For a question
+      R show named because its judging read as the flaky half, with no
+      doubt to clear, it stores that the repair agent found nothing to
+      repair: R show then stops asking and the finding asks for a diagnosis.
 
     A change of key, rubric or wording also says what its answer needs:
     `--needs "<entity ids>"` (a new case revision with those expectedEntities)
@@ -11746,6 +11771,17 @@ def clear_doubt(a, st: State, reason: str) -> int:
                       f"with.", "R decide or R reject it, then clear the doubt")
     base = rejudged(st, base_labels_now(st))
     if qid not in doubted_in(a, base, st.get("rows_dir")):
+        if qid in judging_unsettled(a, st):
+            # No doubt to clear, and R show asked for a repair because the judging read as the flaky half
+            # (paid run 9, item 6: the repair agent found the rubric right, could store nothing, and R show
+            # went on asking for it). What it found is kept, and nothing else changes: no copy, no revision.
+            st.setdefault("repairs", []).append({"qid": qid, "changed": "nothing", "reason": reason, "at": now()})
+            st.save()
+            notes(a, f"{st.wf}_repairs", f"{qid}: the repair agent found nothing to repair. {reason}")
+            print(f"# {st['target']}: {qid}: nothing to repair in its golden, as the repair agent found. R show "
+                  f"no longer asks for a repair of it and says so; its finding now asks for a diagnosis.",
+                  file=sys.stderr)
+            return 0
         raise Refused(f"the judge doubted no golden of {qid} in the base's runs, so there is no doubt to clear.",
                       "nothing to do; a doubt raised with a candidate is decided by the keep rule")
     k = int(st.get("repair_rows", 0)) + 1
