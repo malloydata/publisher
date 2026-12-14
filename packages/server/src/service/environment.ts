@@ -803,6 +803,10 @@ export class Environment {
    // before the mark still counts. A loaded copy's own mark is on its
    // materialization (PackageMaterialization.isHostOwned).
    private readonly hostOwnedVersionKeys = new Set<string>();
+   // The versions marked host-owned in memory whose registry row write
+   // failed, by `package@version`: the next bind writes it again, so a
+   // restart never binds this server's own run store for a host's version.
+   private readonly hostOwnedUnrecorded = new Set<string>();
    // Called when a version is archived, to reclaim the tables it alone owns.
    // Set by EnvironmentStore (see setVersionArchivedHook).
    private versionArchivedHook:
@@ -5931,29 +5935,54 @@ export class Environment {
    /** Forget that a host owns `versionId`: a version published again starts unmarked. */
    private forgetHostMark(packageName: string, versionId: string): void {
       this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
+      this.hostOwnedUnrecorded.delete(`${packageName}@${versionId}`);
+   }
+
+   /**
+    * Write that a host owns `versionId` to its registry row. `strict` (a
+    * host's instructed run, before it commits) throws a failed write, so the
+    * run fails rather than commit tables a restart would bind from this
+    * server's store; otherwise a failed write is logged and kept, for the
+    * next bind to write again.
+    */
+   private async recordHostOwned(
+      packageName: string,
+      versionId: string,
+      strict: boolean,
+   ): Promise<void> {
+      const versions = this.versionService;
+      if (!versions) return;
+      const key = `${packageName}@${versionId}`;
+      try {
+         await versions.markHostOwned(packageName, versionId);
+         this.hostOwnedUnrecorded.delete(key);
+      } catch (error) {
+         this.hostOwnedUnrecorded.add(key);
+         if (strict) throw error;
+         logger.warn("Could not record that a host owns a version", {
+            packageName,
+            versionId,
+            error: errMessage(error),
+         });
+      }
    }
 
    /**
     * Mark a loaded version host-owned, in memory and on its registry row
     * (which a version being published does not have yet: its publish's
     * commit records the mark, see VersionHost.hostMarked). A row that cannot
-    * be written is logged: the version is host-owned until it unloads.
+    * be written is logged and written again by the next bind
+    * ({@link recordHostOwned}); `strict` throws it instead.
     */
-   private async markHostOwned(pkg: Package): Promise<void> {
+   private async markHostOwned(pkg: Package, strict = false): Promise<void> {
       const versionId = pkg.getVersionId();
       const mz = pkg.materialization();
-      if (versionId === undefined || mz.isHostOwned()) return;
+      if (versionId === undefined) return;
+      const key = `${pkg.getPackageName()}@${versionId}`;
+      if (mz.isHostOwned() && !this.hostOwnedUnrecorded.has(key)) return;
       mz.markHostOwned();
-      this.hostOwnedVersionKeys.add(`${pkg.getPackageName()}@${versionId}`);
-      await this.versionService
-         ?.markHostOwned(pkg.getPackageName(), versionId)
-         .catch((error) =>
-            logger.warn("Could not record that a host owns a version", {
-               packageName: pkg.getPackageName(),
-               versionId,
-               error: errMessage(error),
-            }),
-         );
+      this.hostOwnedVersionKeys.add(key);
+      await this.recordHostOwned(pkg.getPackageName(), versionId, strict);
    }
 
    /**
@@ -5973,22 +6002,14 @@ export class Environment {
          versions.withVersionLock(packageName, versionId, async () => {
             this.hostOwnedVersionKeys.add(`${packageName}@${versionId}`);
             const loaded = versions.cache.peek(packageName, versionId);
+            // Strict: a run whose host mark is not on the row fails before
+            // it commits, rather than leave tables a restart would bind
+            // from this server's own store.
             if (!loaded) {
-               await versions
-                  .markHostOwned(packageName, versionId)
-                  .catch((error) =>
-                     logger.warn(
-                        "Could not record that a host owns a version",
-                        {
-                           packageName,
-                           versionId,
-                           error: errMessage(error),
-                        },
-                     ),
-                  );
+               await this.recordHostOwned(packageName, versionId, true);
                return;
             }
-            await this.markHostOwned(loaded);
+            await this.markHostOwned(loaded, true);
             if (loaded.getManifestLocation()) return;
             const mz = loaded.materialization();
             if (mz.hasBoundTableNameManifest() || mz.hasBoundExtractEntries()) {
