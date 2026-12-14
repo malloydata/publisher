@@ -106,7 +106,7 @@ export interface Binding {
    freshAsOf?: string;
    freshnessWindowSeconds?: number;
    freshnessFallback?: FreshnessFallback;
-   /** The effective `freshness.max`, stamped by the snapshot (see `stampFreshnessMax`). */
+   /** The declared `freshness.max`, stamped by the snapshot (see `withDeclaredFreshness`). */
    freshnessMaxSeconds?: number;
    /**
     * What a run-time store failure of this table does, resolved with its

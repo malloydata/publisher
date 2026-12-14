@@ -6,9 +6,12 @@ import { type BindingRecord, recordVerdicts } from "./inputs/binding_record";
 import { recordInputCheckDuration } from "./inputs/inputs_metrics";
 import { settings } from "../settings";
 import {
+   contractForms,
    contractsMalloyText,
    ContractTypeUncheckedError,
    decodeContract,
+   inferredContractsOf,
+   inputRowsOf,
    type PackageLoadInputs,
    type VersionContract,
 } from "./inputs/contract";
@@ -70,6 +73,7 @@ import {
    type ExtractDeclarationFinding,
    ExtractDeclarationsRefusedError,
    InputsGenerationStaleError,
+   InputsRefusedError,
    InvalidModelPathError,
    ManifestBindFailedError,
    PackageAdmissionRefusedError,
@@ -542,7 +546,7 @@ export function changedConnectionNames(
  * What makes two manifest binds the same bind: the manifest's location, the
  * version it binds, and a SHA-256 of every entry it holds as fetched, both
  * tiers, by source entity id (each entry whole: its table, destination,
- * freshness, contract, digests and build fields), and of the configuration
+ * `dataAsOf`, contract, digests and build fields), and of the configuration
  * of each storage destination those entries name, as the environment holds
  * it now. Any difference in any of them binds in full
  * ({@link Environment.bindManifest}).
@@ -4439,8 +4443,10 @@ export class Environment {
     * load of a published version that has no contract yet, from its own
     * folder, which captures the contract and returns it, in both forms, for
     * the host to keep and name as `contractLocation` from then on. The
-    * version being served is left as it is. Refused for a version that has a
-    * readable contract, stored or at a location.
+    * version being served is left as it is. A standalone version that
+    * stored its own contract, with no location that reads, answers that
+    * one, writing nothing. Refused for a version whose location reads, and for a
+    * standalone one whose stored contract is for other content.
     */
    public async captureVersionContract(
       packageName: string,
@@ -4502,10 +4508,45 @@ export class Environment {
               () => false,
            )
          : false;
+      // A standalone version that captured its own contract, with no
+      // location named or one that cannot be read now: the capture load
+      // answers the contract it stored, as a host's capture answers its own,
+      // so a host can backfill it or recover a lost location. Nothing is
+      // written, recompiled or re-baselined (item 26): it answers the same
+      // until a location that reads is named.
+      if (
+         !version.hostOwned &&
+         !locationReadable &&
+         storedReadable &&
+         stored!.contentHash === version.contentHash
+      ) {
+         const contract = decodeContract(JSON.parse(stored!.contract!));
+         return {
+            inferredContracts: inferredContractsOf(contract),
+            inputs: inputRowsOf(contract),
+            contract: contractForms(contract),
+         };
+      }
+      // Once a location is recorded it is the version's contract, as a load
+      // reads it (`versionContractFor`): a copy loaded does not count, so an
+      // unreadable location with no stored capture is captured again.
       const hasContract =
          locationReadable ||
          (!version.hostOwned &&
+            !stored?.contractLocation &&
             (storedReadable || resident?.getInputContract() !== undefined));
+      // A stored contract captured from other content is not this
+      // version's, and is never captured over (item 26).
+      if (
+         !locationReadable &&
+         !version.hostOwned &&
+         storedReadable &&
+         stored!.contentHash !== version.contentHash
+      ) {
+         throw new BadRequestError(
+            `Version ${versionId} of package ${packageName} has a stored contract captured from other content, which is not this version's. Load the version once (any read of it captures this content's contract in its place) and send the capture load again, or name the version's contract with contractLocation.`,
+         );
+      }
       if (hasContract) {
          throw new BadRequestError(
             `Version ${versionId} of package ${packageName} already has a contract; strict=true reloads only a version with none.`,
@@ -4568,6 +4609,23 @@ export class Environment {
       );
       try {
          const answer = capture.inputsAnswer();
+         // A capture its findings refused (a declared type the check cannot
+         // declare): the author's to fix, answered with them, never as a
+         // server failure.
+         const findings = capture
+            .getInputFindings()
+            .filter((f) => f.code === "load-input-type-unchecked");
+         if (!answer.contract && findings.length > 0) {
+            throw new InputsRefusedError(findings.map(statusFinding), {
+               message: `Version ${versionId} of package ${packageName} loaded, but no contract could be captured: ${findings
+                  .map((f) => `${f.message} ${f.why}`)
+                  .join(" ")}`,
+               suggestions: [
+                  "The model declares a type for an input that the binding check cannot verify, so no contract could be captured. The findings name the input and its columns.",
+                  "The package author must change that declaration to types the check can verify, then publish a new version. Sending the capture load again answers the same.",
+               ],
+            });
+         }
          if (!answer.contract) {
             throw new Error(
                `Version ${versionId} of package ${packageName} loaded, but no contract was captured.`,

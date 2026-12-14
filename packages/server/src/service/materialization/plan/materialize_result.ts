@@ -16,13 +16,10 @@
  * This module reads the note and writes the `#@ persist` line its build
  * companion carries in place of the author's.
  *
- * Invalid, failing the publish and the load: a note that does not parse
- * (`materialize-<view|query>-unparseable`); an unknown or retired key
- * (`materialize-unknown-key`, `materialize-retired-key`), `storage=` among
- * the retired ones here; `inline=`, which lays a source's joins into its
+ * Invalid, failing the publish and the load: a note that does not parse; an
+ * unknown or retired key; `inline=`, which lays a source's joins into its
  * table; an incremental key, since a result is rebuilt whole; an `@env.`
- * reference, a value of the wrong shape and an unusable `name=`
- * (`materialize-<view|query>-invalid`).
+ * reference, a value of the wrong shape and an unusable `name=`.
  */
 
 import { Annotations } from "@malloydata/malloy";
@@ -52,7 +49,6 @@ export interface ResultProblem {
    problem: string;
 }
 
-/** The rewrite for `storage=` on a view or named query. */
 const RESULT_STORAGE_RETIRED =
    'write #(extract) into="<connection>.<table>" in place of #(materialize) ' +
    "to copy the result into a managed database: storage= is retired, and a " +
@@ -61,7 +57,6 @@ const RESULT_STORAGE_RETIRED =
 /** `#@ persist` keys that make a build incremental: a result rebuilds whole. */
 export const INCREMENTAL_KEYS = ["watermark", "merge_key", "lookback"] as const;
 
-/** The `#(materialize)` notes among `notes`. */
 export function materializeNotes(
    notes: readonly AnnotationNote[],
 ): AnnotationNote[] {
@@ -70,7 +65,7 @@ export function materializeNotes(
 
 /**
  * The `#@ persist` line a `#(materialize)` result declaration builds with,
- * or why the declaration is invalid. `notes` are its `#(materialize)` notes.
+ * or why the declaration is invalid.
  */
 export function readMaterializeResult(
    notes: readonly AnnotationNote[],

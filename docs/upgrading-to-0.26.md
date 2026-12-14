@@ -3,16 +3,17 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# Upgrading to 0.27.0
+# Upgrading to 0.26.0
 
-0.27.0 is expected to carry freshness design v1 ([freshness](freshness.md)). This guide lists each
-behaviour change by who has to act. It is filled in as the changes merge.
+0.26.0 carries freshness design v1 ([freshness](freshness.md)): its new load failures warn in
+0.26.0 and fail the load in 0.27.0. This guide lists each behaviour change by who has to act. It is
+filled in as the changes merge.
 
 ## 1. Package authors (models)
 
 ### Refresh and status (freshness design v1)
 
-| Written                                                                                                                                | 0.26.x                                                                                                         | 0.27.0                                                                                                                                                                                                                               | What to do                                                                                                                  |
+| Written                                                                                                                                | 0.25.x                                                                                                         | 0.26.0                                                                                                                                                                                                                               | What to do                                                                                                                  |
 | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
 | `materialization.schedule` in `publisher.json` with `scope` `package` (the default)                                                    | Fails a publish; a published version loads with a warning, and the scheduler skips it                          | Loads and fires: a schedule holds in either scope                                                                                                                                                                                    | Nothing. A `"scope": "version"` added only to satisfy the old rule can stay or go                                           |
 | A schedule beside `freshness.fallback` or `freshness.max` and no window (on the package or a source)                                   | Fails a publish                                                                                                | Allowed. Under a schedule `freshness.max` is optional and has no default bound                                                                                                                                                       | Nothing                                                                                                                     |
@@ -21,6 +22,6 @@ behaviour change by who has to act. It is filled in as the changes merge.
 
 ## 2. API clients and hosts
 
-| Field                                                                         | 0.26.x              | 0.27.0                                                                                                      |
+| Field                                                                         | 0.25.x              | 0.26.0                                                                                                      |
 | ----------------------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Serve verdicts and `materializationSummary` items (package status, `/status`) | No freshness fields | `freshnessWindow`, `freshnessOrigin`, `freshnessState`, `nextDueAt`, `lastSkipReason` on each planned table |

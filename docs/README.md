@@ -118,7 +118,7 @@ Skeletons, nothing shipped: each records what is decided elsewhere and lists the
 
 | Doc | Read it when you want to… |
 | --- | --- |
-| [freshness.md](freshness.md) | See the freshness and scheduling pass: the keys every stored-table annotation carries, what is decided, and what is open. |
+| [freshness.md](freshness.md) | Freshness and scheduling: what 0.25.0 does, the planned freshness design v1, and where they differ. |
 | [build-runner.md](build-runner.md) | See the proposed build runner: a Publisher started for exactly one build, which never serves queries. |
 | [materialization-architecture.md](materialization-architecture.md) | See the runtime contracts every built table shares (plan, instruction, run, manifest, status, serve verdict) and where today's code departs from them. |
 | [binding-unification-design.md](binding-unification-design.md) | See how stored tables and extracts converge on one binding decision at the query pin and one relation map at SQL generation, and the PR that removes each remaining duplicate. |

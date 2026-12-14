@@ -14,10 +14,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"grants\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "message": "#@ persist source \"grants\": `name`, `freshness` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "pvj.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"pvj_grants_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"pvj_grants_t\" freshness.window=\"1h\" freshness.fallback=\"live\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "grants"
       },
@@ -187,6 +187,8 @@
           }
         ],
         "persist": {
+          "freshness.fallback": "live",
+          "freshness.window": "1h",
           "name": "pvj_grants_t"
         },
         "persistSynonym": true,
@@ -497,7 +499,10 @@
         ],
         "connectionName": "orders_pg",
         "dialect": "duckdb",
-        "freshness": null,
+        "freshness": {
+          "fallback": "live",
+          "window": "1h"
+        },
         "modelPath": "pvj.malloy",
         "name": "grants",
         "origin": "materialize",

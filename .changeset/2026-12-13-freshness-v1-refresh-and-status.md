@@ -9,4 +9,4 @@ Freshness v1, refresh and status: a schedule in either scope, skipped refreshes 
 - **A value index re-reads a dimension over a live source on its `#(index) freshness.window`, else the package default window, else the package schedule, else every 24 hours** (a default for indexes only). The first request after a read is due rebuilds the index behind the one answering, re-reading only what is due.
 - **Status reports each stored table's freshness:** `freshnessWindow`, `freshnessOrigin`, `freshnessState`, `nextDueAt` and `lastSkipReason` on serve verdicts and materialization summary items.
 
-See [upgrading to 0.27](docs/upgrading-to-0.27.md) and [freshness](docs/freshness.md).
+See [upgrading to 0.26](docs/upgrading-to-0.26.md) and [freshness](docs/freshness.md).
