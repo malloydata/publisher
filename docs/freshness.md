@@ -183,6 +183,15 @@ fields on each serve verdict and materialization summary item: `freshnessWindow`
 `freshnessOrigin` (`table` or `package`), `freshnessState` (`fresh`, `stale` or `expired`),
 `nextDueAt` and `lastSkipReason`. See [upgrading to 0.26.0](upgrading-to-0.26.md).
 
+**The skip in 0.26.0 is narrow.** A run checks its inputs before anything else. Every stored table
+it reads that is past the reader's window is rebuilt first, and then the reader is rebuilt too: a
+rebuilt input always counts as new data. So in windows mode a table is skipped only when none of its
+inputs is rebuilt in that run, for example the upstreams a run of named sources pulls in and
+carries. Under a schedule every input is rebuilt when the cron fires, so nothing built over them is
+skipped. Publisher cannot yet tell that an input's source data is unchanged without rebuilding it.
+The skip becomes useful with `freshness.check` in 0.27.0 (§3.8), which can confirm that an input has
+not changed without rebuilding it.
+
 ### 3.4 Chains
 
 A stored table that reads another stored table must have a window at least as long as its input's.
