@@ -128,36 +128,24 @@ one source holds every field of one route.
 
 Measure sends each stored try's calls again, each as it was sent: a search under its own scope, a listing
 as a listing (`chain.searched_workload`, `boxes/measure_search.py`). Nothing is merged. It refuses an item
-that carries a golden. Before the first call it waits until the server ranks a search (`wait_ready`): after
-a load or a reload get_context answers `retrieval: indexing`, on a lexical server too. Past the bound it
-stops and nothing is recorded. R refuses to compare a check in which a call errored. An item no run searched for keeps the set's own `searchTargets`, as one try of one call.
+that carries a golden. It first waits until the server ranks a search (`wait_ready`), and past the bound
+records nothing. R refuses to compare a check in which a call errored. An item no run searched for keeps
+the set's own `searchTargets`, as one try of one call.
 
 Score reads each try against the item's routes for the Subject's model version (`pin.routes_for`), and says
-how the try got its fields: `first_search`, `later_search` (a later search, or the searches together),
-`listing` (only a listing or an enumeration returned a field), or `never`. A question whose routes name
-something lacking has `no_route`, with what it lacks: a definition (a gap in the model) or data. A question
-the model lacks a definition for is on the ladder once a right answer gave it a route
-(`score_rules.no_route`). A try that
-cannot be read is `undecided`: a request failed, a response was not recorded, there are no routes for this
-model version, or a field came back only on a source where the route's query could not be run. An item's
-status is the lowest rung of its tries, and its score the mean height of them. Each try keeps the source
-that held everything and its rank among the sources that call returned, the fields still missing, and how
-the searches were ranked. An undecided item still counts in `items`.
+how the try got its fields: `first_search`, `later_search`, `listing` or `never`. A question with no field
+to search for has `no_route` (`score_rules.no_route`), and a try that cannot be read is `undecided`. An
+item's status is the lowest rung of its tries, and its score the mean height of them. Each try keeps the
+source that held everything, its rank, the fields still missing, and how the searches were ranked.
 
-A route is a source and the fields read on it, and a question has several (`golden_routes.py`): the golden
-agent's, each published source built on a route's source where the route's query gives the golden's value
-(a copy is just another route), and the source and fields a right answer's final query read. When a script
-finds the golden's value in that query's rows the route `reproduces`. When none can, it is kept in state
-`runs`, marked `attested_by: judges`, and listed by `R show` and the Search page as "taken from a right
-answer, value not checked by a script". The same name on another source, or a name only in a description,
-is not the field.
+A question has several routes (`golden_routes.py`): the golden agent's, a published source built on a
+route's source where the same query gives the golden's value, and the source and fields a right answer's
+final query read. The last `reproduces` when a script finds the value, else it `runs`, marked
+`attested_by: judges`, and `R show` lists it. The same name on another source is not the field.
 
-The number is said in one sentence, in questions, per stored try (`score_rules.search_sentence`). The
-answer run's Score reads the same measure off the calls its own agent made (`score_search.reading`). A try
-the judges called right is also read by the fields its own final query read (`score_answer.own_route`), so
-it reads `never` only when that query read a field no search or listing returned. The sentence then says
-how many of those read the field's name in a description, or in a package guide the answerer fetched
-(`measure_answer.guide_tokens`).
+The number is said in one sentence, per stored try (`score_rules.search_sentence`). The answer run's Score
+reads the same measure off its own agent's calls (`score_search.reading`), and reads a right try by its
+own final query's fields too (`score_answer.own_route`).
 
 The keep rule is `decide.SEARCH_RULE`, written as data, version 3: every item is judged on both sides or
 neither (else the decision is undecided); no aimed item moved down the ladder and at least one moved up
