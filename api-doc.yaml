@@ -5669,11 +5669,17 @@ components:
             equals the copy's own, compared on its inputs alone (when each was
             captured and the format it was written in do not count), the copy
             adopts the location in place and serves on, with no load.
-            Otherwise the bind loads the version against the new contract
-            within the request, as a placement does, and the new copy takes
-            the old one's place once it has loaded; a load that fails leaves
-            the old copy serving and answers the load's error, with nothing
-            bound. The 200 body describes the copy serving.
+            Otherwise the bind loads a new copy against the new contract
+            within the request, beside the old one, which serves until the
+            new copy takes its place once it has loaded and bound (a
+            placement, by contrast, unloads the old copy before it loads).
+            A load that fails leaves the old copy serving and answers the
+            load's error, with nothing bound and the row as it was. While it
+            loads, the version holds two copies in memory, so under memory
+            back-pressure the bind answers 503 `ADMISSION_REFUSED`, with the
+            old copy still serving and the row as it was. A bind that a delete or an
+            archive of the version overtakes while it loads answers 404 or
+            410. The 200 body describes the copy serving.
         bindingRecord:
           $ref: "#/components/schemas/BindingRecord"
           description: >-

@@ -3763,14 +3763,32 @@ export class Environment {
             // compared with (VersionHost.recordContractLocation).
             recordContractLocation: async (packageName, version, location) => {
                const contract = await this.readContractLocationFor(location);
-               const restore = await this.recordVersionContractLocation(
+               // With no store to record it in, nothing puts back the
+               // verdicts a load in the request keeps (a bind's load in
+               // place of the copy served): the restore does, here.
+               const verdictKey = versionInputsKey(
+                  packageName,
+                  version.versionId,
+               );
+               const storeless =
+                  !this.contractStore || this.boundEnvironmentId === null;
+               const verdictsBefore = this.lastVerdicts.get(verdictKey);
+               const restoreRow = await this.recordVersionContractLocation(
                   packageName,
                   version,
                   location,
                   true,
                );
                return {
-                  restore,
+                  restore: async () => {
+                     await restoreRow();
+                     if (!storeless) return;
+                     if (verdictsBefore) {
+                        this.lastVerdicts.set(verdictKey, verdictsBefore);
+                     } else {
+                        this.lastVerdicts.delete(verdictKey);
+                     }
+                  },
                   sameContract: (loaded) => {
                      const own = loaded.getInputContract();
                      return (

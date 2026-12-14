@@ -21,6 +21,7 @@ import {
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment";
 import { Package } from "../package";
+import type { BindingRecord } from "./binding_record";
 import {
    CONTRACT_FORMAT_VERSION,
    sameContractInputs,
@@ -50,13 +51,15 @@ function source(): string {
    return dir;
 }
 
-async function newEnvironment(): Promise<Environment> {
+async function newEnvironment({
+   storeless = false,
+}: { storeless?: boolean } = {}): Promise<Environment> {
    const env = await Environment.create("testEnv", envPath, []);
    env.bindVersions(repo, ENV_ID, {
       downloaderFor: (_packageName, location) => async (stagingPath) => {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
-      contracts: store,
+      ...(storeless ? {} : { contracts: store }),
    });
    opened.push(env);
    return env;
@@ -297,6 +300,84 @@ describe("a manifest bind naming a contract location", () => {
          ?.deref();
       expect(pending === undefined || pending === first).toBe(true);
    });
+});
+
+describe("a bind that fails after loading a copy in place of the one served", () => {
+   /** What the environment keeps of the version's binding record and verdicts. */
+   function held(env: Environment) {
+      const internals = env as unknown as {
+         appliedGenerations: Map<string, number>;
+         lastVerdicts: Map<string, unknown>;
+      };
+      const key = JSON.stringify([PKG, V]);
+      return {
+         applied: internals.appliedGenerations.get(key),
+         lastVerdicts: internals.lastVerdicts.get(key),
+         setLastVerdicts: (v: unknown) => internals.lastVerdicts.set(key, v),
+      };
+   }
+
+   /** A record refusing the copy's one input. */
+   function refusing(copy: Package): BindingRecord {
+      const [input] = copy.getInputContract()!.inputs;
+      return {
+         generation: 7,
+         handles: [
+            {
+               connectionName: input.connectionName,
+               handle: input.handle,
+               verdict: "refused",
+               reason: "refused",
+               findings: [
+                  {
+                     id: "0123456789abcdef",
+                     scope: "source",
+                     cause: "origin",
+                     code: "load-table-missing",
+                     severity: "error",
+                     message: "gone",
+                     why: "",
+                     phase: "load",
+                     detectedAt: "2026-12-12T00:00:00.000Z",
+                  },
+               ],
+            },
+         ],
+      } as BindingRecord;
+   }
+
+   for (const storeless of [false, true]) {
+      it(`leaves the copy served, its verdicts and the applied generation as they were${storeless ? ", with no contract store" : ""}`, async () => {
+         const env = await newEnvironment({ storeless });
+         const first = await publish(env, source());
+         const hosted = hostContract(first, "after-load.json", otherInputs);
+         const sentinel = { contentHash: "sentinel", verdicts: new Map() };
+         held(env).setLastVerdicts(sentinel);
+         const verdictsBefore = first.getInputVerdicts();
+         const creates = spyOn(Package, "create");
+         try {
+            await expect(
+               env
+                  .getVersionService()!
+                  .setManifest(
+                     PKG,
+                     V,
+                     path.join(envPath, "absent-manifest.json"),
+                     hosted,
+                     refusing(first),
+                  ),
+            ).rejects.toThrow();
+            expect(creates).toHaveBeenCalledTimes(1);
+         } finally {
+            creates.mockRestore();
+         }
+         expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(first);
+         expect(first.getInputVerdicts()).toBe(verdictsBefore);
+         expect(first.refusedInputCount()).toBe(0);
+         expect(held(env).applied).toBeUndefined();
+         expect(held(env).lastVerdicts).toBe(sentinel);
+      });
+   }
 });
 
 describe("a placement naming a contract location", () => {

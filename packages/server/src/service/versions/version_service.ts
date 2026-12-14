@@ -1801,6 +1801,9 @@ export class VersionService<P = unknown> {
             : undefined;
       const restoreContractLocation = recorded?.restore;
       const resident = this.cache.peek(packageName, versionId);
+      // Read with the copy: a delete, an archive or a memory unload while
+      // the bind loads a copy in its place bumps it (replaceCopy).
+      const generation = this.cache.generationOf(packageName, versionId);
       // A copy loaded already compiled against the contract location it
       // loaded with. Naming another, it adopts that one in place when the
       // contract there equals its own; otherwise it must load again, which
@@ -1818,6 +1821,10 @@ export class VersionService<P = unknown> {
       let loaded = resident;
       // The copy this bind loads in place of `resident`, until it is served.
       let fresh: P | undefined;
+      // `resident` left the cache before the bind reached it (a memory
+      // unload): the bind binds the copy cached now, which it may have
+      // loaded itself.
+      let residentLeft = false;
       // Whether the manifest row has been written: a failure before it
       // (the binding record's check) leaves the copy loaded under the
       // manifest the version serves now as it is.
@@ -1863,17 +1870,39 @@ export class VersionService<P = unknown> {
             loaded = fresh;
          }
          loaded ??= await this.loadOrRefuse(packageName, versionId);
+         // A memory unload may have released `resident` since it was read:
+         // never bind a released copy.
+         if (fresh === undefined && resident !== undefined) {
+            const now = this.cache.peek(packageName, versionId);
+            if (now !== resident) {
+               residentLeft = true;
+               loaded =
+                  now ?? (await this.loadOrRefuse(packageName, versionId));
+            }
+         }
          // The bind's binding record (docs/inputs.md, §3, I16), applied
          // before the manifest binds: one naming a handle the version does
          // not read is refused with nothing bound. Its flags stand if the
-         // bind then fails, as a push's would.
+         // bind then fails, as a push's would. A copy this bind loads in
+         // place of another is only checked here: the record applies once it
+         // serves, so a bind that fails first leaves the copy served, its
+         // verdicts and the applied generation as they were.
          if (bindingRecord) {
-            host.applyBindingRecord?.(
-               packageName,
-               versionId,
-               loaded,
-               bindingRecord,
-            );
+            if (fresh !== undefined) {
+               host.checkBindingRecord?.(
+                  packageName,
+                  versionId,
+                  fresh,
+                  bindingRecord,
+               );
+            } else {
+               host.applyBindingRecord?.(
+                  packageName,
+                  versionId,
+                  loaded,
+                  bindingRecord,
+               );
+            }
          }
          if (
             (resident !== undefined && fresh === undefined) ||
@@ -1886,9 +1915,24 @@ export class VersionService<P = unknown> {
             });
          }
          if (fresh !== undefined) {
-            this.replaceCopy(packageName, versionId, fresh);
+            const served = fresh;
+            await this.replaceCopy(
+               packageName,
+               versionId,
+               served,
+               generation,
+               current,
+            );
             fresh = undefined;
-         } else if (adopt && resident !== undefined) {
+            if (bindingRecord) {
+               host.applyBindingRecord?.(
+                  packageName,
+                  versionId,
+                  served,
+                  bindingRecord,
+               );
+            }
+         } else if (adopt && !residentLeft && resident !== undefined) {
             host.adoptContractLocation?.(resident, contractLocation);
          }
          return loaded;
@@ -1931,13 +1975,14 @@ export class VersionService<P = unknown> {
          // cache (its connections drain before release) and the next read
          // loads against the restored one (docs/inputs.md, decided
          // 2026-12-12).
+         const loadedHere = resident === undefined || residentLeft;
          if (
-            resident === undefined &&
+            loadedHere &&
             loaded !== undefined &&
             restoreContractLocation !== undefined
          ) {
             this.cache.evict(packageName, versionId);
-         } else if (written && resident === undefined && loaded !== undefined) {
+         } else if (written && loadedHere && loaded !== undefined) {
             await host
                .bindVersionManifest(loaded, current.manifestPath, {
                   withoutFetch: true,
@@ -1956,14 +2001,60 @@ export class VersionService<P = unknown> {
    /**
     * Serve `fresh`, loaded off the cache, in place of the copy cached now,
     * which is released (its connections drain as an eviction's do). A load
-    * in flight for the version is overtaken, as by an evict. A copy that
-    * left the cache meanwhile (a memory unload) was released as it left.
+    * in flight for the version is overtaken, as by an evict.
+    *
+    * Only if nothing took the version out of the cache since `generation`
+    * was read. A delete or an archive did: refused (404, 410), and the
+    * caller releases `fresh`, so a deleted version's copy never returns to
+    * the cache. A memory unload did, with the row still the one the bind
+    * loaded: `fresh` serves. A version published again since is refused.
     */
-   private replaceCopy(packageName: string, versionId: string, fresh: P): void {
-      const detached = this.cache.detach(packageName, versionId);
-      this.cache.put(packageName, versionId, fresh);
-      if (detached !== undefined) {
-         this.requireHost().releaseVersion(packageName, versionId, detached);
+   private async replaceCopy(
+      packageName: string,
+      versionId: string,
+      fresh: P,
+      generation: number,
+      expected: Version,
+   ): Promise<void> {
+      let swap = this.cache.replaceIfGeneration(
+         packageName,
+         versionId,
+         fresh,
+         generation,
+      );
+      if (swap === undefined) {
+         const now = this.cache.generationOf(packageName, versionId);
+         const row = await this.registry.getVersion(
+            this.environmentId,
+            packageName,
+            versionId,
+         );
+         if (!row) throw versionNotFound(packageName, versionId);
+         if (row.archived) throw versionArchived(packageName, versionId);
+         if (
+            row.contentHash === expected.contentHash &&
+            row.createdAt.getTime() === expected.createdAt.getTime()
+         ) {
+            swap = this.cache.replaceIfGeneration(
+               packageName,
+               versionId,
+               fresh,
+               now,
+            );
+         }
+         if (swap === undefined) {
+            throw new PackageVersionError(
+               "VERSION_CONFLICT",
+               `Version ${versionId} of package ${packageName} changed while the bind loaded it; send the bind again.`,
+            );
+         }
+      }
+      if (swap.previous !== undefined) {
+         this.requireHost().releaseVersion(
+            packageName,
+            versionId,
+            swap.previous,
+         );
       }
       this.reportLoaded(packageName, versionId, fresh);
    }
