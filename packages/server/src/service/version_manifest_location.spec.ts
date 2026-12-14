@@ -47,6 +47,7 @@ import { parsePackageName, VersionRef } from "./identity";
 import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "./package";
 import { setTransientRetryPolicyForTesting } from "./transient_retry";
+import { ManifestUnusableError } from "./materialization/run/manifest_loader";
 
 const ENV = "testEnv";
 const ENV_ID = "env-1";
@@ -993,5 +994,139 @@ describe("a local run of a host-bound package or version", () => {
       expect(tableOf(solo, soloId)).toBeUndefined();
       expect(await total(solo)).toBe(1);
       expect(resolver).not.toHaveBeenCalled();
+   });
+});
+
+describe("a host-owned version whose manifest fetch fails at load", () => {
+   type Fetcher = {
+      fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+   };
+   const unavailable = () =>
+      Object.assign(new Error("Service Unavailable"), { code: 503 });
+
+   /** The fetch throws `error` this many times, then reads the store. */
+   function failFetches(times: number, error: () => unknown) {
+      const fetcher = env as unknown as Fetcher;
+      const real = fetcher.fetchManifestEntriesWithTimeout.bind(env);
+      let left = times;
+      return spyOn(
+         fetcher,
+         "fetchManifestEntriesWithTimeout",
+      ).mockImplementation(async (location: string) => {
+         if (left > 0) {
+            left--;
+            throw error();
+         }
+         return real(location);
+      });
+   }
+
+   /** 1.0.0 bound to a host manifest, its table read: what it serves. */
+   async function hostBound(): Promise<{
+      id: string;
+      host: string;
+      digest: string | null | undefined;
+   }> {
+      const id = await publishLive("1.0.0");
+      const host = writeManifest("host.json", id, "summary_host");
+      await versions().setManifest(PKG, "1.0.0", host);
+      const pkg = await loadedVersion("1.0.0");
+      await storeTables(pkg);
+      expect(await total(pkg)).toBe(42);
+      return {
+         id,
+         host,
+         digest: pkg.getOperationalFields().boundManifestDigest,
+      };
+   }
+
+   it("binds the manifest it last bound on this server, and keeps serving its tables", async () => {
+      const { id, host, digest } = await hostBound();
+      expect(digest).toBeString();
+      const fetch = failFetches(Number.POSITIVE_INFINITY, unavailable);
+      try {
+         // A reload (or a load after a memory unload) while the store is down.
+         const reloaded = await loadAfresh("1.0.0");
+         expect(fetch).toHaveBeenCalled();
+         expect(tableOf(reloaded, id)).toBe('"summary_host"');
+         expect(await total(reloaded)).toBe(42);
+         // Reported as bound, by the digest of the manifest it bound.
+         expect(reloaded.getOperationalFields()).toMatchObject({
+            manifestBindingStatus: "bound",
+            boundManifestUri: host,
+            boundManifestDigest: digest,
+         });
+      } finally {
+         fetch.mockRestore();
+      }
+   });
+
+   it("serves live, bind_failed, with no manifest bound before on this server, and binds once the store answers", async () => {
+      const { id } = await hostBound();
+      setTransientRetryPolicyForTesting({
+         firstDelayMs: 50,
+         maxDelayMs: 100,
+         windowMs: 5_000,
+      });
+      // A restart: this server has bound nothing yet.
+      await env.closeAllConnections();
+      env = await bootEnvironment();
+      const fetch = failFetches(1, unavailable);
+      try {
+         const restarted = await loadedVersion("1.0.0");
+         expect(restarted.getOperationalFields().manifestBindingStatus).toBe(
+            "bind_failed",
+         );
+         // The store answers again: the background retry binds it.
+         const deadline = Date.now() + 15_000;
+         while (
+            restarted.getOperationalFields().manifestBindingStatus !== "bound"
+         ) {
+            if (Date.now() > deadline) throw new Error("never bound again");
+            await new Promise((resolve) => setTimeout(resolve, 50));
+         }
+         expect(tableOf(restarted, id)).toBe('"summary_host"');
+         // A restart's DuckDB starts empty: its tables, once read, serve.
+         await storeTables(restarted);
+         expect(await total(restarted)).toBe(42);
+      } finally {
+         fetch.mockRestore();
+         setTransientRetryPolicyForTesting(undefined);
+      }
+   });
+
+   it("never stands in for a location that holds no manifest", async () => {
+      const { id } = await hostBound();
+      const fetch = failFetches(
+         Number.POSITIVE_INFINITY,
+         () => new ManifestUnusableError("not_found", "No build manifest"),
+      );
+      try {
+         const reloaded = await loadAfresh("1.0.0");
+         expect(tableOf(reloaded, id)).toBeUndefined();
+         expect(reloaded.getOperationalFields().manifestBindingStatus).toBe(
+            "bind_failed",
+         );
+         expect(await total(reloaded)).toBe(1);
+      } finally {
+         fetch.mockRestore();
+      }
+   });
+
+   it("has nothing to fall back to once the host cleared its manifest", async () => {
+      const { id, host } = await hostBound();
+      await versions().setManifest(PKG, "1.0.0", null);
+      // The host names the same location again, as the store goes down.
+      const fetch = failFetches(Number.POSITIVE_INFINITY, unavailable);
+      try {
+         await versions()
+            .setManifest(PKG, "1.0.0", host)
+            .catch(() => {});
+         const reloaded = await loadAfresh("1.0.0");
+         expect(tableOf(reloaded, id)).toBeUndefined();
+         expect(await total(reloaded)).toBe(1);
+      } finally {
+         fetch.mockRestore();
+      }
    });
 });

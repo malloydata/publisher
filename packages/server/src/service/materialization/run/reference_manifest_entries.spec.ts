@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -10,6 +10,7 @@ import {
    ManifestCommitter,
    referenceManifestToEntries,
 } from "./manifest_committer";
+import * as manifestLoader from "./manifest_loader";
 
 describe("referenceManifestToEntries", () => {
    it("seeds a reference as a table on its warehouse connection", () => {
@@ -281,5 +282,38 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
       );
       expect(carried.up?.builtAt).toBe("2026-11-20T00:00:00.000Z");
       expect(carried.up?.mergeKeyNotUnique).toBeUndefined();
+   });
+});
+
+describe("seedFromBoundManifest's fetch", () => {
+   it("is bounded by the manifest fetch deadline, so a blackholed store cannot hold the run", async () => {
+      const fetch = spyOn(
+         manifestLoader,
+         "fetchManifestEntries",
+      ).mockImplementation(async () => {
+         throw new manifestLoader.ManifestFetchTimeoutError(
+            "gs://bucket/m.json",
+            manifestLoader.MANIFEST_FETCH_TIMEOUT_MS,
+         );
+      });
+      try {
+         const carried: Record<string, ManifestEntry> = {};
+         // Best-effort: the timeout is logged and the run goes on unseeded.
+         await new ManifestCommitter({} as never).seedFromBoundManifest(
+            carried,
+            {
+               getPackageMetadata: () => ({
+                  manifestLocation: "gs://bucket/m.json",
+               }),
+            },
+            [],
+         );
+         expect(carried).toEqual({});
+         expect(fetch).toHaveBeenCalledWith("gs://bucket/m.json", {
+            timeoutMs: manifestLoader.MANIFEST_FETCH_TIMEOUT_MS,
+         });
+      } finally {
+         fetch.mockRestore();
+      }
    });
 });

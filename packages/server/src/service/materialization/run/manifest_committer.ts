@@ -43,7 +43,11 @@ import {
    SourceFailure,
    entryDestination,
 } from "../domain/types";
-import { fetchManifestEntries, splitManifestEntries } from "./manifest_loader";
+import {
+   fetchManifestEntries,
+   MANIFEST_FETCH_TIMEOUT_MS,
+   splitManifestEntries,
+} from "./manifest_loader";
 import { type RunLifecycle } from "./run_lifecycle";
 import { readRunHistory } from "../../versions/run_history";
 
@@ -485,7 +489,11 @@ export class ManifestCommitter {
       if (!manifestLocation) return;
       let fetched;
       try {
-         fetched = await fetchManifestEntries(manifestLocation);
+         // Bounded as a bind's fetch is: a blackholed store must not hold
+         // the run, and its build lane, until the SDK gives up.
+         fetched = await fetchManifestEntries(manifestLocation, {
+            timeoutMs: MANIFEST_FETCH_TIMEOUT_MS,
+         });
       } catch (err) {
          logger.warn(
             "Build upstream resolution: bound manifest fetch failed; ignoring",
