@@ -65,9 +65,11 @@ A run refreshes tables. It is started on demand, by the opt-in
 a table the moment its window passes.
 
 - A run carries forward a table whose definition is unchanged and which is inside its window. It
-  rebuilds a table past its window, and a table that declares a window and whose entry has no
-  `dataAsOf`. It also rebuilds a carried table when the run rebuilds a stored table it was built
-  from.
+  rebuilds a table past its window, and a stored table whose entry has no `dataAsOf` (built before
+  tables were stamped), window or none. It also rebuilds a carried table when the run rebuilds a
+  stored table it was built from.
+- An extract is never carried: every standalone run over the package builds a new generation of
+  each extract it does not refuse ([extracts](extracts.md#stored-tables-over-an-extract)).
 - A run does not check whether a table's inputs have new data. A scheduled fire rebuilds every
   table, carrying none forward (an incremental table still takes its delta).
 - When a host drives builds, the host decides when to build and its manifest supplies each table's
@@ -289,7 +291,7 @@ In order:
 | Under a schedule, `freshness.max` shorter than the gap between firings | nothing checks it | fails the load |
 | Schedule and `scope` | a schedule requires `"scope": "version"` | no longer required |
 | Reader fresher than its input | loads; anchored at the input's age (§2.5) | fails the load on a direct link; a warning on a link through a view, a named query or a rollup's join |
-| Table built only from stored tables, inputs unchanged | rebuilt when past its window, when it declares a window and has no `dataAsOf`, when the run rebuilds an input, or on every scheduled fire | skipped |
+| Table built only from stored tables, inputs unchanged | rebuilt when past its window, when its entry has no `dataAsOf` (window or none), when the run rebuilds an input, or on every scheduled fire | skipped |
 | `#(index)` `freshness.fallback`, `refresh` | accepted, checked, reported; Publisher acts on none of them | `fallback` fails the load; `refresh` removed |
 | `#(index)` window | reported; Publisher does not act on it | over a live source: refreshes the index; over a stored table: fails the load |
 | Live-source index values | re-read at an index build once the read is 24 hours old or its definition or bound data changed | its window, else the package default window, else the package schedule |
