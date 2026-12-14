@@ -42,6 +42,7 @@ import {
    internalErrorToHttpError,
    ManifestBindFailedError,
    MaterializationConflictError,
+   PackageLoadTimeoutError,
 } from "../errors";
 import { parsePackageName, VersionRef } from "./identity";
 import { QueryPrivileges } from "./model_query_request";
@@ -853,6 +854,48 @@ describe("a local run of a host-bound package or version", () => {
             ),
          ).toBe(true);
          expect([lost, cache.isLoaded(PKG, "1.0.0")]).toEqual([1, false]);
+      } finally {
+         setTransientRetryPolicyForTesting(undefined);
+      }
+   }, 30_000);
+
+   it("retries a rebind whose recompile ran out of time, and keeps the version serving past the retries", async () => {
+      setTransientRetryPolicyForTesting({ windowMs: 0 });
+      try {
+         await publish("1.0.0");
+         await loadedVersion("1.0.0");
+         const cache = versions().cache;
+         const timeout = () =>
+            new PackageLoadTimeoutError(
+               PKG,
+               "compiling",
+               "packageLoad.jobTimeoutMs",
+               240_000,
+            );
+
+         let retried = 0;
+         expect(
+            await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
+               retried += 1;
+               if (retried === 1) throw timeout();
+               return {};
+            }),
+         ).toBe(false);
+         expect([retried, cache.isLoaded(PKG, "1.0.0")]).toEqual([2, true]);
+
+         let slow = 0;
+         expect(
+            await env.rebindVersionFromStore(
+               PKG,
+               "1.0.0",
+               async () => {
+                  slow += 1;
+                  throw timeout();
+               },
+               { keepServingOnTransient: true },
+            ),
+         ).toBe(true);
+         expect([slow, cache.isLoaded(PKG, "1.0.0")]).toEqual([3, true]);
       } finally {
          setTransientRetryPolicyForTesting(undefined);
       }

@@ -1,6 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { compileFacts } from "./compile_facts";
+import { compiledSQL } from "./query_execution";
+import type { CheckedRunnable } from "./governance/governed_runnable";
 import {
    assertRefinementWhere,
    assertTimezoneReads,
@@ -36,6 +39,7 @@ import {
    isLoadRefusal,
    ModelCompilationError,
    NotQueryableError,
+   PackageLoadTimeoutError,
    RenderTagRefusedError,
    UnparseableTextError,
 } from "../errors";
@@ -126,6 +130,12 @@ import {
 } from "./request_overlay";
 
 /**
+ * The warning a `/compile` with `includeSql` carries when it withholds the
+ * SQL: no model in the package to govern the query with (rule K-1).
+ */
+export const COMPILE_SQL_WITHHELD_CODE = "compile-sql-withheld";
+
+/**
  * Append-scope compile refusals, by reason.
  *
  * Labelled so a dependency outage is distinguishable from a caller sending
@@ -185,12 +195,12 @@ export function packageRelativeModelPath(
  * path only keeps "hidden is indistinguishable from nonexistent"; a target the
  * boundary does not hide keeps its informative 403.
  */
-async function denyHiddenAsNotQueryable(
+async function denyHiddenAsNotQueryable<T>(
    convert: () => void | Promise<void>,
-   gate: () => Promise<void>,
-): Promise<void> {
+   gate: () => Promise<T>,
+): Promise<T> {
    try {
-      await gate();
+      return await gate();
    } catch (error) {
       if (error instanceof AccessDeniedError) {
          // The conversion must resolve the target at least as well as the gate
@@ -875,13 +885,15 @@ async function resolveGateModel(
  * The authorize gate on a compiled runnable: the gate model's own namespace
  * when it is the target file's, otherwise the gates the runnable's ModelDef
  * carries. A denial on a target the boundary hides answers as not queryable.
+ * Resolves to the runnable governance returned (check-only): the only one
+ * `/compile`'s SQL is made from.
  */
 function gateCompiledRunnable(
    ctx: CompileContext,
    gateModel: Model,
    runnable: QueryMaterializer,
    callerRegion?: CallerRegion,
-): Promise<void> {
+): Promise<CheckedRunnable> {
    const { hasExactGateModel, source, givens } = ctx;
    return denyHiddenAsNotQueryable(
       () => {
@@ -931,7 +943,11 @@ async function compileFile(ctx: CompileContext): Promise<CompileSourceResult> {
             ...result.problems,
             ...ctx.tagProblems([
                materializationCheckSkipped(
-                  isLoadRefusal(error)
+                  // A refusal, or the worker's budget running out, says
+                  // which (and the setting that bounds it), not a compile
+                  // failure.
+                  isLoadRefusal(error) ||
+                     error instanceof PackageLoadTimeoutError
                      ? error.message
                      : "the package did not compile with this file in it",
                ),
@@ -1309,7 +1325,7 @@ async function compileAppendDocument(
                                   runnable,
                                   givens ?? {},
                                ),
-                 )
+                 ).then(() => undefined)
                : Promise.resolve(),
          constructs: (text) => refuseConstructs(ctx, baseModel, text, true),
          document: (text) => refuseConstructs(ctx, baseModel, text, false),
@@ -1578,8 +1594,9 @@ async function compileVirtualFile(
       // by what it derives from is never skipped. (A `source: x is gated`
       // alias carries the gate: only its OWN `#(authorize)` replaces it, and
       // caller text may not declare one.)
+      let governed: CheckedRunnable | undefined;
       if (queryMaterializer && gateModel) {
-         await gateCompiledRunnable(
+         governed = await gateCompiledRunnable(
             ctx,
             gateModel,
             queryMaterializer,
@@ -1596,6 +1613,16 @@ async function compileVirtualFile(
          : undefined;
       if (rerooted) {
          queryMaterializer = rerooted.materializer;
+         // The SQL is the re-rooted query's, so that is what is governed
+         // for it, as the query route governs the re-rooted call.
+         if (includeSql && gateModel) {
+            governed = await gateCompiledRunnable(
+               ctx,
+               gateModel,
+               queryMaterializer,
+               ctx.callerRegion,
+            );
+         }
          // A refinement the copy cannot answer is refused without SQL too.
          if (!includeSql && rerooted.refined) {
             try {
@@ -1635,9 +1662,31 @@ async function compileVirtualFile(
          modelDef.queryList,
          ctx.callerRegion,
       );
-      if (includeSql && queryMaterializer && hasRunnable) {
+      // Policy over data (K-1): SQL only from the runnable governance
+      // returned. With no gate model (a package that serves no model yet)
+      // there is nothing to govern with, so the SQL is withheld, and said so.
+      const sqlWithheld: LogMessage[] =
+         includeSql && queryMaterializer && hasRunnable && !governed
+            ? ([
+                 {
+                    severity: "warn",
+                    code: COMPILE_SQL_WITHHELD_CODE,
+                    message:
+                       "sql is withheld: the package serves no model yet, so there is no model to decide this query's gates with. Publish or reload a model in the package, then compile again.",
+                 },
+              ] as LogMessage[])
+            : [];
+      if (includeSql && hasRunnable && (governed || queryMaterializer)) {
          try {
-            sql = await queryMaterializer.getSQL({ givens });
+            if (governed) {
+               sql = await compiledSQL(governed, { givens });
+            } else if (queryMaterializer) {
+               // The SQL is withheld, but its givens are still bound, as
+               // the SQL's compile would bind them: a given with no value
+               // fails the request, never only the query later. An
+               // inspection: no SQL leaves it.
+               await compileFacts(queryMaterializer, { givens });
+            }
          } catch (error) {
             // A bad caller given surfaces as a Malloy `runtime-given-*`
             // error: a 400, not a silently omitted `sql`. The prefix is
@@ -1701,6 +1750,7 @@ async function compileVirtualFile(
             ...nearMissProblems,
             ...parameterDefaultProblems,
             ...loadCheckProblems,
+            ...sqlWithheld,
          ]),
          sql,
       };

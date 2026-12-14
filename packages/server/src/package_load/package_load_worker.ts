@@ -12,6 +12,7 @@
  * Bundled separately by `build.ts` as `dist/package_load_worker.mjs` so
  * `new Worker(...)` does not load the whole server module graph.
  */
+import { compileFacts } from "../service/compile_facts";
 import {
    type CacheManager,
    contextOverlay,
@@ -191,6 +192,7 @@ import { ContractSchemas } from "../service/inputs/contract_schemas";
 /** The `contractLargeColumns` default, for a job that names none. */
 const DEFAULT_CONTRACT_LARGE_COLUMNS = 5000;
 import {
+   affirmativeUnreadCode,
    checkIncomplete,
    checkReadInput,
    inputTypeUnchecked,
@@ -211,6 +213,7 @@ import {
    LATE,
    thrownCheckProblems,
    unreadForNow,
+   confirmMissing,
 } from "./check_reads";
 // Not the barrel, which would load package_materialization and with it
 // db-duckdb, which a worker thread must never open
@@ -1740,12 +1743,11 @@ async function prepareForMainThread(
    for (const target of targets) {
       if (load.failed || pastDeadline()) break;
       try {
-         const prepared = await materializer
-            .loadQuery(target.queryString)
-            .getPreparedResult();
          // Without its SQL: the tag check never reads it, and it is about
          // half of each result's size.
-         const { sql: _sql, ...result } = prepared.toStableResult();
+         const result = (
+            await compileFacts(materializer.loadQuery(target.queryString))
+         ).stableResult();
          renderTagResults.push({
             label: target.label,
             result: result as Malloy.Result,
@@ -2239,12 +2241,23 @@ async function readLiveInputs(
       )) as unknown as ProxyConnection;
    /** The tables to read, by connection: input key -> compiled bound path. */
    const tables = new Map<string, Map<string, string>>();
+   /** What each input key read, so a table read as missing is read again. */
+   const targets = new Map<
+      string,
+      | { kind: "sql"; connectionName: string; selectStr: string }
+      | { kind: "table"; connectionName: string; path: string }
+   >();
    for (const input of contract.inputs) {
       const key = readKey(input.connectionName, input.kind, input.handle);
       const read = jobInputs.reads.inputs.get(key);
       if (!read || read.kind !== input.kind) continue;
       if (read.kind === "sql") {
          if (read.selectStr === undefined) continue;
+         targets.set(key, {
+            kind: "sql",
+            connectionName: read.connectionName,
+            selectStr: read.selectStr,
+         });
          const seen = jobInputs.live.get(
             inputKey(read.connectionName, read.selectStr),
          );
@@ -2297,6 +2310,11 @@ async function readLiveInputs(
       // holds it to its own state (EXTRACT_REFUSED, awaiting build), not
       // this check.
       if (jobInputs.isAnsweredElsewhere(read.connectionName, path)) continue;
+      targets.set(key, {
+         kind: "table",
+         connectionName: read.connectionName,
+         path,
+      });
       const byPath = tables.get(read.connectionName) ?? new Map();
       byPath.set(key, path);
       tables.set(read.connectionName, byPath);
@@ -2349,6 +2367,45 @@ async function readLiveInputs(
       }
    }
    for (const [key, relation] of live) live.set(key, unreadForNow(relation));
+   // A table read as missing is refused only if a second read, a few seconds
+   // later, still finds it missing: a deploy's create-or-replace is not a
+   // drop (docs/inputs.md, §4).
+   await confirmMissing(
+      live,
+      async (keys) => {
+         const again = new Map<string, LiveRelation>();
+         for (const key of keys) {
+            const target = targets.get(key);
+            if (!target) continue;
+            try {
+               const proxy = await proxyOf(target.connectionName);
+               if (target.kind === "sql") {
+                  const answer = await proxy.fetchLiveSql({
+                     connection: target.connectionName,
+                     selectStr: target.selectStr,
+                  } as SQLSourceRequest);
+                  again.set(
+                     key,
+                     answer.structDef
+                        ? { schema: answer.structDef }
+                        : { error: answer.error ?? "no schema" },
+                  );
+                  continue;
+               }
+               const k = `${target.connectionName}:${target.path}`;
+               const read = await proxy.fetchLiveTables({ [k]: target.path });
+               again.set(key, {
+                  ...(read.schemas[k] ? { schema: read.schemas[k] } : {}),
+                  ...(read.errors[k] ? { error: read.errors[k] } : {}),
+               });
+            } catch (error) {
+               again.set(key, { error: errMessage(error) });
+            }
+         }
+         return again;
+      },
+      softDeadline,
+   );
    // Native types, read fresh: a failed read is unknown, never the last one.
    const reads = [...tables].flatMap(([connectionName, byKey]) =>
       [...byKey].map(([key, path]) => ({ key, connectionName, table: path })),
@@ -2468,7 +2525,22 @@ async function checkInputs(
          if (checked.declared) declared.push(input);
       }
       findings.push(
-         ...(await checkDeclared(job, declared, sourcesOf, softDeadline)),
+         ...(await checkDeclared(
+            job,
+            declared,
+            sourcesOf,
+            softDeadline,
+            (input) => {
+               const relation = live.get(
+                  readKey(input.connectionName, input.kind, input.handle),
+               );
+               return (
+                  relation?.schema === undefined &&
+                  affirmativeUnreadCode(relation?.error) ===
+                     "load-table-missing"
+               );
+            },
+         )),
       );
       const large = contractLarge(
          contract,
@@ -2522,6 +2594,7 @@ async function checkDeclared(
    declared: readonly InputContract[],
    sourcesOf: (input: InputContract) => string[],
    softDeadline: number,
+   confirmedMissing: (input: InputContract) => boolean,
 ): Promise<FindingDraft[]> {
    const checkFile = job.inputs?.checkFile;
    if (declared.length === 0 || !checkFile) return [];
@@ -2613,7 +2686,7 @@ async function checkDeclared(
       }
    }
    return [...byInput].flatMap(([input, list]) =>
-      declaredFindings(input, list, sourcesOf(input)),
+      declaredFindings(input, list, sourcesOf(input), confirmedMissing(input)),
    );
 }
 
