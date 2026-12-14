@@ -58,6 +58,7 @@ import {
    newestServingEntries,
    readsRun,
    type ServingReader,
+   SUPERSEDED_TABLES_KEY,
    tableNamesIn,
    WRITES_TABLES_KEY,
    WRITES_TARGETS_KEY,
@@ -3067,7 +3068,10 @@ export class Reclaimer {
          // A table only a loaded copy's binding kept stays owed: the run
          // stays, naming only those tables, so a later reclaim of the
          // version (retryVetoedReclaims, or the startup sweep) drops them
-         // once nothing binds them.
+         // once nothing binds them. They are marked superseded on it, so
+         // the run is a cleanup record only: an unarchived version neither
+         // serves nor extends them (newestServingEntries,
+         // newestIncrementalEntries) and serves live until a build.
          const vetoed = keepVetoed
             ? skipped.filter((e) =>
                  kept.boundOnly.has(leafReferenceKey(e.physicalTableName)),
@@ -3084,6 +3088,12 @@ export class Reclaimer {
                metadata: {
                   ...(m.metadata ?? {}),
                   [WRITES_TARGETS_KEY]: [],
+                  [SUPERSEDED_TABLES_KEY]: [
+                     ...new Set([
+                        ...tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY),
+                        ...vetoed.map((e) => e.physicalTableName),
+                     ]),
+                  ],
                },
             });
             logger.info(

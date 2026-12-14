@@ -14,6 +14,7 @@ import type { Materialization } from "../../../storage/DatabaseInterface";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { ManifestEntry } from "../domain/types";
 import { Reclaimer } from "./reclaimer";
+import { newestServingEntries } from "../../versions/materialization_scope";
 
 const BOUND = "orders__x0123456789abcdef";
 const FREE = "events__x0123456789abcdef";
@@ -169,6 +170,29 @@ describe("a version reclaim a binding vetoes", () => {
       expect(runs.has("r1")).toBe(true);
 
       // Unbound: the retry drops it, and the run goes.
+      state.bound = [];
+      await reclaimer.retryVetoedReclaims("e1", "pkg");
+      expect(await tables()).toEqual([]);
+      expect(runs.has("r1")).toBe(false);
+   });
+
+   it("marks a kept table superseded, so an unarchived version serves live instead of binding it", async () => {
+      const runs = await twoGenerations();
+      const state = { bound: [`${BOUND}__g1`], locks: [] as string[] };
+      const reclaimer = harness(runs, state);
+      await reclaimer.reclaimVersionTables("e1", "pkg", "1.0.0");
+      expect(runs.has("r1")).toBe(true);
+
+      // Unarchived: the kept run is a cleanup record only, and the version
+      // binds nothing from it.
+      expect(
+         newestServingEntries([...runs.values()], {
+            versionId: "1.0.0",
+            owned: "1.0.0",
+         }),
+      ).toEqual({});
+
+      // The retry still drops the table once nothing binds it.
       state.bound = [];
       await reclaimer.retryVetoedReclaims("e1", "pkg");
       expect(await tables()).toEqual([]);
