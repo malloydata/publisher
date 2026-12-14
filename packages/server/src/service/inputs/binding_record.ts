@@ -22,6 +22,7 @@ import { inputKey } from "../governance/ir/column_reads";
 import type { LoadFinding } from "./binding_check";
 import type { VersionContract } from "./contract";
 import type { InputVerdict } from "./refusal";
+import { markRecorded } from "./verdict";
 
 /** One handle of a pushed binding record. */
 /**
@@ -310,14 +311,17 @@ export function recordVerdicts(
             );
          }
       }
-      verdicts.set(key, {
-         connectionName: h.connectionName,
-         handle: h.handle,
-         verdict: h.verdict,
-         reason: h.reason,
-         findings: h.findings ?? [],
-         at: at.toISOString(),
-      });
+      verdicts.set(
+         key,
+         markRecorded({
+            connectionName: h.connectionName,
+            handle: h.handle,
+            verdict: h.verdict,
+            reason: h.reason,
+            findings: h.findings ?? [],
+            at: at.toISOString(),
+         }),
+      );
    }
    return verdicts;
 }

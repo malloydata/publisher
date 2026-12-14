@@ -3,7 +3,12 @@
 
 import { observeRefusedHandles } from "./inputs/inputs_metrics";
 import type { VersionContractStore } from "../storage/DatabaseInterface";
-import { codesOfLines } from "./annotation_reader";
+import {
+   enterLoadPhase,
+   packageLoadSignal,
+   throwIfLoadAborted,
+} from "./package_load_deadline";
+import { codesOfLines, joinLoadMessages } from "./annotation_reader";
 import { initFailedLine, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
 import { Mutex } from "async-mutex";
@@ -37,6 +42,7 @@ import {
    PackageNotFoundError,
    PublisherConfigError,
    withFilesystemPath,
+   PackageLoadTimeoutError,
 } from "../errors";
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { errorCodeOf } from "../error_code";
@@ -287,13 +293,20 @@ export function packageLoadProblems(
             package: packageName,
             ...(versionId !== undefined ? { versionId } : {}),
             ...(stale ? { stale: true } : {}),
+            // A part's own coded lines, though it is the entry's only part.
+            ...codesField(part.message ?? ""),
             ...part,
          });
          return;
       }
-      entry.message = [entry.message, part.message]
-         .filter((m) => m !== undefined && m !== "")
-         .join(" ");
+      entry.message = joinLoadMessages(
+         [entry.message, part.message].filter(
+            (m): m is string => m !== undefined,
+         ),
+      );
+      // Every part's codes, wherever its coded line landed.
+      const codes = codesField(entry.message).codes;
+      if (codes) entry.codes = codes;
       if (part.transient) {
          entry.transient = true;
          entry.lastError = part.lastError ?? entry.lastError;
@@ -319,6 +332,14 @@ export function packageLoadProblems(
    for (const t of transient) {
       if (t.work === "load") continue;
       const tried = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
+      // Only the last failure is kept, so only it is described: the attempts
+      // before it may have failed another way. A recompile that ran out of
+      // time is said as such, not as a database's error.
+      const last =
+         t.failure.lastErrorObject instanceof PackageLoadTimeoutError
+            ? "its last attempt's recompile ran out of time"
+            : "its last attempt failed on a transient database error";
+      const expired = `the retry window expired (${tried}) and ${last}`;
       const failed =
          t.work === "rebind"
             ? `Version ${t.versionId} could not be rebound from the store`
@@ -328,7 +349,7 @@ export function packageLoadProblems(
          : t.work === "rebind"
            ? "so it keeps serving the binding it had"
            : "so it serves as it did before the bind (bind_failed)";
-      const message = `${failed}: a transient database error stopped every attempt for the whole retry window (${tried}), ${outcome}. Last error: ${t.failure.lastError}`;
+      const message = `${failed}: ${expired}, ${outcome}. Last error: ${t.failure.lastError}`;
       // A version no longer serving is not stale: it does not serve at all.
       add(
          t.packageName,
@@ -1864,12 +1885,16 @@ export class EnvironmentStore
       packageLocation: string,
       targetPath: string,
    ): Promise<void> {
+      // A package load's fetch, cancelled with the load.
+      enterLoadPhase("fetching the package");
       await this.packageSources.fetchForPublish(
          environmentName,
          packageName,
          packageLocation,
          targetPath,
+         packageLoadSignal(),
       );
+      throwIfLoadAborted();
    }
 
    /**

@@ -11,7 +11,12 @@ import {
    safeJoinUnderRoot,
 } from "../../path_safety";
 import { assertGoogleCredentialsIsNotADirectory } from "../google_credentials";
-import type { PackageFetchOptions, PackageSource } from "./types";
+import {
+   settledOrThrow,
+   unlessAborted,
+   type PackageFetchOptions,
+   type PackageSource,
+} from "./types";
 import { downloadAndUnzip } from "./zip";
 
 /** A `gs://bucket/prefix` location (a `.zip` key is one archive). */
@@ -27,17 +32,20 @@ export class GcsPackageSource implements PackageSource {
    async fetch(
       gcsPath: string,
       absoluteDirPath: string,
-      { environmentName }: PackageFetchOptions,
+      { environmentName, signal }: PackageFetchOptions,
    ): Promise<void> {
+      signal?.throwIfAborted();
       const isCompressedFile = gcsPath.endsWith(".zip");
       assertSafeEnvironmentPath(absoluteDirPath);
       assertGoogleCredentialsIsNotADirectory();
       const trimmedPath = gcsPath.slice(5);
       const [bucketName, ...prefixParts] = trimmedPath.split("/");
       const prefix = prefixParts.join("/");
-      const [files] = await this.client().bucket(bucketName).getFiles({
-         prefix,
-      });
+      // The client takes no signal: a cancelled fetch stops waiting on it.
+      const [files] = await unlessAborted(
+         this.client().bucket(bucketName).getFiles({ prefix }),
+         signal,
+      );
       if (files.length === 0) {
          throw new EnvironmentNotFoundError(
             `Environment ${environmentName} not found in ${gcsPath}`,
@@ -50,12 +58,18 @@ export class GcsPackageSource implements PackageSource {
             await fs.promises.mkdir(path.dirname(archivePath), {
                recursive: true,
             });
-            await Promise.all(
+            await settledOrThrow(
                files
                   .filter((file) => !file.name.endsWith("/"))
-                  .map(async (file) =>
-                     fs.promises.writeFile(archivePath, await file.download()),
-                  ),
+                  .map(async (file) => {
+                     // Not started once cancelled: only a download already
+                     // running is left to finish unwaited.
+                     signal?.throwIfAborted();
+                     return fs.promises.writeFile(
+                        archivePath,
+                        await unlessAborted(file.download(), signal),
+                     );
+                  }),
             );
          });
          logger.info(
@@ -68,7 +82,10 @@ export class GcsPackageSource implements PackageSource {
          force: true,
       });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
-      await Promise.all(
+      // Every file's task settles before a failure is answered: a cancel
+      // rejects one at once, and its caller removes the staging tree, which a
+      // directory another task was still making would otherwise outlive.
+      await settledOrThrow(
          files.map(async (file) => {
             // Strip a leading `/` (prefix without trailing slash), which
             // `safeJoinUnderRoot` would reject as absolute.
@@ -85,9 +102,12 @@ export class GcsPackageSource implements PackageSource {
             await fs.promises.mkdir(path.dirname(absoluteFilePath), {
                recursive: true,
             });
+            // Not started once cancelled: only a download already running is
+            // left to finish unwaited.
+            signal?.throwIfAborted();
             return fs.promises.writeFile(
                absoluteFilePath,
-               await file.download(),
+               await unlessAborted(file.download(), signal),
             );
          }),
       );

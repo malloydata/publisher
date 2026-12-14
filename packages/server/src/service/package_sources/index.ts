@@ -141,14 +141,15 @@ export class PackageSources {
       packageName: string,
       packageLocation: string,
       targetPath: string,
+      signal?: AbortSignal,
    ): Promise<void> {
-      const opts = { environmentName, packageName };
+      const opts = { environmentName, packageName, ...(signal && { signal }) };
       if (
          packageLocation.startsWith("https://") ||
          packageLocation.startsWith("git@")
       ) {
          // No progress context: a publish's clone is labeled by repo alone.
-         await this.git.fetch(packageLocation, targetPath);
+         await this.git.fetch(packageLocation, targetPath, { signal });
       } else if (packageLocation.startsWith("gs://")) {
          await this.gcs.fetch(packageLocation, targetPath, opts);
       } else if (packageLocation.startsWith("s3://")) {

@@ -8,6 +8,7 @@ import type { PackageController } from "../../controller/package.controller";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource } from "../tool_response";
+import { withPackageLoadDeadline } from "../../service/package_load_deadline";
 
 const reloadShape = {
    environmentName: z
@@ -86,20 +87,28 @@ export function registerReloadPackageTool(
          environmentName,
          packageName,
       }),
-      run: async ({ environmentName, packageName }, uri) => {
+      run: async ({ environmentName, packageName }, uri, extra) => {
+         const startedAt = performance.now();
          logger.debug("[MCP Tool reloadPackage] Reloading package", {
             environmentName,
             packageName,
          });
+         // One deadline from the call's arrival to the commit, which the
+         // client's cancelling the call (or going away) also cancels.
          const {
             metadata: pkg,
             operational,
             mode,
             materializationSummary,
-         } = await packageController.reloadPackage(
-            environmentName,
+         } = await withPackageLoadDeadline(
             packageName,
-            "mcp",
+            () =>
+               packageController.reloadPackage(
+                  environmentName,
+                  packageName,
+                  "mcp",
+               ),
+            { ...(extra?.signal && { disconnect: extra.signal }), startedAt },
          );
 
          const payload = {
