@@ -441,7 +441,9 @@ export function groupBy<T>(
    const groups = new Map<string, T[]>();
    for (const item of items) {
       const k = keyOf(item);
-      groups.set(k, [...(groups.get(k) ?? []), item]);
+      const group = groups.get(k);
+      if (group) group.push(item);
+      else groups.set(k, [item]);
    }
    return [...groups.values()];
 }
