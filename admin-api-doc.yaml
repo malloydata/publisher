@@ -1382,7 +1382,7 @@ components:
 
     Table:
       type: object
-      required: [schema, name, columns, partitionedBy]
+      required: [schema, name, columns, rowCount, partitionedBy]
       properties:
         schema:
           type: string

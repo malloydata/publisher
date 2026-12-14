@@ -427,7 +427,7 @@ export interface CatalogTable {
    schema: string;
    name: string;
    columns: { name: string; type: string }[];
-   rowCount?: number;
+   rowCount: number;
    /** The partition spec in key order; empty when the table is not partitioned. */
    partitionedBy: PartitionKey[];
 }

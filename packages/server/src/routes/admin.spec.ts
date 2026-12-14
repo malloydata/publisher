@@ -131,6 +131,7 @@ describe("the admin listener", () => {
                      schema: "s",
                      name: "t",
                      columns: [],
+                     rowCount: 0,
                      partitionedBy: [],
                   },
                   created,

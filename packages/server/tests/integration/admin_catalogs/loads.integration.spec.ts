@@ -1247,7 +1247,17 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          ]);
          expect(await rowsOf("rc_merge")).toHaveLength(7);
          expect(merged.rowCount).toBe(7);
-         expect(await countOf("rc_merge")).toBe(7);
+         // The read answers from the catalog's metadata, never by scanning the table.
+         const read = await recorded(() => countOf("rc_merge"));
+         expect(read.value).toBe(7);
+         expect(read.seen.some((t) => t.includes("ducklake_data_file"))).toBe(
+            true,
+         );
+         expect(
+            read.seen.filter((t) =>
+               /count\(\*\) AS n FROM "lake"\."s"\."rc_merge"/.test(t),
+            ),
+         ).toEqual([]);
       });
 
       it("counts the rows a replace left after it deleted some", async () => {
