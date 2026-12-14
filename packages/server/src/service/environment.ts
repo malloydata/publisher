@@ -3034,6 +3034,27 @@ export class Environment {
    }
 
    /**
+    * 503 unless there is room for a second copy of a version beside the one
+    * served (a re-check loads one, and both are held until it swaps): under
+    * a memory governor, only while RSS is below the low-water mark, so the
+    * load never pushes the server into back-pressure, and nothing is
+    * unloaded to make room. A timed re-check refused this way tries again
+    * later.
+    */
+   private assertRoomForSecondCopy(packageName: string): void {
+      const status = this.memoryGovernor?.getStatus();
+      if (!status || status.rssBytes < status.lowWaterBytes) return;
+      const reason = "load a second copy of a version to re-check its inputs";
+      getPackageAdmissionRejectionsCounter().add(1, {
+         environment: this.environmentName,
+         reason,
+      });
+      throw new PackageAdmissionRefusedError(
+         `Publisher has no memory headroom to ${reason} (package "${packageName}", environment "${this.environmentName}"); the copy served keeps serving. Retry after the server's memory usage drops below the low-water mark (PUBLISHER_MEMORY_LOW_WATER_FRACTION of PUBLISHER_MEMORY_MAX_BYTES).`,
+      );
+   }
+
+   /**
     * 503 for a query under memory back-pressure, called by every query path
     * before it runs. {@link assertCanAdmitNewPackage} alone leaves loaded
     * packages queryable; together they mean "no new work of any kind".
@@ -3935,6 +3956,7 @@ export class Environment {
                   "re-check a version's inputs",
                   false,
                );
+               this.assertRoomForSecondCopy(packageName);
                this.recheckPrevious.set(key, resident.getInputVerdicts());
             }
             if (trigger === "query") this.recheckByQuery.add(key);

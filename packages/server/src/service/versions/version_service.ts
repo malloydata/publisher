@@ -5,6 +5,7 @@ import { Mutex } from "async-mutex";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
+   PackageAdmissionRefusedError,
    PackageNotFoundError,
    PackageVersionError,
    refuseVersionDelete,
@@ -2015,10 +2016,11 @@ export class VersionService<P = unknown> {
     * an evict.
     *
     * Only if nothing took the version out of the cache since `generation`
-    * was read. A delete or an archive did: refused (404, 410), and the
-    * caller releases `fresh`, so a deleted version's copy never returns to
-    * the cache. A memory unload did, with the row still the one loaded:
-    * `fresh` serves. A version published again since is refused.
+    * was read; otherwise this throws and the caller releases `fresh`. A
+    * delete or an archive did: 404, 410. A memory unload did: 503, and the
+    * version stays unloaded, so a copy loaded beside another never undoes
+    * the unload the memory governor made. A version published again since:
+    * 409.
     */
    private async replaceCopy(
       packageName: string,
@@ -2029,14 +2031,13 @@ export class VersionService<P = unknown> {
       retire: (previous: P) => void = (previous) =>
          this.requireHost().releaseVersion(packageName, versionId, previous),
    ): Promise<void> {
-      let swap = this.cache.replaceIfGeneration(
+      const swap = this.cache.replaceIfGeneration(
          packageName,
          versionId,
          fresh,
          generation,
       );
       if (swap === undefined) {
-         const now = this.cache.generationOf(packageName, versionId);
          const row = await this.registry.getVersion(
             this.environmentId,
             packageName,
@@ -2048,19 +2049,14 @@ export class VersionService<P = unknown> {
             row.contentHash === expected.contentHash &&
             row.createdAt.getTime() === expected.createdAt.getTime()
          ) {
-            swap = this.cache.replaceIfGeneration(
-               packageName,
-               versionId,
-               fresh,
-               now,
+            throw new PackageAdmissionRefusedError(
+               `Version ${versionId} of package ${packageName} was unloaded while it was loaded again; its next request loads it.`,
             );
          }
-         if (swap === undefined) {
-            throw new PackageVersionError(
-               "VERSION_CONFLICT",
-               `Version ${versionId} of package ${packageName} changed while it was loaded again; try again.`,
-            );
-         }
+         throw new PackageVersionError(
+            "VERSION_CONFLICT",
+            `Version ${versionId} of package ${packageName} changed while it was loaded again; try again.`,
+         );
       }
       if (swap.previous !== undefined) retire(swap.previous);
       this.reportLoaded(packageName, versionId, fresh);

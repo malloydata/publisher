@@ -1629,6 +1629,55 @@ describe("what a version's binding check reports", () => {
       expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(before);
    });
 
+   it("skips a re-check with no room for a second copy, and unloads nothing", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      const before = await version(env, "1.0.0");
+      // Below back-pressure, above the low-water mark: no headroom for the
+      // copy a re-check loads beside the one served.
+      env.setMemoryGovernor({
+         isBackpressured: () => false,
+         getStatus: () => ({ rssBytes: 90, lowWaterBytes: 80 }),
+      } as unknown as Parameters<Environment["setMemoryGovernor"]>[0]);
+      const load = spyOn(
+         env.getVersionService()! as unknown as {
+            loadFromRegistry(p: string, v: string): Promise<Package>;
+         },
+         "loadFromRegistry",
+      );
+      const refused = await env
+         .recheckVersion(PKG, "1.0.0", "timer")
+         .catch((e: unknown) => e);
+      env.setMemoryGovernor(null);
+      expect(refused).toBeInstanceOf(PackageAdmissionRefusedError);
+      expect(load).not.toHaveBeenCalled();
+      expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(before);
+   }, 60_000);
+
+   it("never puts a re-check's copy back after a memory unload overtook it", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      await version(env, "1.0.0");
+      const versions = env.getVersionService()!;
+      const internals = versions as unknown as {
+         loadFromRegistry(p: string, v: string): Promise<Package>;
+      };
+      const original = internals.loadFromRegistry.bind(versions);
+      let fresh: Package | undefined;
+      spyOn(internals, "loadFromRegistry").mockImplementation(async (p, v) => {
+         fresh = await original(p, v);
+         // The memory governor unloads the version while it loads.
+         versions.cache.evict(p, v);
+         return fresh;
+      });
+      const failed = await env
+         .recheckVersion(PKG, "1.0.0", "timer")
+         .catch((e: unknown) => e);
+      expect(failed).toBeInstanceOf(PackageAdmissionRefusedError);
+      expect(fresh).toBeDefined();
+      expect(versions.cache.peek(PKG, "1.0.0")).toBeUndefined();
+   }, 60_000);
+
    it("keeps the copy serving when a re-check's load fails", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       const env = await newEnvironment();
