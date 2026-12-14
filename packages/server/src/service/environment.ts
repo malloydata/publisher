@@ -27,6 +27,7 @@ import {
    type LoadFinding,
 } from "./inputs/binding_check";
 import type {
+   CapturedVersionContract,
    StoredVersionContract,
    VersionContractStore,
 } from "../storage/DatabaseInterface";
@@ -3792,18 +3793,7 @@ export class Environment {
                : undefined,
             loadedContractLocationOf: (loaded) =>
                loaded.getLoadedContractLocation(),
-            keepCommittedContract: (
-               packageName,
-               version,
-               loaded,
-               contractLocation,
-            ) =>
-               this.keepVersionContract(
-                  packageName,
-                  version,
-                  loaded,
-                  contractLocation,
-               ),
+            capturedContractOf: (loaded) => this.capturedContractOf(loaded),
             discardVersionContract: async (packageName, versionId) => {
                const store = this.contractStore;
                if (!store) return;
@@ -5173,6 +5163,26 @@ export class Environment {
          });
          return "unread";
       }
+   }
+
+   /**
+    * The contract `loaded`'s load captured, in the form the store keeps, for
+    * a publish's commit to write with the version's row; undefined when it
+    * captured none or this server keeps no contracts.
+    */
+   private capturedContractOf(
+      loaded: Package,
+   ): CapturedVersionContract | undefined {
+      if (!this.contractStore || this.boundEnvironmentId === null) {
+         return undefined;
+      }
+      const contract = loaded.getInputContract();
+      if (!contract || !loaded.capturedInputContract()) return undefined;
+      return {
+         contract: JSON.stringify(contract),
+         contractsMalloy: contractsMalloyText(contract),
+         capturedAt: contract.capturedAt,
+      };
    }
 
    /**

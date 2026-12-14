@@ -188,6 +188,9 @@ return the contracts as `inferredContracts` (handle, columns, types, kinds), nev
   unloads the old copy before its load, so a placement whose load fails leaves the version unloaded
   until a request that needs it.
 - **Standalone,** with no host, Publisher keeps the contract in its own `publisher.db`, per version.
+  The contract a publish captures is written in the same transaction as the version's row, so a
+  published version never serves without it (0.25.2; before, a failed write or a crash after the
+  commit let the next load capture the warehouse as it was then).
 
 **A contract changes only on republish, and per draft checkpoint.** Refreshing a contract is a
 republish of the same files, which makes a new version.

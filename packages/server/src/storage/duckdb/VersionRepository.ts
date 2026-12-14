@@ -7,6 +7,7 @@ import {
    refuseVersionDelete,
 } from "../../errors";
 import {
+   CapturedVersionContract,
    NewVersion,
    PromoteRule,
    Version,
@@ -122,6 +123,7 @@ export class VersionRepository {
          createPackage?: boolean;
          packageDescription?: string | null;
          contractLocation?: string;
+         capturedContract?: CapturedVersionContract;
       } = {},
    ): Promise<{ version: Version; promoted: boolean }> {
       const { environmentId, packageName, versionId } = version;
@@ -213,6 +215,34 @@ export class VersionRepository {
                   versionId,
                   version.contentHash,
                   options.contractLocation,
+                  now,
+               ],
+            );
+         }
+         // The contract the publish's load captured, with the row: a crash
+         // or a failed write after the commit would otherwise leave the
+         // version with none, and its next load would capture the warehouse
+         // as it is then as its baseline.
+         if (options.capturedContract !== undefined) {
+            const captured = options.capturedContract;
+            await tx.run(
+               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, contracts_malloy, captured_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP))
+                ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+                   contract_location = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract_location END,
+                   content_hash = excluded.content_hash,
+                   contract = excluded.contract,
+                   contracts_malloy = excluded.contracts_malloy,
+                   captured_at = excluded.captured_at,
+                   updated_at = excluded.updated_at`,
+               [
+                  environmentId,
+                  packageName,
+                  versionId,
+                  version.contentHash,
+                  captured.contract,
+                  captured.contractsMalloy,
+                  captured.capturedAt,
                   now,
                ],
             );

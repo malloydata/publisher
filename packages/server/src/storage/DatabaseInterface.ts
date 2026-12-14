@@ -32,6 +32,14 @@ export interface StoredVersionContract {
    contractLocation: string | null;
 }
 
+/** A contract a version's publish load captured, as `version_contracts` keeps it. */
+export interface CapturedVersionContract {
+   /** The machine form, JSON. */
+   contract: string;
+   contractsMalloy: string;
+   capturedAt: string;
+}
+
 /** The version contract store; a repository without one keeps none. */
 export interface VersionContractStore {
    getVersionContract(
@@ -155,6 +163,10 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
     * a row. `contractLocation`, when given, is recorded as where the
     * version's host keeps its input contract, in the same transaction: a
     * placement that names one never commits without it (docs/inputs.md, §2).
+    * `capturedContract`, when given, is the contract the publish's load
+    * captured, for the version's content, written in the same transaction:
+    * a version never serves with no baseline, which its next load would
+    * capture from the warehouse as it is then.
     */
    commitPublish(
       version: NewVersion,
@@ -163,6 +175,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
          createPackage?: boolean;
          packageDescription?: string | null;
          contractLocation?: string;
+         capturedContract?: CapturedVersionContract;
       },
    ): Promise<{ version: Version; promoted: boolean }>;
    /**

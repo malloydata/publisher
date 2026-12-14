@@ -1411,6 +1411,41 @@ describe("what a version's binding check reports", () => {
       expect(env.degradedForStatus()).toEqual([]);
    });
 
+   it("commits a publish's capture with its row, so a later write that fails never leaves a drifted warehouse to become its baseline", async () => {
+      // Any contract write outside the publish's commit fails.
+      const put = spyOn(store, "putCapturedVersionContract").mockImplementation(
+         async () => {
+            throw new Error("injected: the store write failed");
+         },
+      );
+      try {
+         const published = await publish(
+            await newEnvironment(),
+            csvSource("1.0.0"),
+         );
+         expect(published.capturedInputContract()).toBe(true);
+      } finally {
+         put.mockRestore();
+      }
+      const row = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
+      expect(row?.contract).toBeTruthy();
+      expect(row?.contentHash).toBe(
+         (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!.contentHash,
+      );
+      // The warehouse drifts; the next load checks against the publish's
+      // capture, and never captures the drifted table as its baseline.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\n1,a\n",
+      );
+      const loaded = await version(await newEnvironment(), "1.0.0");
+      expect(loaded.capturedInputContract()).toBe(false);
+      expect(loaded.refusedInputCount()).toBe(1);
+      expect(loaded.getInputFindings().map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
+   });
+
    it("refuses a table still missing on a second read, a few seconds after the first", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       const env = await newEnvironment();
