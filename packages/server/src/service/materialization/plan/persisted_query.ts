@@ -40,7 +40,7 @@ import { persistDeclarationProblems } from "./persist_annotation_validation";
 import {
    bothSpellingsProblem,
    INCREMENTAL_KEYS,
-   materializeNotes,
+   materializeRouteNotes,
    readMaterializeResult,
    type ResultProblem,
 } from "./materialize_result";
@@ -124,7 +124,7 @@ export function declaredPersistQueries(
       const name = typeof def.name === "string" ? def.name : key;
       const own = ownLevelNotes(def.annotations);
       const notes = own.filter((n) => routeOfNote(n.text) === "@");
-      const materialize = materializeNotes(own);
+      const materialize = materializeRouteNotes(own);
       if (notes.length === 0 && materialize.length === 0) continue;
       // A `#@ persist` line that does not parse is an invalid declaration,
       // reported by the planner, never dropped silently.

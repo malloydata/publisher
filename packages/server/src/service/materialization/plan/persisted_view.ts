@@ -121,7 +121,7 @@ import {
 import {
    bothSpellingsProblem,
    INCREMENTAL_KEYS,
-   materializeNotes,
+   materializeRouteNotes,
    readMaterializeResult,
 } from "./materialize_result";
 
@@ -182,7 +182,7 @@ function planSourcePersistedViews(
       // that inherits it.
       const own = viewNotesOf(node.def, f, scope);
       const notes = own.filter((n) => routeOfNote(n.text) === "@");
-      const materialize = materializeNotes(own);
+      const materialize = materializeRouteNotes(own);
       if (notes.length === 0 && materialize.length === 0) continue;
       const spelling = materialize.length > 0 ? "materialize" : undefined;
       const refuse = (
