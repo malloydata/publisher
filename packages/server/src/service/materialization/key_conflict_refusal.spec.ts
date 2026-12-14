@@ -10,7 +10,7 @@
 // answered.
 
 import { describe, expect, it } from "bun:test";
-import { SourceRefusedError } from "../../errors";
+import { BadRequestError, SourceRefusedError } from "../../errors";
 import { ModelServing, type ModelServingHost } from "../model_serving";
 import { makeSnapshot, pin, type RefusingTable } from "./domain/binding";
 import type { BuildManifest, FreshnessManifest } from "./domain/types";
@@ -48,6 +48,8 @@ const serving = () =>
    new ModelServing({
       packageName: "p",
       modelPath: "m.malloy",
+      // No gate reads a given here.
+      governor: { unboundGateDenial: () => undefined },
    } as unknown as ModelServingHost) as unknown as Guard;
 
 /** A rollup answer, keyed under K when `keyedTo` names its table. */
@@ -68,6 +70,19 @@ function rollupAnswer(keyedTo?: string): Answer {
       runFailed: false,
       databaseRead: new Set(),
    } as unknown as Answer;
+}
+
+/** A runnable whose compile refuses the caller's given value, as Malloy does. */
+function refusingGiven() {
+   return {
+      runnable: {
+         getPreparedResult: async () => {
+            throw Object.assign(new Error("min_amount: not a number"), {
+               code: "runtime-given-type-mismatch",
+            });
+         },
+      },
+   };
 }
 
 /** A runnable whose compile looks up the build key `key`, and what it found. */
@@ -197,5 +212,33 @@ describe("same-SQL sources in conflict are refused", () => {
       );
       expect(outcome).toBe("answered");
       expect(found).toEqual([]);
+   });
+
+   it("answers a given that does not bind as the run would, not as a conflict", async () => {
+      const pinned = pin(
+         makeSnapshot(
+            [],
+            { a1: entry("t1"), a2: entry("t2") } as unknown as FreshnessManifest,
+            KEYS,
+         ),
+         NOW,
+      );
+      const outcome = await serving()
+         .assertNoKeyConflict(
+            { request: {}, startTime: 0 },
+            {
+               pinned,
+               prepared: { surfaceGivens: { min_amount: "not-a-number" } },
+               answer: rollupAnswer(),
+               governed: refusingGiven(),
+               viewManifest: undefined,
+            },
+         )
+         .then(
+            () => "answered",
+            (error: unknown) => error,
+         );
+      expect(outcome).toBeInstanceOf(BadRequestError);
+      expect((outcome as Error).message).toContain("min_amount");
    });
 });

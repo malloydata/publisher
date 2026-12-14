@@ -153,7 +153,10 @@ import {
    type FilterDefinition,
 } from "./filter";
 import { type QueryRowLimitSource } from "./model_limits";
-import { isGivenBindingFailure } from "./governance/givens";
+import {
+   isGivenBindingFailure,
+   isRuntimeGivenError,
+} from "./governance/givens";
 import {
    mapRunError,
    prepareAndRun,
@@ -1047,7 +1050,12 @@ export class ModelServing {
             buildManifest: lookingUp(read.effectiveBuildManifest, keys, looked),
             virtualMap: own.virtualMap,
          });
-      } catch {
+      } catch (error) {
+         // A given the caller sent that does not bind answers as the run
+         // would (400, or a gate's denial), not as a conflict.
+         if (isRuntimeGivenError(error)) {
+            this.failQuery(ctx, args.governed, answer, error);
+         }
          // What the run would look up is not known: fail closed.
          this.throwUnserved(
             ctx,
