@@ -428,6 +428,58 @@ describe("a host's push of a version's binding record", () => {
       expect(timers.has(key)).toBe(false);
    }, 60_000);
 
+   it("keeps the server's own refusal beneath a host's when no copy is loaded, for the next load to keep", async () => {
+      const { env, loaded, connectionName, handle } = await refusedHere();
+      const timers = refusedRechecksOf(env);
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      // Nor a compiled copy waiting to serve.
+      (
+         env as unknown as { compiledCopies: Map<string, unknown> }
+      ).compiledCopies.delete(key);
+      expect(timers.has(key)).toBe(false);
+      // No copy takes the record (the evicted one, whose contract it is
+      // checked against, takes nothing): the verdicts the next load keeps do.
+      const applies = spyOn(loaded, "applyRecordedVerdicts").mockReturnValue(
+         false,
+      );
+      (
+         env as unknown as {
+            applyBindingRecord(
+               p: string,
+               v: string,
+               r: ReturnType<typeof record>,
+               m: "push" | "placement",
+               c: Package | undefined,
+            ): void;
+         }
+      ).applyBindingRecord(
+         PKG,
+         "1.0.0",
+         record(1, connectionName, handle, "refused"),
+         "placement",
+         loaded,
+      );
+      expect(applies).toHaveBeenCalled();
+      // The next load's check does not finish and finds nothing: it keeps
+      // those verdicts, and the server's own refusal beneath the host's
+      // keeps its timer.
+      const original = refusal.verdictsOf;
+      const verdicts = spyOn(refusal, "verdictsOf").mockImplementation(
+         (contract, findings, previous, at) =>
+            original(contract, [], previous, at, new Set()),
+      );
+      try {
+         const reloaded = await version(env, "1.0.0");
+         expect(
+            reloaded.inputsAnswer().inputs?.[0].findings?.map((f) => f.id),
+         ).toContain(finding().id);
+         expect(timers.get(key)?.copy.deref()).toBe(reloaded);
+      } finally {
+         verdicts.mockRestore();
+      }
+   }, 60_000);
+
    it("answers 409 to a push no newer than the applied generation, and applies nothing", async () => {
       const { env, loaded, connectionName, handle } = await served();
       const controller = controllerFor(env);

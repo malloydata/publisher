@@ -471,7 +471,9 @@ no stored table satisfies. The freshness keys follow the annotation pass
   by its next load. The timer follows only a refusal this server's own check found: a refusal a host's
   binding record set (I13, I16) starts none, since the host owns it and a reload whose check does not
   finish keeps it, so the timer would only reload the version until the host heals it. A handle refused
-  by both keeps its timer while the server's own finding stands, and a host's heal stops it.
+  by both keeps its timer while the server's own finding stands, and a host's heal stops it. A check
+  that finishes and passes heals a handle refused by both, clearing the host's refusal too, as any
+  finished check does.
 - **On a periodic sweep,** behind a host: the host runs it over degraded versions, and over every
   version with a gate for `mode: gates`, with caps per connection. Standalone, the timer above
   covers refused tables; a cron job that calls the re-check sweeps on a cadence of its own (below).

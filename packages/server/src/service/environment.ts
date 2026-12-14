@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { InputVerdict } from "./inputs/refusal";
-import { ownRefusalOf } from "./inputs/verdict";
+import { coverVerdict, ownRefusalOf } from "./inputs/verdict";
 import { type BindingRecord, recordVerdicts } from "./inputs/binding_record";
 import { recordInputCheckDuration } from "./inputs/inputs_metrics";
 import { settings } from "../settings";
@@ -4530,7 +4530,10 @@ export class Environment {
          const kept = new Map(
             prior && prior.contentHash === forContent ? prior.verdicts : [],
          );
-         for (const [k, v] of verdicts) kept.set(k, v);
+         // A host's refusal over the server's own keeps it beneath.
+         for (const [k, v] of verdicts) {
+            kept.set(k, coverVerdict(v, kept.get(k)));
+         }
          this.lastVerdicts.set(key, {
             contentHash: forContent,
             verdicts: kept,
