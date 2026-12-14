@@ -15,11 +15,12 @@
  * source's own, over the stored columns; a run that does not compile in the
  * source's file falls back as an extension table does.
  *
- * One walk for both sides. The build-file generator plans from the compiled
- * model (no text), and its build copy confirms the plan against the file's
- * text; the served copy walks again with the text. Both stop where the walk
- * stops here, so a term or dimension the build leaves out because a kept
- * block re-applies it is in the served copy's kept blocks.
+ * Only the served copy walks here. The build side decides its chain on its
+ * own: an extension's `buildsOver` (plan/materialize_plan.ts) and the
+ * generator's rules for what a base declares (plan/build_file_generator.ts).
+ * That a term or dimension the build leaves out because a kept block
+ * re-applies it is in the served copy's kept blocks is held by those rules
+ * agreeing with this walk, not by one walk shared by both sides.
  *
  * Pure.
  */

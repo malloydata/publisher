@@ -22,7 +22,7 @@
  * Pure: the caller passes the instant.
  *
  * One model for every mechanism and mode: a `#@ persist`, `#(materialize)` or
- * rollup table, database or `storage=`, built by a standalone run or a host,
+ * rollup table or an extract's, built by a standalone run or a host,
  * is held to the facts its declarations give ({@link declaredFreshnessFacts}),
  * and they mean the same thing. The declaration alone decides them: a
  * manifest carries a table's `dataAsOf` and nothing else about its
