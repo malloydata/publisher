@@ -217,7 +217,11 @@ stopped.
 At either bound the load is cancelled: the git clone is killed and an S3 request aborted, the worker
 job is taken off the queue or its worker terminated, and a cancel is sent to the database for each
 Postgres statement it sent. The cancel is an attempt: one that does not reach the database (its
-connection fails first) leaves that statement running on its session until it finishes. Nothing is committed, so a package that was serving keeps serving what it served before.
+connection fails first) leaves that statement running on its session until it finishes. Nothing is
+committed, so a package that was serving keeps serving what it served before, with one exception: a
+publish of a version this server already holds with a new `manifestLocation` records the location
+before the version loads, and a load that then runs out of time leaves it recorded (the 504's message
+says so).
 
 Some work is not cancelled, and is only no longer waited on, or still waited on:
 
@@ -232,7 +236,7 @@ Some work is not cancelled, and is only no longer waited on, or still waited on:
   read the worker sent ends with the worker, which is terminated, and a main-thread phase stops being
   waited on at its next phase check, so the answer can overshoot the deadline by that one step.
 
-None of these commits anything. A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
+None of these commits anything (the recorded `manifestLocation` above is the one exception). A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
 the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
 worker`, `compiling`, and so on) and the setting. A boot or watch load reports the same message in
 `loadErrors`, with `codes: ["package-load-timeout"]`. A publish, a reload or an MCP `reload_package`
