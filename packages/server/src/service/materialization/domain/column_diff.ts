@@ -90,13 +90,15 @@ function matcher<O extends { name: string }>(
    fold: ColumnFold,
 ): (name: string) => O | undefined {
    if (fold === "observed") return (name) => columnNamed(observed, name);
-   const exact = (name: string) => observed.find((o) => o.name === name);
+   // The first observed column of each name, as a scan in order finds it.
+   const byName = new Map<string, O>();
+   for (const o of observed) if (!byName.has(o.name)) byName.set(o.name, o);
+   const exact = (name: string) => byName.get(name);
    if (fold === "exact") return exact;
    const capturedNames = new Set(captured.map((c) => c.name));
-   const observedNames = new Set(observed.map((o) => o.name));
    const unmatchedFolds = new Map<string, number>();
    for (const c of captured) {
-      if (observedNames.has(c.name)) continue;
+      if (byName.has(c.name)) continue;
       const k = c.name.toLowerCase();
       unmatchedFolds.set(k, (unmatchedFolds.get(k) ?? 0) + 1);
    }
