@@ -30,7 +30,8 @@ Every change below has merged to `main` and ships in 0.25.0. Each row cites the 
 made it: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479, #2480, #2482,
 #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506,
 #2507, #2528, #2534 and #2537. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
-0.24.0. Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
+0.24.0. One section ships in the 0.25.1 patch
+([below](#input-refusals-that-heal-on-their-own-0251)). Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
 issue lists every merged change, including those that need no action.
 
 ## 1. Package authors (models)
@@ -504,6 +505,21 @@ file); with it unset or `0` nothing here changes.
   changes; a relative path, another scheme or a bucket with no `/` after it fails startup. See
   [configuration.md](configuration.md).
 
+### Input refusals that heal on their own (0.25.1)
+
+This change ships in 0.25.1, a patch, because on 0.25.0 a passing warehouse incident could refuse
+every table on a connection and keep refusing it after the warehouse recovered, until a host
+re-check, a reload or a restart. Three changes, and a fourth that keeps the version served while
+they run. No setting, route or field is added. See [inputs.md](inputs.md#4-the-binding-check).
+
+| Event | 0.25.0 | 0.25.1 | What to do |
+| --- | --- | --- | --- |
+| A read the database refuses: a revoked grant, a shared role's revoke (Snowflake's `does not exist or not authorized`, at the table, schema or database level), `permission denied` | Refused, `load-table-unreadable` or `load-table-missing`, until a host re-check | **Looser:** `load-check-incomplete`, the handle keeps its verdict; a query fails at the warehouse until the grant is back. Postgres, which answers a missing grant as a missing table, still refuses `load-table-missing` | Alert on `load-check-incomplete` in `/status` `inputFindings` if you relied on `load-table-unreadable` |
+| A schema, BigQuery dataset, database or catalog missing; a DuckDB extension that did not download; credentials not found; an httpfs 404; a remote file pattern that matched nothing | Refused, `load-table-missing`, every table on the connection | **Looser:** `load-check-incomplete` | Nothing |
+| A table that does not exist, in the database's own words for that one table | Refused at once, `load-table-missing` | Refused only if a second read, about three seconds later, still finds it missing; a table back by then (a dbt create-or-replace) is checked as read. A load that reads a missing table takes those seconds longer | Nothing |
+| A version refused for a missing or unreadable table, once the table is back | Refused until a host re-check, a reload or a restart | **Heals on its own:** Publisher re-checks it on its own timer, after about two minutes, then backing off to every 30 minutes, until it heals or unloads | A host cron of `POST …/checks {"mode":"refused"}` still works; it is no longer needed for this |
+| A re-check (route, query-time or timed) whose load fails or times out | The version was unloaded until its next request | The new copy loads beside the one served and takes its place only once loaded: a failed load leaves the version served as it was | Nothing |
+
 ### Defaults that changed
 
 | Configured | 0.24.x | 0.25.0 | What to do | PR |
@@ -614,3 +630,8 @@ file); with it unset or `0` nothing here changes.
     or none: 0.25.0 ignores the manifest's, so declare the window and fallback in the model before
     the upgrade, and find clients that read either field from a run's manifest
     ([section 2](#response-fields)).
+23. **(0.25.1) Find alerts and hosts that read `load-table-unreadable`, or that run
+    `POST …/checks {"mode":"refused"}` to heal refused tables**
+    ([section 3](#input-refusals-that-heal-on-their-own-0251)): the binding check no longer reports
+    a permission denial as a refusal, only as `load-check-incomplete`, and Publisher re-checks a
+    refused table on its own timer.
