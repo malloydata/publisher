@@ -261,8 +261,9 @@ const REBIND_RETRY_MS = 500;
 /** The work a transient failure is tracked for ({@link TransientRetries}). */
 type TransientWork = "load" | "rebind" | "bind";
 
+/** An error's text, its credentials masked: it reaches `/status`. */
 function errorText(error: unknown): string {
-   return error instanceof Error ? error.message : String(error);
+   return redactSecrets(error instanceof Error ? error.message : String(error));
 }
 
 /** The earlier of two times, either of which may be absent. */

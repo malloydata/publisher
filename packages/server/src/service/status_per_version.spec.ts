@@ -171,7 +171,11 @@ describe("/status: why a version is not loaded", () => {
       // Its load fails: a host must not read it as loadable.
       const create = sinon
          .stub(Package, "create")
-         .rejects(new Error("model.malloy does not compile"));
+         .rejects(
+            new Error(
+               "model.malloy does not compile: postgres://app:hunter2@db/sales",
+            ),
+         );
       await expect(versions.getLoaded("sales", "1.0.0")).rejects.toThrow(
          "does not compile",
       );
@@ -182,6 +186,8 @@ describe("/status: why a version is not loaded", () => {
          notLoadedReason: "load_failed",
       });
       expect(failed?.notLoadedMessage).toContain("does not compile");
+      // Redacted, as every response's error text is.
+      expect(failed?.notLoadedMessage).not.toContain("hunter2");
       // The status read says the same.
       expect(
          await environment.describeServingState(
