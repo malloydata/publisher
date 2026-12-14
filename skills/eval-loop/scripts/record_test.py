@@ -5712,6 +5712,81 @@ class LatencyTest(Base):
         self.assertEqual((ev["workflow_run_id"], ev["event"]), ("x_2612011200", "merged"))
 
 
+class IncompleteBaselineReplayTest(Base):
+    """P2-d: a baseline replay that did not finish is kept as a run and is never the base, so the next
+    R measure is an ordinary retry. The fake refuses a baseline that did not finish, as query_replay does."""
+
+    def setUp(self):
+        super().setUp()
+        import query_replay
+        fake = self.fake
+
+        def call(words, *args, **kw):
+            if words[:2] == ["EVAL", "query-replay"]:
+                if "--baseline" in words:
+                    base = pathlib.Path(words[words.index("--baseline") + 1])
+                    if query_replay.unlike_baseline(argparse.Namespace(baseline=base, cold=True, as_of=None)):
+                        fake.calls.append(list(words))
+                        return 1, ""  # refused before anything is timed: no run folder
+                got = fake(words, *args, **kw)
+                return (1, "") if fake.replay_meta.get("status") in ("incomplete", "aborted") else got
+            return fake(words, *args, **kw)
+        record.call = call
+
+    def baselines(self):
+        return [pathlib.Path(c[c.index("--baseline") + 1]).name if "--baseline" in c else None
+                for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]]
+
+    def test_an_incomplete_baseline_replay_is_not_the_base_and_a_retry_works(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.replay_meta = {"status": "incomplete"}
+        self.assertEqual(self.R("measure")[0], 1)
+        st = self.state()
+        self.assertIsNone(st.get("baseline_replay"))
+        self.assertEqual(st.get("base_replays") or [], [])
+        self.assertEqual(st["incomplete_replays"], [f"l-{wf}-1"])
+        self.assertIn(f"replay l-{wf}-1 is incomplete", self.err)
+        self.assertIn("kept as a run and is not the base", self.err)
+        # It is kept as a run, named as incomplete.
+        (m,) = self.rows("opt_measurement__")
+        self.assertEqual((m["run_id"], m["status"], m["role"]), (f"l-{wf}-1", "incomplete", "baseline"))
+        self.assertIn(f"l-{wf}-1 is incomplete and is not the base", self.R("show")[1])
+        # The retry is an ordinary R measure: it compares with no base, and it is the base.
+        self.fake.replay_meta = {}
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(self.baselines(), [None, None])
+        self.assertEqual(self.state()["baseline_replay"], f"l-{wf}-2")
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(self.baselines()[-1], f"l-{wf}-2")
+        self.assertEqual(self.state()["base_replays"], [f"l-{wf}-2", f"l-{wf}-3"])
+        # A later one that does not finish leaves the base where it was, and so does a resume.
+        self.fake.replay_meta = {"status": "aborted"}
+        self.assertEqual(self.R("measure")[0], 1)
+        self.assertEqual(self.state()["baseline_replay"], f"l-{wf}-3")
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        self.assertEqual(self.state()["baseline_replay"], f"l-{wf}-3")
+        self.fake.replay_meta = {}
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(self.baselines()[-1], f"l-{wf}-3")
+
+    def test_an_incomplete_baseline_beside_a_confirm_stops_before_the_confirm_is_replayed(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.R("measure"), self.R("measure")
+        self.options("fastest")
+        self.R("candidate", "--option", "fastest", "--title", "store the source")
+        self.R("predict", "--metric", "p95_ms", "--before", "2600", "--after", "300", "--basis", "predicted")
+        self.fake.replay_meta = {"status": "incomplete"}
+        before = len(self.baselines())
+        self.assertEqual(self.R("measure", "--confirm", f"{wf}_c1", "--baseline-package", "untouched")[0], 1)
+        self.assertIn("is incomplete", self.err)
+        self.assertIn("the confirm was not replayed", self.err)
+        self.assertEqual(len(self.baselines()), before + 1)  # the baseline alone: no confirm against it
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "predicted")
+
+
 class BatchedLoadTest(Base):
     """Hosted loads wait for `R flush`, once a turn: a hosted load takes about
     13 seconds a table, and a run that loaded each batch made 46 tables."""

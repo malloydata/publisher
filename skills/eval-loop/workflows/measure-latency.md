@@ -60,6 +60,9 @@ can build and confirm a candidate here (`../reference/optimizing-locally.md`,
    - A query whose source's row count moved between the replays is set
      aside. To settle it, replay the baseline and the candidate together,
      right after a refresh.
+   - A replay in which too many queries errored is marked incomplete. It
+     is kept as a run and is never the base: fix what its first error
+     names, then `R measure` again, as usual.
    - A confirm replay that no stored table answered, that failed on every
      call, or whose comparison file cannot be read leaves the candidate
      `undecided`; `R` names the likely causes. So does one in which every

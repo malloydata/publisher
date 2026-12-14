@@ -3203,8 +3203,11 @@ def resume(a) -> int:
         if r["run_id"] in voided:
             continue
         if r.get("kind") == "latency":
-            if r.get("role") == "baseline":
+            # Only a replay that finished is the base (measure_latency); one that did not is named.
+            if r.get("role") == "baseline" and (r.get("status") or "complete") == "complete":
                 st["baseline_replay"] = r["run_id"]
+            elif r.get("role") == "baseline":
+                st["incomplete_replays"] = [*(st.get("incomplete_replays") or []), r["run_id"]]
             continue
         n = cand_n(r.get("candidate_id") or "")
         if r.get("selection") == "rerun" and n is not None:
@@ -5799,11 +5802,16 @@ def latency_steps(a, st: State) -> list[str]:
     candidate ends the loop: calibrate, propose it (step 4), then R end with
     no reason. `R end --reason nothing_to_do` is for a run whose fastest
     option is the model as it is."""
+    # The newest replay did not finish: it is no base and no number to report.
+    undone = (st.get("incomplete_replays") or [None])[-1]
+    undone = undone if undone and undone == latency_label(st.wf, int(st.get("replay_n") or 0)) else None
+    retry = (f"{undone} is incomplete and is not the base: fix what its first error names, then R measure again"
+             if undone else "")
     if st.task() == "measure-latency":
         if not st.get("replay_n"):
             return ["the workload, then its replay (measure-latency.md, steps 2 and 3): R measure --workload <file>, "
                     "or R measure alone for the set's workload.jsonl"]
-        return ["R end (measure-latency.md, step 5)"]
+        return [retry] if retry else ["R end (measure-latency.md, step 5)"]
     cands = [c for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])) if c.get("kind") == "latency"]
     last = cands[-1] if cands else None
     end = f"R end, with no --reason ({IL}, step 5)"
@@ -5820,6 +5828,8 @@ def latency_steps(a, st: State) -> list[str]:
                     f"{kept.get('option') or '<option>'}; then propose it (step 4)", propose]
         return [propose]
     base = st.get("base_replays") or []
+    if retry:
+        return [retry]
     if len(base) < 2 and not st.get("baseline_replay"):
         return [f"the baseline, two replays of the unchanged model ({IL}, step 1): R measure, then R measure again; "
                 f"the second is the base"]
@@ -7151,6 +7161,18 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         if mine is not None:
             mine["confirm_replay"] = label
     if role == "baseline":
+        status = replay_status(run)
+        if status != "complete":
+            # A replay that did not finish is never the base: the next replay would refuse to compare with it
+            # (query_replay.unlike_baseline), and an ordinary retry would be stuck. It stays a run.
+            st["incomplete_replays"] = [*(st.get("incomplete_replays") or []), label]
+            st.save()
+            base_now = st.get("baseline_replay")
+            print(f"# replay {label} is {status}: too many of its queries errored, so it timed the harness, not "
+                  f"the model. It is kept as a run and is not the base"
+                  + (f", which is still {base_now}" if base_now else "")
+                  + ". Fix what its first error names, then R measure again.", file=sys.stderr)
+            return rc or 1
         st["baseline_replay"] = label
         if st.task() == "improve-latency":
             st["base_replays"] = [*(st.get("base_replays") or []), label]
@@ -7533,6 +7555,17 @@ def without_flags(words: list[str], flags: tuple[str, ...]) -> list[str]:
     return out
 
 
+def replay_status(run: pathlib.Path) -> str:
+    """A replay's status as its run.json says it (measure_rules.run_status): `complete`, or what it is
+    instead. A run.json with no status was written before replays recorded one, and is complete. Only a
+    complete replay is ever named as a base: the state's baseline_replay, a candidate's baseline, the
+    baseline replayed beside a confirm."""
+    try:
+        return str(json.loads((run / "run.json").read_text()).get("status") or "complete")
+    except (OSError, ValueError):
+        return "unreadable"
+
+
 def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extra: list[str]) -> str | None:
     """Replay the baseline package or version named by --baseline-package /
     --baseline-version, as a baseline measurement of this workflow run, and
@@ -7554,6 +7587,12 @@ def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extr
               file=sys.stderr)
         return None
     record_measurement(a, st, run, seq, "latency", "baseline", None, "")
+    if replay_status(run) != "complete":
+        st["incomplete_replays"] = [*(st.get("incomplete_replays") or []), blabel]
+        print(f"# the baseline replay {blabel} of {what} is {replay_status(run)}: it is kept as a run and is no "
+              f"baseline; the confirm was not replayed. Fix what its first error names, then run the command "
+              f"again.", file=sys.stderr)
+        return None
     return blabel
 
 
