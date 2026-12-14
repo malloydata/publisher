@@ -242,7 +242,8 @@ verified value of at most 12 numbers with no case rubric (or one that sets
 `"scorer": "code"`), every value is in
 the re-executed rows by rule 5, and the answer states each one. When the golden
 has more than one row, each row's figures must sit in one row of the answer's
-rows beside that row's label, or the answer comes to you. A script also
+rows beside that row's label, and the prose must give each figure to that
+label, or the answer comes to you. A script also
 decides `no_match` when the final query uses a `mustNotUse` field (rule 9).
 Neither sets `judge_doubt`.
 

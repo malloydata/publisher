@@ -17,7 +17,8 @@ What is here:
   rows_close, same_sha  whether two replays of one query gave the same rows.
   the judging numbers   votes, the confidence floors, the code scorer's limit.
   rows_paired           the code scorer's rule for a golden of several rows:
-                        each figure in a row with its label.
+                        each figure in a row with its label; prose_paired,
+                        the same for the answer's prose.
   the check's limits    unscored share, doubted goldens, mixed judge verdicts.
 
 This module imports nothing from the skill but Golden's rules (boxes/golden_rules.py,
@@ -413,6 +414,62 @@ def rows_paired(key: Any, rows: Iterable[dict[str, Any]]) -> bool:
         return all((any(states_value(v, x) for x in cells) if _number(v) else str(v).strip() in text)
                    for v in want.values() if v is not None)
     return all(any(holds(want, row) for row in got) for want in key)
+
+
+def prose_paired(key: Any, text: str, figures: Iterable[tuple[float, float, int, int]]) -> bool:
+    """The code scorer's pairing rule for the answer's PROSE, for a golden with
+    more than one row: does the prose give each golden row's figures to that
+    row's label? `figures` are the figures the prose states, each (value,
+    tolerance, start, end) in `text`.
+
+    A script is sure of a pairing in two cases only. A figure on a LINE that
+    names the labels of exactly one golden row is that row's (a table row, a
+    bullet, a sentence about one row). On a line that names several rows'
+    labels, a figure is the row's whose label is nearest to it, when one is
+    strictly nearest. Every figure of every golden row must be stated by a
+    prose figure that is its row's by one of those two.
+
+    Anything else is no code match, and the judge decides: a label the prose
+    never names, a figure on a line with no label, a tie, or a label two
+    golden rows share (it tells neither apart). So East 4,512 and West 7,834
+    answered in prose as "East 7,834 and West 4,512" is not a match though
+    the rows are right: what the person reads is wrong.
+
+    True for a golden that is not several rows, and for a row with no label
+    (nothing to pair it with)."""
+    import re
+    if not (isinstance(key, list) and len(key) > 1 and all(isinstance(r, dict) for r in key)):
+        return True
+    labels = [[str(v).strip() for v in r.values() if v is not None and not _number(v) and str(v).strip()]
+              for r in key]
+    owner: dict[str, int | None] = {}
+    for i, ls in enumerate(labels):
+        for lab in ls:
+            owner[lab.casefold()] = None if lab.casefold() in owner and owner[lab.casefold()] != i else i
+    if any(owner[lab.casefold()] is None for ls in labels for lab in ls):
+        return False  # a label two rows share
+    # Each mention of a label: (start, end, the row it names).
+    mentions = [(m.start(), m.end(), i) for lab, i in owner.items()
+                for m in re.finditer(rf"(?<!\w){re.escape(lab)}(?!\w)", text, re.IGNORECASE)]
+    figs = list(figures)
+
+    def row_of(start: int, end: int) -> int | None:
+        a = text.rfind("\n", 0, start) + 1
+        b = text.find("\n", end)
+        on_line = [m for m in mentions if a <= m[0] and m[1] <= (len(text) if b < 0 else b)]
+        rows = {m[2] for m in on_line}
+        if len(rows) <= 1:
+            return next(iter(rows), None)
+        near = sorted((max(m[0] - end, start - m[1], 0), m[2]) for m in on_line)
+        best = {r for d, r in near if d == near[0][0]}
+        return next(iter(best)) if len(best) == 1 else None
+    for i, row in enumerate(key):
+        if not labels[i]:
+            continue
+        for v in row.values():
+            if _number(v) and not any(abs(val - float(v)) <= tol and row_of(s, e) == i for val, tol, s, e in figs):
+                return False
+    return True
 
 
 def rejudge_reason(first: dict[str, Any], previous: str | None) -> str | None:

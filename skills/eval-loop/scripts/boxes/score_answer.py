@@ -990,7 +990,10 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
       answer row that also holds that row's label, its dimension values
       (score_rules.rows_paired). The same numbers under other labels (East
       and West swapped) are no code match: the judge decides. The prose is
-      not paired by code, only the rows are.
+      paired too (score_rules.prose_paired): each figure must sit on a line
+      that names its row's label alone, or nearest that label. Prose that
+      gives the figures to the wrong labels, or that a script cannot pair,
+      is no code match though the rows are right.
 
     The golden's values never go into the reason, so the stored reason carries no
     more of the golden than a verdict does.
@@ -1021,6 +1024,8 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
             return None
         if not any(abs(p.value - n) <= p.tol for p in prose):
             return None
+    if not score_rules.prose_paired(key, att.get("answer_text") or "", [(p.value, p.tol, p.start, p.end) for p in prose]):
+        return None
     return {"verdict": "match", "confidence": None, "scorer": "code",
             "reason": ("scored by code: the re-executed rows and the answer "
                        "both state every value of the golden"),

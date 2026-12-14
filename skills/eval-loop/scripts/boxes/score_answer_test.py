@@ -758,10 +758,33 @@ class CodeScorer(unittest.TestCase):
         rows = [{"region": "Eastern", "revenue": 4512}, {"region": "West", "revenue": 7834}]
         self.assertIsNone(sa.code_score(self.case(self.EAST_WEST, kind="rows"), att, rows, None))
 
+    def test_prose_that_gives_the_figures_to_the_wrong_labels_is_no_code_match(self):
+        # The rows pair correctly and the prose swaps them: what the person reads is wrong. The judge decides.
+        rows = self.EAST_WEST
+        for said in ("East 7,834 and West 4,512.", "- East: 7,834\n- West: 4,512",
+                     "| region | revenue |\n| East | 7,834 |\n| West | 4,512 |"):
+            self.assertIsNone(sa.code_score(self.case(rows, kind="rows"), {"answer_text": said}, rows, None), said)
+        for said in ("East 4,512 and West 7,834.", "- East: 4,512\n- West: 7,834",
+                     "| region | revenue |\n| East | 4,512 |\n| West | 7,834 |",
+                     "Revenue was highest in the West (7,834).\nThe East had 4,512."):
+            self.assertEqual(sa.code_score(self.case(rows, kind="rows"), {"answer_text": said}, rows, None)["verdict"],
+                             "match", said)
+
+    def test_prose_a_script_cannot_pair_goes_to_the_judge(self):
+        rows = self.EAST_WEST
+        # A label the prose never names, a figure on a line with no label, and a figure as near one label
+        # as the other: none is a sure pairing.
+        for said in ("The two regions had 4,512 and 7,834.", "East and West:\n4,512\n7,834", "East 4,512 West, then 7,834 West"):
+            self.assertIsNone(sa.code_score(self.case(rows, kind="rows"), {"answer_text": said}, rows, None), said)
+        # A label two golden rows share tells neither apart.
+        shared = [{"region": "East", "kind": "new", "revenue": 4512}, {"region": "East", "kind": "old", "revenue": 7834}]
+        said = "East new 4,512\nEast old 7,834"
+        self.assertIsNone(sa.code_score(self.case(shared, kind="rows"), {"answer_text": said}, shared, None))
+
     def test_a_golden_row_s_figures_must_share_one_row(self):
         # Two figures of one golden row found in two different rows are not that row.
         key = [{"region": "East", "revenue": 4512, "cost": 3120}, {"region": "West", "revenue": 7834, "cost": 5610}]
-        att = {"answer_text": "East 4,512 and 3,120; West 7,834 and 5,610."}
+        att = {"answer_text": "East: 4,512 and 3,120\nWest: 7,834 and 5,610"}
         mixed = [{"region": "East", "revenue": 4512, "cost": 5610}, {"region": "West", "revenue": 7834, "cost": 3120}]
         self.assertIsNone(sa.code_score(self.case(key, kind="rows"), att, mixed, None))
         self.assertEqual(sa.code_score(self.case(key, kind="rows"), att, key, None)["verdict"], "match")
