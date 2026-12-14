@@ -257,6 +257,7 @@ import {
    isFreshnessFallback,
    refusesPastBound,
    RETIRED_STALE_OK,
+   type DeclaredFreshness,
    type FreshnessFallback,
 } from "../domain/freshness";
 import {
@@ -287,6 +288,7 @@ import {
 } from "../domain/package_plan";
 import {
    declaredFreshnessMaxSeconds,
+   ownFreshness,
    resolveFreshness,
    resolveQueryMetadata,
    tagFreshnessLayer,
@@ -1872,8 +1874,10 @@ function ownNotes(annotations: unknown): readonly unknown[] {
 /**
  * The one release of grace for an extension that follows a stored base's
  * table and writes freshness keys of its own (docs/freshness.md, §2.2):
- * they still fold into that table, as before freshness v1, each completed
- * by the package default: the narrowest window, the narrowest bound (a
+ * they still fold into that table, as before freshness v1, each key it
+ * does not write filled from the base's own declaration, then the package
+ * default (the order 0.25.0 completed it in): the narrowest window, the
+ * narrowest bound (a
  * declared max, else twice a window) when either declares a max, and the
  * strictest fallback, `refuse` when either refuses. The checks warn
  * `freshness-key-on-follower`; once that fails the load, nothing reaches
@@ -1882,6 +1886,7 @@ function ownNotes(annotations: unknown): readonly unknown[] {
  */
 function foldFollowingExtensionKeys(
    wireSources: Record<string, WirePersistSourcePlan>,
+   tables: Readonly<Record<string, TablePlan>>,
    served: Readonly<Record<string, ServedThroughFreshness>> | undefined,
    packageMaterialization: WirePackageMaterialization | null | undefined,
 ): void {
@@ -1892,8 +1897,11 @@ function foldFollowingExtensionKeys(
    for (const { owner, freshness: own } of Object.values(served ?? {})) {
       const table = wireSources[owner];
       if (!table || !own || Object.keys(own).length === 0) continue;
+      // The base's own declaration, which filled a key the extension does
+      // not write before the package default did.
+      const base = baseDeclarationOf(tables[owner]);
       const tableWindow = table.freshness?.window ?? undefined;
-      const extWindow = own.window ?? pkg?.window ?? undefined;
+      const extWindow = own.window ?? base.window ?? pkg?.window ?? undefined;
       const seconds = (w: string | undefined) =>
          w === undefined ? undefined : freshnessWindowSeconds(w);
       const window =
@@ -1906,7 +1914,7 @@ function foldFollowingExtensionKeys(
               : tableWindow;
       const fallbacks = [
          table.freshness?.fallback ?? undefined,
-         own.fallback ?? pkgFallback,
+         own.fallback ?? base.fallback ?? pkgFallback,
       ].filter((f): f is FreshnessFallback => f !== undefined);
       const fallback = fallbacks.some((f) => refusesPastBound(f))
          ? "refuse"
@@ -1973,6 +1981,18 @@ function followStoredBases(
                  },
          ...maxField(max),
       };
+   }
+}
+
+/** A planned table's own declaration, or none when it cannot be read. */
+function baseDeclarationOf(table: TablePlan | undefined): DeclaredFreshness {
+   if (!table) return {};
+   try {
+      return table.rollup
+         ? (table.rollup.freshness ?? {})
+         : ownFreshness(table.source);
+   } catch {
+      return {};
    }
 }
 
@@ -2532,6 +2552,7 @@ export function deriveBuildPlan(
 
    foldFollowingExtensionKeys(
       wireSources,
+      compiled.tables,
       compiled.servedThroughFreshness,
       packageMaterialization,
    );
