@@ -1591,9 +1591,12 @@ export function warehouseDeltaTarget(params: {
       quotedTablePath: params.quotedTablePath,
       logicalTablePath: lineage.physicalTableName,
       deltaRows: async (start, end) => range(start, end),
+      // The range alone, not the delta's NULL disjunct: a NULL-watermark row
+      // is in no window, so it is never late.
       windowRows: async (start, end, columns) =>
          `SELECT ${columns.map((c) => quoteIdentifier(c, dialect)).join(", ")} ` +
-         `FROM (${range(start, end)}) AS __c`,
+         `${fromSubselect(sourceSQL, "__c")} ` +
+         `WHERE ${rangeSql(quoteIdentifier(watermarkName, dialect), boundRange(start, end, dialect))}`,
       probeSourceFrontier: () =>
          probeMaxWatermark(
             runner,
