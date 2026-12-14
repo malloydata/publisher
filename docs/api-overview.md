@@ -15,7 +15,7 @@ SPDX-License-Identifier: MIT
 | Surface      | Port                         | For                                                                                                                                                                                             |
 | ------------ | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **REST API** | `4000` (base path `/api/v0`) | Applications, reports, scripts, and unattended agents: list content, compile models, run queries. See the [REST loop](ai-agents.md#unattended-and-one-shot-agents-the-rest-loop).               |
-| **MCP API**  | `4040` (`/mcp`)              | AI agents in interactive sessions: discovery, query, and authoring over the [Model Context Protocol](https://modelcontextprotocol.io), via the ten MCP tools. See [ai-agents.md](ai-agents.md). |
+| **MCP API**  | `4040` (`/mcp`)              | AI agents in interactive sessions: discovery, query, and authoring over the [Model Context Protocol](https://modelcontextprotocol.io), via the MCP tools. See [ai-agents.md](ai-agents.md).      |
 
 Both are read-through onto the same resource hierarchy. Neither surface authenticates callers —
 put the server behind your own gateway before exposing it beyond localhost.
@@ -144,7 +144,8 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   its memory limit or its query concurrency or dry-run slots. The request is fine; retry it later, here or on
   another server. Every 503 carries a `reason`,
   except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (with `loadErrors` under
-  `?strict=true`) and no `reason`, and keeps that shape. `/health/liveness` names its `reason`.
+  `?strict=true`) and no `reason`, and keeps that shape, except `MEMORY_STUCK` while the memory governor
+  is stuck on memory it cannot release. `/health/liveness` names its `reason`.
 - **503 with `reason: CONNECTION_POOL_EXHAUSTED` and `Retry-After: 5`:** every session this server may open to
   one connection's database stayed busy for the whole wait. The message names the connection; the server's other
   connections are unaffected, so a router retries elsewhere without cooling the whole server. A package load

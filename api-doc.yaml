@@ -2500,7 +2500,7 @@ paths:
           package always keeps one. To take the whole package out of service, delete it;
         - a materialization of that version is running (`reason` `VERSION_BUILDING`), since the
           archive would reclaim the tables that run is writing. A run that starts after the
-          archive fails, and what it built is reclaimed when it ends.
+          archive is refused with 410 `VERSION_ARCHIVED` before it builds anything.
 
         Sending the state the version is already in changes nothing and answers 200.
       parameters:
@@ -4762,12 +4762,29 @@ paths:
             BUILD_PLAN_UNAVAILABLE`: the package's build plan could not be
             derived, or it serves an older model than its files.
             `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
+            `reason: VERSION_NOT_LATEST`: a run with no `buildInstructions` of
+            a version that is not its package's `latest`, where the package's
+            materialization scope is `package`: its versions share the
+            package's tables, which `latest` serves. Build `latest`, give each
+            version tables of its own (`scope: version`), or pass
+            `buildInstructions`.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "410":
           $ref: "#/components/responses/Gone"
+        "503":
+          description: >-
+            `reason: BUILD_PLAN_REFRESHING`, with a `Retry-After` header: the
+            package's build plan is being derived again (its extracts are
+            still being planned, or a connection edit's re-derivation is
+            running), so the run is refused before it starts. Retry after
+            the header's seconds.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     get:
       tags:
         - materializations
@@ -6743,9 +6760,10 @@ components:
             `bound`: a table for it is bound. `awaiting_build`: it is valid
             and planned, no table is bound yet, and a build would make one.
             `not_buildable`: it is planned, but a build skips it here for
-            `reason` (`connection_cannot_hold_table`,
-            `materialization_off` or `upstream_unread`), so it is answered
-            live until that changes.
+            `reason` (`connection_cannot_hold_table` or
+            `materialization_off`), so it is answered live until that
+            changes. A source the plan refuses for an upstream it could not
+            read (`upstream_unread`) is `refused`.
             `refused`: it is valid and the plan or the bind does not build or
             serve it here, for `reason`. `failed`: this server's last build of
             it failed, for `reason` (an older table may still be bound and
@@ -7289,10 +7307,13 @@ components:
             table unread (answered live, read again), never `incompatible`.
             Both are non-terminal and never a plan-time refusal: a rebuild
             fixes them, and a source with either counts as stale, so the next
-            build rebuilds it in full. `upstream_unread` is no longer
-            produced since 0.25.0: a table whose upstream could not be read
-            keeps serving within its freshness bound. It stays in the enum
-            for older servers. Each names the generation it judged in
+            build rebuilds it in full. `upstream_unread` is no longer a
+            serve verdict since 0.25.0, and stays in the enum for older
+            servers: a table whose upstream could not be read keeps serving
+            within its freshness bound when this process holds an earlier
+            reading of that upstream, and otherwise its source is refused
+            at plan (`RefusedSource.reason` `upstream_unread`) and answered
+            live. Each names the generation it judged in
             `table`, so a consumer drops a verdict about a table it has since
             replaced. An open set.
         table:
@@ -7314,10 +7335,9 @@ components:
           required: [code, columns]
           description: >-
             With `incompatible`: what changed (`column_gone`,
-            `column_retyped`, `collation_changed`, `declared_moved`, or
-            `upstream_altered`: a table an upstream it was built from
-            changed under, found when a reload could not recompile; an open
-            set) and the columns it changed (none for `upstream_altered`). A
+            `column_retyped`, `collation_changed` or `declared_moved`; an
+            open set. `upstream_altered` is no longer produced since 0.25.0,
+            and stays for older servers) and the columns it changed. A
             query's failed read of a table never makes it `incompatible`: it
             leaves the table unread, answered live, until the package's
             rebind reads its catalog and holds it to its contract.
@@ -8772,10 +8792,7 @@ components:
             in `/status` `loadErrors`. A file an author edited that
             fails to compile is never kept: it answers with its compile
             error. The message carries the compile error and names the
-            file's sources, and which of them stopped serving their
-            stored tables because an upstream table they were built
-            from changed (those answer live, and read `incompatible`,
-            `upstream_altered`) (`model` the file; `reason`
+            file's sources (`model` the file; `reason`
             `compile_failed`; `warn`). Cleared by the next bind or
             reload that compiles the file.
             `row-level-gate-unexpressible`: a row-level gate an entry
