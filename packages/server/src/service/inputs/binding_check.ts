@@ -231,6 +231,18 @@ function wording(
             message: "The version's input contract could not be read.",
             why: "The contract stored for the version, or kept by its host, could not be read. The version compiles against its tables as they are, and its inputs are not checked. Send the version's contract again, or capture it with a reload that sets strict=true.",
          };
+      case "load-contract-absent":
+         return {
+            message:
+               "The version is a host's and has no contract from its host, so its inputs are not checked.",
+            why: "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation.",
+         };
+      case "load-binding-record-passed-over":
+         return {
+            message:
+               "A binding record sent with the version was passed over: the version has no input contract.",
+            why: "The version was placed or bound with a binding record but no contract (its host named no contractLocation), so the record names handles the version does not hold, and nothing it says was applied. The version compiles against its tables as they are, unchecked. Run the capture load and send contractLocation beside the record.",
+         };
       case "load-model-refused":
          return {
             message: "A model file of the version did not compile.",
@@ -616,6 +628,44 @@ export function contractUnreadable(
               why: "This release could not read part of the contract stored for the version, or kept by its host (a newer format, say). Each input it could not read compiles against its table as it is and is not checked; every other input is checked against the contract as usual. Name a contract this release reads, or serve the version on the release that wrote it.",
            }),
       detail: { reason: why },
+   } as FindingDraft;
+}
+
+/**
+ * `load-contract-absent` (docs/inputs.md, §2): a host's version loaded with
+ * no contract of its host's, so it compiles live, unchecked. A warning, on
+ * every load until the host names one.
+ */
+export function contractAbsent(
+   reason: "no_location" | "capture_set_aside",
+): FindingDraft {
+   const words = wording("load-contract-absent", "");
+   return {
+      scope: "package",
+      cause: "contract",
+      code: "load-contract-absent",
+      severity: "warn",
+      message: words.message,
+      why: words.why,
+      detail: { reason },
+   } as FindingDraft;
+}
+
+/**
+ * `load-binding-record-passed-over` (docs/inputs.md, §3): a placement's or
+ * bind's binding record was not applied, because the version has no input
+ * contract. A warning: it refuses nothing.
+ */
+export function bindingRecordPassedOver(generation: number): FindingDraft {
+   const words = wording("load-binding-record-passed-over", "");
+   return {
+      scope: "package",
+      cause: "contract",
+      code: "load-binding-record-passed-over",
+      severity: "warn",
+      message: words.message,
+      why: words.why,
+      detail: { generation },
    } as FindingDraft;
 }
 

@@ -170,6 +170,14 @@ return the contracts as `inferredContracts` (handle, columns, types, kinds), nev
   replica compiles every environment-bound handle against the runtime default until the binding
   push (I13) reaches it; I16 ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) adds the
   version's environment-binding targets beside `contractLocation`.
+  A placement that names the host's build manifest (`manifestLocation`) and no
+  `contractLocation` is the host's from the start: it compiles live, unchecked, and captures and
+  keeps no contract of its own, as a restart of a host-owned version does, until the host runs its
+  capture load and names the contract it returns. A host's version is held only to the contract its
+  host keeps: a contract this server captured for it (as 0.25.x did on a host's cold placement) is
+  not read. Either way every load of it (a placement, a reload, a load after an eviction, a
+  restart) reports the warning `load-contract-absent` on `/status`, `detail.reason` `no_location`
+  or `capture_set_aside`, until the host names a `contractLocation`.
   A `contractLocation` must be under the environment's package storage or a
   `contractLocationRoots` root ([configuration](configuration.md)); one that is not answers
   `400 CONTRACT_LOCATION_NOT_ALLOWED` and nothing is read. A location recorded earlier that the
@@ -364,9 +372,13 @@ the same `{generation, handles}` object as `bindingRecord` (name pending: Kyle),
 `contractLocation`. It is applied as a push is, to the copy the placement serves: on a new
 version right after its first load and before the publish checks, so a new replica starts
 converged; on a version already published to the copy it serves; on a bind before the manifest
-binds. A record no newer than the applied generation is passed over, the applied one standing;
-one naming a handle the version does not read, or a target change, is a 400 and publishes or
-binds nothing. A bind body without it leaves the record as it is. The host's reload
+binds. A record no newer than the applied generation is passed over, the applied one standing,
+and so is a record for a version with no contract (a host's placement that names no
+`contractLocation`): there is no handle it can name, and the version serves live, its generation
+not applied, with the warning `load-binding-record-passed-over` on `/status`, reported again on
+each later load of the version (a reload, a load after an eviction; not after a restart) until a
+record applies. One naming a handle the version does not read, or a target change, is a 400 and
+publishes or binds nothing. A bind body without it leaves the record as it is. The host's reload
 (`GET …?reload=true&contractLocation=…`) does not carry it in this release: a reload takes no
 body, and the push after it applies the same flags with no recompile.
 
@@ -1087,6 +1099,8 @@ code upper-cased.
 | `load-import-refused`, `load-curation-refused` | error | an imported file, or `index.malloy`, is refused; a file is refused only for a compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)), never for drift | the importer (`MODEL_REFUSED`); the whole version for curation |
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
+| `load-binding-record-passed-over` | warn | a placement's or manifest bind's `bindingRecord` was not applied because the version has no input contract (its host named no `contractLocation`); cause `contract`, its generation in `detail`. The version serves live, unchecked | nothing |
+| `load-contract-absent` | warn | a host's version (host-owned, or placed naming a `manifestLocation`) loaded with no contract from its host: none named (`detail.reason` `no_location`), or the only contract here is one this server captured, which a host's version is never held to (`capture_set_aside`); cause `contract`. The version compiles live, unchecked, and every load reports it until a `contractLocation` is named | nothing |
 | `load-contract-unreadable` | warn | the version's contract (a recorded location, a stored contract, the store), or some of its inputs, could not be read; cause `contract`. What could not be read compiles live, unchecked, every other input is checked, and it is never captured again on its own | nothing |
 | `load-virtual-type-conflict` (name pending: Kyle) | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
 | `load-input-type-unchecked` | warn | a stored or captured contract is refused because a declared input's type holds a column the binding check cannot declare (a `json` column, say); names the input and the columns. The version compiles live and runs with no input checks. Remove the column from the declared type, or cast it to a type a `type:` can declare. A host's placement naming such a contract is refused with 400 | nothing |

@@ -6915,6 +6915,11 @@ components:
             covers the query, is refused rather than answered live),
             `load-connection-unavailable` (not reported by the binding
             check in this release), `load-contract-large`,
+            `load-contract-absent` (warn: a host's version loaded with no
+            contract from its host, so it compiles live and is not checked),
+            `load-binding-record-passed-over` (warn: a placement's or bind's
+            `bindingRecord` was not applied because the version has no input
+            contract; it serves live, unchecked),
             `load-contract-unreadable` (warn: the contract, or some of its
             inputs, could not be read, a later format's say; what could not be
             read compiles live and is not checked, and every other input is),

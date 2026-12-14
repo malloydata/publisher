@@ -815,6 +815,13 @@ export interface PackageLoadInputs {
     */
    unreadable?: string;
    /**
+    * Why a host's version loads with no contract (docs/inputs.md, §2): its
+    * host named no `contractLocation` (`no_location`), or the only contract
+    * here is one this server captured, which a host's version is never held
+    * to (`capture_set_aside`). The load reports `load-contract-absent`.
+    */
+   contractAbsent?: "no_location" | "capture_set_aside";
+   /**
     * With `contract`, the inputs of the contract this release could not
     * decode: each compiles live, unchecked, and the load reports
     * `load-contract-unreadable` naming them; the rest are held to it.

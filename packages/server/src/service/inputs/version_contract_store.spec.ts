@@ -1192,6 +1192,146 @@ describe("a version's input contract, behind a host", () => {
    });
 });
 
+// A worker never infers a host's contract (docs/inputs.md, §2): a placement
+// that names a host's manifest and no contractLocation is the host's from
+// the start, so it compiles live and captures nothing, its record passed
+// over, until the host's capture load and contractLocation.
+describe("a host's cold placement with no contractLocation", () => {
+   function hostPlacement(
+      env: Environment,
+      versionId: string,
+      extra: Record<string, unknown> = {},
+   ) {
+      const location = source(versionId);
+      const manifest = path.join(root, `manifest-${versionId}.json`);
+      fs.writeFileSync(
+         manifest,
+         JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
+      );
+      return env.getVersionService()!.publish(
+         PKG,
+         async (stagingPath) => {
+            await fs.promises.cp(location, stagingPath, { recursive: true });
+         },
+         {
+            sourceLocation: location,
+            promotion: "on-publish",
+            manifestLocation: manifest,
+            ...extra,
+         },
+      );
+   }
+
+   it("compiles live and captures no contract of its own", async () => {
+      const env = await newEnvironment();
+      const placed = (await hostPlacement(env, "1.0.0")).loaded;
+      expect(placed.getInputContract()).toBeUndefined();
+      expect(placed.capturedInputContract()).toBe(false);
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toBeNull();
+      // It says so on /status, on this load and on every later one.
+      const absent = (pkg: Package) =>
+         pkg
+            .getInputFindings()
+            .filter((f) => f.code === "load-contract-absent");
+      expect(absent(placed)).toMatchObject([
+         { severity: "warn", detail: { reason: "no_location" } },
+      ]);
+      expect(
+         env.inputFindingsForStatus()[0]?.findings.map((f) => f.code),
+      ).toEqual(["load-contract-absent"]);
+      // A reload, an eviction, a restart: each load reports it again.
+      const reloaded = await env.getPackage(parsePackageName(PKG), true, {
+         versionId: VersionRef.parse("1.0.0"),
+      });
+      expect(absent(reloaded)).toHaveLength(1);
+      env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      expect(absent(await version(env, "1.0.0"))).toHaveLength(1);
+      const restarted = await version(await newEnvironment(), "1.0.0");
+      expect(restarted.getInputContract()).toBeUndefined();
+      expect(absent(restarted)).toHaveLength(1);
+   });
+
+   it("passes over the binding record it carries, and still places", async () => {
+      const env = await newEnvironment();
+      const placed = (
+         await hostPlacement(env, "1.0.0", {
+            bindingRecord: {
+               generation: 1,
+               handles: [
+                  {
+                     connectionName: "duckdb",
+                     handle: "sql:numbers",
+                     verdict: "refused",
+                     reason: "refused",
+                  },
+               ],
+            },
+         })
+      ).loaded;
+      expect(placed.getInputContract()).toBeUndefined();
+      expect(placed.refusedInputCount()).toBe(0);
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBeNull();
+      // Not only a log line: /status reports it beside the version.
+      const status = env.inputFindingsForStatus();
+      expect(status).toHaveLength(1);
+      expect(status[0]).toMatchObject({ package: PKG, versionId: "1.0.0" });
+      expect(
+         status[0].findings.map((f) => [f.code, f.severity]).sort(),
+      ).toEqual([
+         ["load-binding-record-passed-over", "warn"],
+         ["load-contract-absent", "warn"],
+      ]);
+      // And on the version's next load, after an eviction.
+      env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      const again = await version(env, "1.0.0");
+      expect(again.getInputFindings().map((f) => f.code)).toContain(
+         "load-binding-record-passed-over",
+      );
+   });
+
+   it("decides a placement's record by the copy it is about to serve, not one already serving", async () => {
+      const env = await newEnvironment();
+      // A copy with a contract serves; the placement's copy has none.
+      await publish(env, source("1.0.0"));
+      const noted: number[] = [];
+      const placing = {
+         getInputContract: () => undefined,
+         notePassedOverRecord: (generation: number) => noted.push(generation),
+      };
+      (
+         env as unknown as {
+            applyBindingRecord(...args: unknown[]): void;
+         }
+      ).applyBindingRecord(
+         PKG,
+         "1.0.0",
+         { generation: 3, handles: [] },
+         "placement",
+         placing,
+      );
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBeNull();
+      expect(noted).toContain(3);
+   });
+
+   it("does not read a contract this server captured for a version a host owns", async () => {
+      // A 0.25.x capture: a standalone publish stored one, and a host has
+      // since taken the version over.
+      await publish(await newEnvironment(), source("1.0.0"));
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contract,
+      ).toBeTruthy();
+      await repo.markVersionHostOwned(ENV_ID, PKG, "1.0.0");
+      const restarted = await version(await newEnvironment(), "1.0.0");
+      expect(restarted.getInputContract()).toBeUndefined();
+      expect(restarted.capturedInputContract()).toBe(false);
+      expect(
+         restarted
+            .getInputFindings()
+            .find((f) => f.code === "load-contract-absent")?.detail,
+      ).toEqual({ reason: "capture_set_aside" });
+   });
+});
+
 describe("where a contractLocation may point", () => {
    it("refuses one outside the version's storage, an escape through .., and a symlink out", async () => {
       const outside = path.join(root, "outside.json");
