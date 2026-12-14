@@ -325,6 +325,9 @@ on a query-shaped target) or
 through its table (`<connection>.table('<name>')`): either way it is built from the upstream's copy,
 never from the upstream's origin, with `extract.upstreams` and the upstream generation's
 `dataAsOf`, and is not a stored table over a reader, so the stored-source refusal (`extract_reader_stored`) does not apply to it.
+An extract that reads both another extract and a stored table (below) is refused alone at plan
+time, `extract-upstream-refused`, naming both: a build reads either the package's own extracts or
+its stored tables, never both. Read the stored table through an extract of its own.
 
 **An extract over a stored source.** An extract whose query reads a `#(materialize)` or `#@ persist`
 source, the base of a `#(rollup)`, a persisted named query, or a persisted view it calls is
