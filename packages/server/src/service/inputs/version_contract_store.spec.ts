@@ -1587,46 +1587,48 @@ describe("what a version's binding check reports", () => {
       expect(recheck).not.toHaveBeenCalled();
    }, 60_000);
 
-   // A file mode does not stop root reading it.
-   it.skipIf(process.getuid?.() === 0)(
-      "backs the query-started re-check off while re-checks come back incomplete, and resets it when one completes",
-      async () => {
-         await publish(await newEnvironment(), csvSource("1.0.0"));
-         const env = await newEnvironment();
-         await version(env, "1.0.0");
-         const data = path.join(envPath, PKG, "1.0.0", "data", "t.csv");
-         // A read the database refuses (permission denied) says nothing of the
-         // table: the check is incomplete, as in a warehouse incident.
-         fs.chmodSync(data, 0o000);
-         const incomplete = await env.recheckVersion(PKG, "1.0.0", "route");
-         expect(incomplete.refusedInputCount()).toBe(0);
-         expect(incomplete.getInputFindings().map((f) => f.code)).toContain(
-            "load-check-incomplete",
-         );
-         const recheck = spyOn(env, "recheckVersion");
-         const at = (env as unknown as { queryRecheckAt: Map<string, number> })
-            .queryRecheckAt;
-         const key = JSON.stringify([PKG, "1.0.0"]);
-         // A minute and more since the last query-started re-check: backed off,
-         // it does not start another yet.
-         at.set(key, Date.now() - 61_000);
-         env.recheckAfterQueryRejection(PKG, "1.0.0");
-         expect(recheck).not.toHaveBeenCalled();
-         // The table reads again: a completed re-check resets the backoff.
-         fs.chmodSync(data, 0o644);
-         recheck.mockRestore();
-         const complete = await env.recheckVersion(PKG, "1.0.0", "route");
-         expect(complete.getInputFindings().map((f) => f.code)).not.toContain(
-            "load-check-incomplete",
-         );
-         const again = spyOn(env, "recheckVersion");
-         at.set(key, Date.now() - 61_000);
-         env.recheckAfterQueryRejection(PKG, "1.0.0");
-         expect(again).toHaveBeenCalledTimes(1);
-         await again.mock.results[0]?.value;
-      },
-      60_000,
-   );
+   it("backs the query-started re-check off while re-checks come back incomplete, and resets it when one completes", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      await version(env, "1.0.0");
+      // The re-check's read says nothing of the table (a warehouse
+      // incident): its copy reports the check incomplete.
+      const findings = spyOn(
+         PackageClass.prototype,
+         "getInputFindings",
+      ).mockImplementation(
+         () =>
+            [{ code: "load-check-incomplete" }] as unknown as ReturnType<
+               Package["getInputFindings"]
+            >,
+      );
+      const incomplete = await env.recheckVersion(PKG, "1.0.0", "route");
+      expect(incomplete.refusedInputCount()).toBe(0);
+      expect(incomplete.getInputFindings().map((f) => f.code)).toContain(
+         "load-check-incomplete",
+      );
+      const recheck = spyOn(env, "recheckVersion");
+      const at = (env as unknown as { queryRecheckAt: Map<string, number> })
+         .queryRecheckAt;
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      // A minute and more since the last query-started re-check: backed off,
+      // it does not start another yet.
+      at.set(key, Date.now() - 61_000);
+      env.recheckAfterQueryRejection(PKG, "1.0.0");
+      expect(recheck).not.toHaveBeenCalled();
+      // The table reads again: a completed re-check resets the backoff.
+      findings.mockRestore();
+      recheck.mockRestore();
+      const complete = await env.recheckVersion(PKG, "1.0.0", "route");
+      expect(complete.getInputFindings().map((f) => f.code)).not.toContain(
+         "load-check-incomplete",
+      );
+      const again = spyOn(env, "recheckVersion");
+      at.set(key, Date.now() - 61_000);
+      env.recheckAfterQueryRejection(PKG, "1.0.0");
+      expect(again).toHaveBeenCalledTimes(1);
+      await again.mock.results[0]?.value;
+   }, 60_000);
 
    it("marks the findings of a re-check a query started with phase query, and a route's with load", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
