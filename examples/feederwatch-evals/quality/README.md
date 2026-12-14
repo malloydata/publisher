@@ -24,6 +24,66 @@ examples/feederwatch/scripts/fetch.sh
 
 The goldens hold only for the default fetch: the May 2024 release, seasons 2020-21 to 2023-24.
 
+## Run it
+
+You need a clone of this repository with Publisher built (Node 24 or newer, and Bun for the build)
+and Python 3.11 or newer. Every command reads `eval.toml`, so none takes a server flag. From the
+repository root:
+
+```bash
+bun install && bun run build          # once
+EVAL=skills/eval-loop/scripts/eval.py
+SET=examples/feederwatch-evals/quality
+python3 $EVAL check --set $SET        # names every gap first, a port in use included
+```
+
+**1. Start the two servers.** One serves the model the answerer queries (4811 and 4812). The other
+serves the truth package, which only the scoring scripts query (4881 and 4882).
+
+For keyword matching (lexical search), the server must find no embedding key. It reads two names,
+so blank both, and leave the provider unset: an `ollama` or `vertex` provider searches by embedding
+with no key.
+
+```bash
+unset PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY EMBEDDING_API_KEY PUBLISHER_RETRIEVAL_EMBEDDING_PROVIDER
+python3 $EVAL serve model --set $SET
+python3 $EVAL serve truth --set $SET
+```
+
+To search by embedding, set `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` before `serve model`. It then
+waits for the index to finish building. `serve model` says which of the two a run will measure.
+`--stop` stops a server.
+
+**2. Check the goldens still match the data.** Free.
+
+```bash
+python3 $EVAL verify --set $SET
+```
+
+**3. Measure.** One run answers all 88 questions. A paid run on 2026-12-14 cost $12.69 and $12.79
+for its two runs, about $0.145 a question, with sonnet answering and judging.
+
+```bash
+python3 $EVAL run --set $SET --label baseline-01 --max-turns 40 --parallel 4
+```
+
+**4. Improve the model.** An improve run edits the model's files and reloads them, so both
+servers must watch their packages. Stop the two servers and start them watching:
+
+```bash
+python3 $EVAL serve model --set $SET --watch-env examples --reinit
+python3 $EVAL serve truth --set $SET --watch-env truth --reinit
+```
+
+Then follow `skill:eval-loop`'s improve-quality workflow, or run it unattended with `python3 $EVAL
+optimize --set $SET --budget-usd 80`. Its baseline check is two runs, about $25.50. Add `[storage]
+kind = "local"` to `eval.toml` first, or `R` asks where its rows go. One whole pass was estimated
+at $58 to $62 and has not been measured yet.
+
+The conducting agent never opens `held-out/`. From `R begin` on, a free script reads the agent's
+own tool calls, and a shell command that names that folder voids the run. Write notes with a file
+tool, not a shell command (`skills/eval-loop/workflows/concepts.md`, "The golden audit").
+
 ## What is here
 
 | | |
