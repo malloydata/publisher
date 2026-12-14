@@ -8,7 +8,7 @@ import { assertServerApis } from "./server_apis";
 import { withSettings } from "./test_helpers/settings_env";
 
 const BOTH: ServerApiSettings = {
-   servingApiEnabled: true,
+   role: "serve",
    adminApiEnabled: true,
    declaresEnvironments: false,
 };
@@ -50,16 +50,29 @@ describe("getServerApiSettings", () => {
       expect(
          apisFrom(
             JSON.stringify({
-               servingApiEnabled: false,
+               role: "admin",
                adminApiEnabled: true,
                environments: [{ name: "sales", packages: [] }],
             }),
          ),
       ).toEqual({
-         servingApiEnabled: false,
+         role: "admin",
          adminApiEnabled: true,
          declaresEnvironments: true,
       });
+   });
+
+   it("reads the build role", () => {
+      expect(apisFrom('{"role": "build"}').role).toBe("build");
+   });
+
+   it("refuses a role that is not one of the three", () => {
+      expectRefusal(
+         '{"role": "worker"}',
+         {},
+         (file) =>
+            `role from ${file}: expected one of "serve", "build" or "admin", got "worker"`,
+      );
    });
 
    it("refuses a flag that is not a boolean, rather than reading it as on", () => {
@@ -73,16 +86,16 @@ describe("getServerApiSettings", () => {
 
    it("lets the variable override the file, read as any variable boolean is", () => {
       const config = JSON.stringify({
-         servingApiEnabled: true,
+         role: "serve",
          adminApiEnabled: false,
       });
       expect(
          apisFrom(config, {
-            PUBLISHER_SERVING_API_ENABLED: "off",
+            PUBLISHER_ROLE: "admin",
             PUBLISHER_ADMIN_API_ENABLED: "1",
          }),
       ).toEqual({
-         servingApiEnabled: false,
+         role: "admin",
          adminApiEnabled: true,
          declaresEnvironments: false,
       });
@@ -134,13 +147,20 @@ describe("assertServerApis", () => {
       ).not.toThrow();
    });
 
-   it("refuses both off", () => {
+   it("refuses an admin-only process with the admin API off", () => {
       expect(() =>
          assertWith(
-            { ...BOTH, servingApiEnabled: false, adminApiEnabled: false },
+            { ...BOTH, role: "admin", adminApiEnabled: false },
             { PUBLISHER_ADMIN_PORT: "4100" },
          ),
-      ).toThrow("nothing to run");
+      ).toThrow("role is admin and adminApiEnabled is false");
+   });
+
+   it("lets a build process run the main API, with or without the admin API", () => {
+      expect(() => assertWith({ ...BOTH, role: "build" }, {})).not.toThrow();
+      expect(() =>
+         assertWith({ ...BOTH, role: "build", adminApiEnabled: false }, {}),
+      ).not.toThrow();
    });
 
    it("refuses the admin API off with the admin port or the catalog database set", () => {
@@ -159,8 +179,8 @@ describe("assertServerApis", () => {
       expect(() => assertWith(off, { PUBLISHER_ADMIN_PORT: "" })).not.toThrow();
    });
 
-   it("requires the admin port with serving off, and no declared environments", () => {
-      const off = { ...BOTH, servingApiEnabled: false };
+   it("requires the admin port for role admin, and no declared environments", () => {
+      const off = { ...BOTH, role: "admin" as const };
       expect(() => assertWith(off, {})).toThrow(
          "PUBLISHER_ADMIN_PORT is required.",
       );

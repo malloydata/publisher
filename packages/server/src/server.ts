@@ -100,7 +100,7 @@ const { assertServerApis } = await import("./server_apis");
 const apis = getServerApiSettings();
 assertServerApis(apis);
 
-if (apis.servingApiEnabled) {
+if (apis.role !== "admin") {
    // The composition root: builds every service once, then binds REST, MCP
    // and (when configured) admin.
    const { startMainServer } = await import("./main_server");

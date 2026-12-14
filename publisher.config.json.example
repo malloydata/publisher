@@ -1,6 +1,6 @@
 {
   "frozenConfig": false,
-  "servingApiEnabled": true,
+  "role": "serve",
   "adminApiEnabled": true,
   "port": null,
   "host": null,

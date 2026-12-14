@@ -16,18 +16,12 @@ export const server = [
       aliases: { file: ["frozenConfig"], today: { file: "truthy" } },
    }),
    setting({
-      key: "servingApiEnabled",
-      type: boolean(),
-      default: true,
+      key: "role",
+      type: oneOf(["serve", "build", "admin"]),
+      default: "serve",
       description:
-         "Run the main API and MCP, and the environments they serve; off runs only the admin API.",
-      notes: "The top-level `servingApiEnabled` setting ([below](#server-settings-top-level-of-publisherconfigjson)); overrides the config file.",
-      aliases: {
-         env: ["PUBLISHER_SERVING_API_ENABLED"],
-         flags: ["--serving-api-enabled", "--no-serving-api-enabled"],
-         file: ["servingApiEnabled"],
-         today: { file: "boolean-or-reference" },
-      },
+         "What this process is: serve (the main API, MCP and the Console), build (a build host that serves no queries) or admin (only the admin API).",
+      notes: "`serve` runs the main API, MCP and the Console, and the environments they serve. `build` runs the main API with only the routes a host drives, listed under [Process roles](#process-roles), and answers every other main-API route `403` with `reason: ROLE_NOT_SERVING`; it mounts neither MCP nor the Console. `admin` runs only the admin API: it requires `PUBLISHER_ADMIN_PORT`, loads no environments (so watch mode is absent), and refuses to start if the config declares environments. `adminApiEnabled` is separate and applies to every role. Replaces `servingApiEnabled`, which still works but is deprecated: `servingApiEnabled: false` is read as `role: admin` with a warning, `true` only warns, and a `servingApiEnabled` that disagrees with a `role` that is set fails startup.",
    }),
    setting({
       key: "adminApiEnabled",

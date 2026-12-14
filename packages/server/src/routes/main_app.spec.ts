@@ -43,9 +43,9 @@ describe("createMainApp", () => {
          "loggerMiddleware",
          "httpMetricsMiddleware",
          "<anonymous>", // frame-ancestors
+         "<anonymous>", // legacy package name (URL)
          "route /health",
          "<anonymous>", // rate limit
-         "<anonymous>", // legacy package name (URL)
          "route /sdk",
          "route /environments",
          "corsMiddleware",
@@ -56,6 +56,23 @@ describe("createMainApp", () => {
          "<api routes>",
          "unhandledErrorMiddleware",
       ]);
+   });
+
+   it("puts a build process's role guard after the frame-ancestors policy and the legacy name rewrite, ahead of the probes, and only for a build process", () => {
+      const base = layout(buildRouteApp());
+      expect(layout(buildRouteApp({}, { role: "serve" }))).toEqual(base);
+      const buildHost = layout(buildRouteApp({}, { role: "build" }));
+      expect(
+         buildHost.filter((name) => name === "buildRoleGuard"),
+      ).toHaveLength(1);
+      expect(buildHost.filter((name) => name !== "buildRoleGuard")).toEqual(
+         base,
+      );
+      expect(buildHost.indexOf("buildRoleGuard")).toBe(
+         buildHost.indexOf("route /health") - 1,
+      );
+      // After the legacy package-name rewrite (index 5), which it must judge.
+      expect(buildHost.indexOf("buildRoleGuard")).toBe(6);
    });
 
    it("serves the Console and its fallback only when given its root, and /metrics only when given its handler", () => {

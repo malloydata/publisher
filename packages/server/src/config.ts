@@ -1283,21 +1283,19 @@ export const getPublisherConfigDir = (serverRoot: string): string | null => {
 };
 
 /**
- * Which of the server's APIs this process may run: `servingApiEnabled` (the
- * main API and MCP, and the environments they serve) and `adminApiEnabled` (the
- * admin API, when its port is set), both `true` by default.
- * `declaresEnvironments` is whether the config lists any.
+ * Which of the server's APIs this process may run: its `role` (`serve` and
+ * `build` run the main API, and the environments it serves, `admin` only the
+ * admin API) and `adminApiEnabled` (the admin API, when its port is set, `true`
+ * by default). `declaresEnvironments` is whether the config lists any.
  *
  * Each is a top-level setting (registry/server.ts): its key in the file,
- * `PUBLISHER_SERVING_API_ENABLED` / `PUBLISHER_ADMIN_API_ENABLED`, or
- * `--[no-]serving-api-enabled` / `--[no-]admin-api-enabled`, with the flag over
- * the variable over the file. In the file the value is `true` or `false`, or a
- * `${VAR}` reference read as a variable is. A config that cannot be read
- * contributes nothing: the main server reports that file's error itself, on
- * /status.
+ * `PUBLISHER_ROLE` / `PUBLISHER_ADMIN_API_ENABLED`, or `--role` /
+ * `--[no-]admin-api-enabled`, with the flag over the variable over the file. A
+ * config that cannot be read contributes nothing: the main server reports that
+ * file's error itself, on /status.
  */
 export type ServerApiSettings = {
-   servingApiEnabled: boolean;
+   role: SettingValue<"role">;
    adminApiEnabled: boolean;
    declaresEnvironments: boolean;
 };
@@ -1305,7 +1303,7 @@ export type ServerApiSettings = {
 export const getServerApiSettings = (): ServerApiSettings => {
    const environments = settings.get("environments");
    return {
-      servingApiEnabled: settings.get("servingApiEnabled"),
+      role: settings.get("role"),
       adminApiEnabled: settings.get("adminApiEnabled"),
       declaresEnvironments:
          Array.isArray(environments) && environments.length > 0,

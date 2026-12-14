@@ -1850,6 +1850,7 @@ function isSingleServerInvocation(script: string): boolean {
  * not, while a flag missing here could take the --host it swallows for a bind.
  */
 export const SERVER_VALUE_FLAGS = new Set([
+   "--role",
    "--port",
    "--host",
    "--rate-limit",
