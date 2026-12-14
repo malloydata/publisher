@@ -1848,6 +1848,44 @@ describe("PackageController.dryRunPackage", () => {
       ).rejects.toBeInstanceOf(InputsRefusedError);
    });
 
+   it("dry-runs a request that carries a contractLocation as the placement it previews: not strict, unless strict=true", async () => {
+      versioningOn();
+      const { controller, seen, getEnvironment } = controllerWith(
+         async (options) => options.describe(loadedPackage, "1.2.0"),
+         { versioned: true },
+      );
+      // The host's contract, read before the dry run loads with it.
+      Object.assign(await getEnvironment(), {
+         readContractLocationFor: async () => ({}),
+      });
+      const drifted = {
+         formatInvalidExplores: () => "",
+         formatInvalidPersistencePolicy: () => "",
+         formatLoadGateText: () => "",
+         getInputFindings: () => [
+            {
+               id: "f",
+               scope: "source",
+               cause: "origin",
+               code: "load-type-field-missing",
+               severity: "error",
+               message: "m",
+               why: "w",
+               phase: "load",
+               detectedAt: "t",
+            },
+         ],
+      };
+      const placement = {
+         ...body,
+         contractLocation: "gs://bucket/pkg/1.0.0/contract.json",
+      };
+      await controller.dryRunPackage("env", placement as never);
+      expect(seen[0].validate!(drifted)).toBeUndefined();
+      await controller.dryRunPackage("env", placement as never, true);
+      expect(() => seen[1].validate!(drifted)).toThrow(InputsRefusedError);
+   });
+
    it("with versioning on, reads the tree's version and names it in the answer", async () => {
       versioningOn();
       const { controller, seen } = controllerWith(
