@@ -552,6 +552,62 @@ describe("Materialization Commands", () => {
     expect(code).toBe(0);
   });
 
+  describe("what a --wait run prints about the extracts it built", () => {
+    const STARTED = "2026-12-12T10:00:00.000Z";
+
+    /** A settled run of a package with no `#(materialize)` item, with `entries` in its manifest. */
+    function extractOnlyClient(entries: Record<string, unknown>) {
+      const client = settledClient([]) as unknown as {
+        getMaterialization: unknown;
+      };
+      client.getMaterialization = mock(() =>
+        Promise.resolve({
+          id: "m1",
+          status: "MANIFEST_FILE_READY",
+          startedAt: STARTED,
+          manifest: { entries, failures: {} },
+        }),
+      );
+      return client as unknown as PublisherClient;
+    }
+
+    async function printed(client: PublisherClient) {
+      const write = spyOn(process.stdout, "write");
+      try {
+        await materializationCommands.materialize(client, "env", "pkg", {
+          wait: true,
+          pollIntervalMs: 1,
+          timeoutMs: 1000,
+        });
+        return write.mock.calls.map((c) => String(c[0])).join("");
+      } finally {
+        write.mockRestore();
+      }
+    }
+
+    test("says the run built an extract, not that the package materializes nothing", async () => {
+      const text = await printed(
+        extractOnlyClient({
+          ext: { extract: {}, builtAt: "2026-12-12T10:00:05.000Z" },
+        }),
+      );
+      expect(text).toContain(
+        "Package pkg has no #(materialize) or #(rollup) item. This run built 1 extract.",
+      );
+      expect(text).not.toContain("materializes nothing");
+    });
+
+    test("does not say an extract was built when its entry was carried forward", async () => {
+      const text = await printed(
+        extractOnlyClient({
+          ext: { extract: {}, builtAt: "2026-12-11T10:00:00.000Z" },
+        }),
+      );
+      expect(text).toContain("Package pkg materializes nothing.");
+      expect(text).not.toContain("This run built");
+    });
+  });
+
   test("summaryLines gives one line per item, with its reason and fix", () => {
     expect(
       materializationCommands.summaryLines([
@@ -680,6 +736,80 @@ describe("Materialization Commands", () => {
           counts: {},
         }),
       ).toEqual(["Package pkg materializes nothing."]);
+    });
+
+    const STARTED = "2026-12-12T10:00:00.000Z";
+    const AFTER = "2026-12-12T10:00:05.000Z";
+    const BEFORE = "2026-12-11T10:00:00.000Z";
+
+    test("counts the extracts a run built, and says the package has no item when that is all it built", () => {
+      const run = {
+        startedAt: STARTED,
+        manifest: {
+          entries: {
+            e1: { extract: {}, builtAt: AFTER },
+            e2: { extract: {}, builtAt: AFTER },
+            e3: { builtAt: AFTER },
+            e4: { extract: {}, builtAt: AFTER, error: "boom" },
+          },
+        },
+      };
+      const built = materializationCommands.extractsBuilt(run);
+      expect(built).toBe(2);
+      expect(
+        materializationCommands.summaryText(
+          "pkg",
+          { items: [], hiddenItems: 0, counts: {} },
+          built,
+        ),
+      ).toEqual([
+        "Package pkg has no #(materialize) or #(rollup) item. This run built 2 extracts.",
+      ]);
+      expect(
+        materializationCommands.summaryText(
+          "pkg",
+          { items: [], hiddenItems: 0, counts: {} },
+          1,
+        ),
+      ).toEqual([
+        "Package pkg has no #(materialize) or #(rollup) item. This run built 1 extract.",
+      ]);
+    });
+
+    test("does not count an entry carried forward from an earlier run as built", () => {
+      // A --source run leaves other extracts as they were: their entries ride the manifest with their old builtAt.
+      const run = {
+        startedAt: STARTED,
+        manifest: {
+          entries: {
+            untouched: { extract: {}, builtAt: BEFORE },
+            fresh: { extract: {}, builtAt: AFTER },
+          },
+        },
+      };
+      expect(materializationCommands.extractsBuilt(run)).toBe(1);
+      expect(
+        materializationCommands.extractsBuilt({
+          startedAt: STARTED,
+          manifest: { entries: { untouched: run.manifest.entries.untouched } },
+        }),
+      ).toBe(0);
+    });
+
+    test("names what a run built beside the items it lists, and beside hidden items", () => {
+      const lines = materializationCommands.summaryText(
+        "pkg",
+        { items: [built], hiddenItems: 1, counts: { built: 2 } },
+        1,
+      );
+      expect(lines.at(-1)).toBe("  This run also built 1 extract.");
+      expect(
+        materializationCommands.summaryText(
+          "pkg",
+          { items: [], hiddenItems: 1, counts: { built: 1 } },
+          2,
+        ),
+      ).toContain("This run also built 2 extracts.");
     });
 
     test("counts the items off the published surface when none can be named", () => {

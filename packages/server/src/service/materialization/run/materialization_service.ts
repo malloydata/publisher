@@ -2438,6 +2438,7 @@ export class MaterializationService {
          entries,
          failures,
          carried,
+         startedAt,
       );
       // Auto-run refusals ride the run's free-form metadata, not the manifest
       // a strict-schema caller parses. Orchestrated refusals are in

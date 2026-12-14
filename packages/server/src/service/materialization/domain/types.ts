@@ -111,6 +111,19 @@ export type RefusedSource = components["schemas"]["RefusedSource"];
 /** Why a valid declaration is not built (`RefusedSource.reason`). */
 export type RefusedReason = RefusedSource["reason"];
 
+/** Whether `entry` was built before the run started, so the run only carried it forward. */
+export function builtBefore(
+   entry: Pick<ManifestEntry, "builtAt"> | undefined,
+   startedAt: Date | string | number | null | undefined,
+): boolean {
+   const builtAt = Date.parse(entry?.builtAt ?? "");
+   return (
+      startedAt != null &&
+      !Number.isNaN(builtAt) &&
+      builtAt < new Date(startedAt).getTime()
+   );
+}
+
 /**
  * Malloy-facing build manifest: maps a sourceEntityId to the physical table backing
  * that persist source. This is the shape the Malloy runtime consumes when
