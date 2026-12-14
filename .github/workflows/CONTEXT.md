@@ -30,9 +30,10 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   branch protection. Do not make the individual groups required.
 - **`macos_windows: true`**: the whole suite on macOS and Windows, split the same way, with the
   Windows Defender, `D:` profile and time-zone handling it needs: `Platform: (<os>) SDK, Console,
-  skills, examples, scripts, CLI`, one job per OS, and `Platform: (<os>) server (1/4..4/4)`, each
-  running its shard of the unit, component and integration suites side by side. A roll-up,
-  `Platform: (macOS, Windows)`, needs all ten and fails unless every one passed; `release-gates.yml`
+  skills, examples, scripts, CLI`, one job per OS, and `Platform: (<os>) server (N/M)`, four
+  shards on Windows and two on macOS, each running its shard of the unit, component and
+  integration suites side by side. A roll-up, `Platform: (macOS, Windows)`, needs all eight and
+  fails unless every one passed; `release-gates.yml`
   marks the commit from it alone, so resharding never touches the gate. In one job per OS the
   server suites alone took 40 (Windows) to 51 (macOS) minutes. Not run on PRs by default.
   `release-gates.yml` runs it on `main` as it moves, as a release gate, and marks
@@ -40,8 +41,11 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   carries the `cross-platform` label (when it is added and on every push while it stays), and on
   `workflow_dispatch` against any ref. None of the others is a required check, which is what lets
   an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
-  across the organization, and this shape takes all five, so a labelled PR's run and a gate on
-  `main` queue behind each other's macOS jobs.
+  across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
+  too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
+  macOS gets three jobs to Windows' five. The Windows shards are the long pole; the unit and
+  component shards are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
+  how to rebalance these too.
 
 The setup every test job shares (Bun, a frozen install, API types, the build that also bakes the
 DuckDB extensions) is the local composite action `.github/actions/setup-workspace`. The SDK time-zone
