@@ -1061,7 +1061,9 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     manifest carries a table's `dataAsOf` and nothing else about its freshness: a window
     (`freshnessWindowSeconds`), fallback (`freshnessFallback`) or max a host still sends on an
     entry is ignored, neither obeyed nor refused, and no run writes one. An extract resolves to
-    `refuse`, fixed. A `refuse` table whose `dataAsOf` cannot be read is expired, never fresh. The
+    `refuse`, fixed. A table with a window or max whose `dataAsOf` is missing or cannot be read is
+    aged from the epoch, so it is expired, never fresh: `live` answers live and `refuse` refuses
+    (0.26.0; before, only a `refuse` table read so). The
     bound is the declared max, or twice the declared window when no max is declared, by one
     resolution rule for every kind. `neverLive` is derived from `fallback = refuse`, not from the
     kind. A table several sources share takes the strictest fallback: `refuse` when any one of

@@ -37,13 +37,24 @@ describe("freshnessOf", () => {
       expect(freshnessOf(entry, NOW)).toBe("fresh");
    });
 
-   it("serves the table when a window is declared but no dataAsOf anchor", () => {
-      const entry: FreshnessAwareManifestEntry = {
-         tableName: "t",
-         freshnessWindowSeconds: 3600,
-         freshnessFallback: "live",
-      };
-      expect(freshnessOf(entry, NOW)).toBe("fresh");
+   it("reads a window with a missing or unparseable dataAsOf as expired, whatever its fallback", () => {
+      for (const freshnessFallback of ["live", "refuse", undefined] as const) {
+         for (const dataAsOf of [undefined, "not a date"]) {
+            const entry: FreshnessAwareManifestEntry = {
+               tableName: "t",
+               freshnessWindowSeconds: 3600,
+               ...(dataAsOf !== undefined ? { dataAsOf } : {}),
+               ...(freshnessFallback ? { freshnessFallback } : {}),
+            };
+            expect(freshnessOf(entry, NOW)).toBe("expired");
+            // expiresAt agrees: aged from the epoch, it expired long ago.
+            expect(expiresAt(entry)).toBe(3600 * 2 * 1000 + 1);
+            expect(expiresAt(entry)!).toBeLessThanOrEqual(NOW_MS);
+         }
+      }
+      // A max and no window: the same anchor.
+      expect(freshnessOf({ freshnessMaxSeconds: 60 }, NOW)).toBe("expired");
+      expect(expiresAt({ freshnessMaxSeconds: 60 })).toBe(60_001);
    });
 
    it("serves the table when fresh (age within window)", () => {

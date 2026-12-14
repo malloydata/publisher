@@ -16754,7 +16754,11 @@ components:
             entry names none is anchored at the epoch (`1970-01-01T00:00:00Z`),
             never newer than its data: it reads as past any window, and a
             `refuse` table refuses until it is built again. A standalone run
-            rebuilds such a table rather than carry it.
+            rebuilds such a table rather than carry it. A bound entry with no
+            `dataAsOf`, or one that is not a timestamp, is read the same way:
+            under a window or max it is expired, so a `live` source answers
+            live and a `refuse` source refuses. A host sends it on every
+            entry it binds.
         freshnessWindowSeconds:
           type: integer
           format: int64

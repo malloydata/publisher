@@ -73,7 +73,9 @@ a table the moment its window passes.
 - When a host drives builds, the host decides when to build and its manifest supplies each table's
   `dataAsOf`, and nothing else about its freshness. The declaration alone decides the window, the
   fallback and the bound: a window, fallback or max the host still sends on an entry is ignored,
-  neither obeyed nor refused.
+  neither obeyed nor refused. An entry with no `dataAsOf`, or one that does not parse, is aged from
+  the epoch: under a window or max it is expired, so its source answers live (`live`) or is
+  refused (`refuse`). A host must send `dataAsOf` on every entry it binds.
 
 ### 2.4 The package schedule
 
