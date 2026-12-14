@@ -1,0 +1,72 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# Upgrading to 0.27.0
+
+0.27.0 is a breaking minor. It builds the declaration half of freshness design v1: a table's
+freshness is its own declaration, else the package default, and nothing folds or inherits
+freshness between tables. Nine new checks warn where a package's freshness settings contradict
+each other; each warns in 0.27.0 and fails the load from 0.28.0. This guide lists every change by
+who has to act:
+
+1. [Package authors](#1-package-authors-models): what resolves differently, and the new warnings.
+2. [API clients and hosts](#2-api-clients-and-hosts): build plan values and warning codes.
+3. [Check before you upgrade](#3-check-before-you-upgrade): find what changes first.
+
+[docs/freshness.md](freshness.md#freshness-v1-resolution-and-checks) is the reference.
+
+## 1. Package authors (models)
+
+Nothing that loads on 0.26.x fails the load on 0.27.0. A model file's `## freshness` group with a
+value the grammar refuses, which failed the load before, now loads with a warning, since the group
+is no longer read.
+
+### Freshness resolves from the table and the package only
+
+| Written | 0.26.x | 0.27.0 | What to do |
+| --- | --- | --- | --- |
+| A model file's `## freshness.*` or `## materialization.freshness.*` | A layer between the table's own declaration and the package default; an invalid value failed the load (`materialize-invalid`) | **Changed:** not read; warns `freshness-key-unknown`. Tables that took their window or fallback from it take the package default, or none | Move the keys to each table's `#(materialize)` (or `#(rollup)`, `#(extract)`) line, or to `materialization.freshness` in `publisher.json` |
+| A rollup over a stored base, with no freshness of its own | Its base's own declaration, then the model file's, then the package's | Its base's resolved freshness (the base's own declaration, else the package default) | Nothing, unless the model file's `##` layer gave it a value |
+| A rollup over a stored base, with freshness keys of its own | Read, over its base's | Still read, and warns `freshness-key-on-follower`; fails the load from 0.28.0 | Remove the keys; for a rollup slower than its base, write it as its own `#(materialize)` source with a longer window |
+| A rollup over a live source | Its own keys, then the model file's, then the package's | Its own keys, else the package default | Nothing, unless it relied on the model file's `##` layer |
+| An extension (no table of its own) that writes `#@ freshness.*` | Folded into its base's table: the narrowest window and bound, the strictest fallback | **Changed:** not read; its base's table keeps its own freshness. Warns `freshness-key-on-follower` | Declare the freshness on the base, or give the extension its own `#(materialize)` table |
+| Two sources that build the same SQL into one table, with different freshness | Both carried the narrowest window and bound and the strictest fallback | **Changed:** each keeps its own on the build plan; a standalone run stamps the table with the declaration of the source whose `sourceID` sorts first. Warns `freshness-shared-table-mismatch` (`24h` and `1d` agree) | Give them the same `freshness.window`, `freshness.max` and `freshness.fallback` |
+| `materialization.schedule` beside `materialization.freshness.fallback` and no window | Refused at publish | **Looser:** allowed | Nothing |
+
+### New warnings, each failing the load from 0.28.0
+
+| Code | Fires on |
+| --- | --- |
+| `freshness-schedule-with-window` | `materialization.schedule` together with any window: the package default, or one on a source, rollup or index. A schedule beside a source or package window is still refused at publish, as before |
+| `freshness-reader-fresher-than-input` | a stored table built from another with a shorter window, or with a window when that one has none. A link through a view, a named query or a rollup's join stays a warning from 0.28.0; reference and inlined joins are not links |
+| `freshness-key-on-follower` | a freshness key on a rollup, index or extension whose source has a stored table |
+| `freshness-shared-table-mismatch` | sources sharing one table with different resolved freshness |
+| `freshness-max-below-window` | `freshness.max` shorter than the window a table takes from the package default or the table it follows |
+| `freshness-fallback-not-allowed` | `freshness.fallback` on `#(index)` |
+| `materialization-key-unknown` | a key under `materialization` in `publisher.json` other than `scope`, `schedule`, `freshness` and `queryMetadata`, and `materialization.freshness.max` (declare the bound on the table) |
+| `freshness-key-unknown` | a key in `materialization.freshness` other than `window` and `fallback` (`check` included), `refresh=` on `#(index)`, and a model file's `## freshness` |
+| `freshness-max-below-schedule-gap` | under a schedule, `freshness.max` shorter than the longest gap between firings |
+
+## 2. API clients and hosts
+
+| Field or value | 0.26.x | 0.27.0 |
+| --- | --- | --- |
+| Build plan `sources[].freshness`, `freshnessMaxSeconds` of sources that share a table | The folded value, the same on every sharer | Each source's own resolved value |
+| Build plan `freshness` of a table an extension is served through | Folded with the extension's keys | The table's own |
+| Package `warnings[].code` | | The nine codes above, each `warn` |
+| `publisher_annotation_findings_total{code}` | | Counts `freshness-key-unknown` (a model file's `## freshness`) |
+
+A host that stamps its manifest from the build plan now stamps each source's own declaration. For
+a table two sources share with different freshness, the package warns
+`freshness-shared-table-mismatch`.
+
+## 3. Check before you upgrade
+
+- Search the package's model files for `## freshness` and `## materialization.freshness`, and move
+  each key onto the tables or into `publisher.json`.
+- Search for `#@ freshness` on a source that extends a stored source without its own
+  `#(materialize)`: those keys stop applying.
+- Load the package on 0.27.0 and read its `warnings` for the nine codes above; fix each before
+  0.28.0, where they fail the load.

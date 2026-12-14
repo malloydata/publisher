@@ -1114,9 +1114,8 @@ and the served package's `serveVerdicts` also judge each extract its load did no
 
 The freshness window is the plan entry's own `freshness` window (v0 `freshness.window`, v1
 `freshness.windowSeconds`): a signal that a refresh is due, never a refusal. It is optional and
-resolved as a stored table's is, the most specific layer winning: the tag's `freshness.window=`,
-then the model file's `## freshness.window`, then `publisher.json`'s
-`materialization.freshness.window`. The plan entry carries the resolved window, and none when no
+resolved as a stored table's is: the tag's `freshness.window=`, else `publisher.json`'s
+`materialization.freshness.window` (a model file's `## freshness.window` is not read since 0.27.0). The plan entry carries the resolved window, and none when no
 layer sets one; an extract with no window anywhere is never late.
 
 The max is the plan entry's own too, beside the window rather than in `extract`: v0
