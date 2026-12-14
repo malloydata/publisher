@@ -174,7 +174,7 @@ describe("incremental refresh fallback reasons", () => {
             malformedCallerLedger: new Map([
                [
                   "analytics.daily",
-                  "'strategy' must be 'merge' or 'range_replace'",
+                  { defect: "'strategy' must be 'merge' or 'range_replace'" },
                ],
             ]),
          }) as unknown as IncrementalRunContext;
@@ -230,6 +230,35 @@ describe("incremental refresh fallback reasons", () => {
             columns: COLUMNS,
          }),
       ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
+   });
+
+   it("seeds with lineage_changed, and does not fail the run, when the caller's stale entry was dropped", async () => {
+      const caller = {
+         ...context(),
+         callerLedger: new Map(),
+         malformedCallerLedger: new Map([
+            [
+               "analytics.daily",
+               {
+                  defect: "it was measured under a different definition",
+                  reasonCode: "lineage_changed",
+               },
+            ],
+         ]),
+      } as unknown as IncrementalRunContext;
+      const step = await planSourceRefresh({
+         context: caller,
+         lineage: LINEAGE,
+         target: target(),
+         columns: COLUMNS,
+      });
+      expect(step).toMatchObject({
+         mode: "seed",
+         reasonCode: "lineage_changed",
+      });
+      expect(step.mode === "seed" && step.reason).toContain(
+         "was stale (it was measured under a different definition)",
+      );
    });
 
    it("seeds with plan_error when the delta cannot be planned", async () => {

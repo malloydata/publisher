@@ -141,7 +141,7 @@ describe("buildOneSource: incremental refresh", () => {
                  malformedCallerLedger: new Map(
                     overrides.malformedLedger.map((m) => [
                        m.physicalTableName,
-                       m.defect,
+                       { defect: m.defect },
                     ]),
                  ),
               }

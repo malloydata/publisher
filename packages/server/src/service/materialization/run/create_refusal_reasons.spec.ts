@@ -41,6 +41,39 @@ const INSTRUCTION = {
    realization: "COPY",
 };
 
+/** Two sources: `orders` (e1, not incremental) and `daily` (e2, incremental). */
+const STALE_PLAN = {
+   graphs: [],
+   sources: {
+      "orders@file:///m.malloy": {
+         name: "orders",
+         sourceID: "orders@file:///m.malloy",
+         sourceEntityId: "e1",
+         connectionName: "duckdb",
+         refresh: null,
+      },
+      "daily@file:///m.malloy": {
+         name: "daily",
+         sourceID: "daily@file:///m.malloy",
+         sourceEntityId: "e2",
+         connectionName: "duckdb",
+         refresh: "incremental",
+      },
+   },
+} as unknown as BuildPlan;
+const STALE_INSTRUCTION = INSTRUCTION;
+const STALE_DAILY = {
+   sourceEntityId: "e2",
+   physicalTableName: "daily_t",
+   realization: "COPY",
+};
+const STALE_LEDGER = (over: Record<string, unknown>) => ({
+   sourceEntityId: "e2",
+   connectionName: "duckdb",
+   physicalTableName: "daily_t",
+   ...over,
+});
+
 describe("a malformed create body", () => {
    const cases: [string, Record<string, unknown>][] = [
       ["forceRefresh not a boolean", { forceRefresh: "yes" }],
@@ -137,27 +170,6 @@ describe("instructions the build plan refuses", () => {
          [ledger({}), ledger({})],
          /more than once/,
       ],
-      [
-         "a ledger entry for a table the run does not build",
-         plan,
-         [daily],
-         [ledger({ physicalTableName: "other_t" })],
-         /do not build/,
-      ],
-      [
-         "a ledger entry for a source that is not incremental",
-         plan,
-         [INSTRUCTION],
-         [ledger({ sourceEntityId: "e1", physicalTableName: "t1" })],
-         /refresh="incremental"/,
-      ],
-      [
-         "a ledger entry measured under another definition",
-         plan,
-         [daily],
-         [ledger({ sourceEntityId: "e-old" })],
-         /different definition/,
-      ],
    ];
    for (const [label, p, instructions, entries, message] of cases) {
       it(`answers ${label} 400 BUILD_INSTRUCTIONS_INVALID, naming the case`, () => {
@@ -179,6 +191,67 @@ describe("instructions the build plan refuses", () => {
          });
       });
    }
+});
+
+describe("a stale ledger entry is dropped, never a 400", () => {
+   const stale: [
+      string,
+      Record<string, unknown>[],
+      Record<string, unknown>,
+      RegExp,
+      boolean,
+   ][] = [
+      [
+         "an entry for a table the run does not build",
+         [STALE_DAILY],
+         STALE_LEDGER({ physicalTableName: "other_t" }),
+         /do not build/,
+         false,
+      ],
+      [
+         "an entry for a source that is not incremental",
+         [STALE_INSTRUCTION],
+         STALE_LEDGER({ sourceEntityId: "e1", physicalTableName: "t1" }),
+         /refresh="incremental"/,
+         false,
+      ],
+      [
+         "an entry measured under another definition, whose source seeds",
+         [STALE_DAILY],
+         STALE_LEDGER({ sourceEntityId: "e-old" }),
+         /different definition/,
+         true,
+      ],
+   ];
+   for (const [label, instructions, entry, defect, reseeds] of stale) {
+      it(`drops ${label}, and keeps the rest`, () => {
+         const sound = STALE_LEDGER({});
+         const validated = validateInstructions(
+            STALE_PLAN,
+            [...instructions, STALE_DAILY] as never,
+            (entry.physicalTableName === sound.physicalTableName
+               ? [entry]
+               : [entry, sound]) as never,
+            false,
+         );
+         expect(validated.stale).toHaveLength(1);
+         expect(validated.stale[0].entry).toBe(entry as never);
+         expect(validated.stale[0].defect).toMatch(defect);
+         expect(validated.stale[0].reseeds === true).toBe(reseeds);
+         expect(validated.ledger).not.toContain(entry as never);
+      });
+   }
+
+   it("still answers a table named twice 400, a request error", () => {
+      expect(() =>
+         validateInstructions(
+            STALE_PLAN,
+            [STALE_DAILY] as never,
+            [STALE_LEDGER({}), STALE_LEDGER({})] as never,
+            false,
+         ),
+      ).toThrow(/more than once/);
+   });
 });
 
 describe("a stored table names no storage destination", () => {

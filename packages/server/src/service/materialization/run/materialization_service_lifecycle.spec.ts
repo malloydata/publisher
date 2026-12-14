@@ -468,6 +468,22 @@ describe("MaterializationService", () => {
             ...overrides,
          });
 
+         /** The last create's runBuild, which the run starts in the background. */
+         let lastRunBuild: sinon.SinonStub = sinon.stub();
+         /** The options the last create's run started with. */
+         async function runOptions(): Promise<{
+            ledger?: LedgerEntry[];
+            malformedLedger?: unknown[];
+         }> {
+            const deadline = Date.now() + 5_000;
+            while (!lastRunBuild.called) {
+               if (Date.now() > deadline)
+                  throw new Error("the run never started");
+               await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            return lastRunBuild.firstCall.args[3];
+         }
+
          function creating(options: {
             ledger: LedgerEntry[];
             reseed?: boolean;
@@ -483,6 +499,7 @@ describe("MaterializationService", () => {
                makeMaterialization({ status: "PENDING" }),
             );
             const runBuild = sinon.stub().resolves();
+            lastRunBuild = runBuild;
             return serviceWith(ctx, {
                runBuild,
             }).createMaterialization("my-env", "pkg", {
@@ -502,13 +519,15 @@ describe("MaterializationService", () => {
             expect(created.status).toBe("PENDING");
          });
 
-         it("rejects an entry naming a table this run does not instruct", async () => {
-            await expect(
-               creating({
-                  ledger: [entry({ physicalTableName: '"other_table"' })],
-               }),
-            ).rejects.toThrow(/do not build/);
-            expect(ctx.repository.createMaterialization.called).toBe(false);
+         it("drops an entry naming a table this run does not instruct, and runs", async () => {
+            const created = await creating({
+               ledger: [entry({ physicalTableName: '"other_table"' }), entry()],
+            });
+            expect(created.status).toBe("PENDING");
+            const run = await runOptions();
+            expect(run.ledger).toEqual([entry()]);
+            // Nothing this run builds seeds for it.
+            expect(run.malformedLedger).toBeUndefined();
          });
 
          it("rejects an entry naming a storage destination", async () => {
@@ -686,20 +705,34 @@ describe("MaterializationService", () => {
             expect(ctx.repository.createMaterialization.called).toBe(false);
          });
 
-         it("rejects an entry measured under a different source definition", async () => {
+         it("drops an entry measured under a different source definition, and its source seeds", async () => {
             // The publish/rollback case: the caller echoed faithfully, but the
-            // instructing version's address moved. The message says what to do.
-            await expect(
-               creating({
-                  ledger: [entry({ sourceEntityId: "an-older-address" })],
-               }),
-            ).rejects.toThrow(/publish or rollback|reseed/);
+            // instructing version's address moved. One stale entry must not
+            // wedge every build of the package: the run goes on, and that
+            // source rebuilds in full under lineage_changed.
+            const created = await creating({
+               ledger: [entry({ sourceEntityId: "an-older-address" })],
+            });
+            expect(created.status).toBe("PENDING");
+            expect(ctx.repository.createMaterialization.called).toBe(true);
+            const run = await runOptions();
+            expect(run.ledger).toEqual([]);
+            expect(run.malformedLedger).toEqual([
+               {
+                  physicalTableName: '"orders_v1"',
+                  defect: expect.stringContaining("different definition"),
+                  reasonCode: "lineage_changed",
+               },
+            ]);
          });
 
-         it("rejects an entry for a source that is not incremental", async () => {
-            await expect(
-               creating({ ledger: [entry()], plan: () => makeBuildPlan() }),
-            ).rejects.toThrow(/refresh="incremental"/);
+         it("drops an entry for a source that is not incremental, and runs", async () => {
+            const created = await creating({
+               ledger: [entry()],
+               plan: () => makeBuildPlan(),
+            });
+            expect(created.status).toBe("PENDING");
+            expect((await runOptions()).ledger).toEqual([]);
          });
 
          it("rejects a ledger naming the same table twice", async () => {

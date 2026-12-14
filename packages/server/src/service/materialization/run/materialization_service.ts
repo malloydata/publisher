@@ -927,9 +927,17 @@ export class MaterializationService {
          orchestrated,
          buildInstructions,
          sourceNames,
+         ledger,
+         malformedLedger,
       } = await this.resolveRunTarget(environmentName, packageName, options);
-      // The names it builds, as the plan names them.
-      options = { ...options, sourceNames };
+      // The names it builds, as the plan names them, and the ledger it
+      // reads, its stale entries dropped.
+      options = {
+         ...options,
+         sourceNames,
+         ledger,
+         ...(malformedLedger.length > 0 ? { malformedLedger } : {}),
+      };
 
       // The slot the run holds while it is active. An auto-run of a `scope:
       // package` package writes the tables every version shares, so one runs
@@ -1058,6 +1066,11 @@ export class MaterializationService {
             : null;
 
       let buildInstructions = options.buildInstructions;
+      // The caller's ledger, less the entries validateInstructions finds
+      // stale; and what the controller dropped as malformed, with the stale
+      // entries whose source seeds for it.
+      let ledger = options.ledger;
+      const malformedLedger = [...(options.malformedLedger ?? [])];
       const orchestrated = buildInstructions !== undefined;
       // A package or version bound to a host manifest serves the host's
       // tables, and a version a host has bound serves its manifest or live
@@ -1161,12 +1174,34 @@ export class MaterializationService {
          refuseRetiredLedgerPlaces(options.ledger);
          // A run of extracts alone needs no stored-table plan.
          if (split.extracts.length === 0 || split.others.length > 0) {
-            validateInstructions(
+            const validated = validateInstructions(
                pkg.getBuildPlan({ mechanism: "stored" }),
                split.others,
                options.ledger,
                options.reseed ?? false,
             );
+            ledger = validated.ledger;
+            for (const { entry, defect, reseeds } of validated.stale) {
+               logger.warn(
+                  reseeds
+                     ? "Dropped a stale buildInstructions.ledger entry; its source seeds"
+                     : "Dropped a stale buildInstructions.ledger entry",
+                  {
+                     environmentName,
+                     packageName,
+                     table: entry.physicalTableName,
+                     connectionName: entry.connectionName,
+                     defect,
+                  },
+               );
+               if (reseeds) {
+                  malformedLedger.push({
+                     physicalTableName: entry.physicalTableName,
+                     defect,
+                     reasonCode: "lineage_changed",
+                  });
+               }
+            }
          }
          // A stored table lives only in its source's own connection: a
          // reference into a storage destination names no table a run reads.
@@ -1203,6 +1238,8 @@ export class MaterializationService {
          orchestrated,
          buildInstructions,
          sourceNames,
+         ledger,
+         malformedLedger,
       };
    }
 
