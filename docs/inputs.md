@@ -443,10 +443,18 @@ no stored table satisfies. The freshness keys follow the annotation pass
   bind that names the same tables and moves only their freshness reuses the compiled models and
   reads no input; the next load or re-check checks them.
 - **On a re-check:** `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
-  handles, or `mode: gates` to read the collations gates compare. Publisher has no timer of its own.
+  handles, or `mode: gates` to read the collations gates compare.
+- **On Publisher's own timer** (0.25.1): a loaded version holding a refusal a missing or unreadable
+  table made (`load-table-missing`, `load-table-unreadable`) is re-checked by the same path as
+  `mode: refused`, first about two minutes after the refusal, then backing off, doubling each time
+  it is still refused, to every 30 minutes. The intervals are fixed, not settings. Each re-check
+  takes the version's lock and is admitted by the memory governor like any load; one refused under
+  memory pressure is tried again later. When the table is back, the version heals with no host
+  action. The timer stops when the version heals or unloads; a version not loaded is re-checked
+  by its next load.
 - **On a periodic sweep,** behind a host: the host runs it over degraded versions, and over every
-  version with a gate for `mode: gates`, with caps per connection. Standalone, there is no built-in
-  sweep; a cron job that calls the re-check gives one (below).
+  version with a gate for `mode: gates`, with caps per connection. Standalone, the timer above
+  covers refused tables; a cron job that calls the re-check sweeps on a cadence of its own (below).
 - **When new data arrives** ([§6](#6-drift-and-recovery)): the affected handles are checked again.
 - **At query time:** a warehouse rejection ("column does not exist") makes Publisher re-check the
   handles the query read, rate-limited per handle. A finding from this re-check carries

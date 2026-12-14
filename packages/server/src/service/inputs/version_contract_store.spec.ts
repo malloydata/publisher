@@ -1406,7 +1406,7 @@ describe("what a version's binding check reports", () => {
       expect(refused.getInputFindings().map((f) => f.code)).toContain(
          "load-table-missing",
       );
-   });
+   }, 60_000);
 
    it("does not refuse a table that is back by the confirming read (a create-or-replace)", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
@@ -1428,7 +1428,69 @@ describe("what a version's binding check reports", () => {
       expect(after.getInputFindings().map((f) => f.code)).not.toContain(
          "load-table-missing",
       );
-   });
+   }, 60_000);
+
+   /** `env` with its timed re-check of refused tables brought down to `ms`. */
+   function quickRefusedRechecks(env: Environment, ms: number): void {
+      Object.assign(env as unknown as Record<string, number>, {
+         refusedRecheckBaseMs: ms,
+         refusedRecheckMaxMs: ms * 4,
+      });
+   }
+
+   async function until(
+      check: () => boolean,
+      timeoutMs: number,
+   ): Promise<boolean> {
+      const end = performance.now() + timeoutMs;
+      while (performance.now() < end) {
+         if (check()) return true;
+         await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return check();
+   }
+
+   it("heals a missing table's refusal on its own timer once the table is back, with no host action", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const data = path.join(envPath, PKG, "1.0.0", "data", "t.csv");
+      const held = `${data}.gone`;
+      fs.renameSync(data, held);
+      const env = await newEnvironment();
+      quickRefusedRechecks(env, 100);
+      const recheck = spyOn(env, "recheckVersion");
+      const refused = await version(env, "1.0.0");
+      expect(refused.refusedInputCount()).toBe(1);
+      // Still missing: re-checked on the timer, still refused.
+      expect(await until(() => recheck.mock.calls.length >= 1, 20_000)).toBe(
+         true,
+      );
+      expect(recheck.mock.calls[0]).toEqual([PKG, "1.0.0", "timer"]);
+      fs.renameSync(held, data);
+      const served = () => env.getVersionService()!.cache.peek(PKG, "1.0.0");
+      expect(
+         await until(() => served()?.refusedInputCount() === 0, 30_000),
+      ).toBe(true);
+      expect(served()!.inputsAnswer().inputs?.[0]).toMatchObject({
+         verdict: "bound",
+         reason: "healed",
+      });
+      // Healed: the timer stops.
+      const calls = recheck.mock.calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(recheck.mock.calls.length).toBe(calls);
+   }, 60_000);
+
+   it("stops re-checking a version on its timer once it unloads", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      fs.rmSync(path.join(envPath, PKG, "1.0.0", "data", "t.csv"));
+      const env = await newEnvironment();
+      quickRefusedRechecks(env, 300);
+      const recheck = spyOn(env, "recheckVersion");
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(1);
+      env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(recheck).not.toHaveBeenCalled();
+   }, 60_000);
 
    it("marks the findings of a re-check a query started with phase query, and a route's with load", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));

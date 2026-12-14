@@ -3656,11 +3656,13 @@ export class Environment {
                ),
             trackPublish: (packageName, fn) =>
                this.trackPackageLoad(packageName, fn),
-            releaseVersion: (packageName, versionId, loaded) =>
+            releaseVersion: (packageName, versionId, loaded) => {
+               this.stopRefusedRecheck(packageName, versionId, loaded);
                this.retireConnectionGeneration(
                   `package ${packageName} version ${versionId}`,
                   () => loaded.releaseConnections(),
-               ),
+               );
+            },
             bindVersionManifest: (loaded, manifestPath, options) =>
                this.bindVersionManifest(loaded, manifestPath, options),
             downloaderFor: hooks.downloaderFor,
@@ -3705,6 +3707,9 @@ export class Environment {
                this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
                this.forgetBindingRecord(packageName, versionId);
                this.queryRecheckAt.delete(
+                  versionInputsKey(packageName, versionId),
+               );
+               this.refusedRecheckCarried.delete(
                   versionInputsKey(packageName, versionId),
                );
                this.versionDeletedHook?.(packageName, versionId);
@@ -3778,6 +3783,7 @@ export class Environment {
                this.refreshStatusVersions(packageName),
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.transition(packageName, { type: "versionServing" });
+               this.scheduleRefusedRecheck(packageName, loaded);
                void this.settleSharedBindings(packageName, loaded);
                // The package's load failure, and the retrieval index (keyed
                // by package name), both belong to the version a request
@@ -3880,7 +3886,7 @@ export class Environment {
    public recheckVersion(
       packageName: string,
       versionId: string,
-      trigger: "route" | "query" | "handles",
+      trigger: "route" | "query" | "handles" | "timer",
    ): Promise<Package> {
       // One re-check of a version at a time: a second joins it.
       const key = versionInputsKey(packageName, versionId);
@@ -3898,7 +3904,7 @@ export class Environment {
    private async recheckVersionOnce(
       packageName: string,
       versionId: string,
-      trigger: "route" | "query" | "handles",
+      trigger: "route" | "query" | "handles" | "timer",
    ): Promise<Package> {
       const versions = this.versionService;
       if (!versions) {
@@ -3984,6 +3990,115 @@ export class Environment {
    ): Promise<void> {
       if (handles.length === 0) return;
       await this.recheckVersion(packageName, versionId, "handles");
+   }
+
+   /**
+    * Each version re-checked on Publisher's own timer while it holds a
+    * refusal a missing or unreadable table made (docs/inputs.md, §4, "On
+    * Publisher's own timer"), by `<package>@<version>`: the copy it was
+    * scheduled for, held weakly, how many re-checks in a row found it still
+    * refused, and the timer.
+    */
+   private readonly refusedRechecks = new Map<
+      string,
+      {
+         copy: WeakRef<Package>;
+         attempt: number;
+         timer: ReturnType<typeof setTimeout>;
+      }
+   >();
+   /**
+    * The attempt of a timed re-check under way, by `<package>@<version>`:
+    * the copy it loads carries it on, so the backoff outlives the copy it
+    * replaces.
+    */
+   private readonly refusedRecheckCarried = new Map<string, number>();
+   /** The first re-check's delay, doubled each time one finds the table still refused. */
+   private refusedRecheckBaseMs = REFUSED_RECHECK_BASE_MS;
+   /** The most a re-check of refused tables waits. */
+   private refusedRecheckMaxMs = REFUSED_RECHECK_MAX_MS;
+
+   /**
+    * Re-check `loaded`, a version's copy now served, on a timer while it
+    * holds a refusal a missing or unreadable table made, so the version
+    * heals with no host action once the table is back. Backed off: each
+    * re-check that finds it still refused doubles the wait, up to
+    * {@link REFUSED_RECHECK_MAX_MS}. A copy with no such refusal stops it.
+    */
+   private scheduleRefusedRecheck(packageName: string, loaded: Package): void {
+      const versionId = loaded.getVersionId();
+      if (versionId === undefined) return;
+      const key = versionInputsKey(packageName, versionId);
+      const prior = this.refusedRechecks.get(key);
+      if (prior) clearTimeout(prior.timer);
+      const carried = this.refusedRecheckCarried.get(key);
+      this.refusedRecheckCarried.delete(key);
+      if (
+         this.closed ||
+         this.planRefreshesClosed ||
+         !holdsTableRefusal(loaded)
+      ) {
+         this.refusedRechecks.delete(key);
+         return;
+      }
+      const last = prior?.attempt ?? carried;
+      const attempt = last === undefined ? 0 : last + 1;
+      const delay = Math.min(
+         this.refusedRecheckBaseMs * 2 ** Math.min(attempt, 30),
+         this.refusedRecheckMaxMs,
+      );
+      const copy = new WeakRef(loaded);
+      const timer = setTimeout(() => {
+         const served = copy.deref();
+         // The version unloaded, or another copy took its place (which
+         // schedules its own): nothing to re-check here.
+         if (
+            !served ||
+            this.versionService?.cache.peek(packageName, versionId) !== served
+         ) {
+            if (this.refusedRechecks.get(key)?.copy === copy) {
+               this.refusedRechecks.delete(key);
+            }
+            return;
+         }
+         // The copy the re-check loads schedules the next one as it serves;
+         // a re-check that failed leaves this copy serving, tried again later.
+         this.refusedRecheckCarried.set(key, attempt);
+         void this.recheckVersion(packageName, versionId, "timer").catch(
+            (error) => {
+               logger.warn(
+                  "A timed re-check of a version's refused inputs failed",
+                  {
+                     packageName,
+                     versionId,
+                     code: errorCodeOf(error),
+                  },
+               );
+               if (
+                  this.versionService?.cache.peek(packageName, versionId) ===
+                  served
+               ) {
+                  this.scheduleRefusedRecheck(packageName, served);
+               }
+            },
+         );
+      }, delay);
+      timer.unref?.();
+      this.refusedRechecks.set(key, { copy, attempt, timer });
+   }
+
+   /** Stop `loaded`'s timed re-check: it no longer serves. */
+   private stopRefusedRecheck(
+      packageName: string,
+      versionId: string,
+      loaded: Package,
+   ): void {
+      const key = versionInputsKey(packageName, versionId);
+      const entry = this.refusedRechecks.get(key);
+      if (entry && entry.copy.deref() === loaded) {
+         clearTimeout(entry.timer);
+         this.refusedRechecks.delete(key);
+      }
    }
 
    /**
@@ -8603,6 +8718,11 @@ export class Environment {
          if (backoff.timer) clearTimeout(backoff.timer);
       }
       this.planRefreshBackoff.clear();
+      for (const entry of this.refusedRechecks.values()) {
+         clearTimeout(entry.timer);
+      }
+      this.refusedRechecks.clear();
+      this.refusedRecheckCarried.clear();
       this.planRefreshQueue.clear();
       this.planRefreshRetrying.clear();
       Environment.openEnvironments.delete(this.openEnvironmentRef);
@@ -8930,6 +9050,34 @@ function callerVisibleFindings(
 
 /** The least time between two re-checks of one version a query's rejection starts. */
 const QUERY_RECHECK_INTERVAL_MS = 60_000;
+
+/**
+ * When a version holding a refusal a missing or unreadable table made is
+ * first re-checked on Publisher's own timer; each re-check that finds it
+ * still refused doubles the wait, up to {@link REFUSED_RECHECK_MAX_MS}.
+ * Internal constants, not settings.
+ */
+const REFUSED_RECHECK_BASE_MS = 2 * 60_000;
+const REFUSED_RECHECK_MAX_MS = 30 * 60_000;
+
+/** The finding codes of a table's refusal the timed re-check retries. */
+const TABLE_REFUSAL_CODES = new Set([
+   "load-table-missing",
+   "load-table-unreadable",
+]);
+
+/** Whether `loaded` holds a refusal a missing or unreadable table made. */
+function holdsTableRefusal(loaded: Package): boolean {
+   for (const verdict of loaded.getInputVerdicts()?.values() ?? []) {
+      if (
+         verdict.verdict === "refused" &&
+         verdict.findings.some((f) => TABLE_REFUSAL_CODES.has(f.code))
+      ) {
+         return true;
+      }
+   }
+   return false;
+}
 
 /**
  * How many times a version's load compiles again when a newer binding record
