@@ -89,7 +89,9 @@ source: good is orders_raw extend { measure: n is count() }`;
          '#@ persist { storage { at="lake" } } storage="lake"',
       ],
    ] as const) {
-      it(`#@ persist, storage ${label}: the load fails, persist-invalid`, async () => {
+      // `#@ persist` on a source is `#(materialize)`'s synonym, and fails as
+      // that line does.
+      it(`#@ persist, storage ${label}: the load fails, materialize-invalid`, async () => {
          const error = await loadError(
             `persist-${label}`,
             `${persist}
@@ -98,8 +100,8 @@ source: bad is orders_raw -> { group_by: region; aggregate: n is count() }
 ${SOUND}`,
             GOOD_QUERY,
          );
-         expect(error).toContain('#@ persist source "bad"');
-         expect(error).toContain("[persist-invalid]");
+         expect(error).toContain('#(materialize) on source "bad"');
+         expect(error).toContain("[materialize-invalid]");
       }, 120_000);
    }
 

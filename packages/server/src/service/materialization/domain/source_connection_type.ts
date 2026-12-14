@@ -9,11 +9,15 @@
  * dialect does not tell DuckDB from DuckLake.
  */
 
-/** Source connection types the query passthrough reads. */
+/**
+ * Source connection types the query passthrough reads: MySQL through
+ * DuckDB's `mysql` extension, the others through their warehouse's own.
+ */
 export const PASSTHROUGH_SOURCE_TYPES = [
    "bigquery",
    "snowflake",
    "postgres",
+   "mysql",
 ] as const;
 
 /**

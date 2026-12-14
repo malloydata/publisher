@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { LoadFinding } from "./service/inputs/binding_check";
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { PUBLISHER_CONFIG_NAME } from "./constants";
 import { recordDuckDBRefusal } from "./duckdb_instance_metrics";
@@ -157,6 +158,11 @@ export type ErrorReason =
    // lost its session. The database is shared, so another server meets the
    // same database: wait and retry. The message names the connection.
    | "DATABASE_BUSY"
+   // 504 (no Retry-After): a package load (a publish, a reload, a boot or
+   // watch load) did not finish within packageLoad.timeoutMs, or its compile
+   // ran past twice packageLoad.jobTimeoutMs, and was cancelled with nothing
+   // committed. The message names the phase it was in and the setting.
+   | "PACKAGE_LOAD_TIMEOUT"
    // 403: the object store under an environment-configured data path (a
    // storage destination, a DuckLake catalog's data path) refused the
    // database's read; the query and the model are fine, the operator's
@@ -196,6 +202,11 @@ export type ErrorReason =
    // source, a table named twice, a ledger entry that does not fit); the
    // message says which. Retrying unchanged fails the same way.
    | "BUILD_INSTRUCTIONS_INVALID"
+   // 400: a `contractLocation` a request named (a placement, a manifest
+   // bind, a reload) holds no contract, or one that cannot be read: nothing
+   // is there, it is over the size limit, or it is not a contract. A host
+   // starts recovery on it: clear its record, capture again, send again.
+   | "CONTRACT_UNREADABLE"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
    // database's own table of that name is not the extract. Not retried.
@@ -236,11 +247,22 @@ export type ErrorReason =
    // a retry once the table is built succeeds. The body's `unbuiltReason`
    // says why it is not ready.
    | "INDEX_SOURCE_UNBUILT"
-   // 409: a query read an extract whose table cannot answer it; never
-   // answered live. The reason says why: not built here, refused when the
-   // package loaded, or older than its freshness.max=. The same query
-   // succeeds once the extract's state changes.
-   | ExtractUnavailableReason
+   // 409: a query read a source no binding satisfies (docs/inputs.md, §5):
+   // an input it reads fails its binding check, or its stored table or
+   // extract generation is past its freshness bound (`load-table-expired`).
+   | "SOURCE_REFUSED"
+   // 424: a strict publish whose inputs fail their binding check (docs/
+   // inputs.md, §4), with every finding.
+   | "INPUTS_REFUSED"
+   // 409: a host's binding-record push no newer than the generation the
+   // version has applied (docs/inputs.md, §3, I13); nothing was applied.
+   | "INPUTS_GENERATION_STALE"
+   // 409: a query read a model file of a published version refused at load
+   // because it, or a file it imports, did not compile (docs/inputs.md, §5).
+   | "MODEL_REFUSED"
+   // 422: a published version refused whole at load because its curation
+   // file (`index.malloy`) did not compile (docs/inputs.md, §4).
+   | "VERSION_LOAD_REFUSED"
    // A build manifest a request named could not be fetched or bound, and
    // nothing of it was applied (ManifestBindFailedError). The status says
    // whose it is: 400 nothing is at the location, 422 what is there does not
@@ -701,12 +723,28 @@ export interface ErrorDetailFields {
    unbuiltReason?: IndexSourceUnbuiltReason;
    /** With an `EXTRACT_*` reason: the extract that refused the query. */
    extract?: ExtractUnavailableDetails;
+   /** With `SOURCE_REFUSED` or `MODEL_REFUSED`: the finding that refused it. */
+   finding?: LoadFinding;
+   /**
+    * With `SOURCE_REFUSED` for an extract's reader: the reason 0.24.x
+    * answered (`EXTRACT_REFUSED`, `EXTRACT_AWAITING_BUILD`, `EXTRACT_EXPIRED`),
+    * kept for one minor so clients can migrate.
+    */
+   detail?: { legacyReason: LegacyExtractReason };
+   /** With `INPUTS_REFUSED` or `VERSION_LOAD_REFUSED`: the load's findings. */
+   inputFindings?: LoadFinding[];
+   /** With `INPUTS_GENERATION_STALE`: the generation the version has applied. */
+   appliedGeneration?: number;
    /** A refused package's `#(extract)` declaration findings. */
    extractFindings?: ExtractDeclarationFinding[];
    /** Query text that does not compile: the compiler's located problems. */
    problems?: ReturnType<typeof toQueryTextProblem>[];
    /** A 413 for a result over a cap: which cap. */
    capType?: QueryCapType;
+   /** With `CONNECTION_POOL_EXHAUSTED`: the session broker's account of the wait. */
+   pool?: SessionPoolExhaustion;
+   /** With `QUERY_RESOURCES_EXHAUSTED`: why the query did not fit. */
+   cause?: QueryResourcesExhaustedCause;
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -860,6 +898,16 @@ export function errorDetailFields(
    if (unbuiltReason !== undefined) fields.unbuiltReason = unbuiltReason;
    const extract = row.extract?.(e);
    if (extract !== undefined) fields.extract = extract;
+   const finding = row.finding?.(e);
+   if (finding !== undefined) fields.finding = finding;
+   const detail = row.detail?.(e);
+   if (detail !== undefined) fields.detail = detail;
+   const inputFindings = row.inputFindings?.(e);
+   if (inputFindings !== undefined) fields.inputFindings = inputFindings;
+   const appliedGeneration = row.appliedGeneration?.(e);
+   if (appliedGeneration !== undefined) {
+      fields.appliedGeneration = appliedGeneration;
+   }
    const extractFindings = row.extractFindings?.(e);
    if (extractFindings !== undefined) {
       fields.extractFindings = [...extractFindings];
@@ -867,6 +915,11 @@ export function errorDetailFields(
    if (row.problems) fields.problems = row.problems(e);
    const capType = row.capType?.(e);
    if (capType !== undefined) fields.capType = capType;
+   if (e instanceof ConnectionPoolExhaustedError && e.pool) {
+      fields.pool = { ...e.pool };
+   }
+   const cause = row.cause?.(e);
+   if (cause !== undefined) fields.cause = cause;
    return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
@@ -985,6 +1038,19 @@ export class DuckDBQueryCrashedError extends BadRequestError {
 export class BuildInstructionsInvalidError extends BadRequestError {
    override get kind(): "build_instructions_invalid" {
       return "build_instructions_invalid";
+   }
+}
+
+/**
+ * A `contractLocation` that holds no contract, or one that cannot be read
+ * (docs/inputs.md, §2): nothing is at it, it is over the size limit, or what
+ * is there is not a contract. 400 with `reason: CONTRACT_UNREADABLE`; the
+ * message says which. A malformed location, or one outside the allowed
+ * roots, is a plain 400.
+ */
+export class ContractLocationUnreadableError extends BadRequestError {
+   override get kind(): "contract_unreadable" {
+      return "contract_unreadable";
    }
 }
 
@@ -1404,6 +1470,28 @@ export class ConnectionFailedError extends ConnectionError {
 }
 
 /**
+ * A caller's own login to its database did not finish within
+ * `sessions.waitMs`: the database is slow or unreachable, not short of
+ * sessions, so it is answered as the database being unreachable
+ * (`CONNECTION_FAILED`), with this server-authored message, rather than as
+ * `CONNECTION_POOL_EXHAUSTED`. The login carries on; its session goes to the
+ * pool if it succeeds.
+ */
+export class SessionLoginTimeoutError extends ConnectionError {
+   override get kind(): "session_login_timeout" {
+      return "session_login_timeout";
+   }
+
+   constructor(connectionName: string, waitMs: number) {
+      super(
+         `Connection '${connectionName}' did not finish logging in to its database within ${waitMs / 1000} s (sessions.waitMs)`,
+         { callerSafe: true },
+      );
+      this.name = "SessionLoginTimeoutError";
+   }
+}
+
+/**
  * The database reported more rows than it returned, and no row limit cut
  * them: BigQuery returns one results page of about 10 MB, and the connector
  * reads only that page (malloydata/malloy#3243). A short answer is a wrong
@@ -1474,11 +1562,73 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
       return "connection_pool_exhausted";
    }
 
-   constructor(message: string) {
+   /** The session broker's account of the wait, the body's `pool`. */
+   readonly pool?: SessionPoolExhaustion;
+
+   /** Seconds a caller should wait before retrying, sent as Retry-After. */
+   readonly retryAfterSeconds: number = 5;
+
+   constructor(
+      message: string,
+      pool?: SessionPoolExhaustion,
+      retryAfterSeconds?: number,
+   ) {
       super(message, { callerSafe: true });
       this.name = "ConnectionPoolExhaustedError";
+      if (pool) this.pool = pool;
+      if (retryAfterSeconds !== undefined) {
+         this.retryAfterSeconds = retryAfterSeconds;
+      }
+   }
+
+   /** The session broker's refusal, worded from its account of the wait. */
+   static forSessions(
+      pool: SessionPoolExhaustion,
+      retryAfterSeconds?: number,
+   ): ConnectionPoolExhaustedError {
+      return new ConnectionPoolExhaustedError(
+         noFreeDatabaseSessionMessage(pool),
+         pool,
+         retryAfterSeconds,
+      );
    }
 }
+
+/**
+ * Why the session broker had no session for a statement
+ * (docs/database-sessions.md §5): the connection and lane it asked for, its
+ * database's cap now, the sessions in use and the statements waiting there,
+ * how long it waited, and what it was waiting on (`cause`): `queue_full`,
+ * `cap`, `breaker` (the cap lowered after a refused login), `lane` (its
+ * lane's ceiling, or another lane's floor), `statements`, `login_rate` or
+ * `total` (the server-wide cap).
+ */
+export interface SessionPoolExhaustion {
+   connection: string;
+   lane: "query" | "metadata" | "build";
+   cap: number;
+   inUse: number;
+   waiting: number;
+   waitedMs: number;
+   cause:
+      | "queue_full"
+      | "cap"
+      | "breaker"
+      | "lane"
+      | "statements"
+      | "login_rate"
+      | "total";
+}
+
+/**
+ * Why a query did not fit, the `QUERY_RESOURCES_EXHAUSTED` body's `cause`, a
+ * stable set. `memory`: DuckDB's own out-of-memory error, so the memory
+ * available to the query ran out (the instance's limit, shared by its
+ * queries), or a spill outgrew the space it may use, which DuckDB reports in
+ * the same words. `spill_refused`: the query needed to spill, and this
+ * package sandbox may not (the worker log's `spillRefused`).
+ */
+export type QueryResourcesExhaustedCause = "memory" | "spill_refused";
 
 /**
  * DuckDB could not finish a query within the memory it may use: it ran out of
@@ -1495,17 +1645,21 @@ export class QueryResourcesExhaustedError extends ConnectionError {
       return "query_resources_exhausted";
    }
 
-   /** True when DuckDB needed to spill and the sandbox could not write the encrypted temp file. */
-   readonly spillRefused: boolean;
+   /**
+    * Why the query did not fit, the body's `cause`. The property is named
+    * `exhaustion` because `cause` on an Error is the standard `Error.cause`,
+    * the driver error this one wraps.
+    */
+   readonly exhaustion: QueryResourcesExhaustedCause;
 
    constructor(
       message: string,
-      options?: { spillRefused?: boolean; cause?: unknown },
+      options: { exhaustion: QueryResourcesExhaustedCause; cause?: unknown },
    ) {
       super(message, { callerSafe: true });
       this.name = "QueryResourcesExhaustedError";
-      this.spillRefused = options?.spillRefused ?? false;
-      if (options?.cause !== undefined) {
+      this.exhaustion = options.exhaustion;
+      if (options.cause !== undefined) {
          (this as { cause?: unknown }).cause = options.cause;
       }
    }
@@ -1605,13 +1759,23 @@ export class StoreUnrecoverableError extends DuckDBInstanceUnrecoverableError {
  */
 const NO_FREE_DATABASE_SESSION = "has no free database session";
 
-/** The message a {@link ConnectionPoolExhaustedError} for connection `name` carries. */
+/** The message a {@link ConnectionPoolExhaustedError} for `pool.connection` carries. */
 export function noFreeDatabaseSessionMessage(
-   name: string,
-   max: number,
-   waitSeconds: number,
+   pool: SessionPoolExhaustion,
 ): string {
-   return `Connection '${name}' ${NO_FREE_DATABASE_SESSION}: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`;
+   const head = `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} lane`;
+   const why =
+      pool.cause === "queue_full"
+         ? `${pool.waiting} statements were already waiting for one`
+         : pool.cause === "breaker" && pool.waitedMs === 0
+           ? "the database refused this server's last login for lack of connections, so no other is tried until its cool-down ends"
+           : `none came free within ${pool.waitedMs / 1000} s`;
+   if (pool.cause === "total") {
+      // Other databases hold this server's sessions: fewer statements on
+      // this one would not help.
+      return `${head}: this server's sessions across every database (sessions.total, PUBLISHER_SESSIONS_TOTAL) are all in use, and ${why}. Retry once other databases' work finishes, or ask the operator to raise PUBLISHER_SESSIONS_TOTAL.`;
+   }
+   return `${head}: this server opens at most ${pool.cap} on its database, across every connection that reaches it, and ${why}. Retry once fewer statements are running on that database.`;
 }
 
 /**
@@ -2419,23 +2583,24 @@ export class IndexSourceUnbuiltError extends Error {
 }
 
 /**
- * Why a reader of an extract was refused ({@link ExtractUnavailableError}):
+ * Why a reader of an extract was refused ({@link extractUnavailable}):
  * `EXTRACT_AWAITING_BUILD`, no table for the target here (not built, or not yet
  * bound on this replica); `EXTRACT_REFUSED`, the extract was refused when
- * the package loaded, the message saying why; `EXTRACT_EXPIRED`, its table
- * is older than its `freshness.max=`.
+ * the package loaded, the message saying why. Each answers 409
+ * `SOURCE_REFUSED` ({@link SourceRefusedError}), as one past its freshness
+ * bound does (`load-table-expired`); the reason is the message's prefix and
+ * `detail.legacyReason`.
  */
 export type ExtractUnavailableReason =
    | "EXTRACT_AWAITING_BUILD"
-   | "EXTRACT_REFUSED"
-   | "EXTRACT_EXPIRED";
+   | "EXTRACT_REFUSED";
 
-/** What each {@link ExtractUnavailableReason} says, in the refusal's message. */
-const EXTRACT_UNAVAILABLE_PHRASES: Record<ExtractUnavailableReason, string> = {
-   EXTRACT_AWAITING_BUILD: "it has no built table here yet",
-   EXTRACT_REFUSED: "it was refused when the package loaded",
-   EXTRACT_EXPIRED: "its table is older than its freshness.max=",
-};
+/**
+ * The reasons 0.24.x answered an extract's reader with, kept for one minor
+ * on a `SOURCE_REFUSED` body's `detail.legacyReason`: since 0.25.0 every
+ * one of them answers `SOURCE_REFUSED`, and none is sent as `reason`.
+ */
+export type LegacyExtractReason = ExtractUnavailableReason | "EXTRACT_EXPIRED";
 
 /**
  * The target an extract refusal names, in its declaration's form: exactly
@@ -2460,19 +2625,12 @@ export interface ExtractDeclaredBy extends ExtractTargetForm {
  * The error body's `extract` with an `EXTRACT_*` reason (the extracts
  * contract's `ExtractUnavailableDetails`): the extract that refused the
  * query, in its declaration's form, and by reason, its refusing finding's
- * code, its age and the expired generation, its `dataAsOf` and the
- * declaration's `freshness.max`, or the stored field a `timezone:` query
- * read. Never a physical table.
+ * code, or the stored field a `timezone:` query read. Never a physical
+ * table.
  */
 export interface ExtractUnavailableDetails extends ExtractDeclaredBy {
    /** With `EXTRACT_REFUSED`: the refusing finding's code. */
    findingCode?: string;
-   /** With `EXTRACT_EXPIRED`: the expired generation. */
-   generation?: number;
-   /** With `EXTRACT_EXPIRED`: its manifest entry's `dataAsOf`, which its age is measured from. */
-   dataAsOf?: string;
-   /** With `EXTRACT_EXPIRED`: the declaration's `freshness.max`, in seconds. */
-   freshnessMaxSeconds?: number;
    /** With `EXTRACT_TIMEZONE_REFUSED`: the stored zone-dependent field, in model names. */
    field?: string;
 }
@@ -2485,7 +2643,8 @@ type ExtractRefusalReason =
 
 /** What each extract refusal's reason says, in its message. */
 const EXTRACT_REFUSAL_PHRASES: Record<ExtractRefusalReason, string> = {
-   ...EXTRACT_UNAVAILABLE_PHRASES,
+   EXTRACT_AWAITING_BUILD: "it has no built table here yet",
+   EXTRACT_REFUSED: "it was refused when the package loaded",
    EXTRACT_REFINEMENT_REFUSED:
       "a refinement of it cannot be answered from its stored copy",
    EXTRACT_TIMEZONE_REFUSED:
@@ -2537,40 +2696,169 @@ function detailsOf(declaredBy: ExtractDeclaredBy): ExtractUnavailableDetails {
  * A query that reads an extract's target (`credible.table('orders')` in a
  * package that declares `#(extract) into="credible.orders"`) refused because
  * the extract's table cannot answer it: an extract is never answered live,
- * from its origin or from a same-named table of the managed database. 409,
- * with the reason: the extract's state refuses the query, and the same query
- * succeeds once the state changes. Names the target as the model writes it
- * and its declaration, never a physical table.
+ * from its origin or from a same-named table of the managed database. 409
+ * `SOURCE_REFUSED` with `finding` (the refusal's own code, or
+ * `load-table-unbuilt` with no generation bound) and the body's `extract`.
+ * The extract's state refuses the query, and the same query succeeds once
+ * the state changes. Names the target as the model writes it and its
+ * declaration, never a physical table.
  */
-export class ExtractUnavailableError extends Error {
-   get kind(): "extract_unavailable" {
-      return "extract_unavailable";
+export function extractUnavailable(
+   reason: ExtractUnavailableReason,
+   /** `<connection>.<name>`, as `into=` names it. */
+   target: string,
+   /** The target's declaration, in its form, and the file that declares it. */
+   declaredBy: ExtractTargetForm,
+   /** The `SOURCE_REFUSED` body's `finding`. */
+   finding: LoadFinding,
+   /** Why, beyond the reason: a refusal's finding, a table's age. */
+   detail?: string,
+   /** The body's details by reason ({@link ExtractUnavailableDetails}). */
+   facts: Pick<ExtractUnavailableDetails, "findingCode"> = {},
+): SourceRefusedError {
+   const declared = { ...declaredBy, target };
+   return new SourceRefusedError(target, finding, reason, {
+      details: { ...detailsOf(declared), ...facts },
+      message: extractRefusalMessage(reason, declared, detail),
+   });
+}
+
+/**
+ * A query that reaches a source refused because an input it reads fails its
+ * binding check, or past its freshness bound (docs/inputs.md, §5): 409
+ * `SOURCE_REFUSED`, with the finding. Thrown after the access boundary and
+ * the gates, and before any statement runs, so a caller a gate denies hears
+ * the gate's 403, and nothing reaches the warehouse. Not retried on another
+ * replica.
+ */
+export class SourceRefusedError extends Error {
+   get kind(): "source_refused" {
+      return "source_refused";
    }
 
    constructor(
-      readonly reason: ExtractUnavailableReason,
-      /** `<connection>.<name>`, as `into=` names it. */
-      readonly target: string,
-      /** The target's declaration, in its form, and the file that declares it. */
-      readonly declaredBy: ExtractTargetForm,
-      /** Why, beyond the reason: a refusal's finding, a table's age. */
-      readonly detail?: string,
-      /** The body's details by reason ({@link ExtractUnavailableDetails}). */
-      readonly facts: Pick<
-         ExtractUnavailableDetails,
-         "findingCode" | "generation" | "dataAsOf" | "freshnessMaxSeconds"
-      > = {},
+      /** The refused source, as the model names it. */
+      readonly sourceName: string,
+      /** The finding that refused it, in the caller's form (no `detail`). */
+      readonly finding: LoadFinding,
+      /**
+       * The reason 0.24.x answered for it, kept on the body's
+       * `detail.legacyReason` for one minor so clients can migrate: an
+       * extract past its bound's `EXTRACT_EXPIRED`.
+       */
+      readonly legacyReason?: LegacyExtractReason,
+      /**
+       * An extract that cannot answer ({@link extractUnavailable}): the
+       * body's `extract`, and the extract contract's message.
+       */
+      extract?: { details: ExtractUnavailableDetails; message: string },
    ) {
-      super(extractRefusalMessage(reason, { ...declaredBy, target }, detail));
-      this.name = "ExtractUnavailableError";
+      super(
+         extract?.message ??
+            `Source ${sourceName} is refused: ${finding.message} ${finding.why}`,
+      );
+      this.name = "SourceRefusedError";
+      this.extract = extract?.details;
    }
 
-   /** The error body's `extract`. */
-   details(): ExtractUnavailableDetails {
-      return {
-         ...detailsOf({ ...this.declaredBy, target: this.target }),
-         ...this.facts,
-      };
+   /** The error body's `extract`, when an extract refused its reader. */
+   readonly extract?: ExtractUnavailableDetails;
+}
+
+/**
+ * A strict publish refused because its inputs fail their binding check
+ * (docs/inputs.md, §4): 424 `INPUTS_REFUSED`, with every finding. The package
+ * text is fine; what it reads is not. Nothing is published. A capture load
+ * whose findings refused its capture (`load-input-type-unchecked`) answers
+ * the same, with those findings: nothing is captured.
+ */
+export class InputsRefusedError extends Error {
+   get kind(): "inputs_refused" {
+      return "inputs_refused";
+   }
+
+   constructor(
+      /** Every finding of the load, in the caller's form. */
+      readonly findings: readonly LoadFinding[],
+      /** A capture load's own wording: its findings refused the capture. */
+      readonly wording?: { message: string; suggestions: readonly string[] },
+   ) {
+      const errors = findings.filter((f) => f.severity === "error");
+      super(
+         wording?.message ??
+            `The version's inputs fail their binding check (${errors.length} ${errors.length === 1 ? "error" : "errors"}): ${errors
+               .map((f) => f.message)
+               .join(" ")} Fix the tables it reads, or publish without strict.`,
+      );
+      this.name = "InputsRefusedError";
+   }
+}
+
+/**
+ * A host's binding-record push no newer than the generation the version has
+ * applied (docs/inputs.md, §3, I13): 409 `INPUTS_GENERATION_STALE`, with the
+ * applied generation. Nothing was applied.
+ */
+export class InputsGenerationStaleError extends Error {
+   get kind(): "inputs_generation_stale" {
+      return "inputs_generation_stale";
+   }
+
+   constructor(
+      readonly appliedGeneration: number,
+      readonly pushedGeneration: number,
+   ) {
+      super(
+         `The binding record's generation ${pushedGeneration} is not newer than the generation this version has applied, ${appliedGeneration}; nothing was applied. Send the record as it now stands, with a newer generation.`,
+      );
+      this.name = "InputsGenerationStaleError";
+   }
+}
+
+/**
+ * A query that reaches a model file a published version's load refused
+ * (docs/inputs.md, §5): 409 `MODEL_REFUSED`, with the finding. A file is
+ * refused only when it, or a file it imports (`load-import-refused`), did not
+ * compile on a load with no previous model to keep serving; the rest of the
+ * version serves. Not retried on another replica.
+ */
+export class ModelRefusedError extends Error {
+   get kind(): "model_refused" {
+      return "model_refused";
+   }
+
+   constructor(
+      /** The refused file, package-relative. */
+      readonly modelPath: string,
+      /** The finding that refused it, in the caller's form (no `detail`). */
+      readonly finding: LoadFinding,
+   ) {
+      super(`Model ${modelPath} is refused: ${finding.message} ${finding.why}`);
+      this.name = "ModelRefusedError";
+   }
+}
+
+/**
+ * A published version refused whole at load (docs/inputs.md, §4): 422
+ * `VERSION_LOAD_REFUSED`, with its findings. Its curation file
+ * (`index.malloy`) did not compile (`load-curation-refused`), so what the
+ * version publishes is unknown and nothing of it serves.
+ */
+export class VersionLoadRefusedError extends Error {
+   get kind(): "version_load_refused" {
+      return "version_load_refused";
+   }
+
+   constructor(
+      /** The findings that refuse the version, in the caller's form. */
+      readonly findings: readonly LoadFinding[],
+   ) {
+      super(
+         `The version is refused: ${findings
+            .map((f) => `${f.message} ${f.why}`)
+            .join(" ")}`,
+      );
+      this.name = "VersionLoadRefusedError";
    }
 }
 
@@ -3067,6 +3355,17 @@ const SESSION_CAP = new RegExp(
 );
 
 /**
+ * SQL Server's table read (`Error fetching schema for table <path>: 0: `)
+ * in front of this server's own session-cap refusal, which carries no SQL
+ * Server error number. Only that refusal: a numbered server error keeps its
+ * number. The path may hold a colon (`dbo."orders:archive"`), so it is read
+ * up to the first `: 0: Connection '`, not the first colon, and across a line
+ * break a quoted segment keeps.
+ */
+export const SQLSERVER_UNNUMBERED_SCHEMA_READ =
+   /^Error fetching schema for table [\s\S]+?: 0: (?=Connection ')/;
+
+/**
  * What a schema read puts in front of the driver's message: Postgres's table
  * read (`Error fetching schema for <path>: `), a `.sql()` source's read
  * (`Invalid SQL, `), and the `Error: ` an error's string form starts with.
@@ -3074,6 +3373,9 @@ const SESSION_CAP = new RegExp(
  * `isTransientDatabaseMessage` strips them.
  */
 const SCHEMA_READ_PREFIXES = [
+   // SQL Server's table read numbers its error, 0 when it has no number, as
+   // a session-cap refusal from this server's own broker has none.
+   SQLSERVER_UNNUMBERED_SCHEMA_READ,
    /^Error fetching schema for [^:]*: /,
    /^Invalid SQL, /,
    /^Error: /,
@@ -3194,6 +3496,70 @@ export class QueryTimeoutError extends Error {
    }
 }
 
+/**
+ * A query whose caller went away (or whose own signal aborted) was cancelled:
+ * 499, the status the access record has always written for it. Nobody reads
+ * the answer, so routes do not log it. A timeout is never this: the timeout
+ * wrapper answers {@link QueryTimeoutError} (504) for an abort it caused.
+ */
+export class QueryCancelledError extends Error {
+   get kind(): "query_cancelled" {
+      return "query_cancelled";
+   }
+
+   constructor(message: string, options?: { cause?: unknown }) {
+      super(message, options);
+   }
+}
+
+/** The settings that bound a package load, as {@link PackageLoadTimeoutError} names them. */
+export type PackageLoadTimeoutSetting =
+   | "packageLoad.timeoutMs"
+   | "packageLoad.jobTimeoutMs";
+
+/**
+ * A package load ran out of time and was cancelled, with nothing committed:
+ * the load's deadline (`packageLoad.timeoutMs`) passed, or its compile ran
+ * past twice `packageLoad.jobTimeoutMs`. A 504, as a query timeout is: a
+ * retry meets the same bound unless the database or the package changes.
+ * `phase` is what the load was doing then, in words.
+ */
+export class PackageLoadTimeoutError extends Error {
+   get kind(): "package_load_timeout" {
+      return "package_load_timeout";
+   }
+
+   constructor(
+      readonly packageName: string,
+      readonly phase: string,
+      readonly setting: PackageLoadTimeoutSetting,
+      readonly limitMs: number,
+      /**
+       * What the request committed before the load that ran out of time
+       * (a same-version publish's new manifest location), which stays.
+       * Absent: nothing was committed.
+       */
+      readonly retained?: string,
+      /**
+       * How a write whose reload ran out of time was undone (a report
+       * write's), in place of "nothing was committed". Absent: not a write.
+       */
+      readonly rolledBack?: string,
+   ) {
+      const committed =
+         rolledBack ??
+         (retained
+            ? `nothing else was committed, but ${retained}`
+            : "nothing was committed");
+      super(
+         setting === "packageLoad.timeoutMs"
+            ? `Package ${packageName} did not load within packageLoad.timeoutMs (${limitMs} ms): it was ${phase} when the deadline passed, so the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]`
+            : `Package ${packageName} did not load: its compile ran past twice packageLoad.jobTimeoutMs (${limitMs} ms in all), so its package-load worker was stopped, the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]`,
+      );
+      this.name = "PackageLoadTimeoutError";
+   }
+}
+
 // ---------------------------------------------------------------------------
 // The error table: one row per error kind, read by both transports.
 //
@@ -3222,6 +3588,7 @@ type BadRequestKind =
    | "bad_request"
    | "table_ownership"
    | "build_instructions_invalid"
+   | "contract_unreadable"
    | "extract_target_refused"
    | "extract_refinement_refused"
    | "extract_timezone_refused"
@@ -3235,6 +3602,7 @@ type BadRequestKind =
 type ConnectionKind =
    | "connection"
    | "connection_failed"
+   | "session_login_timeout"
    | "connection_pool_exhausted"
    | "query_resources_exhausted"
    | "duckdb_instance_unrecoverable"
@@ -3265,6 +3633,7 @@ interface ErrorByKind {
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
+   contract_unreadable: ContractLocationUnreadableError;
    extract_target_refused: ExtractTargetRefusedError;
    extract_refinement_refused: ExtractRefinementRefusedError;
    extract_timezone_refused: ExtractTimezoneRefusedError;
@@ -3289,6 +3658,7 @@ interface ErrorByKind {
    table_not_found: TableNotFoundError;
    connection: ConnectionError;
    connection_failed: ConnectionFailedError;
+   session_login_timeout: SessionLoginTimeoutError;
    unconfigured_connection: UnconfiguredConnectionError;
    connection_pool_exhausted: ConnectionPoolExhaustedError;
    query_resources_exhausted: QueryResourcesExhaustedError;
@@ -3327,7 +3697,11 @@ interface ErrorByKind {
    materialization_not_found: MaterializationNotFoundError;
    materialization_conflict: MaterializationConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
-   extract_unavailable: ExtractUnavailableError;
+   source_refused: SourceRefusedError;
+   inputs_refused: InputsRefusedError;
+   inputs_generation_stale: InputsGenerationStaleError;
+   model_refused: ModelRefusedError;
+   version_load_refused: VersionLoadRefusedError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
    write_conflict: WriteConflictError;
    installed_from_location: InstalledFromLocationError;
@@ -3349,6 +3723,8 @@ interface ErrorByKind {
    payload_too_large: PayloadTooLargeError;
    response_unserializable: ResponseUnserializableError;
    query_timeout: QueryTimeoutError;
+   query_cancelled: QueryCancelledError;
+   package_load_timeout: PackageLoadTimeoutError;
    // Foreign errors: no class of ours, so recognized by what they are.
    /** A MalloyError from @malloydata/malloy that is not our QueryCompileError. */
    malloy: MalloyError;
@@ -3389,6 +3765,7 @@ const ERROR_CLASSES: {
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
+   contract_unreadable: ContractLocationUnreadableError,
    extract_target_refused: ExtractTargetRefusedError,
    extract_refinement_refused: ExtractRefinementRefusedError,
    extract_timezone_refused: ExtractTimezoneRefusedError,
@@ -3413,6 +3790,7 @@ const ERROR_CLASSES: {
    table_not_found: TableNotFoundError,
    connection: ConnectionError,
    connection_failed: ConnectionFailedError,
+   session_login_timeout: SessionLoginTimeoutError,
    unconfigured_connection: UnconfiguredConnectionError,
    connection_pool_exhausted: ConnectionPoolExhaustedError,
    query_resources_exhausted: QueryResourcesExhaustedError,
@@ -3451,7 +3829,11 @@ const ERROR_CLASSES: {
    materialization_not_found: MaterializationNotFoundError,
    materialization_conflict: MaterializationConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
-   extract_unavailable: ExtractUnavailableError,
+   source_refused: SourceRefusedError,
+   inputs_refused: InputsRefusedError,
+   inputs_generation_stale: InputsGenerationStaleError,
+   model_refused: ModelRefusedError,
+   version_load_refused: VersionLoadRefusedError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
    write_conflict: WriteConflictError,
    installed_from_location: InstalledFromLocationError,
@@ -3473,6 +3855,8 @@ const ERROR_CLASSES: {
    payload_too_large: PayloadTooLargeError,
    response_unserializable: ResponseUnserializableError,
    query_timeout: QueryTimeoutError,
+   query_cancelled: QueryCancelledError,
+   package_load_timeout: PackageLoadTimeoutError,
 };
 
 /** Every class kind's class, for a spec that checks each declares its own `kind`. */
@@ -3561,6 +3945,16 @@ export interface ErrorMapping<E> {
    extractFindings?: (error: E) => readonly ExtractDeclarationFinding[];
    /** The HTTP body's `capType`, on a 413 for a result over a cap. */
    capType?: (error: E) => QueryCapType | undefined;
+   /** The HTTP body's `cause`, beside `reason: QUERY_RESOURCES_EXHAUSTED`. */
+   cause?: (error: E) => QueryResourcesExhaustedCause | undefined;
+   /** The HTTP body's `inputFindings`, beside `reason: INPUTS_REFUSED` or `VERSION_LOAD_REFUSED`. */
+   inputFindings?: (error: E) => LoadFinding[] | undefined;
+   /** The HTTP body's `finding`, beside `reason: SOURCE_REFUSED` or `MODEL_REFUSED`. */
+   finding?: (error: E) => LoadFinding | undefined;
+   /** The HTTP body's `detail`: the reason 0.24.x answered, for one minor. */
+   detail?: (error: E) => { legacyReason: LegacyExtractReason } | undefined;
+   /** The HTTP body's `appliedGeneration`, beside `reason: INPUTS_GENERATION_STALE`. */
+   appliedGeneration?: (error: E) => number | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -3572,6 +3966,14 @@ export interface ErrorMapping<E> {
    mcp: McpAdvice<E>;
    mcpSetup?: McpSetupScope;
 }
+
+/** What a SOURCE_REFUSED for a stored table of its own says, by finding code. */
+const STORED_TABLE_SUGGESTIONS: Readonly<Record<string, string>> = {
+   "load-table-expired": "a stored table it reads is past its freshness bound",
+   "load-table-unbuilt": "a stored table it reads has not been built yet",
+   "load-table-withdrawn":
+      "a stored table it reads was taken out of serving because it no longer matches its build",
+};
 
 const UNHANDLED_LOG: LogLine = {
    summary: "Unhandled internal error",
@@ -3692,6 +4094,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is not transient. The request's build instructions or body fail the same way until they change; the message names what is wrong.",
+         ],
+      },
+   },
+   contract_unreadable: {
+      status: 400,
+      reason: "CONTRACT_UNREADABLE",
+      // Raised by a host's route, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
+            "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns.",
          ],
       },
    },
@@ -4021,6 +4436,25 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          log: "Database unreachable",
       },
    },
+   // A login of this server's that outlasted sessions.waitMs: the database is
+   // slow or unreachable, answered as connection_failed is, with the
+   // server's own message, which names no host.
+   session_login_timeout: {
+      status: 502,
+      message: (error) => error.message,
+      reason: "CONNECTION_FAILED",
+      log: { summary: "Database login did not finish in time", level: "warn" },
+      mcp: {
+         advice: "fixed",
+         message: (error, { identifier }) =>
+            `${error.message}, so the query for ${identifier} never ran: the database is slow to accept a login, or unreachable.`,
+         suggestions: [
+            "The query and the model are fine. Do not rewrite them.",
+            "Retry once. If it fails again, report that the database is not accepting logins in time rather than changing the query.",
+         ],
+         log: "Database login did not finish in time",
+      },
+   },
    unconfigured_connection: {
       status: 424,
       reason: "CONNECTION_NOT_FOUND",
@@ -4066,12 +4500,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       ...CONNECTION,
       status: 503,
       reason: "CONNECTION_POOL_EXHAUSTED",
-      headers: () => ADMISSION_RETRY_AFTER,
+      // The breaker's refusal names the cool-down left; the rest, 5 s.
+      headers: (error: ConnectionPoolExhaustedError) => ({
+         "Retry-After": String(error.retryAfterSeconds),
+      }),
       mcp: {
          advice: "fixed",
          suggestions: [
             "Retry shortly; this clears as other queries on the connection finish.",
-            "If it persists, run fewer queries at once on this connection, or ask the operator to raise PUBLISHER_POSTGRES_POOL_MAX.",
+            "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit that binds: the cap for one database is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach it, and PUBLISHER_SESSIONS_TOTAL caps the server; raising one that is not the lowest changes nothing.",
          ],
       },
    },
@@ -4083,14 +4520,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       ...CONNECTION,
       status: 503,
       reason: "QUERY_RESOURCES_EXHAUSTED",
+      cause: (error: QueryResourcesExhaustedError) => error.exhaustion,
       log: {
          summary: "Query exceeded the database engine's memory",
          level: "warn",
       },
       mcp: {
          advice: "fixed",
-         suggestions: [
-            "This is not a mistake in the query: the server's database engine ran out of memory for it, and could not spill to disk.",
+         suggestions: (error: QueryResourcesExhaustedError) => [
+            error.exhaustion === "spill_refused"
+               ? "This is not a mistake in the query: it needed more memory than the server allows, and this package's sandboxed database engine may not spill to disk to make room."
+               : "This is not a mistake in the query: the server's database engine ran out of memory for it.",
             "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory.",
          ],
       },
@@ -4175,23 +4615,93 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
    },
-   extract_unavailable: {
+   source_refused: {
       status: 409,
-      reason: (error) => error.reason,
-      extract: (error) => error.details(),
-      // Raised as a query runs, never while its model is set up; were it,
-      // its reason is the caller's to read, not an internal fault.
+      reason: "SOURCE_REFUSED",
+      finding: (error) => error.finding,
+      detail: (error) =>
+         error.legacyReason ? { legacyReason: error.legacyReason } : undefined,
+      extract: (error) => error.extract,
+      // Raised as a query runs, never while its model is set up.
       mcpSetup: "resource",
-      // Deferred, not broken: an extract answers only from its own table.
       mcp: {
          advice: "fixed",
-         suggestions: (error) => [
-            "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
-            error.reason === "EXTRACT_AWAITING_BUILD"
-               ? "Retry once the extract is built."
-               : error.reason === "EXTRACT_EXPIRED"
-                 ? "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
-                 : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+         // An extract answers only from its own table. Otherwise by the
+         // finding's code: a stored table past its bound, never built, or
+         // withdrawn is a build's to fix, not an input's.
+         suggestions: (error) => {
+            if (error.extract) {
+               return [
+                  "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
+                  error.finding.code === "load-table-unbuilt"
+                     ? "Retry once the extract is built."
+                     : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+               ];
+            }
+            const builtTable = STORED_TABLE_SUGGESTIONS[error.finding.code];
+            return builtTable
+               ? [
+                    `The query is fine. Do not rewrite it, and do not query another source in its place: ${builtTable}, and its freshness.fallback refuses a live answer.`,
+                    "It answers again once a build of the table is bound. The rest of the package still answers.",
+                 ]
+               : [
+                    "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
+                    'It answers again once the table is restored and the version\'s inputs are checked again (`POST …/versions/{v}/checks` with `{"mode":"refused"}`), with no republish; or republish the package to adopt the change. The rest of the package still answers.',
+                 ];
+         },
+      },
+   },
+   inputs_refused: {
+      status: 424,
+      reason: "INPUTS_REFUSED",
+      inputFindings: (error) => [...error.findings],
+      mcp: {
+         advice: "fixed",
+         suggestions: (error) =>
+            error.wording?.suggestions ?? [
+               "The package text compiles; the tables it reads do not match what it needs. The findings say which.",
+               "Fix those tables, or publish without strict to accept the version with those sources refused.",
+            ],
+      },
+   },
+   inputs_generation_stale: {
+      status: 409,
+      reason: "INPUTS_GENERATION_STALE",
+      appliedGeneration: (error) => error.appliedGeneration,
+      // Raised by a host's route, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation.",
+         ],
+      },
+   },
+   model_refused: {
+      status: 409,
+      reason: "MODEL_REFUSED",
+      finding: (error) => error.finding,
+      // Raised as a query runs, never while its model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The query is fine. Do not rewrite it: this model file of the published version did not compile when the version loaded, or a file it imports did not, so the file is refused. The finding says which file and why.",
+            "Query another model of the package: the rest of the version still answers. The file answers once a version that compiles is published.",
+         ],
+      },
+   },
+   version_load_refused: {
+      status: 422,
+      reason: "VERSION_LOAD_REFUSED",
+      inputFindings: (error) => [...error.findings],
+      // Raised as a cold query loads the version: the package's to fix.
+      mcpSetup: "package",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The version's index.malloy, which decides what it publishes, did not compile when it loaded, so nothing of the version serves. The findings say why.",
+            "Publish a version whose index.malloy compiles.",
          ],
       },
    },
@@ -4254,7 +4764,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-            "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may.",
+            "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds.",
          ],
       },
       mcpSetup: "resource",
@@ -4337,6 +4847,28 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    query_timeout: {
       status: 504,
       mcp: TOO_LARGE.mcp,
+   },
+   // Client Closed Request: the caller left, so nobody reads this answer.
+   query_cancelled: {
+      status: 499,
+      mcp: { advice: "internal" },
+   },
+   // A 504 like a query timeout, with no Retry-After: the same load meets the
+   // same bound. Its message is composed here and names the phase and the
+   // setting, so it is answered as it is.
+   package_load_timeout: {
+      status: 504,
+      reason: "PACKAGE_LOAD_TIMEOUT",
+      mcp: {
+         advice: "fixed",
+         suggestions: (error) => [
+            error.retained
+               ? "The package serves what it served before, but what the message says the request recorded stays recorded."
+               : "Nothing was committed: a package that was serving keeps serving what it served before the load.",
+            "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names.",
+         ],
+      },
+      mcpSetup: "resource",
    },
    // A feature the server does not have (e.g. `versionId`) is not an
    // internal failure; the OpenAPI spec documents 501 on those routes.

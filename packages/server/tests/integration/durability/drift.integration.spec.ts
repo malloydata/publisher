@@ -11,16 +11,18 @@
  * stopped, `amount` is dropped from the .duckdb file, and the server is
  * restarted on the same root without `--initialize-storage`.
  *
- *  - drift-ready: the boot still reaches PUBLISHER_READY, with the one
- *    failure counted in load_errors and listed in /status loadErrors, and
- *    readiness is 200: a model gone stale is not a reason to take the server
- *    out of rotation.
- *  - drift-query: a query on the dropped column answers 424, and the message
- *    names the file, the line and the field.
- *  - drift-siblings: KNOWN FAILURE. One broken model fails the whole package,
- *    so a query on a model that never read the column answers 424 too. The
- *    test asserts the target (the siblings keep serving) and is skipped
- *    unless DURABILITY_KNOWN_FAILURES=1.
+ * The published version compiles against the input contract its first load
+ * captured, and holds the table to it (docs/inputs.md, §5):
+ *
+ *  - drift-ready: the boot reaches PUBLISHER_READY with no load error (the
+ *    version still compiles), /status lists the version as `degraded`, and
+ *    readiness is 200.
+ *  - drift-query: a query on the drifted table's sources answers 409
+ *    SOURCE_REFUSED with `load-type-field-missing`, whole-source: one that
+ *    reads none of the dropped columns too.
+ *  - drift-siblings: a model over another table keeps serving (#2273); a
+ *    model over the same table is refused with it, since refusal is per
+ *    table, never per field.
  *
  * A control boots the same root with nothing dropped, to show load_errors=0
  * and 200s are what the same steps report when nothing drifted.
@@ -43,9 +45,6 @@ import {
 
 const ENV = "drift";
 const PKG = "driftpkg";
-
-const knownFailure =
-   process.env.DURABILITY_KNOWN_FAILURES === "1" ? it : it.skip;
 
 const SETUP_SQL = `CREATE TABLE IF NOT EXISTS orders AS SELECT * FROM (VALUES (1,'US',100),(2,'EU',50),(3,'US',25)) t(id, region, amount);
 CREATE TABLE IF NOT EXISTS customers AS SELECT * FROM (VALUES (1,'ada'),(2,'bo')) t(id, name);
@@ -180,41 +179,33 @@ describe("drift: a column a model uses is dropped from the data", () => {
       }
    });
 
-   it("drift-ready: the boot is ready with load_errors=1, /status lists the package, readiness is 200", async () => {
-      expect(loadErrors(drifted.ready)).toBe(1);
+   it("drift-ready: the boot is ready with no load error, /status lists the version as degraded, readiness is 200", async () => {
+      expect(loadErrors(drifted.ready)).toBe(0);
       const status = await get(server!, "/api/v0/status");
       expect(status.status).toBe(200);
       expect(status.body.operationalState).toBe("serving");
-      expect(status.body.loadErrors).toEqual([
+      expect(status.body.loadErrors ?? []).toEqual([]);
+      expect(status.body.degraded).toEqual([
          expect.objectContaining({ environment: ENV, package: PKG }),
       ]);
-      expect(status.body.loadErrors[0].message).toContain("amount");
       expect((await get(server!, "/health/readiness")).status).toBe(200);
    });
 
-   it("drift-query: a query on the dropped column answers 424 naming the file, the line and the field", async () => {
+   it("drift-query: a query on the dropped column answers 409 SOURCE_REFUSED with the finding", async () => {
       const res = await run(server!, "droppedColumn");
-      expect(res.status).toBe(424);
-      expect(res.body.message).toContain("FILE: orders.malloy");
-      expect(res.body.message).toMatch(/line \d+:/);
-      expect(res.body.message).toContain("amount");
+      expect(res.status).toBe(409);
+      expect(res.body.reason).toBe("SOURCE_REFUSED");
+      expect(res.body.finding.code).toBe("load-type-field-missing");
    });
 
-   it("drift-query: another field of the same model answers the same 424, since the model itself no longer compiles", async () => {
+   it("drift-query: another field of the same source answers the same 409, since refusal is whole-source", async () => {
       const res = await run(server!, "sameModelOtherField");
-      expect(res.status).toBe(424);
-      expect(res.body.message).toContain("FILE: orders.malloy");
-      expect(res.body.message).toContain("amount");
+      expect(res.status).toBe(409);
+      expect(res.body.reason).toBe("SOURCE_REFUSED");
    });
 
-   // The package is one unit of loading, so the one model that no longer
-   // compiles takes the others down with it. The target is that a model that
-   // never read the column keeps serving.
-   knownFailure(
-      "drift-siblings (known failure, #2273): models that never read the dropped column keep serving",
-      async () => {
-         expect((await run(server!, "siblingSameTable")).status).toBe(200);
-         expect((await run(server!, "siblingOtherTable")).status).toBe(200);
-      },
-   );
+   it("drift-siblings (#2273): a model over another table keeps serving; one over the same table is refused with it", async () => {
+      expect((await run(server!, "siblingOtherTable")).status).toBe(200);
+      expect((await run(server!, "siblingSameTable")).status).toBe(409);
+   });
 });

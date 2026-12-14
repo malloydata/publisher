@@ -27,7 +27,10 @@ import type { components } from "../api";
 import { BadRequestError } from "../errors";
 import { managedSchemas, normalizeReadableSchemas } from "./connection_type";
 import { connectionDialectOf } from "./dialects";
-import { destinationSchemaOf } from "./materialization/domain/storage_table_path";
+import {
+   DEFAULT_DESTINATION_SCHEMA,
+   destinationSchemaOf,
+} from "./materialization/domain/storage_table_path";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -92,14 +95,53 @@ export function destinationOverlaps(
    return out;
 }
 
-/** Refuses a connection whose `readableSchemas` lists a schema a destination on its catalog builds into: a destination's schema is never listed there (a managed connection over the catalog reads it without the entry, `withExtractSchemas`). */
+/**
+ * The warning code of a storage destination that builds into `main` on the
+ * catalog of a managed connection ({@link destinationsInManagedMain}).
+ */
+export const DESTINATION_BUILDS_INTO_MAIN = "destination-builds-into-main";
+
+/**
+ * Each storage destination that builds into `main` (no `destinationSchema`,
+ * an empty one, or `main`) on the catalog of a managed connection, which
+ * reads `main` as the database's own (docs/ducklake.md). Such a destination's
+ * tables (extracts and stored tables) sit beside the database's own, so model text's read scope (K-5)
+ * cannot tell them apart: they are not protected from other packages' model
+ * text, and `main` is never counted as a Publisher schema
+ * ({@link withExtractSchemas}), so the package's own `main` reads keep
+ * loading. 0.25.1 warns ({@link DESTINATION_BUILDS_INTO_MAIN}); from 0.26.0
+ * the environment fails to load.
+ */
+export function destinationsInManagedMain(
+   connections: readonly ApiConnection[],
+   destinations: readonly ApiConnection[],
+): { connection: string; destination: string }[] {
+   const managed = new Set(
+      connections.filter((c) => c.managed === true).map((c) => c.name ?? ""),
+   );
+   return destinationOverlaps(connections, destinations)
+      .filter(
+         (overlap) =>
+            overlap.sameCatalog &&
+            managed.has(overlap.connection) &&
+            overlap.schema.toLowerCase() === DEFAULT_DESTINATION_SCHEMA,
+      )
+      .map(({ connection, destination }) => ({ connection, destination }));
+}
+
+/**
+ * Refuses a connection whose `readableSchemas` lists a schema a destination on
+ * its catalog builds into: a destination's schema is never listed there (a
+ * managed connection over the catalog reads it without the entry,
+ * `withExtractSchemas`). A destination that builds into `main` there only
+ * warns ({@link destinationsInManagedMain}) until 0.26.0.
+ */
 export function refuseListedDestinationSchema(
    connections: readonly ApiConnection[],
    destinations: readonly ApiConnection[],
 ): void {
-   const listed = destinationOverlaps(connections, destinations).find(
-      (overlap) => overlap.listsDestinationSchema,
-   );
+   const overlaps = destinationOverlaps(connections, destinations);
+   const listed = overlaps.find((overlap) => overlap.listsDestinationSchema);
    if (listed) {
       throw new BadRequestError(
          `Connection "${listed.connection}" lists schema "${listed.listsDestinationSchema}" in readableSchemas, which storage destination "${listed.destination}" builds into: a destination's schema is never listed in readableSchemas (a managed connection over its catalog reads it without the entry). Remove it from readableSchemas.`,
@@ -122,7 +164,14 @@ export function withExtractSchemas(
 ): ApiConnection[] {
    const byConnection = new Map<string, Set<string>>();
    for (const overlap of destinationOverlaps(connections, destinations)) {
-      if (!overlap.sameCatalog) continue;
+      // `main` is the database's own, whatever a destination builds there
+      // (destinationsInManagedMain): never a Publisher schema.
+      if (
+         !overlap.sameCatalog ||
+         overlap.schema.toLowerCase() === DEFAULT_DESTINATION_SCHEMA
+      ) {
+         continue;
+      }
       const schemas = byConnection.get(overlap.connection) ?? new Set();
       schemas.add(overlap.schema.toLowerCase());
       byConnection.set(overlap.connection, schemas);

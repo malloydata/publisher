@@ -5,6 +5,10 @@
   "port": null,
   "host": null,
   "rateLimit": 0,
+  "refuseOnDrift": true,
+  "strictPublish": true,
+  "contractLargeColumns": 5000,
+  "contractLocationRoots": [],
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
   "versionPromotion": "on-publish",
@@ -42,28 +46,45 @@
     "maxRows": 100000,
     "maxResponseBytes": 50000000,
     "defaultRowLimit": 1000,
-    "timeoutMs": 300000,
+    "timeoutMs": null,
+    "maxTimeoutMs": null,
     "maxConcurrent": 32,
     "metadataEnabled": false
-  },
-  "postgres": {
-    "poolMax": 5
   },
   "memory": {
     "maxBytes": 0,
     "highWaterFraction": 0.8,
     "lowWaterFraction": 0.7,
     "checkIntervalMs": 5000,
-    "backpressureEnabled": true
+    "backpressureEnabled": true,
+    "stuckReadinessAfterMs": 600000,
+    "stuckExitAfterMs": 1200000
   },
   "packageLoad": {
     "workers": 1,
-    "jobTimeoutMs": 120000,
+    "jobTimeoutMs": null,
+    "timeoutMs": null,
     "schemaCacheBytes": 16777216
+  },
+  "sessions": {
+    "perDatabase": 5,
+    "total": 64,
+    "waitMs": 10000,
+    "queueMax": 100,
+    "idleMs": 10000,
+    "maxLifetimeMs": 1800000,
+    "loginsPerSecond": 5,
+    "loginBurst": 5,
+    "statementsPerDatabase": null,
+    "breaker": true,
+    "queryStatementTimeoutMs": null,
+    "buildStatementTimeoutMs": 3600000,
+    "metadataStatementTimeoutMs": 30000
   },
   "duckdb": {
     "extensionFetchPolicy": "on-demand",
     "memoryLimit": null,
+    "memoryBudgetInstances": 8,
     "threads": null,
     "sessionsPerDestination": null,
     "destinationMemoryLimit": null,

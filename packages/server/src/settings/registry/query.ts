@@ -6,7 +6,6 @@ import {
    DEFAULT_MAX_QUERY_ROWS,
    DEFAULT_MAX_RESPONSE_BYTES,
    DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,
-   DEFAULT_POSTGRES_POOL_MAX,
    DEFAULT_QUERY_ROW_LIMIT,
    DEFAULT_QUERY_TIMEOUT_MS,
 } from "../../constants";
@@ -58,6 +57,16 @@ export const query = [
       aliases: { env: ["PUBLISHER_QUERY_TIMEOUT_MS"] },
    }),
    setting({
+      key: "query.maxTimeoutMs",
+      // The longest timer the runtime keeps: a longer one fires at once.
+      type: integer({ min: 0, max: 2_147_483_647 }),
+      default: (resolving) => resolving.get("query.timeoutMs") as number,
+      description:
+         "Longest timeout a query request may ask for, in ms; 0 sets no cap.",
+      notes: "The most a query request's own `timeoutMs` may ask for (the REST query route and MCP `execute_query`); a request over it is refused with HTTP 400 (MCP `InvalidParams`) naming the cap. Defaults to {query.timeoutMs}, so nothing changes until an operator raises it, for long scans a caller asks for by name. The REST and MCP listeners keep a request's socket open for this long plus 30 s, never less than 10 minutes, so a query that asked for more than 10 minutes is not cut off; headers and keep-alive keep their 10 minutes. `0` sets no cap, and the sockets then set no timeout.",
+      defaultText: "{query.timeoutMs}",
+   }),
+   setting({
       key: "query.maxConcurrent",
       type: integer({ min: 0 }),
       default: DEFAULT_MAX_CONCURRENT_QUERIES,
@@ -75,14 +84,6 @@ export const query = [
          env: ["PUBLISHER_QUERY_METADATA"],
          today: { reads: "on-off" },
       },
-   }),
-   setting({
-      key: "postgres.poolMax",
-      type: integer({ min: 1 }),
-      default: DEFAULT_POSTGRES_POOL_MAX,
-      description: "Open sessions per plain Postgres connection.",
-      notes: "Per-process cap on open database sessions for each Postgres connection, including one reached through an SSH proxy. Each query uses its own session and closes it; when all are busy a query waits up to 30 s for one, then fails with HTTP 503 `CONNECTION_POOL_EXHAUSTED`, naming the connection. Across a fleet the ceiling is roughly this value times the pods serving the environment, so size it against the role's `CONNECTION LIMIT`. Must be a positive integer.",
-      aliases: { env: ["PUBLISHER_POSTGRES_POOL_MAX"] },
    }),
    setting({
       key: "snowflake.applicationName",
@@ -114,7 +115,7 @@ export const query = [
       default: 0,
       description:
          "Process RSS ceiling for the memory governor, in bytes; 0 turns the governor off.",
-      notes: "Enables the RSS-based memory governor. When set, the governor samples process RSS every `PUBLISHER_MEMORY_CHECK_INTERVAL_MS` ms and rejects new package loads and queries with HTTP 503 once RSS crosses `PUBLISHER_MEMORY_HIGH_WATER_FRACTION \u00d7 PUBLISHER_MEMORY_MAX_BYTES`, until it drops below `PUBLISHER_MEMORY_LOW_WATER_FRACTION \u00d7`. Unset or `0` disables.",
+      notes: "Enables the RSS-based memory governor. When set, the governor samples process RSS every `PUBLISHER_MEMORY_CHECK_INTERVAL_MS` ms and rejects new package loads and queries with HTTP 503 once RSS crosses `PUBLISHER_MEMORY_HIGH_WATER_FRACTION \u00d7 PUBLISHER_MEMORY_MAX_BYTES`, until it drops below `PUBLISHER_MEMORY_LOW_WATER_FRACTION \u00d7`. While it refuses, it also gives memory back: when it activates and at most every 30 s after, it flushes DuckDB's allocator (on Linux, memory every instance freed goes back to the system; on macOS and Windows DuckDB uses the system allocator and the flush does nothing) and lowers then restores the `memory_limit` of up to eight DuckDB instances a pass with no statement in flight, whose configuration is not locked and that carry no DuckLake or MotherDuck catalog, resuming after the last one on the next pass; once the pressure has lasted 60 s, each pass also unloads the least recently used loaded package version that is not its package's `latest`, has gone unserved for 5 minutes, has no DuckDB statement in flight on its sandbox, no build of it registered, and serves no stored table from its own in-memory sandbox. An unloaded version loads again on its next request, once loads are admitted. Each release is logged and counted in `publisher_memory_releases_total{action}`. When set, it is also the memory ceiling `duckdb.memoryLimit` is derived from. Unset or `0` disables.",
       defaultText: "`0` (the governor is off)",
       aliases: { env: ["PUBLISHER_MAX_MEMORY_BYTES"] },
    }),
@@ -154,6 +155,24 @@ export const query = [
       aliases: { env: ["PUBLISHER_MEMORY_BACKPRESSURE"] },
    }),
    setting({
+      key: "memory.stuckReadinessAfterMs",
+      type: integer({ min: 0 }),
+      default: 600_000,
+      description:
+         "How long the memory governor may stay back-pressured on native memory, idle and not shrinking, before /health/readiness fails, in ms; 0 turns this off.",
+      notes: "The memory governor's escape from a pressure it cannot relieve. Refusing work frees nothing when the memory above the high-water mark is native (DuckDB's buffers and allocator, not the JS heap), so back-pressure can hold for good on a pod that answers every query 503. The governor counts it stuck once back-pressure has held this long with native memory (RSS less the heap in use) outweighing the heap, no work in flight at any sample (a query, until its handler ends the response or settles, even after its client went away; a query that begins under back-pressure counts once it has run a second, since admission refuses queries and loads within milliseconds, and no stuck decision is made on a sample while one has just begun; a package load, dry run, build-plan re-derivation, container check or read, manifest bind or version table reclaim; an environment being added; an admin table load; a materialization run from its create until it settles; a retrieval index build), and RSS never falling by 5% or more below where the window began. Any sample that breaks a condition starts the window again. Stuck, `/health/readiness` answers 503 (the orchestrator routes elsewhere if it probes readiness: give a Kubernetes container a `readinessProbe` on it), a warning logs RSS, heap, native and the open DuckDB instances by owner, and `publisher_memory_stuck` reads 1. It clears when back-pressure clears, RSS falls by 5% or more below where the window began (a smaller fall does not clear it), or work starts. Heap pressure never counts: refusing work lets the collector catch up. `0` turns the rule off, and with it `memory.stuckExitAfterMs`. Read only while `memory.maxBytes` is set.",
+      defaultText: "`600000` (10 minutes)",
+   }),
+   setting({
+      key: "memory.stuckExitAfterMs",
+      type: integer({ min: 0 }),
+      default: 1_200_000,
+      description:
+         "How long readiness fails on a stuck memory governor before the process exits so it is restarted, in ms; 0 keeps it running, unready.",
+      notes: "The last resort after `memory.stuckReadinessAfterMs`: still stuck this long after readiness began failing, the governor logs an error with RSS, heap, native and the open DuckDB instances by owner and shuts the process down as SIGTERM does, without the drain (access records and telemetry flushed, the store closed), exiting with code `1`; should that shutdown hang, it exits 60 seconds past `shutdown.gracefulCloseTimeoutSeconds` anyway. A shutdown already under way is left to finish, and the exit is armed only once the server has bound its listeners. **Something must restart the process:** Kubernetes does, as does Docker with a restart policy (`--restart unless-stopped`); a server run by hand, or by a supervisor that does not restart it, stays down, so set this to `0` there, wherever the server reads it: a flag wins over the variable, which wins over the file. A restart releases the native memory nothing else could, and drops every loaded package, which the new process loads again. With the defaults the process exits at least 30 minutes after the conditions first held together: the waits run from when every condition last began to hold, not from when back-pressure set in. Both waits are timed on a monotonic clock, so a wall-clock step neither cuts them short nor stretches them. `0` keeps the process running and unready until the condition clears. Read only while `memory.maxBytes` is set.",
+      defaultText: "`1200000` (20 minutes)",
+   }),
+   setting({
       key: "packageLoad.workers",
       type: integer({ min: 1 }),
       default: 1,
@@ -166,9 +185,18 @@ export const query = [
       type: integer({ min: 1 }),
       default: 120_000,
       description: "Compile budget of one package load, in ms.",
-      notes: "Bounds a package-load job's compile. A job may run to twice it before its worker is recycled, because the work it does for the main thread (render-tag results, pre-aggregation companions and the build plan) comes on top. The worker starts none of that work after three quarters of the timeout, and leaves what remains to the main thread.",
+      notes: "The compile budget of one package load, in its package-load worker. The worker starts none of the work it does for the main thread (render-tag results, pre-aggregation companions and the build plan) after three quarters of it, and leaves what remains to the main thread. A job still running at twice it has its worker stopped, and the load fails with HTTP 504 `PACKAGE_LOAD_TIMEOUT`. The whole load, its fetch, its waits and the main thread's work after the compile included, is bounded by {packageLoad.timeoutMs}, which stops the job sooner when the load runs out of time first.",
       defaultText: "`120000` (2 min)",
       aliases: { env: ["PACKAGE_LOAD_JOB_TIMEOUT_MS"] },
+   }),
+   setting({
+      key: "packageLoad.timeoutMs",
+      type: integer({ min: 1 }),
+      default: (resolving) =>
+         2 * (resolving.get("packageLoad.jobTimeoutMs") as number),
+      description: "Deadline of one whole package load, in ms.",
+      notes: "Bounds a package load until the package is committed. A request load (a publish, a dry run, a reload with `?reload=true` or `reload_package`) counts from the request's arrival, so the fetch of the package's location and the waits for the package's lock and for a package-load worker count. A load nobody waits on (a boot load, a watch-mode recompile, a background retry, a manifest bind's recompile) counts from when a worker takes its job, so a boot with many packages queued behind one worker does not time out the last of them. The first load of a published version, which every request and query needing that version shares, counts from its own start, so restoring its files and its waits for the files lock and for a worker count; a request that runs out of time waiting on it answers 504 and stops waiting, while the shared load keeps its own deadline and, if it finishes, serves later requests. Either way it covers the compile, the schema reads it makes and the main thread's work after it. At the deadline the load is cancelled: a git clone is killed and an S3 request aborted (a GCS download is only no longer waited on), the queued or running worker job is stopped, and a cancel is sent to the database for every Postgres statement the load sent (a cancel that does not reach the database leaves its statement running on its session); a statement on another database (DuckDB, BigQuery, Snowflake and the rest) is not cancelled and runs to its end, and the load answers promptly only because its worker is terminated and a main-thread phase stops at the next phase check. Nothing is committed (save a same-version publish's new `manifestLocation`, recorded before its load, which the 504's message names), the package keeps serving what it served before, and the load fails with HTTP 504 `PACKAGE_LOAD_TIMEOUT`, its message naming the phase it was in; a boot or watch load reports it in `/status` `loadErrors` with the code `package-load-timeout`. A publish, a reload or a `reload_package` whose client disconnects is cancelled the same way until it commits: a same-version publish that has recorded its new `manifestLocation` runs its bind to the end despite a disconnect. A same-version publish of a version already loaded whose bind runs out of time is not a 504: as any bind failure, it answers 200 with `manifestBindingStatus: bind_failed`. Defaults to twice {packageLoad.jobTimeoutMs}, the longest a load's compile could already run.",
+      defaultText: "twice {packageLoad.jobTimeoutMs}",
    }),
    setting({
       key: "packageLoad.schemaCacheBytes",

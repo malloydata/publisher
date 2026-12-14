@@ -104,7 +104,7 @@ const KEPT: Record<string, number> = {
    // credential-redaction patterns.
    "errors.ts": 1,
    "redaction.ts": 1,
-   "service/materialization/serve/leg.ts": 1,
+   "relation_errors.ts": 3,
    // A fail-closed gate prefilter and the egress scrub, wider than the routes.
    "retrieval/model/catalog.ts": 1,
    "retrieval/shared.ts": 1,
@@ -131,7 +131,6 @@ const KEPT: Record<string, number> = {
    "service/materialization/text/declaration_text.ts": 1,
    "service/materialization/text/field_notes.ts": 1,
    "service/materialization/text/persist_blanking.ts": 1,
-   "service/materialization/text/persist_companion.ts": 1,
    // Report detection and lint over uncompiled text, and the MOTLY route test.
    "service/model.ts": 1,
    "service/notebook.ts": 1,

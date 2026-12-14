@@ -45,6 +45,9 @@ export const PLAN_FINDING_CODES = [
    // A source refused because a table it reads could not be read from its
    // warehouse's catalog (`upstream_unread`).
    "upstream_unread",
+   // A build did not compile over the tables of the stored sources it
+   // joins, so it reads them from their origins (`joinedStored` dropped).
+   "joined_side_not_rerooted",
 ] as const;
 export type PlanFindingCode = (typeof PLAN_FINDING_CODES)[number];
 

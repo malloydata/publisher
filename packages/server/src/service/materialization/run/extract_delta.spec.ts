@@ -19,7 +19,8 @@ import type { ManifestEntry } from "../domain/types";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import * as connection from "../../connection";
 import { tagCommitSql } from "../domain/extract_snapshots";
-import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import { type ExtractBuildContext } from "./extract_build";
+import { buildExtracts } from "../../../test_helpers/extract_builds";
 import { previousMark } from "./extract_delta";
 
 const ADDRESS = "events__x0123456789abcdef";
@@ -140,7 +141,7 @@ async function build(
                   ? {
                        mode: "incremental" as const,
                        base: {
-                          generation: base.extract!.generation,
+                          generation: base.generation!,
                           entry: base,
                        },
                     }

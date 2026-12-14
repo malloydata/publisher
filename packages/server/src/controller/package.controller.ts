@@ -1,6 +1,23 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   statusFinding,
+   strictPublishDefault,
+} from "../service/inputs/binding_check";
+import { requestContractLocation } from "../service/inputs/contract_location";
+import {
+   type BindingRecord,
+   parseBindingRecord,
+   recordVerdicts,
+} from "../service/inputs/binding_record";
+import {
+   loadCancelledByClient,
+   outsideAnyLoad,
+   throwIfLoadAborted,
+   waitUnlessAborted,
+   withPackageLoadDeadline,
+} from "../service/package_load_deadline";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
@@ -14,6 +31,7 @@ import {
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { HeaderSetter } from "../filter_deprecation";
 import {
+   InputsRefusedError,
    BadRequestError,
    internalErrorToHttpError,
    DryRunCapacityError,
@@ -37,6 +55,7 @@ import type { VersionService } from "../service/versions/version_service";
 import { versionManifestLocation } from "./manifest_location";
 import { changedFields } from "./versioned_patch";
 import { admitPatch } from "../service/package_patch";
+import { plansAnyTable } from "../service/materialization";
 import { loadedPackage } from "./loaded_package";
 import {
    parseEnvironmentName,
@@ -139,6 +158,36 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
    );
 }
 
+/**
+ * A versioned publish's checks of its loaded tree, which its dry run runs
+ * too: the publish rejections (400), then, when strict, inputs that fail
+ * their binding check, with every finding (424). A warning never refuses.
+ *
+ * Strict is the request's `strict`; absent, the `strictPublish` setting for
+ * a publish, and off for a placement: a request that carries a
+ * `contractLocation` places a version its host already accepted (the
+ * contract was captured for it), on a worker that may simply have no row
+ * for it yet, so a drifted input degrades its sources there rather than
+ * refusing the whole version (docs/inputs.md, §4, "Strict loads").
+ */
+function versionedPublishValidator(
+   strict: boolean | undefined,
+   placement: boolean,
+): (pkg: Package) => string | undefined {
+   return (pkg) => {
+      const rejected = formatPublishRejections(pkg);
+      if (rejected) return rejected;
+      const findings = pkg.getInputFindings();
+      if (
+         findings.some((f) => f.severity === "error") &&
+         (strict ?? (placement ? false : strictPublishDefault()))
+      ) {
+         throw new InputsRefusedError(findings.map(statusFinding));
+      }
+      return undefined;
+   };
+}
+
 export class PackageController {
    private environmentStore: PackageAdmin;
    private retrieval: RetrievalService;
@@ -167,8 +216,33 @@ export class PackageController {
       packageName: string,
       reload: boolean,
       versionId: VersionRef = VersionRef.LATEST,
+      /**
+       * A reload's input-contract requests (docs/inputs.md, §2): where the
+       * version's host keeps its contract, and `strict`, the host's one-time
+       * capture load of a version with no contract.
+       */
+      inputs: { strict?: boolean; contractLocation?: string } = {},
    ): Promise<ApiPackage> {
       let metadata: ApiPackage;
+      let captured: ReturnType<Package["inputsAnswer"]> = {};
+      if (!reload && (inputs.strict || inputs.contractLocation)) {
+         throw new BadRequestError(
+            "`strict` and `contractLocation` take effect only on a reload: add `reload=true`.",
+         );
+      }
+      if (reload && (inputs.strict || inputs.contractLocation)) {
+         const recorded = await this.reloadInputs(
+            environmentName,
+            packageName,
+            versionId,
+            inputs,
+         );
+         captured = recorded.answer;
+         // The version resolved once, for the capture and the response: a
+         // promotion between the two never mixes another version's metadata
+         // with this one's contract.
+         versionId = VersionRef.of(recorded.versionId);
+      }
       if (reload) {
          const reloaded = await this.reloadPackage(
             environmentName,
@@ -236,6 +310,56 @@ export class PackageController {
          ...metadata,
          ...(embeddingIndex ? { embeddingIndex } : {}),
          ...(classification ? { classification } : {}),
+         ...captured,
+      };
+   }
+
+   /**
+    * A reload's input-contract requests, for a published version only:
+    * record the `contractLocation` its host names, and run the host's capture
+    * load (`strict=true`) of a version with no contract, whose answer
+    * returns the contract it captured.
+    */
+   private async reloadInputs(
+      environmentName: string,
+      packageName: string,
+      versionId: VersionRef,
+      inputs: { strict?: boolean; contractLocation?: string },
+   ): Promise<{
+      answer: ReturnType<Package["inputsAnswer"]>;
+      versionId: string;
+   }> {
+      // Each records something for the version: a write, refused on a
+      // frozen server as a publish is.
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "recording a version's input contract",
+      );
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const versions = environment.getVersionService();
+      const version = versions
+         ? await versions.resolve(packageName, versionId.requested())
+         : null;
+      if (!version) {
+         throw new BadRequestError(
+            "`strict` and `contractLocation` apply only to a published version.",
+         );
+      }
+      // The version resolved above, not `latest` again: a promotion between
+      // the two reads would capture another version under this one's id.
+      // Recorded, captured and (on a failed capture) restored under the
+      // version's lock (Environment.reloadVersionInputs).
+      return {
+         answer: await environment.reloadVersionInputs(
+            packageName,
+            version,
+            inputs,
+         ),
+         versionId: version.versionId,
       };
    }
 
@@ -351,7 +475,7 @@ export class PackageController {
             `The build plan of package ${packageName} could not be derived (at load, or after a connection change). Reload the package to derive it again; retrying the read does not.`,
          );
       }
-      return pkg.getServedBuildPlan();
+      return pkg.getBuildPlan();
    }
 
    /**
@@ -433,10 +557,18 @@ export class PackageController {
             packageName,
             versionId,
          );
+         // A reload whose deadline passed after its work, uncommitted (a
+         // published version's, answered as it is), is answered as timed
+         // out by its wrapper: counted as failed, not as a success.
+         throwIfLoadAborted();
          recordPackageReload(trigger, "success");
          return reloaded;
       } catch (error) {
-         recordPackageReload(trigger, "failed");
+         // A reload its client went away from did not fail.
+         recordPackageReload(
+            trigger,
+            loadCancelledByClient() ? "cancelled" : "failed",
+         );
          throw error;
       }
    }
@@ -480,13 +612,32 @@ export class PackageController {
       // otherwise reload the on-disk tree in place.
       let resident: ApiPackage | undefined;
       try {
-         const cached = await environment.getPackage(
-            parsePackageName(packageName),
-            false,
-         );
+         // A package not loaded yet is loaded first, as a load of its own
+         // with its own deadline: it commits that load, never the reload's,
+         // so the reload that follows stays under the request's deadline
+         // and its disconnect. The request stops waiting if it is cancelled.
+         const cached =
+            environment.peekPackage(packageName) ??
+            (await waitUnlessAborted(
+               undefined,
+               outsideAnyLoad(() =>
+                  withPackageLoadDeadline(
+                     packageName,
+                     () =>
+                        environment.getPackage(
+                           parsePackageName(packageName),
+                           false,
+                        ),
+                     { startedAt: performance.now() },
+                  ),
+               ),
+               () => undefined,
+            ));
          resident = cached.getPackageMetadata();
       } catch {
-         // Not previously loaded, so there is nothing to reinstall from.
+         // A cancelled request stops here; otherwise the package was not
+         // loaded before, so there is nothing to reinstall from.
+         throwIfLoadAborted();
       }
       const location = resident?.location;
       if (resident && location) {
@@ -547,6 +698,8 @@ export class PackageController {
    async dryRunPackage(
       environmentName: string,
       body: ApiPackage,
+      /** As a publish's `strict`; the `strictPublish` setting when absent. */
+      strict?: boolean,
    ): Promise<ApiPackage> {
       await assertEnvironmentWritable(
          this.environmentStore,
@@ -569,7 +722,13 @@ export class PackageController {
       );
       requireVersionRules(environmentName, environment.getVersionService());
       // The request's own fields, refused as a versioned publish refuses them.
-      versionedPublishFields(body);
+      const { contractLocation, bindingRecord } = versionedPublishFields(body);
+      // A host's contract, loaded with as the publish would (docs/inputs.md,
+      // §2): one that holds no contract fails the dry run as it fails the
+      // publish.
+      const contract = contractLocation
+         ? await environment.readContractLocationFor(contractLocation)
+         : undefined;
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";
       try {
@@ -583,16 +742,48 @@ export class PackageController {
                   stagingPath,
                ),
             {
-               validate: (loaded) => formatPublishRejections(loaded),
+               // The publish's own checks, a strict one's included, over the
+               // staged copy with the binding record applied first, as a
+               // publish applies it before its checks: a record the publish
+               // would refuse (an unknown handle, a binding-target change)
+               // fails the dry run, and one that refuses every source fails
+               // a strict one. The staged copy is never served, and the
+               // environment's applied generation is untouched.
+               validate: (loaded) => {
+                  if (bindingRecord) {
+                     const at = new Date();
+                     loaded.applyRecordedVerdicts(
+                        recordVerdicts(
+                           bindingRecord,
+                           loaded.getInputContract(),
+                           at,
+                        ),
+                        at,
+                     );
+                  }
+                  return versionedPublishValidator(
+                     strict,
+                     contractLocation !== undefined,
+                  )(loaded);
+               },
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
+               ...(contract ? { inputs: { contract } } : {}),
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.
                   const mz = pkg.materialization();
                   const serveVerdicts = await mz.previewServeVerdicts();
-                  const buildPlan =
-                     pkg.getBuildPlan() && pkg.getServedBuildPlan();
+                  // The one plan, stored entries and extracts alike, also
+                  // when extracts are all it stores. Its extracts still
+                  // being planned throws BuildPlanRefreshingError, to
+                  // retry. A plan that could not be derived answers no
+                  // plan, never the extracts alone as if they were the
+                  // whole.
+                  const plan = pkg.isBuildPlanUnavailable()
+                     ? undefined
+                     : pkg.getBuildPlan();
+                  const buildPlan = plan && plansAnyTable(plan) && plan;
                   // Each item as a publish would leave it, over the same
                   // verdicts: the staged copy binds nothing, so none reads
                   // as built or served from a table.
@@ -607,6 +798,7 @@ export class PackageController {
                      ...(buildPlan && { buildPlan }),
                      ...(serveVerdicts.length > 0 && { serveVerdicts }),
                      ...(materializationSummary && { materializationSummary }),
+                     ...pkg.inputsAnswer(),
                   };
                },
             },
@@ -625,7 +817,12 @@ export class PackageController {
       }
    }
 
-   async addPackage(environmentName: string, body: ApiPackage) {
+   async addPackage(
+      environmentName: string,
+      body: ApiPackage,
+      /** A strict load (docs/inputs.md, §4); the `strictPublish` setting when absent. */
+      strict?: boolean,
+   ) {
       await assertEnvironmentWritable(
          this.environmentStore,
          environmentName,
@@ -695,6 +892,7 @@ export class PackageController {
                download,
                bodyLocation,
                body,
+               strict,
             );
          } else {
             result = await environment.addPackage(packageName, {
@@ -711,9 +909,12 @@ export class PackageController {
          const answered = internalErrorToHttpError(error as Error, {
             log: false,
          });
+         // Nor is a publish its client left: nothing failed, and recorded it
+         // would hold strict readiness at 503 until the package next loads.
          if (
             answered.status >= 500 &&
-            !(error instanceof PackageAdmissionRefusedError)
+            !(error instanceof PackageAdmissionRefusedError) &&
+            !loadCancelledByClient()
          ) {
             environment.recordPackageAddFailure(
                packageName,
@@ -747,14 +948,22 @@ export class PackageController {
       download: (stagingPath: string) => Promise<void>,
       location: string,
       body: ApiPackage,
+      /** The request's `strict`; the `strictPublish` setting when absent, read only when it matters. */
+      strict: boolean | undefined,
    ): Promise<Package> {
-      const { manifestLocation } = versionedPublishFields(body);
+      const { manifestLocation, contractLocation, bindingRecord } =
+         versionedPublishFields(body);
       const published = await versions.publish(packageName, download, {
          sourceLocation: location,
          manifestLocation,
+         ...(contractLocation ? { contractLocation } : {}),
+         ...(bindingRecord ? { bindingRecord } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
-         validate: (pkg) => formatPublishRejections(pkg),
+         validate: versionedPublishValidator(
+            strict,
+            contractLocation !== undefined,
+         ),
          refreshSchemas: true,
       });
       return published.loaded;
@@ -990,6 +1199,8 @@ function dryRunOutcome(error: unknown): PackageDryRunOutcome {
  */
 function versionedPublishFields(body: ApiPackage): {
    manifestLocation: string | null | undefined;
+   contractLocation: string | undefined;
+   bindingRecord: BindingRecord | undefined;
 } {
    const fields = body as Record<string, unknown>;
    if (
@@ -1001,5 +1212,12 @@ function versionedPublishFields(body: ApiPackage): {
    }
    return {
       manifestLocation: versionManifestLocation(fields.manifestLocation),
+      contractLocation: requestContractLocation(fields.contractLocation),
+      // The version's binding record, with its generation (docs/inputs.md,
+      // §3, I16), applied to the copy the placement serves.
+      bindingRecord:
+         fields.bindingRecord === undefined
+            ? undefined
+            : parseBindingRecord(fields.bindingRecord, "`bindingRecord`"),
    };
 }

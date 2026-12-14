@@ -24,8 +24,8 @@ import {
    describerRelayTable,
    describeExtractColumns,
    type ExtractQuery,
-   extractQueryOf,
 } from "./describe_extract";
+import { extractQueryOf } from "../../test_helpers/extract_query";
 import { extractDescribeRequestOf } from "./describe_request";
 import { COMPARE_EXACT_NOTE } from "./extract_findings";
 import {
@@ -762,8 +762,11 @@ describe("describeExtractColumns through a publisher proxy", () => {
       for (const t of ["text", "STRING", "NUMERIC", "VARCHAR"]) {
          expect(admits("m", `m::"${t}"`), t).toBe(true);
       }
-      // No describer writes a DECIMAL cast, so none is relayed.
-      expect(admits("m", 'm::"DECIMAL(38,2)"')).toBe(false);
+      // MySQL's describer writes CHAR and DECIMAL(p,s); none writes DOUBLE.
+      expect(admits("m", 'm::"CHAR"')).toBe(true);
+      expect(admits("m", 'm::"DECIMAL(38,2)"')).toBe(true);
+      expect(admits("m", 'm::"DECIMAL(39,2)"')).toBe(false);
+      expect(admits("m", 'm::"DOUBLE"')).toBe(false);
       expect(admits("m", 'm::"numeric(38,2)"')).toBe(true);
       expect(admits("m", 'm::"numeric(39,2)"')).toBe(false);
       expect(admits("m", 'm::"numeric(10,11)"')).toBe(false);

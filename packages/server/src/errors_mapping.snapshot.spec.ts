@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { tableExpiredFinding } from "./service/inputs/binding_check";
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
@@ -27,6 +28,7 @@ import {
    ConnectionSetupCrashedError,
    ConnectionError,
    ConnectionFailedError,
+   SessionLoginTimeoutError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
    QueryResourcesExhaustedError,
@@ -57,11 +59,17 @@ import {
    ExtractRefinementRefusedError,
    ExtractTargetRefusedError,
    ExtractTimezoneRefusedError,
-   ExtractUnavailableError,
+   extractUnavailable,
+   SourceRefusedError,
+   InputsRefusedError,
+   InputsGenerationStaleError,
+   ModelRefusedError,
+   VersionLoadRefusedError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   ContractLocationUnreadableError,
    ExtractCatalogUnreadableError,
    ExtractDeclarationsUnreadableError,
    ExtractDeclarationsRefusedError,
@@ -80,7 +88,9 @@ import {
    PayloadTooLargeError,
    PublisherConfigError,
    QueryCompileError,
+   QueryCancelledError,
    QueryTimeoutError,
+   PackageLoadTimeoutError,
    RenderTagRefusedError,
    ResponseUnserializableError,
    ServerConfigurationError,
@@ -366,6 +376,10 @@ const CASES: Array<[string, () => unknown]> = [
       "ConnectionFailedError",
       () => new ConnectionFailedError("getaddrinfo ENOTFOUND db.internal"),
    ],
+   [
+      "SessionLoginTimeoutError",
+      () => new SessionLoginTimeoutError("pg", 10_000),
+   ],
    ["UnconfiguredConnectionError", () => new UnconfiguredConnectionError("pg")],
    [
       "ConnectionPoolExhaustedError",
@@ -382,7 +396,15 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new QueryResourcesExhaustedError(
             "Query execution failed: this query needed more memory than the server allows.",
-            { spillRefused: true },
+            { exhaustion: "spill_refused" },
+         ),
+   ],
+   [
+      "QueryResourcesExhaustedError (memory)",
+      () =>
+         new QueryResourcesExhaustedError(
+            "Query execution failed: this query needed more memory than the server allows. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query.",
+            { exhaustion: "memory" },
          ),
    ],
    ["ResultShapeError", () => new ResultShapeError()],
@@ -532,6 +554,13 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ContractLocationUnreadableError",
+      () =>
+         new ContractLocationUnreadableError(
+            "No contract at gs://host/contracts/sales-1.0.0.json.",
+         ),
+   ],
+   [
       "ExtractDescribeOriginRefusedError",
       () =>
          new ExtractDescribeOriginRefusedError(
@@ -650,27 +679,120 @@ const CASES: Array<[string, () => unknown]> = [
       () => new IndexSourceUnbuiltError("orders", "refused"),
    ],
    [
-      "ExtractUnavailableError not built",
+      "SourceRefusedError extract not built",
       () =>
-         new ExtractUnavailableError(
+         extractUnavailable(
             "EXTRACT_AWAITING_BUILD",
             "credible.orders",
             {
                queryName: "orders_extract",
                modelPath: "sales.malloy",
             },
+            {
+               id: "",
+               scope: "source",
+               cause: "origin",
+               code: "load-table-unbuilt",
+               severity: "error",
+               message:
+                  "No stored table of source credible.orders is built yet.",
+               why: "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+               phase: "query",
+               detectedAt: new Date(0).toISOString(),
+            },
          ),
    ],
    [
-      "ExtractUnavailableError refused",
+      "SourceRefusedError extract refused",
       () =>
-         new ExtractUnavailableError(
+         extractUnavailable(
             "EXTRACT_REFUSED",
             "credible.orders",
             { queryName: "orders_extract", modelPath: "sales.malloy" },
+            {
+               id: "",
+               scope: "source",
+               cause: "origin",
+               code: "extract-type-unmapped",
+               severity: "error",
+               message:
+                  "The extract credible.orders was refused when the package loaded.",
+               why: "The finding's code says why; it answers once the package or its origin is fixed.",
+               phase: "query",
+               detectedAt: new Date(0).toISOString(),
+            },
             "extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly",
             { findingCode: "extract-type-unmapped" },
          ),
+   ],
+   [
+      "InputsRefusedError",
+      () =>
+         new InputsRefusedError([
+            {
+               id: "3f8966d3fcfcbad3",
+               scope: "source",
+               cause: "origin",
+               code: "load-table-missing",
+               severity: "error",
+               message: "The input of source a source does not exist.",
+               why: "The table the version's contract is bound to was not found.",
+               phase: "load",
+               detectedAt: "2026-12-12T00:00:00.000Z",
+            },
+         ]),
+   ],
+   ["InputsGenerationStaleError", () => new InputsGenerationStaleError(7, 6)],
+   [
+      "SourceRefusedError",
+      () =>
+         new SourceRefusedError("orders", {
+            id: "3f8966d3fcfcbad3",
+            scope: "source",
+            cause: "origin",
+            code: "load-type-field-missing",
+            severity: "error",
+            message: "Source a source reads a column its input no longer has.",
+            why: "A column in the version's contract is absent from the table it is bound to.",
+            phase: "load",
+            detectedAt: "2026-12-12T00:00:00.000Z",
+         }),
+   ],
+   [
+      "ModelRefusedError",
+      () =>
+         new ModelRefusedError("broken.malloy", {
+            id: "5b1e0c2a9d4f7e31",
+            scope: "model",
+            cause: "model_text",
+            code: "load-model-refused",
+            severity: "error",
+            message:
+               "Model file broken.malloy did not compile, so it is refused.",
+            why: "'no_such_field' is not defined",
+            location: { sourceName: "broken.malloy" },
+            phase: "load",
+            detectedAt: "2026-12-12T00:00:00.000Z",
+         }),
+   ],
+   [
+      "VersionLoadRefusedError",
+      () =>
+         new VersionLoadRefusedError([
+            {
+               id: "9a0c3d1e2b4f5a67",
+               scope: "model",
+               cause: "model_text",
+               code: "load-curation-refused",
+               severity: "error",
+               message:
+                  "The version's curation file index.malloy did not compile, so the version is refused.",
+               why: "'no_such_field' is not defined",
+               location: { sourceName: "index.malloy" },
+               phase: "load",
+               detectedAt: "2026-12-12T00:00:00.000Z",
+            },
+         ]),
    ],
    [
       "ExtractRefinementRefusedError",
@@ -724,18 +846,30 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      "ExtractUnavailableError expired",
+      // An extract past its freshness bound: EXTRACT_EXPIRED is retired.
+      "SourceRefusedError load-table-expired",
       () =>
-         new ExtractUnavailableError(
-            "EXTRACT_EXPIRED",
+         new SourceRefusedError(
             "credible.orders",
-            { queryName: "orders_extract", modelPath: "sales.malloy" },
-            'its rows are 7200s old; freshness.max="1h"',
-            {
-               generation: 3,
-               dataAsOf: "2026-12-02T00:00:00.000Z",
-               freshnessMaxSeconds: 3600,
-            },
+            tableExpiredFinding(
+               "credible.orders",
+               { environment: "prod", package: "sales" },
+               new Date("2026-12-12T00:00:00.000Z"),
+            ),
+         ),
+   ],
+   [
+      // The same, with its 0.24.x reason kept on detail.legacyReason.
+      "SourceRefusedError load-table-expired, an extract's",
+      () =>
+         new SourceRefusedError(
+            "credible.orders",
+            tableExpiredFinding(
+               "credible.orders",
+               { environment: "prod", package: "sales" },
+               new Date("2026-12-12T00:00:00.000Z"),
+            ),
+            "EXTRACT_EXPIRED",
          ),
    ],
    [
@@ -877,6 +1011,41 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ResponseUnserializableError("result cannot be serialized"),
    ],
    ["QueryTimeoutError", () => new QueryTimeoutError("query timed out")],
+   [
+      "QueryCancelledError",
+      () => new QueryCancelledError("Query cancelled: client disconnected"),
+   ],
+   [
+      "PackageLoadTimeoutError at the load's deadline",
+      () =>
+         new PackageLoadTimeoutError(
+            "sales",
+            "waiting for a package-load worker",
+            "packageLoad.timeoutMs",
+            240000,
+         ),
+   ],
+   [
+      "PackageLoadTimeoutError after a request recorded something",
+      () =>
+         new PackageLoadTimeoutError(
+            "sales",
+            "compiling",
+            "packageLoad.jobTimeoutMs",
+            240000,
+            "version 1.0.0's manifest location gs://b/m.json was recorded before the load, and stays",
+         ),
+   ],
+   [
+      "PackageLoadTimeoutError past the compile budget",
+      () =>
+         new PackageLoadTimeoutError(
+            "sales",
+            "compiling",
+            "packageLoad.jobTimeoutMs",
+            240000,
+         ),
+   ],
    // Not classes of errors.ts, but inputs the mappers branch on.
    [
       "AuthorizeGrammarError (service/authorize_grammar.ts)",

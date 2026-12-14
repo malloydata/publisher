@@ -125,10 +125,17 @@ make either extract read the other's origin.
 
 `credible.table('orders')` in a package that declares the extract compiles to that package's own
 table in the storage destination over `credible`'s catalog, never to `credible`'s `main.orders`
-and never to the origin. When the table cannot answer, the query fails with a 409:
-`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` (refused when the package loaded; the message says why) or
-`EXTRACT_EXPIRED` (older than `freshness.max=`; with no `freshness.max` the last good table
-serves). The destination must build into its own `destinationSchema`, never `main` or a schema the
+and never to the origin. When the table cannot answer, the query fails with
+`409 SOURCE_REFUSED`: with the finding `load-table-unbuilt` when no table is built for the target
+here, the extract's own `extract-*` code when it was refused when the package loaded (the message
+says why), and `load-table-expired` past its freshness bound (`freshness.max=`, or twice its
+`freshness.window` when it declares no max). The reason 0.24.x answered (`EXTRACT_AWAITING_BUILD`,
+`EXTRACT_REFUSED`, `EXTRACT_EXPIRED`) is kept on the body's `detail.legacyReason` for one minor.
+An extract only has to be fresh enough when the query began: its binding (the generation, the
+last-served fallback and the expiry) is decided once, when the query is pinned, and every
+statement of the query reads the same, so a query that began within the bound finishes, and one
+that began past it is refused before its statement runs; with neither, the last good
+table serves however old. The destination must build into its own `destinationSchema`, never `main` or a schema the
 managed connection reads. In a package that declares extracts, a `.table()` path names an extract target `<t>` as the
 managed connection resolves it in `main`: `<connection>.table('<t>')`, `('main.<t>')`,
 `('<connection>.<t>')` and `('<connection>.main.<t>')` all name it, case-insensitively, even when
@@ -138,30 +145,71 @@ refused.
 
 A managed connection reads its catalog's `main`, the schemas its `readableSchemas` lists, and the
 `destinationSchema` of each storage destination over the same catalog, where Publisher writes
-extracts; all read-only. In a package that declares extracts, SQL on that connection runs on the
-storage destination's session, held to those same schemas: every table named in full, in `main`
-or a `readableSchemas` schema (a base table made only of files the managed connection may read),
-or a base table of the `destinationSchema`, named as the managed connection names it
-(`<schema>.<table>`) or in full as `<destination>.<destinationSchema>.<table>`, in a `.table()`
-path too.
-A reader's own generation is read at the snapshot its binding names; any other read of a table
-there, at any version, is a read of it by name. A `.sql()` source's tables move as a `.table()`
-path's do, each in place in its text,
-and the rest of its text is kept as written; one that names a declared target is refused when it
-compiles (`A .sql() source on '<connection>' names '<path>', the extract target <target>: read an
-extract through its target's .table()`), since its name in `main` is not the extract. A `sql_*`
-expression's SQL runs as written. A statement that reads past that scope fails the query with a
-400 that names what it read.
+extracts; all read-only. That is what its raw SQL routes read (below). Model text (a `.table()`
+path, a `.sql()` source or a `sql_*` expression) is held more narrowly: it reads `main` and the
+`readableSchemas` schemas, and a destination's schema only as this section says.
 
-A model may read another package's extract, or any table Publisher wrote, by its physical name,
-as any reader of the database may: the copy is written in the same environment, with the
-destination's credentials. Its load warns `physical-table-read-by-name` (`<what> on '<connection>'
-reads <table> by its physical name, a table Publisher wrote (a stored table or an extract). The
-read is allowed, but the name is not stable: a rebuild writes a new table under a new name, and
-reclaiming drops the old one. Read it through the model that declares it.`), for a stored table's
-name (`#(materialize)`, `#@ persist`, `#(rollup)`) and an extract's alike, in a `.table()` path, a
-`.sql()` source or a `sql_*` expression. A package's own readers, which compile to its extracts'
-addresses, are not reads by name.
+In a package that declares extracts, SQL on that connection runs on the storage destination's
+session, held to those same schemas: every table named in full, in `main` or a `readableSchemas`
+schema (a base table made only of files the managed connection may read), or the package's own
+extracts in the `destinationSchema`, as the next section says. A `.sql()` source's tables
+move as a `.table()` path's do, each in place in its text, and the rest of its text is kept as
+written; one that names a declared target is refused when it compiles (`A .sql() source on
+'<connection>' names '<path>', the extract target <target>: read an extract through its target's
+.table()`), since its name in `main` is not the extract. A `sql_*` expression's SQL runs as
+written. A statement that reads past that scope fails the query with a 400 that names what it
+read.
+
+### What model text reads in a destination's schema
+
+Model text reads a table of a destination's schema only one way: **its own package's extracts,
+through their targets.** A reader compiles to its extract's address, and each statement reads the
+generation its binding names, at the snapshot it names.
+
+Model text cannot read another package's extracts. To share an extract's data, read it through the
+owning package's sources, over its API, where that package's gates apply.
+
+This boundary holds on a managed connection and on the connection a package extracts into, the
+only ways Publisher itself gives model text to a destination's catalog. A connection that reaches a
+destination's catalog any other way (a DuckLake or DuckDB connection an operator configures over
+it, or a `setupSQL` that attaches it) is not held to it: it reads the destination's tables as any
+reader of the database may, so keeping such a connection away from packages is the operator's job.
+A destination that shares its catalog with a managed connection must build into a
+`destinationSchema` of its own, never `main` ([ducklake.md](ducklake.md)). One that builds into
+`main` leaves its tables in `main` (extracts and stored tables) unprotected from other packages' model text, since `main`
+is the database's own schema, which model text reads: 0.25.1 warns `destination-builds-into-main` at the
+environment's load and on each connection or destination update, and from 0.26.0 the load
+fails.
+
+Everything else in a destination's schema is refused, with the code `extract-read-out-of-scope`:
+
+- another package's extract;
+- a stored table (`#(materialize)`, `#@ persist`, `#(rollup)`);
+- any table at a version (`AT (VERSION => n)`) other than the one this package's binding names,
+  this package's own generations included.
+
+The message reads:
+
+```
+extract-read-out-of-scope: <what> on '<connection>' reads <table>, which it may not. Model text
+reads a table Publisher wrote in a storage destination's schema only as the package's own extract
+readers do: through its extracts' targets, at the bound snapshot. It reads no other package's
+extract, no stored table, and no table at a version (AT (VERSION ...)) its package does not bind.
+Read another package's data through that package's sources, over its API.
+```
+
+Where each is refused:
+
+- A `.table()` path fails the package's load.
+- A `.sql()` source fails its compile, and with it the load.
+- A `sql_*` expression is checked on every statement, so a caller of a source that reads past the
+  scope gets the 400, never the rows. It still loads, with a `physical-table-read-by-name` warning
+  when it names a table Publisher wrote.
+- On a managed connection the package declares no extract into, any of the three that reads a
+  destination's schema, or a table at a version, fails the load.
+
+Raw SQL routes are not model text, and are unchanged: who may call them is the gateway's to decide
+(below, and [security-posture.md](security-posture.md)).
 
 At package scope, a connection the package extracts into does not show a declared target in `main`
 as a table: a listing leaves it out, and a read of its columns, collations or stats answers 400
@@ -296,7 +344,7 @@ through its leg, as a query would be answered. The extract is built from that an
   host-orchestrated one included, so a later run that carries the table keeps it; a host echoes it
   as the reference's `dataAsOf`.
 - When the build plan refused the stored table it reads (for a rollup base, every rollup of it),
-  the extract alone is refused, `extract-upstream-refused`: its readers fail 409 `EXTRACT_REFUSED`
+  the extract alone is refused, `extract-upstream-refused`: its readers fail 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`)
   naming that upstream, and the package still loads.
 - Which persisted views it reads is read from its compiled query: a view is read wherever the
   query reaches it, by a call, a nest, a join to it, a query-shaped source over it
@@ -320,7 +368,7 @@ through its leg, as a query would be answered. The extract is built from that an
   a table's age is unknown (an entry with no `dataAsOf`: one an earlier release built, until that
   table is built again, or a host reference that leaves it out), its build fails. Under a host's
   run the previous generation keeps serving; a standalone run's manifest has no entry for it, so
-  once the run commits the extract awaits a build (`409 EXTRACT_AWAITING_BUILD`).
+  once the run commits the extract awaits a build (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`)).
 
 An extract reads either stored tables or other extracts, never both: a stored table is on the
 origin's connection, an extract's generation on the managed one.
@@ -388,7 +436,9 @@ stored tables and shapes and read nowhere yet. A `#(column)` note that does not 
 only when bracketed: the renderer's `# column { … }` tag is a different route and is untouched, and
 `#column { … }` (that tag with its space dropped) stays an `annotation-malformed-route` warning. Each
 is a line in the package's load error, `<file>: <message> (line <n>); <fix>. [<code>]`, quoting the
-note. On a field that is not an extract's output, a valid `compare="exact"` loads and does nothing.
+note. On an extract query's output field it is reported with the extract's declaration findings, with
+the same code and wording, as `<file>:<line>: [<code>] #(extract) on <q>: <message>; <fix>`, and in
+the 400's `extractFindings`. On a field that is not an extract's output, a valid `compare="exact"` loads and does nothing.
 On a record or array column the declaration covers every text value in it.
 
 ## Caller-independent queries
@@ -429,10 +479,10 @@ reports for it.
 
 ## Origins
 
-An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, a `publisher` proxy
+An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, Databricks, Trino, a `publisher` proxy
 (resolved to its remote origin, whose describe answers, unless that origin is DuckDB, DuckLake or
 MotherDuck: below), and DuckLake for a chained extract. Any other connection type is refused
-(`extract-origin-unsupported`): MySQL, Trino and Databricks have no describer in this release, and
+(`extract-origin-unsupported`), and
 MotherDuck cannot be an origin yet (below). Each origin's types and collations are
 described from the origin itself. A DuckLake catalog read outside a chain is refused too: a DuckLake
 connection the package does not extract into, or a table of the managed database that is no
@@ -481,7 +531,78 @@ Origin rules the type mapping and the collation reads carry:
   rows through the connection itself, each decimal, `money`, `bigint`, timestamp and date rendered
   as exact text at the origin. SQL Server has no session time zone, so a `datetime2` watermark's
   naive bound compares as written.
+- **Databricks** is described by one `DESCRIBE QUERY` request, and a string's collation is read
+  from its described type, a computed column's included: `UTF8_BINARY` (a plain `string`)
+  compares bytewise; `UTF8_LCASE` and a `_CI`, `_AI` or `_RTRIM` modifier change equality and
+  need `compare="exact"`; `UNICODE` and a locale keep equality and order by the collation (the
+  order notice). `char(n)` ignores trailing spaces and takes `compare="exact"` as its one fix.
+  Every `decimal` has a fixed scale, so none is `extract-numeric-unconstrained`. `timestamp` and
+  `timestamp_ntz` are stored as `TIMESTAMP` (a `timestamp` as its UTC wall clock); both hold
+  microseconds, so neither meets `extract-precision-lost`. `binary`, `map`, `variant`,
+  `geography`, `geometry`, `interval` and `void` are `extract-type-unmapped`, each fixed by
+  `hex`, `to_json`, `st_aswkt` or a cast to `STRING`. A build reads on a session of its own, set
+  up as the connection's live session is and refused (never retried) unless its time zone reads back as UTC, and
+  writes each decimal, wide integer, float, date and timestamp as text at the origin, since the
+  driver hands them over inexactly. The read counts its own rows (`COUNT(*) OVER ()`) and fails when
+  fewer arrive: the driver's Arrow reader takes a transfer cut at a message boundary for a clean end
+  and checks no batch against its declared row count. That unpartitioned count runs on one task,
+  which a very large read pays for. Dates and timestamps are read from year 1 to 9999: a build that
+  meets one outside that range, at the top of a column or inside an array or a struct, fails with
+  `extract-precision-lost`, since the text's year is the year of the era (2 BC would read as 0002).
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
+- **MySQL.** The extract query is described by one prepared statement on a session of its own
+  (`multipleStatements: false`, `NO_BACKSLASH_ESCAPES` cleared as on Malloy's own MySQL sessions,
+  `time_zone` `+00:00`, `character_set_results` unset so each column names its own collation), in a `READ ONLY` transaction rolled back, and never run. Integers keep
+  their width and sign (`BIGINT UNSIGNED` is `UBIGINT`, `TINYINT(1)` is `TINYINT`), `DECIMAL(p,s)`
+  is `DECIMAL(p,s)` up to 38 digits, `YEAR` is `INTEGER`, `BIT(1)` is `BOOLEAN`, and `DATETIME`
+  and `TIMESTAMP` are `TIMESTAMP` (a `TIMESTAMP` read in UTC). A `DECIMAL` past 38 digits is
+  `extract-type-unmapped`, its fix `::"DECIMAL(38,s)"` keeping the integer digits and one more for
+  a carry (`DECIMAL(39,1)`'s 38 nines and `.9` rounds to 10^38), rounding the scale, or `::"CHAR"`
+  when the integer digits alone reach 38 (MySQL's `CAST` clamps a value past its precision rather
+  than fail). `TIME` (which spans ±838 hours), `JSON`, `BIT(n)` past 1, `GEOMETRY` and binary
+  strings (`BINARY`, `VARBINARY`, `BLOB`: no Malloy type declares a DuckDB `BLOB`) are
+  `extract-type-unmapped`, the first two with `::"CHAR"`. Text
+  compares by its collation: `binary`, and a `NO PAD` `_bin` collation of a UTF-8 character set,
+  compare bytewise; a `_ci` or `_ai` collation (the `utf8mb4_0900_ai_ci` default included) or a
+  `PAD SPACE` one (`utf8mb4_bin`, `utf8mb4_general_ci`) changes equality, and so does any other
+  Unicode collation (`utf8mb4_0900_as_cs`), which equates a precomposed character with its
+  decomposed spelling, so the column is `extract-collation-unacknowledged` until it is declared
+  `compare="exact"`; any other (another character set's `_bin` or `_cs`) gets
+  `extract-collation-order`, as does an
+  `ENUM` under a bytewise collation (it orders by its declared order; under a collation that changes
+  equality it is `extract-collation-unacknowledged` like any text). The build reads through DuckDB's `mysql` extension
+  with its session pinned to UTC, `TINYINT(1)` read as its integer, `BIT(1)` as a boolean, no
+  time limit of the extension's own, and `group_concat_max_len` set as on Malloy's own sessions, so a
+  `string_agg` is never cut at MySQL's default 1024 bytes. It describes the query again at build, as the load did, and reads each text
+  column converted to `utf8mb4` (the extension reads `_bin` text as bytes; every character valid in
+  the column's character set converts unchanged) and each `DECIMAL` at its own precision. A build that meets MySQL's zero date (`0000-00-00`), which the extension would
+  store as NULL, fails, writing nothing. So does a build whose read session reads `\` in a string
+  literal as itself (`NO_BACKSLASH_ESCAPES` in the server's global `sql_mode`, which the extension's
+  sessions take), as Malloy's SQL does not: it is asked before the read, so a read that would
+  return no rows fails too. A naive `timestamp` watermark is bounded in
+  that UTC session; a string watermark is refused (no bytewise comparison is forced on MySQL).
+- **Trino** is described by `PREPARE` and `DESCRIBE OUTPUT` on a session of the extract's own,
+  with the connection's server, user, password, catalog, schema and extra credential, and its
+  time zone pinned to UTC; the statement is deallocated after. Every decimal has a fixed
+  precision and scale (a `sum` of `decimal(10,2)` is `decimal(38,2)`), so no Trino column is
+  `extract-numeric-unconstrained`. `varchar` compares byte for byte, as the copy does, and needs
+  no declaration; `char(n)` pads with spaces, so it is `extract-collation-unacknowledged`, fixed
+  by a cast to `VARCHAR` with `compare="exact"`. `timestamp(p) with time zone` is stored as the
+  instant, its zone not kept, and each timestamp and `time(p)` with p past 6 is held to the
+  microsecond (`extract-precision-lost` at build; the fix casts to the same type at precision 6,
+  `timestamp(6)`, `timestamp(6) with time zone` or `time(6)`, which rounds at the origin).
+  Arrays and rows with named fields map member by member; `map`, `varbinary`, `json`, an
+  unnamed row field, a row field whose name holds a `"` (which `DESCRIBE OUTPUT`
+  writes unescaped) and any type with no DuckDB match are `extract-type-unmapped`
+  (`time with time zone`, `interval` and `ipaddress` with a cast to `VARCHAR`). Trino evaluates
+  every comparison by its own rules, which a connector must keep when it pushes one down, so a
+  column is read as Trino compares it, never as the system behind its catalog does. The build
+  reads the rows through the same session, every number as its exact text and every timestamp at
+  its full precision (`PARAMETRIC_DATETIME`; Trino otherwise writes them to the millisecond).
+  A table is named in at most three parts, `catalog.schema.table`; a fourth is refused
+  (`extract-table-unqualified`), its dotted part to be quoted. A Peaka key (an extra credential)
+  is sent only over https, and a next page on another origin, or outside the server URL's path,
+  is refused whether or not a secret is set.
 - **Nested results.** A `nest:` in the target's output is refused (`extract-type-unmapped`).
   An origin column that is an array or a record is copied as a list or a struct, under the rules
   above.
@@ -569,9 +690,9 @@ It takes a query slot (503 when none is free).
   - **Closed cast set.** A `set_query_column` edit's `expression` must be exactly
     `<head>::"<type>"`. The head is the requested column's `code`, or its name when it has no
     code, written as it is when it is a name or a call (`^[A-Za-z_][\w.]*(\([^()]*\))?$`) and as
-    `(<code>)` otherwise; never the output name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR` and `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers). The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
-  - **Cast families.** Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`),
-    numeric (`NUMERIC`, `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers) or float
+    `(<code>)` otherwise; never the output name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR`, `CHAR`, `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers); `CHAR` and `DECIMAL(p,s)` are MySQL's, whose `CAST` takes neither `text` nor `numeric`. The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
+  - **Cast families.** Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`, `CHAR`),
+    numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers) or float
     (`float8` only). A finding may relay a cast only of a family its code admits, as the client's
     own describe would offer one: `extract-type-unmapped` a text or numeric cast, and `float8`
     only when the relayed column's `originType` is `real` or `float4`;
@@ -583,7 +704,7 @@ It takes a query slot (503 when none is free).
   - **Edits and notes.** A `set_column_compare` edit is relayed only under
     `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time check of
     the annotation, which no describe produces, so it never crosses the proxy), and a cast in the
-    same fix must be a text cast: `text`, `STRING` or `VARCHAR`. Every edit's `column` is an asked
+    same fix must be a text cast: `text`, `STRING`, `VARCHAR` or `CHAR`. Every edit's `column` is an asked
     name and the root of the finding's `location.column`, and a fix holds at most one
     `set_query_column`. Every relayed fix's `note`
     is the client's own, and the remote's note is never shown: for a cast with
@@ -649,7 +770,7 @@ its place. On a view or a named query `storage=` already fails the load, as
   root with no name to start from is not one (`extract-not-query`, the load fails, as it would
   with the origin up). Only a source built on a name, whose shape the compiler alone can tell, is
   undecided. Its bound generation keeps serving, warned, only while its decision digest matches
-  (below). With none, that extract alone is refused (its readers answer 409 `EXTRACT_REFUSED`, and
+  (below). With none, that extract alone is refused (its readers answer 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`), and
   the package keeps loading): an origin that cannot be reached is `extract-origin-unreachable`, and
   one that answers without what the file reads (a table it does not hold, a copy the file reads
   through `.table()` not built yet), or refuses the connection for its credentials or
@@ -713,7 +834,7 @@ its place. On a view or a named query `storage=` already fails the load, as
   the destination. A hand-written `#(extract)` follows the same outcome rule for the findings both
   can raise ([Findings](#findings)).
 - **Origin state.** A finding the origin's state raises refuses that extract alone, never the
-  package's load: its readers answer 409 `EXTRACT_REFUSED`, `/status` reports it `refused` with its
+  package's load: its readers answer 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`), `/status` reports it `refused` with its
   `finding`, and the rest of the package loads and serves. That covers an unmappable column; a
   column that compares punctuation-insensitively (`extract-collation-unsupported`), which no
   inferred `compare=` can acknowledge; and a column given an inferred `compare="exact"` (a
@@ -733,7 +854,7 @@ its place. On a view or a named query `storage=` already fails the load, as
   run store (a standalone run's generation, read before the compile), a finding of its origin's
   state does not refuse it (the same rule a hand-written extract follows, under
   [Findings](#findings)): the extract stays `bound` and keeps serving that generation, with a
-  package warning naming the finding. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `EXTRACT_REFUSED`) while a load still finds the finding, and awaits its build (409 `EXTRACT_AWAITING_BUILD`) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails.
+  package warning naming the finding. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`)) while a load still finds the finding, and awaits its build (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`)) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails.
   Findings from the text alone always fail the load.
 - **Rollups.** A rollup (`#(rollup)`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base); the package keeps loading. A
   `#(rollup) storage=` over a base that is not rewritten drops
@@ -752,8 +873,8 @@ its place. On a view or a named query `storage=` already fails the load, as
   line.
 - **Freshness.** `freshness.window` and `freshness.max` carry over. `freshness.fallback`, and any
   other `freshness.*` key, is dropped with a `storage-rewritten-key` warning, and `#@ -persist` on
-  a reader is ignored, with a warning: the reader reads the copy. A `freshness.fallback` other than `live` or `stale_ok` (the
-  retired `fail` included) is not dropped: it fails the load on the declaration's route
+  a reader is ignored, with a warning: the reader reads the copy. A `freshness.fallback` other than `live` or `refuse` (the
+  retired `fail` included; the retired `stale_ok` reads as `refuse`) is not dropped: it fails the load on the declaration's route
   (`persist-invalid`, `materialize-invalid`) before the rewrite.
 - **The keys it carries.** `refresh=`, `watermark=`, `merge_key=` and `lookback=` carry onto the
   extract as written, but for a form the declaration's own route read with one meaning and
@@ -883,9 +1004,9 @@ its place. On a view or a named query `storage=` already fails the load, as
   written inside `persist { … }` is shown as `persist.<path>`, and one with sub-keys but no value
   as `<path> { … }`.
   A generated extract on an origin with no describer (every dialect but Postgres, BigQuery,
-  Snowflake, DuckDB, SQL Server and a `publisher` proxy) fails its load (`extract-origin-unsupported`).
+  Snowflake, DuckDB, SQL Server, MySQL, Databricks, Trino and a `publisher` proxy) fails its load (`extract-origin-unsupported`).
 - **Upgrade.** An extract cannot adopt a `storage=` table, so on the release that brings the rewrite
-  each rewritten declaration answers 409 `EXTRACT_AWAITING_BUILD` until its first generation binds. There
+  each rewritten declaration answers 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`) until its first generation binds. There
   is no pre-build. A host builds each first generation once it plans the new release; a standalone
   server's first run builds them. A standalone configuration with only a storage destination must
   add a managed DuckLake connection over its catalog before it upgrades.
@@ -919,8 +1040,8 @@ fingerprinter reads:
 | Snowflake | account, database, schema |
 | BigQuery | the data project: `defaultProjectId`, else the key's `project_id` |
 | Postgres | host, port, database (from a connection string, its credentials and parameters dropped) |
-| Trino | server, port, catalog, schema |
-| Databricks | host, default catalog, default schema |
+| Trino | the coordinator's host, lower-cased, its port (the `server` URL's, else `port`, else its scheme's default) and its path, when it has one (a gateway routing by prefix); its scheme, userinfo and query dropped; catalog, schema |
+| Databricks | host, default catalog, default schema (not the HTTP path, which picks compute: a classic cluster that reaches a Hive metastore of its own through `hive_metastore` is named by the workspace host and catalog, not by the cluster); none when it has any `setupSQL` (a `USE` there changes which table an unqualified `.sql()` name reads, and `SET TIME ZONE` or an ANSI-mode setting changes the values a query computes), so an extract that reads it is refused (`extract-connection-identity-incomplete`): set `defaultCatalog` and `defaultSchema` instead |
 | MySQL | host, port, database |
 | SQL Server | server and port, or instance; database |
 | MotherDuck | unsupported (see `extract-origin-unsupported`) |
@@ -938,7 +1059,7 @@ host, database or project changes the address, and the next build writes a new o
 
 A new address starts with no generation. Whatever moved it (an edit to the query or to a
 definition it reads, its `into=`, or a connection's dataset), its readers answer 409
-`EXTRACT_AWAITING_BUILD` until a generation of the new address is built and bound: a generation
+`SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`) until a generation of the new address is built and bound: a generation
 of the old address is never read in its place. A version that still declares the old query keeps
 its own address, and the generation bound there.
 
@@ -1014,6 +1135,24 @@ the sources whose tables it reads. Within that graph it sits in a level after ev
 one of them, so a chained extract over an extract on the same connection follows it; an upstream in
 another graph is named in `dependsOn` alone.
 
+A dry-run publish (`POST …/packages?dryRun=true`) answers the plan with the extracts joined, also
+for a package whose only stored sources are extracts. Its `materializationSummary`, and a reload's
+and `GET …/packages/{packageName}/status`'s, list each extract as an item of `kind` `extract` and
+`tier` `extract`: `refused` (`reason` `extract_finding`, its finding in `message`, `serves`
+`not_judged`; one whose origin cannot describe what its query reads is included only when its query
+cannot compile against that origin and no generation is bound at its address; while its query still
+compiles it reads `awaiting_build`, planned for a build once the origin answers), `failed` (this server's last build of it failed), `bound` (`serves` `serves`) while
+a generation of it is bound, else `awaiting_build` (`serves` `after_build`: its queries fail 409
+`SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`) until a build binds one, and are
+never answered live). `bound` means a
+generation its readers accept now, by the read path's own check of its manifest entry and its
+`freshness.max=` (or twice its window); one past it reads `awaiting_build`, as its readers answer
+`SOURCE_REFUSED` with `load-table-expired` (`detail.legacyReason` `EXTRACT_EXPIRED`). The
+state is read from the manifest, not the catalog, so
+[`/status`'s `extracts`](#status-extracts-per-version) remains the word on which generation serves. A dry run's
+and the served package's `serveVerdicts` also judge each extract its load did not refuse (`tier` `extract`, `origin`
+`extract`).
+
 The freshness window is the plan entry's own `freshness` window (v0 `freshness.window`, v1
 `freshness.windowSeconds`): a signal that a refresh is due, never a refusal. It is optional and
 resolved as a stored table's is, the most specific layer winning: the tag's `freshness.window=`,
@@ -1021,30 +1160,41 @@ then the model file's `## freshness.window`, then `publisher.json`'s
 `materialization.freshness.window`. The plan entry carries the resolved window, and none when no
 layer sets one; an extract with no window anywhere is never late.
 
+> **Planned (freshness design v1).** An extract's window is its tag's, else the package default:
+> the model file's layer is no longer read. In windows mode the window is also the cadence: a
+> host refreshes the extract before it passes, and open-source Publisher refreshes it on a run. A stored table built on an extract needs a window at least
+> as long as the extract's, or the load fails, and it is skipped when the extract's copy has not
+> changed. A `freshness.fallback=` on `#(extract)` keeps failing the load. None of the new rules is
+> built; see [freshness §3](freshness.md#3-planned-freshness-design-v1).
+
 The max is the plan entry's own too, beside the window rather than in `extract`: v0
 `PersistSourcePlan.freshnessMaxSeconds`, v1 `BuildPlanEntry.freshness.maxSeconds` (v1 nests it
 in the `freshness` object, as it does `windowSeconds`). It is the declaration's `freshness.max=` in
 seconds, optional, and read from the tag only: never inherited from the model file or the
-package. Publisher enforces this and nothing else; there is never a default, from
-Publisher or a platform, and it comes from the declaration, never from a manifest. Absent, the last
-good table serves while refreshes fail. Only an extract's plan entry sets it today; stored tables
-may later declare their own `freshness.max` there.
+package. The declaration alone decides it, as it does for every stored table: no manifest entry
+changes it. Absent, the bound is twice the extract's window; with no window either, the last good
+table serves while refreshes fail. Stored tables declare their own `freshness.max` the same way
+([materialization](materialization.md#freshness-a-window-and-a-fallback)).
 
-An extract never answers live, so it has no fallback. A `freshness.fallback=` written on
-`#(extract)` is refused (`extract-unknown-key`, which fails the load); one inherited from the model
-file or the package is ignored.
+An extract never answers live, so its fallback resolves to `refuse`, fixed: its plan entry, planned
+or refused, reads `freshness.fallback: "refuse"`. A `freshness.fallback=` written on `#(extract)` is
+refused (`extract-unknown-key`, which fails the load); one inherited from the model file or the
+package is ignored.
 
 `neverLive` (an optional boolean on the plan entry and on each `refusedSources[]` entry, v0
 and v1, absent meaning false) says a plan entry's table is the only answer its readers get, so a
-host never plans or serves it with a live fallback. It is set on every extract's entry, planned or
-refused, and on no entry that caches a live source; a control plane's fleet gate keys on the
-release that brings extracts, the first to emit it.
+host never plans or serves it with a live fallback. It is derived from the entry's resolved
+`freshness.fallback`, never from its kind: every extract's entry carries it, since an extract
+resolves to `refuse`, and so does every stored entry, planned or refused, whose declaration says
+`freshness.fallback="refuse"` (since 0.25.0). No entry that falls back live carries it.
 
 ### Building a generation
 
 The host chooses each build's generation. An extract's `BuildInstruction` carries
-`extract.generation` (`ExtractInstruction`, an integer of 1 or more): required on an extract's
-instruction, refused (400) on any other. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
+`generation` (an integer of 1 or more): required on an extract's instruction, refused (400) on any
+other. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read for one release
+when `generation` is absent (counted as `publisher_deprecated_usage_total{feature="extract_generation"}`);
+when both are sent they must be equal, or the request answers 400. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
 `destinationSchema`, as every storage build's table is), and its destination the storage
 destination over the target connection's catalog; otherwise the request answers 400.
 
@@ -1054,7 +1204,7 @@ it: each build of an address, full or incremental, updates the one row of the ad
 the generation's `snapshot` ([Manifest entries](#manifest-entries)). A failed extract build is
 reported in the manifest's `failures`. Under a host's run, whose manifest keeps naming the
 previous generation, that generation keeps serving; a standalone run's manifest has no entry for
-the failed extract, so once the run commits it awaits a build (`409 EXTRACT_AWAITING_BUILD`). A standalone run in `auto` mode chooses 1 plus the highest generation of the address found in its manifest store, in a listing of the destination schema, or tagged on the address's snapshots in the catalog, whichever is highest, so an unconfirmed generation, or one a crashed run wrote but never recorded, is skipped rather than written again.
+the failed extract, so once the run commits it awaits a build (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`)). A standalone run in `auto` mode chooses 1 plus the highest generation of the address found in its manifest store, in a listing of the destination schema, or tagged on the address's snapshots in the catalog, whichever is highest, so an unconfirmed generation, or one a crashed run wrote but never recorded, is skipped rather than written again.
 
 **Committed but unconfirmed.** A build whose transaction committed but whose snapshot could not be
 confirmed is reported in `failures`, never retryable (`extractFinding.code` `extract-generation-unconfirmed`,
@@ -1121,10 +1271,20 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
   cap's clock and zone](materialization.md#incremental-refresh)). The generation's `extract.markRule`
   names the rule that placed the boundary it recorded (`zoned_clock`, `zoneless_clock_minus_12h` or
   `newest_value`); a generation an earlier release built carries none. This is the stored-table range ([Incremental
-  refresh](materialization.md#incremental-refresh)). A chained extract's delta works the same way:
-  the mark is the base generation's, and the delta reads the upstream's rows at or past it, less
-  `lookback=`. No echoed upstream snapshot decides where it starts; the upstream
-  generation read is still recorded in `extract.upstreams` (`target`, `generation`).
+  refresh](materialization.md#incremental-refresh)).
+- **A chained extract builds in full.** A chained extract, or an extract over a stored source,
+  declared `refresh="incremental"` builds a new full generation every time, never a delta. A delta
+  from its own mark would never see a row its upstream restated, deleted or received late below
+  that mark, nor an upstream reseeded, so it would serve wrong answers until rebuilt. In `auto` mode
+  it is planned full; an orchestrated incremental instruction for it is built as a full generation
+  of the same number instead (`<address>__g<generation>`, its entry with no `base`) rather than
+  refused, and the run logs `Extract reads an upstream, so it builds a full generation` with
+  reason `chained`. A host always binds the returned entry, not the instruction's
+  `physicalTableName`. It costs a full read of the upstream's copy each build. In `auto` mode each
+  build writes a new full table, and every generation of a loaded version is kept until the
+  version is archived, as for any full extract, so a scheduled chained extract keeps one full copy
+  per run: archive old versions to reclaim them. The upstream generation read is recorded in
+  `extract.upstreams` (`target`, `generation`).
 - **NULL watermarks.** A row whose watermark is NULL is in every delta. A non-finite value (NaN, `Infinity`, `-Infinity`) is treated like NULL: always in the delta, and never counted toward the high-water mark. A range replace deletes
   `<wm> IS NULL OR <wm> >= <start>` and inserts the rows matching the same predicate from the
   origin; a merge replaces by key as usual. When the base's high-water mark is NULL (every row's
@@ -1164,7 +1324,7 @@ and `upstreamTables` (v1) cannot hold, so they are a second way to pass upstream
 only.
 
 Each is checked. A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
-`InvalidRequestDetails` naming the field) answers a `base.entry` whose `extract.generation` is not `base.generation`,
+`InvalidRequestDetails` naming the field) answers a `base.entry` whose generation (`generation`, or its deprecated alias `extract.generation`) is not `base.generation`,
 whose `extract.address` or `extract.target` is not this version's plan's, whose table name does not
 follow the name rule for that generation and its `base`, or whose destination is not the one over
 the target's catalog; and an `upstreams` entry whose `extract.target` is not one this extract reads,
@@ -1187,14 +1347,17 @@ version's included, as it does `ledger`.
 | `dataAsOf` | required, for an extract | the extract's age is now minus `dataAsOf`, and `freshness.max` is measured from it. The host echoes it with `extract`, unchanged, an external manifest included (v1's `manifestLocation` file carries both) |
 | `extract.target` | required | as `ExtractPlan.target` |
 | `extract.address` | required | as `ExtractPlan.address` |
-| `extract.generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it |
+| `generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it |
+| `extract.generation` | v0 only, deprecated | the same generation, written beside `generation` for one release; read only when the entry has no `generation`, and an entry whose two differ is refused |
 | `extract.snapshot` | required | the DuckLake snapshot readers read the generation at: for a full generation the snapshot that created its table, for an incremental one the snapshot holding its delta, either way the commit the build tagged with its address and generation ([Incremental extracts](#incremental-extracts)) |
 | `extract.base.generation` | exactly on an incremental generation | the generation it extends, whose table it shares |
 | `extract.watermark` | | the high-water mark an incremental extract reached, informational (the next delta starts from the boundary its generation recorded in its snapshot's tag): Publisher's own rendering, echoed unchanged and never parsed by a host |
 | `extract.upstreams` | with a chained extract, or one over a stored source | each upstream read: an extract generation (`kind` `extract`) or a stored table (`kind` `stored`) |
 
-The entry carries no freshness values (Publisher enforces only the declaration's
-`freshness.max`), no fallback, and no `neverLive` (Publisher derives it from the compiled model).
+The entry carries `dataAsOf` and nothing else about its freshness: the one freshness rule every
+kind follows reads the window, the fallback (`refuse`, fixed) and the max from the declaration
+alone. A window, fallback or max a host still sends on the entry is ignored, neither obeyed nor
+refused. The entry carries no `neverLive` (Publisher derives it from the resolved fallback).
 A manifest names at most one generation per target, and a version's manifest may name a generation
 built for another version with the same `address`. An entry Publisher cannot accept (an `address`
 that is not this version's, an entry with no `snapshot`, a full generation's name that is not
@@ -1212,7 +1375,7 @@ it, `problem` saying so), as for a generation not found.
 
 **An empty manifest** (v0 `{"entries": {}}`, v1 an external manifest `[]`) is a valid bind: it
 replaces the previous manifest, every target reports `awaiting_build`, and readers answer 409
-`EXTRACT_AWAITING_BUILD`. That is how a host unbinds a version's extracts.
+`SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`). That is how a host unbinds a version's extracts.
 
 **One address per target.** A version declares one extract query per target
 (`extract-target-duplicate`), so it plans one `address` per target; a changed query has a new
@@ -1241,10 +1404,15 @@ then drops it through the admin API's catalog route (`DELETE
 
 ### `/status`: extracts per version
 
-Each loaded version that declares extracts carries `extracts`, one `ExtractStatus` per target: on
-its `GET /status` entry in v0 (`PackageStatusEntryFields.extracts`), and on `VersionStatus.extracts`
-in v1. It is absent on a version that declares none, on one not loaded, and on one whose load failed
-on a declaration finding (`loadErrors` names it).
+Each loaded version that declares extracts reports one `ExtractStatus` per target. In v0 it is the
+`GET /status` entry's `extracts` (`PackageStatusEntryFields.extracts`), and since 0.25.0 each extract
+its load did not refuse also has a row in the package's `serveVerdicts`, beside its stored tables
+(`tier` `extract`, `serves` or `awaiting_build`). In v1 there is one list, `VersionStatus.serveVerdicts`,
+a row per planned table of every kind, and each extract's row carries its `ExtractStatus` as
+`extract`. The v0 `extracts` list, and the extract rows, are absent on a version that declares no
+extract. `serveVerdicts` is present on a loaded version that plans a table, one with no extracts
+included, and absent on one not loaded or whose load failed on a declaration finding (`loadErrors`
+names it).
 
 **Publisher is one replica and reports only its own state.** The control plane aggregates. Its
 activation gate, which waits for an extract to be built AND bound on every serving replica, holds
@@ -1269,13 +1437,15 @@ sufficient: a host that rewrites one URI in place cannot tell two builds apart b
 | `state` | Readers get |
 |---|---|
 | `bound` | answers from the bound table. A replica that has not yet found a newer generation the manifest names keeps serving the one it has (`manifestGeneration` ahead of `generation`, `problem` saying so) |
-| `awaiting_build` | 409 `EXTRACT_AWAITING_BUILD`: a replica whose cached statuses were read under different bound entries (it reports `manifestGeneration` from its bound entries and the `problem` `the bound manifest names generation <n>, not yet verified on this replica`), no generation named, or the named one not found here (its snapshot missing, or not tagged with its address and generation) with none bound before, or the entry not accepted |
-| `refused` | 409 `EXTRACT_REFUSED`: refused at load by a finding. The file's other sources still serve. Only a finding from the origin's state (`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported` and `extract-watermark-unsupported`), on an extract with a generation bound at its current address in the manifest bound at (re)load, does not refuse it: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming it; it is a `refusedSources` entry only when its column prediction refused it, since the build plan then never builds it. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `EXTRACT_REFUSED`) while a load still finds the finding, and awaits its build (409 `EXTRACT_AWAITING_BUILD`) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails. Any other finding refuses the extract whatever is bound |
-| `expired` | 409 `EXTRACT_EXPIRED`: the bound generation's `dataAsOf` is older than the declaration's `freshness.max`. It answers again once a newer generation binds |
+| `awaiting_build` | 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`): a replica whose cached statuses were read under different bound entries (it reports `manifestGeneration` from its bound entries and the `problem` `the bound manifest names generation <n>, not yet verified on this replica`), no generation named, or the named one not found here (its snapshot missing, or not tagged with its address and generation) with none bound before, or the entry not accepted |
+| `refused` | 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`): refused at load by a finding. The file's other sources still serve. Only a finding from the origin's state (`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported` and `extract-watermark-unsupported`), on an extract with a generation bound at its current address in the manifest bound at (re)load, does not refuse it: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming it; it is a `refusedSources` entry only when its column prediction refused it, since the build plan then never builds it. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`)) while a load still finds the finding, and awaits its build (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`)) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails. Any other finding refuses the extract whatever is bound |
+| `expired` | 409 `SOURCE_REFUSED` with `load-table-expired` (`detail.legacyReason` `EXTRACT_EXPIRED`): the bound generation is past its freshness bound (`dataAsOf` plus its `freshness.max`, or twice its declared window). It answers again once a newer generation binds. |
 | `catalog_unreadable` | 503 `EXTRACT_CATALOG_UNREADABLE` with `Retry-After: 5`, to retry: the destination's catalog could not be read here (a metadata read failed) and no generation was served here before; `problem` names the error. What the catalog holds is not known, so it is never reported as unbuilt. A target that served a generation here before stays `bound` to it while the catalog cannot be read, with `problem` saying so |
 
 There is no separate "not bound on this replica" state or error: a lagging replica serves its
-previous table, one with none answers `EXTRACT_AWAITING_BUILD`, and the router retries once elsewhere.
+previous table, one with none answers `SOURCE_REFUSED` with `finding.code` `load-table-unbuilt`
+and an `extract` object (`detail.legacyReason` `EXTRACT_AWAITING_BUILD` for one minor), and the
+router retries once elsewhere ([Retries](#the-extract_-errors)).
 
 ### Findings
 
@@ -1325,21 +1495,32 @@ hand-written extract and a generated one alike:
 | Finding | No generation bound | A generation bound at its address |
 |---|---|---|
 | the author's text or the configuration: `extract-caller-dependent`, `extract-key-not-output`, `extract-table-unqualified`, `extract-file-outside-package`, `extract-connection-identity-incomplete`, `extract-origin-unsupported`, and every declaration finding (`extract-not-query`, `extract-invalid`, `extract-destination-unconfigured`, `extract-origin-unconfigured`, `extract-into-invalid`, `extract-unknown-key`, `extract-refined`, `extract-refinement-filters-output`, `extract-target-duplicate`, `extract-in-notebook`, `extract-and-stored`, `extract-unparseable`) | the package's load fails | the package's load fails |
-| the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package serves | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `EXTRACT_REFUSED`) while a load still finds the finding, and awaits its build (409 `EXTRACT_AWAITING_BUILD`) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails |
+| the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`), `/status` reports it `refused` with its `finding`, and the rest of the package serves | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`)) while a load still finds the finding, and awaits its build (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`)) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows |
 
-**A query that cannot compile against its origin fails the load.** An origin-state finding
+**A query that cannot compile against its origin is refused alone too.** An origin-state finding
 refuses only its extract while the extract's columns can still be predicted: its query compiles,
-so its readers compile against stand-in columns and fail `EXTRACT_REFUSED` when they run. When
+so its readers compile against stand-in columns and fail `409 SOURCE_REFUSED` (with the
+extract's own finding code, `detail.legacyReason` `EXTRACT_REFUSED`) when they run. When
 the query cannot compile against its origin (a table it reads is missing, or a column it selects)
-and no generation is bound at its address, there is nothing to predict its columns from, so a
-file that reads its target's columns does not compile: the declaring file of a source target, a
-file that reads `<connection>.table('<name>')`, and any file that imports one of them. The load
-or publish fails with that file's compile error, a 424, and every other extract in the package
-goes unpublished with it. The error names the extract and the read that failed:
+and no generation is bound at its address, there is nothing to predict its columns from, so its
+readers compile against one stand-in column, `extract_refused` (a nullable string; it is listed
+among the reading source's fields in the model's info and in `get_context` while the extract is
+refused, and goes once a load describes it: ignore it), so the declaring file still compiles,
+the file's other extracts publish and serve, and each query that reads this one and compiles
+against the stand-in (`run: gone -> { aggregate: n is count() }`; one that names a column of the
+extract, `select: id`, fails its own compile first) fails 409 `SOURCE_REFUSED` (`detail.legacyReason`
+`EXTRACT_REFUSED`) with its finding in
+full,
 `<target>: extract-origin-incompatible: <origin> could not describe <q>: <the warehouse's error>`,
 as `credible.orders: extract-origin-incompatible: pg could not describe orders: … no_such_table
-…`. Create the table, or fix the query, and publish or reload again.
+…`. This is an interim isolation: a definition that names one of that extract's own columns (a
+source over it with `dimension: big is amount > 100`, a query with `select: id`) does not compile
+against the stand-in, so a file holding one still fails the load or publish with that compile error,
+a 424. Isolating each such definition, so it alone is refused, is the inputs design's refusal
+provider and load surfaces ([inputs.md](inputs.md), I7 and I9). Create the table, or fix the query,
+then reload the package; a published version, which a reload answers unchanged, ships the fix as a
+new version: bump `version` in its `publisher.json` and publish it.
 
 An extract refused alone by a finding about what its origin holds (every origin-state code but
 `extract-origin-unreachable` and `extract-origin-incompatible`) carries that finding as its plan
@@ -1348,7 +1529,28 @@ the package loads again, even after the origin is fixed (a column retyped or rec
 DBA): reload the package (`reload_package`, or `GET …/packages/<pkg>?reload=true`) once the origin
 holds what the extract needs (a published version, which a reload answers unchanged, loads again
 when the server restarts). One whose origin could not be described, unreachable or incompatible,
-does not wait for a reload: it is built once the origin answers.
+does not wait for a reload while its query still compiles: it is built once the origin answers.
+One whose query cannot compile against its origin either (a table or column it reads is missing,
+above) has nothing a build could run, so with no generation bound its plan entry carries that
+finding as its `refusal`: it is a `refusedSources` entry, warns `extract-refused`, and is a
+`refused` summary item, until a load compiles it.
+
+**Each extract refused at load is a package warning.** An extract whose plan entry carries a
+`refusal` (refused alone by its origin's state, its describe, or an upstream the plan refused) is
+also listed in the package's `warnings`, which a publish, its dry run and a reload answer with:
+code `extract-refused`, severity `warn`, `model` its file, `subject` its query (a view as `s.v`),
+`reason` the refusal's code in snake_case (`extract_type_unmapped`), and the message
+`<file>:<line>: [extract-refused] <q> (into="<target>") is refused at load: <code>: <message>`,
+whose message names the column and its type when one is the cause (`orders.geo is GEOGRAPHY on
+bq; no DuckDB type holds it exactly`). An extract with a generation bound warns `extract-refused`
+in two cases. When its column prediction refused it (`extract-type-unmapped`,
+`extract-watermark-unsupported`), its plan entry carries the `refusal`, so its next build is refused,
+while the bound generation keeps serving, beside the warning naming its finding. When the build plan
+refused a stored table it reads (`reason` `extract_upstream_refused`), it is refused whatever is
+bound: its bound generation does not keep serving, and its readers fail `SOURCE_REFUSED`
+(`detail.legacyReason` `EXTRACT_REFUSED`). Any other
+origin finding on a bound extract holds: its plan carries no `refusal` and it gets no
+`extract-refused` warning, only the one naming its finding.
 
 An extract's address is computed from its text and its connections' dataset identities, and a
 connection's dataset identity is read from the environment's configuration of it, never from the
@@ -1363,7 +1565,7 @@ extract's hold also needs its decision digest to match. Two cases give no addres
 - a connection the environment's configuration does not have: `extract-origin-unconfigured`, a
   declaration finding, which fails the load whatever is bound. Only a connection removed from the
   configuration after the load leaves that extract refused alone (`extract-origin-unreachable`, 409
-  `EXTRACT_REFUSED`), until the next load fails;
+  `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`)), until the next load fails;
 - a configuration that does not say which dataset it reaches (`extract-connection-identity-incomplete`):
   an author's or configuration's finding, which fails the load.
 
@@ -1401,17 +1603,17 @@ that advice in its `why` or `message`. An alternative that changes answers has
 |---|---|---|---|---|
 | `extract-table-unqualified` | refusal | `<q> reads <table> on <conn> without naming its <part>: an extract's table name hashes the dataset <conn> reaches, never a default schema or search path, so name the table in full, as <conn>.table('<qualified>')`. A hand-written extract names every part itself. A rewritten `storage=` declaration fills only a BigQuery table's missing project, from the connection's data project (`defaultProjectId`, else its key's `project_id`), named in its `storage-rewritten` warning; any other missing part fails its load (`<part>` depends on the dialect: `schema` on Postgres, `project` on BigQuery, `database and schema` on Snowflake and SQL Server (where `dbo` is never assumed), `database` on MySQL, `catalog and schema` on Trino and Databricks). A SQL Server four-part name reads through a linked server, which the connection's identity does not cover, and is refused too: `<q> reads <path> on <conn> through the linked server <server>: an extract's table name hashes the dataset <conn> reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('<database>.<schema>.<table>')`. A file is read by a path inside the package root or by a URL; a path that escapes the root, or an absolute local path, is `extract-file-outside-package` | `an extract that read whatever a session default points at could change its rows with no change to its name` | none |
 | `extract-file-outside-package` | refusal | `<q> reads the file <path> on <conn>, outside the package: an extract reads a file by a path inside the package or by a URL` | `an extract's table name hashes a file by its path in the package and its content, which a file outside the package does not have: the same path can hold other data on another server, or tomorrow` | none |
-| `extract-connection-identity-incomplete` | refusal | `<q> reads <conn>, whose configuration does not say which dataset it reaches (<missing fields>): an extract's table name hashes that, so set <missing fields> on <conn>` (`<missing fields>` lists the identity fields of [The table's name](#the-tables-name) the connection lacks, by kind: DuckLake without a Postgres catalog names `catalog.postgresConnection`; a connection that does not resolve gives `a configuration (it does not resolve)`). A DuckDB connection with any `setupSQL` (a comment or filler such as `SELECT 1` counts; only blank text does not) gets `<q> reads <conn>, whose setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL, even setupSQL kept only as filler; read the data through the package's built-in duckdb connection, or attach it with attachedDatabases, or extract from another connection` | `two different datasets would share one extract's table` | none |
+| `extract-connection-identity-incomplete` | refusal | `<q> reads <conn>, whose configuration does not say which dataset it reaches (<missing fields>): an extract's table name hashes that, so set <missing fields> on <conn>` (`<missing fields>` lists the identity fields of [The table's name](#the-tables-name) the connection lacks, by kind: DuckLake without a Postgres catalog names `catalog.postgresConnection`; a connection that does not resolve gives `a configuration (it does not resolve)`). A DuckDB connection with any `setupSQL` (a comment or filler such as `SELECT 1` counts; only blank text does not) gets `<q> reads <conn>, whose setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL, even setupSQL kept only as filler; read the data through the package's built-in duckdb connection, or attach it with attachedDatabases, or extract from another connection`. A Databricks connection with any `setupSQL` gets `<q> reads <conn>, whose setupSQL is not read for an extract's identity yet: an extract cannot read a Databricks connection that has setupSQL, since a statement in it can change what a query reads with no change to the extract's table name (a USE moves an unqualified name to another table; SET TIME ZONE or an ANSI-mode setting changes the values a query computes); set defaultCatalog and defaultSchema instead, or extract from a connection without setupSQL` | `two different datasets would share one extract's table` | none |
 | `extract-type-unmapped` | refusal | `<path> is <origin type> on <conn>; no DuckDB type holds it exactly` | `an extract must hold every value exactly` (a member under an array, a `<path>` containing `[]`: `an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin's SQL (<cast>), or leave <column> out of the query`, then the cast's own note when it has one, as `; rounds to 9 decimal places at the origin`) | a cast of the column, `requiresConfirmation` when it changes values; none when no cast is known, and none (`fix: []`) for a member under an array |
 | `extract-numeric-unconstrained` | refusal | `<path> is <reason> on <conn>; no DECIMAL of a fixed scale is sure to hold it` | `an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column` | a cast to a fixed DECIMAL, `requiresConfirmation: true`, its note varying with the cast: by default `::"numeric(p,9)"`-style, note `rounds to 9 decimal places at the origin; pick the scale the values need`; for a wide sum, `::"numeric(38,s)"`, note `keeps the column's scale; a sum past 38 digits cannot be held` |
-| `extract-collation-unacknowledged` | refusal | `<path> <reason> on <conn>, so <equal> may hold there; the stored copy compares exactly, where <unequal>. Declare #(column) compare="exact" on <column> to accept that`, its example varying with the axes that apply, one per axis: case `'Acme' = 'ACME'` (`'Acme' != 'ACME'`), accent `'é' = 'e'` (`'é' != 'e'`), trim or padding `'a' = 'a '` (`'a' != 'a '`); when unknown, `could not determine how <path> compares on <conn> (<reason>); declare #(column) compare="exact" on <column> if it may compare exactly`. A `char(n)` column, which ignores trailing spaces, takes the padding example: with a cast to offer, `<path> <reason> on <conn>, so 'AB' = 'AB  ' holds there; the stored copy compares exactly, where 'AB' != 'AB  '. Cast <column> to text and declare #(column) compare="exact" on it, the one fix offered, to accept that` (`<reason>` `compares differently` when unknown); for `char(n)` inside a list or record (`char(n)[]`), the same, ending `No edit can cast a member inside a list or record: cast its values to text in the origin's SQL, or leave <column> out of the query` | `a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open` (unknown: `if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted`) | a cast to a type that compares the same way extracted, when one is known, then `set_column_compare` with `value` `"exact"` (always `requiresConfirmation`). For `char(n)`, the cast to text and `set_column_compare` together, as one fix, note `casts to text, which drops the trailing spaces, and declares the column compare="exact": equality between stored values then matches the origin's, but a literal with trailing spaces (= 'AB  ') that matched at the origin no longer matches in the copy; the copy orders by bytes where the origin orders by <collation>` (`bytes, as the copy does` when the origin orders by bytes), then `(Malloy cannot write a COLLATE in the cast)`; for `char(n)` under a collation that changes equality, or one that cannot be read, no cast makes the copy compare as the origin does, so the one fix is `set_column_compare` alone, note `the stored copy compares the column exactly: the matches the origin made by ignoring trailing spaces, case or accents are lost, so a filter, a grouping, a join or an access gate over it answers differently, and a deny-list gate fails open`; for `char(n)[]`, none (`fix: []`) |
+| `extract-collation-unacknowledged` | refusal | `<path> <reason> on <conn>, so <equal> may hold there; the stored copy compares exactly, where <unequal>. Declare #(column) compare="exact" on <column> to accept that`, its example varying with the axes that apply, one per axis: case `'Acme' = 'ACME'` (`'Acme' != 'ACME'`), accent `'é' = 'e'` (`'é' != 'e'`), trim or padding `'a' = 'a '` (`'a' != 'a '`); when unknown, `could not determine how <path> compares on <conn> (<reason>); declare #(column) compare="exact" on <column> if it may compare exactly`. A `char(n)` column, which ignores trailing spaces, takes the padding example: with a cast to offer, `<path> <reason> on <conn>, so 'AB' = 'AB  ' holds there; the stored copy compares exactly, where 'AB' != 'AB  '. Cast <column> to text and declare #(column) compare="exact" on it, the one fix offered, to accept that` (`<reason>` `compares differently` when unknown); for `char(n)` inside a list or record (`char(n)[]`), the same, ending `No edit can cast a member inside a list or record: cast its values to text in the origin's SQL, or leave <column> out of the query` | `a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open` (unknown: `if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted`) | a cast to a type that compares the same way extracted, when one is known, then `set_column_compare` with `value` `"exact"` (always `requiresConfirmation`). For `char(n)`, the cast to text and `set_column_compare` together, as one fix, note `casts to text, which drops the trailing spaces, and declares the column compare="exact": equality between stored values then matches the origin's, but a literal with trailing spaces (= 'AB  ') that matched at the origin no longer matches in the copy; the copy orders by bytes where the origin orders by <collation>` (`bytes, as the copy does` when the origin orders by bytes), then `(Malloy cannot write a COLLATE in the cast)`; on Trino, a `char(n)` cast to `VARCHAR` with `compare="exact"`, note `the extract holds the value as varchar, its padding kept`; for `char(n)` under a collation that changes equality, or one that cannot be read, no cast makes the copy compare as the origin does, so the one fix is `set_column_compare` alone, note `the stored copy compares the column exactly: the matches the origin made by ignoring trailing spaces, case or accents are lost, so a filter, a grouping, a join or an access gate over it answers differently, and a deny-list gate fails open`; for `char(n)[]`, none (`fix: []`) |
 | `extract-collation-order` | notice (a `warn` package warning, not an `ExtractFinding`) | `<path> orders by <collation> on <conn>; its stored copy compares exactly, in codepoint order` (a consequence of `exact`; a `#(column) compare="exact"` on the column acknowledges it, and no notice is reported) | `equality is unchanged; order_by, min, max and range filters over it can differ`. A warning has no `why` field, so the emitter appends it to the message: `<message>: <why>` | none |
 | `extract-collation-unsupported` | refusal | `<path> compares punctuation-insensitively on <conn> (<collation>), so 'a-b' = 'ab' may hold there; no compare= value declares that yet` (Snowflake's `-pi`) | `an extract states how each column compares, and compare="exact" acknowledges only case, accent and padding: a punctuation-insensitive filter, grouping, join or access gate would answer differently, unacknowledged` | none (`fix: []`): change the column's collation at the origin, or leave it out of the query |
-| `extract-precision-lost` | refusal | `<path> holds <value> on <conn>, a <origin type> with a digit past the microsecond; the extract stores timestamps to the microsecond`; on a Postgres `numeric` column, `<path> holds NaN on <conn>, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`, since the copy's DECIMAL cannot hold it. On a DuckDB `HUGEINT` or `UHUGEINT`, a SQL Server `decimal(p,0)` or a Snowflake `NUMBER(p,0)` past 18 digits (each stored as a `BIGINT`), `<path> holds <value> on <conn>, a <origin type> past the signed 64-bit range; the extract stores it as a BIGINT`, why `an extract must hold every value exactly, and a BIGINT holds the signed 64-bit range`; on a DuckDB date or timestamp, `<path> holds <value> on <conn>, a <origin type> that is infinite; the extract stores finite dates and timestamps`, why `an extract must hold every value exactly, and a build stages only finite dates and timestamps`; on a Snowflake `TIMESTAMP_TZ`, `<path> holds <value> on <conn>, a <origin type> whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999`, why `an extract must hold every value exactly, and its timestamps hold years 1 to 9999`; each with no fix (`fix: []`). A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract_finding` with this message as `reason`; v1 `reason` `EXTRACT_FINDING` with it as `message`), with the finding as `extractFinding`. Under a host's run the previous generation keeps serving; in a standalone run the run's manifest has no entry for the failed extract, so once the run commits the extract stops serving its previous generation and awaits a build (`409 EXTRACT_AWAITING_BUILD`), as for any extract that fails in a standalone run | `an extract must hold every value exactly, and its timestamps hold microseconds` (NaN: `an extract must hold every value exactly, and a DECIMAL holds no NaN`) | a cast of the column to microseconds at the origin, `requiresConfirmation: true`, note `truncates to the microsecond at the origin`; none (`fix: []`) for NaN |
+| `extract-precision-lost` | refusal | `<path> holds <value> on <conn>, a <origin type> with a digit past the microsecond; the extract stores timestamps to the microsecond`; on a Postgres `numeric` column, `<path> holds NaN on <conn>, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`, since the copy's DECIMAL cannot hold it. On a DuckDB `HUGEINT` or `UHUGEINT`, a SQL Server `decimal(p,0)` or a Snowflake `NUMBER(p,0)` past 18 digits (each stored as a `BIGINT`), `<path> holds <value> on <conn>, a <origin type> past the signed 64-bit range; the extract stores it as a BIGINT`, why `an extract must hold every value exactly, and a BIGINT holds the signed 64-bit range`; on a DuckDB date or timestamp, `<path> holds <value> on <conn>, a <origin type> that is infinite; the extract stores finite dates and timestamps`, why `an extract must hold every value exactly, and a build stages only finite dates and timestamps`; on a Snowflake `TIMESTAMP_TZ`, `<path> holds <value> on <conn>, a <origin type> whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999`, why `an extract must hold every value exactly, and its timestamps hold years 1 to 9999`; each with no fix (`fix: []`). A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract_finding` with this message as `reason`; v1 `reason` `EXTRACT_FINDING` with it as `message`), with the finding as `extractFinding`. Under a host's run the previous generation keeps serving; in a standalone run the run's manifest has no entry for the failed extract, so once the run commits the extract stops serving its previous generation and awaits a build (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`)), as for any extract that fails in a standalone run | `an extract must hold every value exactly, and its timestamps hold microseconds` (NaN: `an extract must hold every value exactly, and a DECIMAL holds no NaN`) | a cast of the column to microseconds at the origin, `requiresConfirmation: true`, note `truncates to the microsecond at the origin` (on Trino, whose cast rounds, `rounds to the microsecond at the origin`); none (`fix: []`) for NaN |
 | `extract-caller-dependent` | refusal | `<q> reads <what>, so its rows depend on the caller: put the gate or the given on <q>'s source, in its extension, or on a source built on <q>, outside the copied query part` (`<what>` is `the given $<NAME>`, or `<source>, which is protected by an <kind> gate (its own, a joined source's, or inherited from a source it derives from)`) | `an extract is built for no caller, and has no live answer to fall back to` Only the copied query part counts, through its own sources and their extend/derive chains, joins included; a gate or given on the target source itself or in its extension is enforced per caller over the copy and refuses nothing | none |
 | `extract-origin-unreachable` | refusal | `<conn> could not describe <q>: <error>`; for a DuckDB path that matches no file, `<conn> could not describe <q>: <path> matches no file` | `an extract's types and collations are read from its origin; it never falls back to Malloy's own types` | none |
 | `extract-origin-incompatible` | refusal | `<conn> could not describe <q>: <error>`, for an extract whose origin answered without what its query reads (a table it does not hold, or one it may not read); an origin that could not be reached is `extract-origin-unreachable`. `<error>` is the whole error, each line and each compile problem joined on one line, never cut short; the finding's `detail` names the connection, the query as sent and the error (operator-facing: see below) | `an extract's types and collations are read from its origin; it never falls back to Malloy's own types` | none |
-| `extract-origin-unsupported` | refusal | `<conn> is a <dialect> connection, which an extract cannot read from` (Postgres, BigQuery, Snowflake, DuckDB, SQL Server, a `publisher` proxy and, for a chained extract, DuckLake are origins) | `an extract's columns are described from its origin, which this dialect cannot do yet` (MotherDuck: `MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads`). Through a `publisher` proxy whose remote answers the describe with 400 `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, the same message, with the why `a publisher proxy's remote never describes a DuckDB, DuckLake or MotherDuck connection: DuckDB reads a file at bind time to learn its columns, so a describe could return what a file holds. Retrying fails the same; extract from the data's own warehouse, or on the remote itself`. For a URL with a query string or a fragment, `<q> reads the URL <url> on <conn> with a query string: an extract reads a URL without one, and <conn> carries the credentials` (`<url>` without its userinfo, query or fragment), why `an extract's table name hashes a URL as its address; a query string can carry a credential (a presigned signature) or name the content (a version), which cannot be told apart, so it is neither hashed nor dropped`. For a URL that does not parse, `<q> reads <path> on <conn>, which does not parse as a URL: an extract reads a URL only in a form it can name`, why `an extract's table name hashes a URL as its address, in its normalized form, so one address has one name`. For an other-scheme URL with userinfo, `<q> reads <url> on <conn> by a URL with userinfo: an extract reads a URL of this scheme without one, and <conn> carries the credentials`, why `an extract's table name hashes a URL as its address; on this scheme the userinfo can be part of the address (an abfss container) or a credential, which cannot be told apart, so it is neither hashed nor dropped`. For a DuckLake catalog read outside a chain, `<q> reads <read>, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package` (`<read>` is `<conn>.table('<path>'), a managed destination catalog` for a table of the managed database that is no extract's target, `<conn>.sql(…), a managed destination catalog` (or `.virtual(…)`) for any other read of the connection the package extracts into, or `<conn>, a DuckLake catalog` for a DuckLake connection the package does not extract into), why `a DuckLake table that is not another extract's target has no generation a build reads it at, so its copy could change with no change to its table name`. For one with whitespace or a control character, `<q> reads <url> on <conn> by a URL with whitespace or a control character: name the object by its key as written`, why `an extract's table name hashes a URL as its address; a URL parser drops whitespace and control characters, so two objects could share one name`. For one with a dot segment or a percent-escape, `<q> reads <url> on <conn> by a URL with a dot segment or a percent-escape: name the object by its key as written`, why `an extract's table name hashes a URL as its address; a dot segment or an escape would be rewritten into another object's key, so two objects could share one name`. | none |
+| `extract-origin-unsupported` | refusal | `<conn> is a <dialect> connection, which an extract cannot read from` (Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, Databricks, Trino, a `publisher` proxy and, for a chained extract, DuckLake are origins) | `an extract's columns are described from its origin, which this dialect cannot do yet` (MotherDuck: `MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads`). Through a `publisher` proxy whose remote answers the describe with 400 `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, the same message, with the why `a publisher proxy's remote never describes a DuckDB, DuckLake or MotherDuck connection: DuckDB reads a file at bind time to learn its columns, so a describe could return what a file holds. Retrying fails the same; extract from the data's own warehouse, or on the remote itself`. For a URL with a query string or a fragment, `<q> reads the URL <url> on <conn> with a query string: an extract reads a URL without one, and <conn> carries the credentials` (`<url>` without its userinfo, query or fragment), why `an extract's table name hashes a URL as its address; a query string can carry a credential (a presigned signature) or name the content (a version), which cannot be told apart, so it is neither hashed nor dropped`. For a URL that does not parse, `<q> reads <path> on <conn>, which does not parse as a URL: an extract reads a URL only in a form it can name`, why `an extract's table name hashes a URL as its address, in its normalized form, so one address has one name`. For an other-scheme URL with userinfo, `<q> reads <url> on <conn> by a URL with userinfo: an extract reads a URL of this scheme without one, and <conn> carries the credentials`, why `an extract's table name hashes a URL as its address; on this scheme the userinfo can be part of the address (an abfss container) or a credential, which cannot be told apart, so it is neither hashed nor dropped`. For a DuckLake catalog read outside a chain, `<q> reads <read>, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package` (`<read>` is `<conn>.table('<path>'), a managed destination catalog` for a table of the managed database that is no extract's target, `<conn>.sql(…), a managed destination catalog` (or `.virtual(…)`) for any other read of the connection the package extracts into, or `<conn>, a DuckLake catalog` for a DuckLake connection the package does not extract into), why `a DuckLake table that is not another extract's target has no generation a build reads it at, so its copy could change with no change to its table name`. For one with whitespace or a control character, `<q> reads <url> on <conn> by a URL with whitespace or a control character: name the object by its key as written`, why `an extract's table name hashes a URL as its address; a URL parser drops whitespace and control characters, so two objects could share one name`. For one with a dot segment or a percent-escape, `<q> reads <url> on <conn> by a URL with a dot segment or a percent-escape: name the object by its key as written`, why `an extract's table name hashes a URL as its address; a dot segment or an escape would be rewritten into another object's key, so two objects could share one name`. | none |
 | `extract-upstream-refused` | refusal | `<target> reads <upstream>, a stored <source, rollup, view or query> the build plan refused (<reason>): an extract is built over the stored table its query reads, never from the origin's raw rows, so it is not built` (`<upstream>` is the source, `the rollups of <base>` when every rollup of that base is refused, `<s>.<v>` for a view, or the query; `<reason>` is that refusal's `RefusedSource.reason`) | `the build plan refused <upstream> (<reason>), so no table holds what <target> reads` | none (`fix: []`): fix what refused the upstream |
 | `extract-key-not-output` | refusal | `<q>'s <key>="<column>" is not an output column of <q>: an incremental extract reads its watermark and merge key on its stored copy, which holds only <q>'s output columns. Name one of them, or add <column> to <q>'s output` (`<key>` is `watermark` or `merge_key`) | `each delta is found and merged on the stored copy, so its keys must be columns the copy holds` | none (`fix: []`) |
 | `extract-watermark-unsupported` | refusal | `<q>'s watermark="<column>" is <type> on <conn>, which an incremental extract cannot bound exactly: a watermark is a date, a timestamp, a timestamptz, a number, or a string declared #(column) compare="exact"`; for a `lookback=` that does not fit, `<q>'s lookback="<value>" does not fit its <type> watermark="<column>": a date, timestamp or timestamptz watermark takes a duration, a number one a number, and a string one none`; for a naive timestamp, `<q>'s watermark="<column>" is a timestamp without a time zone on <conn>, whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly`; for a string on a dialect whose comparison cannot be made bytewise, `<q>'s watermark="<column>" is a string on <conn>, whose comparison Publisher cannot make bytewise, so its bound would not select the rows its bytewise copy replaces`; for a string on a Postgres server whose encoding is not UTF8, `<q>'s watermark="<column>" is a string on <conn>, whose server_encoding is <encoding>, not UTF8, so COLLATE "C" does not order it as its copy's code points do and its bound would not select the rows its bytewise copy replaces`. `<type>` is the origin type when one is known, otherwise the Malloy type | `each delta starts at a bound read from the stored copy and written into the origin's SQL, so the watermark must render exactly and order alike at the origin and in the copy` | for a string without `compare="exact"`, `set_column_compare` with `value` `"exact"` (always `requiresConfirmation`); otherwise none (`fix: []`) |
@@ -1456,10 +1658,11 @@ with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1) and t
 Its serve verdict is `extract`, and its materialization summary row says `serves: extract`: it has
 no table of its own, and its queries are answered from the extract's copy, never live.
 Its warning code and route are the stored source's own mechanism's, as any other refusal of it:
-`materialize-not-built` on route `materialize` for a `#(materialize)` source, `rollup-not-built`
-on route `rollup` for a `#(rollup)` rollup, `persist-view-not-built` or
-`persist-query-not-built` on route `@` for a persisted view or query, and `persist-not-built` on
-route `@` for a `#@ persist` source. The package gets a load warning line,
+`materialize-not-built` on route `materialize` for a `#(materialize)` source (and a `#@ persist`
+source, its synonym), `rollup-not-built` on route `rollup` for a `#(rollup)` rollup, and, for a
+persisted view or query, `materialize-view-not-built` or `materialize-query-not-built` on route
+`materialize` when written `#(materialize)`, `persist-view-not-built` or `persist-query-not-built`
+on route `@` when written `#@ persist`. The package gets a load warning line,
 `<file>:<line>: [<code>] <message>` (severity `warn`, 1-based line). The refused source is not stored: a query on it runs over the
 extract's copy, never the origin.
 
@@ -1487,8 +1690,12 @@ as `leg="extract"`, `outcome="used"`, in place of `live` when no stored leg was 
 
 ### The `EXTRACT_*` errors
 
-A reader that cannot be answered fails 409 with `reason` `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or
-`EXTRACT_EXPIRED`; a refinement of a target that its copy cannot answer fails 400
+A reader that cannot be answered fails `409 SOURCE_REFUSED` since 0.25.0, with a `finding`:
+`load-table-unbuilt` with no table for its target here, the extract's own `extract-*` code when it
+was refused when the package loaded, `load-table-expired` past its freshness bound. The body's
+`detail.legacyReason` (v1 `details.legacyReason`) keeps the reason 0.24.x answered,
+`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`, for one minor; none of the three
+is sent as `reason`. A refinement of a target that its copy cannot answer fails 400
 `EXTRACT_REFINEMENT_REFUSED` ([above](#targets-and-running-them)); and a query that sets `timezone:`
 (its own, on any stage, or its head source's) and reads a stored zone-dependent truncation fails 400
 `EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field. A query whose every
@@ -1508,36 +1715,33 @@ error body: v0 adds `extract`, and v1 carries the same object as
 | `target`, the target's form, `modelPath` | required | the extract, as the model names it; never a physical table |
 | (`EXTRACT_REFINEMENT_REFUSED`) | | the message's `<detail>` names what the refinement needs |
 | `field` | with `EXTRACT_TIMEZONE_REFUSED` | the stored zone-dependent field the query read, in model names |
-| `findingCode` | with `EXTRACT_REFUSED` | the refusing finding's code |
-| `generation`, `dataAsOf`, `freshnessMaxSeconds` | with `EXTRACT_EXPIRED` | the expired generation, its `dataAsOf`, and the declaration's max |
+| `findingCode` | with the legacy reason `EXTRACT_REFUSED` | the refusing finding's code |
 
-**Retries.** `EXTRACT_AWAITING_BUILD` and `EXTRACT_EXPIRED` are worth one retry on another replica,
-which may hold a newer generation. `EXTRACT_REFUSED` belongs to the version itself and is not
-retried, nor are `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED` (each a 400), which no
-replica answers.
-
-> **Design note: this changes in 0.24.0.** This page describes today's behaviour. Under the
-> [inputs](inputs.md#5-serving-and-refusal) design, expiry becomes a contract break: at
-> `dataAsOf + freshness.max` Publisher removes the generation's binding, and a reader answers
-> `409 SOURCE_REFUSED` with `load-table-expired` until a newer generation lands and passes the
-> check. Every replica computes that instant from the same binding record, so `EXTRACT_EXPIRED`
-> and its retry on another replica are replaced, in 0.24.0.
+**Retries.** A `409 SOURCE_REFUSED` is not retried on another replica, with one exception: an
+extract with no generation bound or visible here, which answers `finding.code`
+`load-table-unbuilt` with an `extract` object in the body (over MCP, `details.finding.code` and
+`details.extract`), is worth one retry on another replica, which may hold a newer generation.
+Branch on those two, not on `detail.legacyReason` (`EXTRACT_AWAITING_BUILD`), the 0.24.x reason
+kept for one minor. One past the bound (`load-table-expired`) is not retried: every replica
+computes the same instant from the same binding record. A stored `refuse` table's
+`load-table-unbuilt`, which carries no `extract` object, is not retried either. One refused when
+the package loaded (an `extract-*` code, legacy reason `EXTRACT_REFUSED`) belongs to the version
+itself and is not retried, nor are `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED`
+(each a 400), which no replica answers.
 
 The message is
 `<reason>: the extract into <target> (<what> in <file>) cannot answer: <phrase>[ (<detail>)]. Its readers are answered only from its own table, never from its origin or from another table of <connection>.`
 `<phrase>` is `it has no built table here yet`, `it was refused when the package loaded`,
-`its table is older than its freshness.max=`,
 `a refinement of it cannot be answered from its stored copy` or
 `a timezone: query reads a stored truncation its copy holds in the build's zone`. `<what>` is `query <q>`,
 `view <source>.<view>` or `source <source>`. `<detail>` is `<code>: <finding message>` for a
-refusal, `its rows are <n>s old; freshness.max="<max>"` for an expiry, and what the refinement
+refusal, and what the refinement
 needs for a refused refinement, and the field for a refused `timezone:` query. Branch on `reason`,
 never on the message.
 
 ### Not in this release
 
-- **More origins.** MySQL, Trino and Databricks have no describer, so each is refused as
-  `extract-origin-unsupported`. A `publisher` proxy's remote cannot describe a DuckDB-family origin:
+- **More origins.** A `publisher` proxy's remote cannot describe a DuckDB-family origin:
   that needs a per-describe DuckDB instance that replays the connection's attachments with external
   access off, and for URL files a per-connection allowlist (scheme, host and path prefix), with
   link-local, loopback and private addresses refused after DNS resolution and on every redirect.

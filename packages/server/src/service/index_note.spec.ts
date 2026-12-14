@@ -271,15 +271,15 @@ describe("an `#(index)` note", () => {
          outcome: "malformed",
          message:
             '`#(index) freshness.fallback="fail"`: `freshness.fallback="fail"` is no longer supported',
-         rewrite: 'remove it, or use "live" or "stale_ok"',
+         rewrite: 'remove it, or use "live" or "refuse"',
       });
       expect(
          indexNoteFindings('#(index) freshness.fallback="bogus"')[0],
       ).toMatchObject({
          code: "index-invalid",
          message:
-            '`#(index) freshness.fallback="bogus"`: #(index) has a freshness.fallback= that is not one of live, stale_ok',
-         rewrite: 'use "live" or "stale_ok"',
+            '`#(index) freshness.fallback="bogus"`: #(index) has a freshness.fallback= that is not one of live, refuse',
+         rewrite: 'use "live" or "refuse"',
       });
       expect(
          indexNoteFindings('#(index) freshness.window="24H"')[0],
@@ -497,7 +497,7 @@ describe("the index rule on a loaded package", () => {
             "model.malloy line 9: `#(index)` is misplaced: it is on a measure",
          );
          expect(message).toContain(
-            'model.malloy line 11: `#(index) freshness.fallback="fail"`: `freshness.fallback="fail"` is no longer supported; remove it, or use "live" or "stale_ok". [index-invalid]',
+            'model.malloy line 11: `#(index) freshness.fallback="fail"`: `freshness.fallback="fail"` is no longer supported; remove it, or use "live" or "refuse". [index-invalid]',
          );
          expect(message).toContain(
             'model.malloy line 13: `#(index) refresh="nightly" freshness.window="24H"`: #(index) has a refresh= that is not one of full, incremental; use "full" or "incremental". [index-invalid]',

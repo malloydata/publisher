@@ -3,20 +3,12 @@
 
 /**
  * N-07, the environment's paths: a failed reload (refetching the schemas)
- * and a failed publish keep the previous package serving, and withdraw the
- * stored tables whose upstream they could not read (`upstream_unread`),
- * held across plan derivations. This package keeps no file of its own, so
- * the hold must not be released because of that:
- *
- * - a manifest rebind with the read still failing keeps the hold, so a plan
- *   refresh afterwards (a connection edit's, which derives a plan that
- *   would address `side` at its old table) still answers `side` live,
- *   equal to live, never from its last build;
- * - a rebind that recompiles every file while the read still fails keeps
- *   it withdrawn and held, with a verdict that no longer says the model
- *   did not recompile;
- * - once the read succeeds and finds `up_side` unchanged, a rebind serves
- *   it again.
+ * and a failed publish keep the previous package serving. Since 0.25.0
+ * (docs/inputs.md, §5; inputs PR 2b, I8) a stored table whose upstream they
+ * could not read keeps serving within its freshness bound: nothing is
+ * withdrawn to live, across a manifest rebind, a rebind that recompiles
+ * every file, and a plan refresh, while the read fails and after it
+ * succeeds.
  *
  * DuckDB, in process: the read's failure is injected on the warehouse
  * connection's `DESCRIBE` of `up_side` alone. The reload is failed by a
@@ -68,7 +60,7 @@ const Q = (s: string) =>
 type Answer = { rows: unknown; kind?: string } | { error: string };
 
 for (const failure of ["reload", "publish"] as const) {
-   describe(`N-07: a failed ${failure} holds an unread upstream's withdrawal across rebinds`, () => {
+   describe(`N-07: a failed ${failure} keeps an unread upstream's stored table serving across rebinds`, () => {
       let restore: () => void;
       let root: string;
       let envPath: string;
@@ -105,23 +97,6 @@ for (const failure of ["reload", "publish"] as const) {
             .materialization()
             .serveVerdicts()
             .find((v) => "sourceName" in v && v.sourceName === name);
-
-      /** `side` answers live, equal to `side_live`, never its last build. */
-      const expectSideLive = async () => {
-         const side = await ask(Q("side"));
-         const live = await ask(Q("side_live"));
-         expect(live).toMatchObject({
-            rows: [
-               { cat: "e", n_text: "2" },
-               { cat: "f", n_text: "1" },
-               { cat: "g", n_text: "1" },
-            ],
-         });
-         expect(side).not.toMatchObject({ kind: "materialized" });
-         expect((side as { rows: unknown }).rows).toEqual(
-            (live as { rows: unknown }).rows,
-         );
-      };
 
       const rebind = (ifChanged: boolean) =>
          pkg.reloadAllModels(
@@ -268,42 +243,27 @@ for (const failure of ["reload", "publish"] as const) {
          expect(served).toBe(pkg);
       });
 
-      it("withdrew side as upstream_unread, answered live", async () => {
-         expect(verdictOf("side")).toMatchObject({
-            verdict: "live",
-            reason: "upstream_unread",
-         });
-         await expectSideLive();
+      it("keeps side serving from its table, within its bound, though its upstream read fails", async () => {
+         expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
+         expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });
       });
 
-      it("keeps side live across a manifest rebind and a plan refresh while the read fails", async () => {
-         // The first may recompile; the second binds an unchanged manifest
-         // without recompiling, and reads the upstream again.
+      it("keeps side serving across a manifest rebind, a recompile of every file and a plan refresh while the read fails", async () => {
          await rebind(true);
-         expect(verdictOf("side")).toMatchObject({ reason: "upstream_unread" });
-         expect(await rebind(true)).toBe(false);
-         expect(verdictOf("side")).toMatchObject({ reason: "upstream_unread" });
-         await refreshPlan();
-         expect(verdictOf("side")).toMatchObject({ reason: "upstream_unread" });
-         await expectSideLive();
-      });
-
-      it("keeps side live and held once every file compiles again, while the read fails", async () => {
+         expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
          await rebind(false);
-         const side = verdictOf("side");
-         expect(side).toMatchObject({ reason: "upstream_unread" });
-         expect(side?.message).not.toContain("recompile");
+         expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
          await refreshPlan();
-         expect(verdictOf("side")).toMatchObject({ reason: "upstream_unread" });
-         await expectSideLive();
+         expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
+         expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });
       });
 
-      it("serves side again at the next rebind once a read finds up_side unchanged", async () => {
+      it("serves side on at the next rebind once the read succeeds", async () => {
          fault.on = false;
          await rebind(true);
          expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
          expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });
-         // Released: a plan refresh keeps it serving.
+         // A plan refresh keeps it serving.
          await refreshPlan();
          expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
       });

@@ -13,19 +13,18 @@
  * which the serve path does per query.
  */
 
-import { isFreshnessFallback } from "../domain/freshness";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { TablePath } from "../../quoting";
 import { GetObjectCommand, S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
 import { createHash } from "crypto";
+import { constants as fsConstants } from "fs";
 import * as fs from "fs/promises";
 import { fileURLToPath } from "url";
 import { components } from "../../../api";
 import { logger } from "../../../logger";
 import {
    FreshnessManifest,
-   isLegacyFailedEntry,
    ManifestEntry,
    entryDestination,
 } from "../domain/types";
@@ -106,6 +105,39 @@ const isJsonObject = (value: unknown): value is Record<string, unknown> =>
 let gcsClient: Storage | undefined;
 let s3Client: S3 | undefined;
 
+/**
+ * The object `bucket`/`key` as a stream, through the client's own
+ * authorized request with `signal`: aborting it stops the request and the
+ * download, wherever it is. (`File.createReadStream` takes no signal, and
+ * destroying it before its response arrives leaves the download running.)
+ * A missing object throws with `code` 404, as the client's own errors do.
+ */
+async function gcsObjectStream(
+   bucket: string,
+   key: string,
+   signal: AbortSignal,
+): Promise<NodeJS.ReadableStream> {
+   gcsClient ??= new Storage();
+   const url =
+      `${gcsClient.apiEndpoint}/storage/v1/b/${encodeURIComponent(bucket)}` +
+      `/o/${encodeURIComponent(key)}?alt=media`;
+   try {
+      const res = await gcsClient.authClient.request<NodeJS.ReadableStream>({
+         url,
+         responseType: "stream",
+         signal,
+      });
+      return res.data;
+   } catch (error) {
+      const status = (error as { response?: { status?: unknown } } | null)
+         ?.response?.status;
+      if (typeof status === "number" && error && typeof error === "object") {
+         (error as { code?: unknown }).code = status;
+      }
+      throw error;
+   }
+}
+
 function parseBucketUri(
    uri: string,
    scheme: "gs://" | "s3://",
@@ -124,7 +156,7 @@ function parseBucketUri(
  * `download()` decompresses an object stored with `Content-Encoding: gzip`,
  * so for one the digest covers the decompressed bytes.
  */
-async function readManifestBytes(uri: string): Promise<Uint8Array> {
+export async function readManifestBytes(uri: string): Promise<Uint8Array> {
    if (uri.startsWith("gs://")) {
       const { bucket, key } = parseBucketUri(uri, "gs://");
       gcsClient ??= new Storage();
@@ -149,6 +181,106 @@ async function readManifestBytes(uri: string): Promise<Uint8Array> {
    // physicalTableName strings are extracted from the file, so CodeQL's
    // js/path-injection alert here is a false positive.
    return fs.readFile(uri);
+}
+
+/** Thrown when a bounded read passes its byte cap. */
+export class LocationTooLargeError extends Error {
+   constructor(uri: string, maxBytes: number) {
+      super(`${uri} is over the ${maxBytes}-byte limit`);
+      this.name = "LocationTooLargeError";
+   }
+}
+
+/**
+ * Read `uri` (gs://, s3://, file://, or a local path) as `readManifestBytes`
+ * does, streamed: refused once it passes `maxBytes`, and refused after
+ * `timeoutMs` whatever the read is waiting on, the request aborted and any
+ * stream or file opened then or later closed. A local location must be a
+ * regular file: it is opened without blocking (a FIFO with no writer would
+ * otherwise hold the open) and refused when it is anything else.
+ */
+export async function readLocationBounded(
+   uri: string,
+   bounds: { maxBytes: number; timeoutMs: number },
+): Promise<Uint8Array> {
+   const abort = new AbortController();
+   const timedOut = () =>
+      new Error(`Timed out after ${bounds.timeoutMs}ms reading ${uri}`);
+   let stream:
+      | (NodeJS.ReadableStream & { destroy?: (e?: Error) => void })
+      | undefined;
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+         abort.abort();
+         stream?.destroy?.(timedOut());
+         reject(timedOut());
+      }, bounds.timeoutMs);
+   });
+   const read = async (): Promise<Uint8Array> => {
+      if (uri.startsWith("gs://")) {
+         const { bucket, key } = parseBucketUri(uri, "gs://");
+         stream = await gcsObjectStream(bucket, key, abort.signal);
+      } else if (uri.startsWith("s3://")) {
+         const { bucket, key } = parseBucketUri(uri, "s3://");
+         s3Client ??= new S3({ followRegionRedirects: true });
+         const res = await s3Client.send(
+            new GetObjectCommand({ Bucket: bucket, Key: key }),
+            { abortSignal: abort.signal },
+         );
+         if (!res.Body) throw new Error(`Empty S3 response for ${uri}`);
+         stream = res.Body as NodeJS.ReadableStream;
+      } else {
+         const local = uri.startsWith("file://") ? fileURLToPath(uri) : uri;
+         const handle = await fs.open(
+            local,
+            fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
+         );
+         try {
+            if (!(await handle.stat()).isFile()) {
+               throw new Error(`${uri} is not a regular file`);
+            }
+         } catch (error) {
+            await handle.close();
+            throw error;
+         }
+         // Opened after the deadline: closed here, as nothing else will.
+         if (abort.signal.aborted) {
+            await handle.close();
+            throw timedOut();
+         }
+         stream = handle.createReadStream();
+      }
+      // The deadline passed while the stream was being opened: the timer
+      // had nothing to destroy, so it is destroyed here.
+      if (abort.signal.aborted) {
+         stream.destroy?.();
+         throw timedOut();
+      }
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for await (const chunk of stream as AsyncIterable<Uint8Array | string>) {
+         const bytes =
+            typeof chunk === "string"
+               ? Buffer.from(chunk)
+               : (chunk as Uint8Array);
+         total += bytes.byteLength;
+         if (total > bounds.maxBytes) {
+            stream.destroy?.();
+            throw new LocationTooLargeError(uri, bounds.maxBytes);
+         }
+         chunks.push(bytes);
+      }
+      return Buffer.concat(chunks);
+   };
+   const reading = read();
+   // Once the deadline has answered, the read's own end is not awaited.
+   reading.catch(() => {});
+   try {
+      return await Promise.race([reading, deadline]);
+   } finally {
+      clearTimeout(timer);
+   }
 }
 
 /**
@@ -224,40 +356,9 @@ export async function fetchManifestEntries(
          `The build manifest at ${uri} has an "entries" that is not an object`,
       );
    }
-   // A window that is not a positive whole number of seconds, or a fallback
-   // outside live and stale_ok (the retired `fail` included), is refused,
-   // never dropped or read as another value.
-   for (const [id, entry] of Object.entries(entries ?? {})) {
-      const window = (entry as { freshnessWindowSeconds?: unknown } | null)
-         ?.freshnessWindowSeconds;
-      if (
-         window !== undefined &&
-         window !== null &&
-         !(
-            typeof window === "number" &&
-            Number.isSafeInteger(window) &&
-            window > 0
-         )
-      ) {
-         throw new ManifestUnusableError(
-            "invalid",
-            `The build manifest at ${uri} has an entry (${id}) whose freshnessWindowSeconds is ${JSON.stringify(window)}, which is not a whole number of seconds greater than zero`,
-         );
-      }
-      const fallback = (entry as { freshnessFallback?: unknown } | null)
-         ?.freshnessFallback;
-      if (
-         fallback !== undefined &&
-         fallback !== null &&
-         !isFreshnessFallback(fallback)
-      ) {
-         throw new ManifestUnusableError(
-            "invalid",
-            `The build manifest at ${uri} has an entry (${id}) whose freshnessFallback is ${JSON.stringify(fallback)}, which is not one of "live", "stale_ok"` +
-               (fallback === "fail" ? ' ("fail" is no longer supported)' : ""),
-         );
-      }
-   }
+   // A window, fallback or max an entry carries is never read: the
+   // declaration alone decides a table's freshness (domain/freshness.ts), so
+   // a host that still sends one is neither refused nor obeyed.
 
    return {
       ...splitManifestEntries(entries ?? {}, uri),
@@ -282,8 +383,8 @@ export function isUsableTableName(name: string): boolean {
 /**
  * Split a manifest entry map by tier into {@link FetchedManifest}. A database
  * entry's wire `physicalTableName` becomes the runtime's `tableName`, keeping
- * the freshness fields (gated per query) and `connectionName` (for
- * dialect-specific quoting). Pure; `source` labels the skip log, which
+ * its `dataAsOf` (the age the declarations' freshness is measured from) and
+ * `connectionName` (for dialect-specific quoting). Pure; `source` labels the skip log, which
  * `quiet` leaves out for a split that only compares and binds nothing.
  */
 export function splitManifestEntries(
@@ -294,18 +395,6 @@ export function splitManifestEntries(
    const tableNameManifest: FreshnessManifest = {};
    const extractEntries: Record<string, ManifestEntry> = {};
    for (const [sourceEntityId, entry] of Object.entries(entries)) {
-      // An older manifest can record a failed source with the name of a table
-      // never created; binding it would serve the prior generation as fresh.
-      // Removable together with `ManifestEntry.error`.
-      if (isLegacyFailedEntry(entry)) {
-         if (!quiet) {
-            logger.warn("Manifest entry records a failed source; skipping", {
-               sourceName: source,
-               sourceEntityId,
-            });
-         }
-         continue;
-      }
       const physicalTableName = entry?.physicalTableName;
       if (!physicalTableName) {
          if (!quiet) {
@@ -342,11 +431,12 @@ export function splitManifestEntries(
          tableName: physicalTableName,
          connectionName: entry.connectionName,
          dataAsOf: entry.dataAsOf,
-         freshnessWindowSeconds: entry.freshnessWindowSeconds,
-         freshnessFallback: entry.freshnessFallback,
          ...boundSchemaOf(entry.schema),
          ...boundNativeSchemaOf(entry.nativeSchema),
          ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
+         ...(entry.mergeKeyNotUnique
+            ? { mergeKeyNotUnique: entry.mergeKeyNotUnique }
+            : {}),
          // Every incremental entry's: which build of its table it describes
          // (`advancedBy`, `seededBy`, `advances`), what an extension over it
          // compares with the build it last read (incremental_upstream.ts).

@@ -47,14 +47,14 @@ FROM __stage0 as base
 import { daily__mat__base is daily } from 'rfs.malloy'
 import { weekly__mat__base is weekly } from 'rfs.malloy'
 
-#@ persist name="rfs_daily"
+#@ persist name="rfs_daily" freshness.fallback="live"
 source: daily__mat is daily__mat__base -> {
   select:
     order_date,
     total
 }
 
-#@ persist name="rfs_weekly"
+#@ persist name="rfs_weekly" freshness.fallback="refuse"
 source: weekly__mat is weekly__mat__base -> {
   select:
     order_date,

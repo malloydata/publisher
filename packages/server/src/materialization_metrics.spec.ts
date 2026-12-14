@@ -471,7 +471,7 @@ const EMISSIONS: Record<string, () => void> = {
       recordContractCapture("database", "unread"),
    publisher_extract_build_attribution_skipped_total: () =>
       recordAttributionSkipped("tag_failed"),
-   publisher_extract_refusals_total: () => recordExtractRefusal("expired"),
+   publisher_extract_refusals_total: () => recordExtractRefusal("refused"),
    publisher_materialization_eligibility_refused_total: () =>
       recordEligibilityRefused("authorize"),
    publisher_extract_column_type_mismatch_total: () =>
@@ -493,7 +493,7 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_served_copy_compile_duration_ms: () =>
       recordServedCopyCompile("served", "worker", "compiled", 12),
    publisher_materialization_pin_excluded_total: () =>
-      recordPinExcluded("stale"),
+      recordPinExcluded("expired"),
    publisher_materialization_simulation_reads_total: () =>
       recordSimulationReads("timed_out", 2),
 };
@@ -825,7 +825,7 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
          "exhausted",
       ]);
       expect([...COMPILE_PLACES]).toEqual(["worker", "inline"]);
-      expect([...PIN_EXCLUSION_REASONS]).toEqual(["stale"]);
+      expect([...PIN_EXCLUSION_REASONS]).toEqual(["expired"]);
       expect([...SIMULATION_READ_OUTCOMES]).toEqual([
          "read",
          "failed",

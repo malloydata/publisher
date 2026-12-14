@@ -13,7 +13,6 @@ import { errorCodeOf } from "../../../error_code";
 import { components } from "../../../api";
 import { MaterializationEligibilityError } from "../../../errors";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
-import { neverLiveField } from "../domain/never_live";
 import {
    readableSegment,
    tableNameParts,
@@ -64,19 +63,13 @@ type WireRefusedSource = components["schemas"]["RefusedSource"];
 interface EligibilityPlan {
    tables: Record<string, TablePlan>;
    connectionDigests: Record<string, string>;
-   /** The plan's table folds (CompiledBuildPlan.tableFolds). */
    tableFolds?: TableFolds;
-   /** The plan's addresses (CompiledBuildPlan.addresses). */
    addresses: PlanAddresses;
-   /** See `CompiledBuildPlan.managedConnections`. */
    managedConnections?: readonly string[];
-   /** See `CompiledBuildPlan.accessReads`. */
    accessReads?: readonly string[];
-   /** See `CompiledBuildPlan.persistedViews`. */
    persistedViews?: Readonly<
       Record<string, { sourceName: string; viewName: string }>
    >;
-   /** See `CompiledBuildPlan.persistedQueries`. */
    persistedQueries?: Readonly<Record<string, { queryName: string }>>;
    /** See `CompiledBuildPlan.versionScoped` ({@link persistTableTarget}). */
    versionScoped?: boolean;
@@ -275,7 +268,6 @@ function collisionSubjectOf(sourceID: string, name: string): string {
    return `#@ persist source "${name}"`;
 }
 
-/** Each member as `"name" (model)`, sorted, for a collision's message. */
 export function describeMembers(
    members: readonly { name: string; model?: string }[],
 ): string {
@@ -489,7 +481,6 @@ export interface Refusals {
    dropped: ReadonlySet<string>;
 }
 
-/** A pass that refuses nothing. */
 export const NO_REFUSALS: Refusals = { findings: [], dropped: new Set() };
 
 /**
@@ -670,16 +661,14 @@ function eligibilityOf(
       tier,
       reason: err.reason || fallback,
       message: errMessage(err),
-      // A refused extract's readers fail closed; no declaration refused
-      // here is an extract (they are bound at load, not yet planned).
-      ...neverLiveField(false),
+      // `neverLive` is derived from its resolved fallback where the plan
+      // attaches freshness (build_plan.ts, markNeverLive).
    });
    if (!rollup) {
       const err = refusalOf(() => {
          assertPlacementNamed(source);
          assertNoUnboundParameter(source);
          if (ctx.database !== undefined) {
-            // The database gate, as decided for the table once.
             throw ctx.database;
          }
       });
@@ -700,7 +689,7 @@ function eligibilityOf(
    // may coexist with a `sources` entry. Which gate refused is in `reason`.
    //
    // A `#(rollup)` rollup over a gated base whose gates the variant
-   // grafts at read (rows 1 and 21) is not refused for them; a v1 rollup
+   // grafts at read is not refused for them; a v1 rollup
    // always is.
    let keepsGate = false;
    const authorize = refusalOf(() => {

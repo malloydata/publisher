@@ -5,6 +5,7 @@ import { components } from "../api";
 import { logger } from "../logger";
 import type { Version } from "../storage/DatabaseInterface";
 import type { Package } from "./package";
+import { assertTestSeam } from "../test_seam";
 
 type ApiPackage = components["schemas"]["Package"];
 
@@ -78,6 +79,7 @@ export class StatusSnapshot {
 
    /** Visible for tests: polls that had to build a copy's metadata. */
    missesForTesting(): number {
+      assertTestSeam("missesForTesting");
       return this.misses;
    }
 

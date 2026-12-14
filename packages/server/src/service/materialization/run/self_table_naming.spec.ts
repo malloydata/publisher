@@ -443,7 +443,7 @@ describe("a table whose name changed", () => {
 });
 
 describe("a table named before readable names", () => {
-   it("is rebuilt under its readable name and offered for reclaim", () => {
+   it("keeps the name an earlier release gave it: carried, nothing offered for reclaim", () => {
       const r = deriveSelfInstructions(
          withRollup(compiled()),
          undefined,
@@ -457,23 +457,8 @@ describe("a table named before readable names", () => {
          undefined,
          PKG,
       );
-      expect(r.carried).toEqual({});
-      expect(r.renamed).toEqual([
-         {
-            sourceEntityId: "a1",
-            sourceName: "summary",
-            previousName: `summary${LEGACY_PKG}`,
-            physicalTableName: names(r).a1,
-            connectionName: "duckdb",
-         },
-         {
-            sourceEntityId: "a4",
-            sourceName: ROLLUP,
-            previousName: `ns.orders__preagg__category__1a2b3c4d${LEGACY_PKG}`,
-            physicalTableName: names(r).a4,
-            connectionName: "duckdb",
-         },
-      ]);
+      expect(Object.keys(r.carried).sort()).toEqual(["a1", "a4"]);
+      expect(r.renamed).toEqual([]);
    });
 
    it("under scope: version, a name= too, since every name took the version's suffix", () => {
@@ -611,16 +596,16 @@ describe("a table named before readable names", () => {
          expect(scheduled.renamed).toEqual([]);
       });
 
-      it("moves to its readable name when reseeded, and its old table is offered", () => {
-         const moved = deriveSelfInstructions(
+      it("keeps its old name when reseeded too", () => {
+         const reseeded = deriveSelfInstructions(
             c,
             undefined,
             priorEntries,
             context(true),
             PKG,
          );
-         expect(moved.instructions[0].physicalTableName).toMatch(READABLE);
-         expect(moved.renamed.map((t) => t.previousName)).toEqual([legacy]);
+         expect(reseeded.instructions[0].physicalTableName).toBe(legacy);
+         expect(reseeded.renamed).toEqual([]);
       });
    });
 });
@@ -861,7 +846,7 @@ describe("a forced refresh (every scheduled fire)", () => {
       expect(now.a1).not.toBe(recorded);
    });
 
-   it("offers a table named before readable names for reclaim", () => {
+   it("rebuilds a table named before readable names in place, offering nothing", () => {
       const r = deriveSelfInstructions(
          compiled(),
          undefined,
@@ -870,9 +855,8 @@ describe("a forced refresh (every scheduled fire)", () => {
          PKG,
          { forceRefresh: true },
       );
-      expect(r.renamed.map((t) => t.previousName)).toEqual([
-         `summary${LEGACY_PKG}`,
-      ]);
+      expect(names(r).a1).toBe(`summary${LEGACY_PKG}`);
+      expect(r.renamed).toEqual([]);
    });
 });
 
@@ -1165,16 +1149,11 @@ describe("a persisted named query's table", () => {
       );
    });
 
-   it("built under its `_query` name before, is renamed, rebuilt once, and the old one offered for reclaim", () => {
+   it("built under its `_query` name before, keeps that name", () => {
       const legacy = "pa__sales__top_query__p0123abcd";
       const r = run({ q1: prior(legacy, "q1") });
-      expect(names(r).q1).toMatch(/^pa__sales__top__p[0-9a-f]{8}$/);
-      expect(r.carried.q1).toBeUndefined();
-      expect(r.renamed.map((t) => t.previousName)).toEqual([legacy]);
-      // Once: the next run carries the new name.
-      const next = run({ q1: prior(names(r).q1, "q1") });
-      expect(next.carried.q1).toBeDefined();
-      expect(next.renamed).toEqual([]);
+      expect(r.carried.q1).toBeDefined();
+      expect(r.renamed).toEqual([]);
    });
 
    it("keeps a name that ends `_query` because the query's own name does, and a source's", () => {

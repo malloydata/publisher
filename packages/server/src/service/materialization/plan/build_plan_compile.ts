@@ -61,7 +61,6 @@ import type { ModelMaterializer } from "@malloydata/malloy";
  * plan is collected ({@link compileRunKeyChecks}).
  */
 interface KeyCheckInputs {
-   /** Every join_one of every model. */
    joinOneKeys: Set<string>;
    /** Every source keyed on its primary key by a join, with its model's compiler. */
    parentKeyNeeds: {
@@ -73,7 +72,6 @@ interface KeyCheckInputs {
       need: JoinedKeyNeed;
       compile: (text: string) => Promise<string>;
    }[];
-   /** Every declared primary key, by sourceID. */
    primaryKeys: Map<string, string>;
    /** Every declaration's joins, by sourceID, as the first model declaring it has them. */
    joins: Map<string, SourceJoin[]>;
@@ -95,7 +93,6 @@ function emptyKeyCheckInputs(): KeyCheckInputs {
    };
 }
 
-/** Add one compiled model's key-check inputs to `into`. */
 function addKeyCheckInputs(
    into: KeyCheckInputs,
    malloyModel: Parameters<typeof modelDefOf>[0],
@@ -145,8 +142,8 @@ function addKeyCheckInputs(
  * base for nothing), a query source read through a join_many keyed on its
  * primary key, a rollup's base reached by a join on another column, and the
  * key of each join_one a rollup's grain reads, are checked by the rollup's
- * build. Compiles
- * queries, so only a run's plan pays for it: no load reads any of it.
+ * build. Compiles queries, so only a run's plan pays for it: no load reads
+ * any of it.
  */
 async function compileRunKeyChecks(
    parts: BuildPlanParts,
@@ -239,7 +236,6 @@ async function collectPackageParts(
    return parts;
 }
 
-/** `pkg`'s reader of its upstream tables' types for `use`, when it has one. */
 function upstreamReaderOf(
    pkg: BuildPlanPackage,
    use: "load" | "run",

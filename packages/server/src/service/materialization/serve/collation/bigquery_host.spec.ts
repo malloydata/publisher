@@ -142,13 +142,7 @@ async function decline(
       tables: COPY,
       authorRunnable: materializer.loadQuery("run: s -> { group_by: region }"),
       reads: STRING_READS,
-      bind: makeSnapshot(
-         [],
-         {},
-         undefined,
-         undefined,
-         new Map([["h", BYTEWISE_COPY]]),
-      ),
+      bind: makeSnapshot([], {}, undefined, new Map([["h", BYTEWISE_COPY]])),
    });
    return { refusal, sql, asked, unread };
 }

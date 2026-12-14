@@ -40,6 +40,7 @@ import {
    type PlanFindingCode,
 } from "./service/materialization/domain/plan_diagnostic";
 import { LEGS, type Leg } from "./service/materialization/domain/vocabulary";
+import { assertTestSeam } from "./test_seam";
 
 /**
  * Every label below is a closed union whose values are listed in a const array
@@ -74,7 +75,6 @@ export const ANNOTATION_FINDING_CODES = [
    "persist-unparseable",
    "persist-unknown-key",
    "persist-retired-key",
-   "persist-not-materializable",
    "persist-view-invalid",
    "persist-view-unparseable",
    "persist-query-invalid",
@@ -124,6 +124,8 @@ export const ANNOTATION_FINDING_CODES = [
    "filter-unparseable",
    "filter-unknown-key",
    "text-retired",
+   "dbt-retired",
+   "ingest-retired",
    "given-control-unknown-key",
    "dashboard-unknown-key",
    "drill-unknown-key",
@@ -664,13 +666,13 @@ export function recordScheduledFire(
 
 /**
  * Why a query an extract would answer was refused at serve time: its
- * extract's state (`awaiting_build`, `expired`, `refused`, the 409s), what
+ * extract's state (`awaiting_build`, `refused`, the 409s; `expired` is
+ * retired: an extract past its bound answers `SOURCE_REFUSED`), what
  * the query asked of the copy (`refinement`, `timezone`, the 400s), or a
  * destination catalog that could not be read (`catalog_unreadable`, a 503).
  */
 export const EXTRACT_REFUSAL_REASONS = [
    "awaiting_build",
-   "expired",
    "refused",
    "refinement",
    "timezone",
@@ -1106,10 +1108,10 @@ export type CompilePlace = (typeof COMPILE_PLACES)[number];
 
 /**
  * Why a query's pin left a built table out
- * (`publisher_materialization_pin_excluded_total{reason}`): `stale`, past its
- * freshness window, with no fallback that serves it.
+ * (`publisher_materialization_pin_excluded_total{reason}`): `expired`, past
+ * its freshness bound (docs/inputs.md, §5).
  */
-export const PIN_EXCLUSION_REASONS = ["stale"] as const;
+export const PIN_EXCLUSION_REASONS = ["expired"] as const;
 
 /**
  * A simulation's warehouse read (`publisher_materialization_simulation_reads_total`):
@@ -1155,7 +1157,7 @@ const planOmittedCounter = lazyCounter(
       "'unkeyable'|'eligibility_check_failed'|'projection_failed'|" +
       "'rollup_companion_failed'|'rollup_companion_blanking_failed'|" +
       "'materialize_companion_failed'|'persisted_view_companion_failed'|" +
-      "'persist_companion_failed'|'address_shared_across_connections'|" +
+      "'address_shared_across_connections'|" +
       "'upstream_address_shared_across_connections', else 'other').",
 );
 const planFindingsCounter = lazyCounter(
@@ -1292,5 +1294,6 @@ export function recordSimulationReads(
 
 /** Visible for tests. Drops cached instruments so a fresh MeterProvider can capture emissions. */
 export function resetMaterializationTelemetryForTesting(): void {
+   assertTestSeam("resetMaterializationTelemetryForTesting");
    resetInstrumentsForTesting();
 }

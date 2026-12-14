@@ -11,6 +11,7 @@ import { Server } from "http";
 import { components } from "./api";
 import { shutdownSDK } from "./instrumentation";
 import type { ErrorReason } from "./errors";
+import { errorCodeOf } from "./error_code";
 import { isStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
 import { invalidBooleanMessage, parseBooleanParam } from "./query_param_utils";
@@ -20,6 +21,44 @@ export type OperationalState =
 let operationalState: OperationalState = "initializing" as OperationalState;
 let ready: boolean = false;
 let preGracefulShutdownCompleted: boolean = false;
+/** True while the memory governor is stuck; see {@link setMemoryStuckProbe}. */
+let memoryStuck: () => boolean = () => false;
+
+/**
+ * Let readiness fail while the memory governor is stuck on memory it cannot
+ * release (`PackageMemoryGovernor.isStuck`), so the orchestrator routes
+ * elsewhere. `null` detaches it.
+ */
+export function setMemoryStuckProbe(probe: (() => boolean) | null): void {
+   memoryStuck = probe ?? (() => false);
+}
+
+/** When a throwing stuck probe was last logged; probes poll every few seconds. */
+let lastStuckProbeFailureLoggedAt = 0;
+const STUCK_PROBE_FAILURE_LOG_INTERVAL_MS = 60_000;
+
+/** Ready, and not held unready by a stuck memory governor. */
+function isReady(): boolean {
+   if (!ready) return false;
+   try {
+      return !memoryStuck();
+   } catch (err) {
+      // A broken probe must not take the pod out of rotation, but it must be
+      // seen: logged with its code, at most once a minute.
+      const now = Date.now();
+      if (
+         now - lastStuckProbeFailureLoggedAt >=
+         STUCK_PROBE_FAILURE_LOG_INTERVAL_MS
+      ) {
+         lastStuckProbeFailureLoggedAt = now;
+         logger.warn(
+            "The memory governor's stuck probe failed; readiness ignores it",
+            { code: errorCodeOf(err) },
+         );
+      }
+      return true;
+   }
+}
 
 /**
  * Publisher's own database, closed last on shutdown so the next process opens
@@ -96,6 +135,21 @@ export function registerSignalHandlers(
  */
 let shutdownInProgress: Promise<void> | undefined;
 
+/** What runs the moment a shutdown begins; see {@link onShutdownBegin}. */
+const shutdownBeginHooks = new Set<() => void>();
+
+/**
+ * Run `hook` the moment a shutdown begins, whatever began it (SIGTERM, the
+ * composition root's `shutdown()`, a stuck memory governor's exit), before
+ * the drain: for work that must not start once the process is going away,
+ * such as a scheduled materialization fire. A hook that throws is logged and
+ * the shutdown goes on. Returns its unregister.
+ */
+export function onShutdownBegin(hook: () => void): () => void {
+   shutdownBeginHooks.add(hook);
+   return () => void shutdownBeginHooks.delete(hook);
+}
+
 export function drainAndShutdown(
    server: Server | null,
    mcpServer: Server | null,
@@ -103,6 +157,8 @@ export function drainAndShutdown(
    shutdownGracefulCloseTimeoutSeconds: number = 0,
    otherServers: Server[] = [],
    store?: StoreCloser,
+   /** The code the process exits with: non-zero for a shutdown that is a failure (a stuck memory governor). */
+   exitCode: number = 0,
 ): Promise<void> {
    // SIGTERM and the root's shutdown() can both arrive; the second joins the
    // first instead of closing the servers and the SDK again.
@@ -113,6 +169,7 @@ export function drainAndShutdown(
       shutdownGracefulCloseTimeoutSeconds,
       otherServers,
       store,
+      exitCode,
    );
    return shutdownInProgress;
 }
@@ -124,9 +181,19 @@ async function drainThenClose(
    shutdownGracefulCloseTimeoutSeconds: number,
    otherServers: Server[],
    store: StoreCloser | undefined,
+   exitCode: number,
 ): Promise<void> {
    markNotReady();
    operationalState = "draining" as OperationalState;
+   for (const hook of shutdownBeginHooks) {
+      try {
+         hook();
+      } catch (error) {
+         logger.error("A shutdown-begin hook failed", {
+            code: errorCodeOf(error),
+         });
+      }
+   }
    logger.info(
       `Service entering draining state for ${shutdownDrainDurationSeconds} seconds before closing servers...`,
    );
@@ -144,6 +211,7 @@ async function drainThenClose(
       shutdownGracefulCloseTimeoutSeconds,
       otherServers,
       store,
+      exitCode,
    );
 }
 
@@ -160,6 +228,7 @@ export async function performGracefulShutdownAfterDrain(
    shutdownGracefulCloseTimeoutSeconds: number,
    otherServers: Server[] = [],
    store?: StoreCloser,
+   exitCode: number = 0,
 ): Promise<void> {
    const closeServer = (server: Server | null, name: string) =>
       new Promise<void>((resolve) => {
@@ -259,8 +328,83 @@ export async function performGracefulShutdownAfterDrain(
       /* do nothing */
    }
 
-   process.exit(0);
+   process.exit(exitCode);
 }
+
+/**
+ * Resolves once every server has bound its port. A server that never binds
+ * leaves it pending, which is right: such a server ends the process
+ * (main_server.ts fatalListenError), and nothing armed on it should fire.
+ */
+export function whenListening(
+   servers: readonly Pick<Server, "listening" | "once">[],
+): Promise<void> {
+   return Promise.all(
+      servers.map((server) =>
+         server.listening
+            ? Promise.resolve()
+            : new Promise<void>((resolve) =>
+                 server.once("listening", () => resolve()),
+              ),
+      ),
+   ).then(() => undefined);
+}
+
+/**
+ * End a process the memory governor found stuck: through `shutdown`, the
+ * graceful sequence, with a backstop that exits anyway should it hang. A
+ * shutdown already under way (SIGTERM) is left to finish as it is.
+ */
+export function exitStuckProcess(
+   code: number,
+   gracefulCloseTimeoutSeconds: number,
+   shutdown: () => Promise<void>,
+   deps: {
+      draining?: () => boolean;
+      exit?: (code: number) => void;
+      setTimer?: (fn: () => void, ms: number) => void;
+      setExitCode?: (code: number) => void;
+   } = {},
+): void {
+   const setExitCode =
+      deps.setExitCode ??
+      ((c: number) => {
+         process.exitCode = c;
+      });
+   const draining = deps.draining ?? (() => operationalState === "draining");
+   const exit = deps.exit ?? ((c: number) => process.exit(c));
+   const setTimer =
+      deps.setTimer ??
+      ((fn: () => void, ms: number) => {
+         setTimeout(fn, ms).unref?.();
+      });
+   if (draining()) {
+      logger.warn(
+         "PackageMemoryGovernor: stuck, but a shutdown is already under way; leaving it to finish.",
+      );
+      return;
+   }
+   // Should anything end the process before shutdown's own exit (the
+   // backstop is unref'd), it still exits non-zero.
+   setExitCode(code);
+   // The graceful wait, the store's close bound, and the rest of shutdown.
+   // Clamped to the largest delay a timer takes: past it, Node fires at 1 ms.
+   setTimer(
+      () => exit(code),
+      Math.min(
+         (gracefulCloseTimeoutSeconds + STUCK_EXIT_BACKSTOP_MARGIN_SECONDS) *
+            1000,
+         MAX_TIMER_DELAY_MS,
+      ),
+   );
+   void shutdown();
+}
+
+/** The largest delay `setTimeout` honours (2^31 - 1 ms); a larger one fires at once. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+/** How long past the graceful-close wait a stuck exit waits for shutdown before exiting anyway. */
+const STUCK_EXIT_BACKSTOP_MARGIN_SECONDS = 60;
 
 /**
  * Close the store within its bound. Never throws and never waits past the
@@ -378,7 +522,7 @@ export function registerHealthEndpoints(
             livenessState: {
                status: isStoreUnrecoverable() ? "DOWN" : "UP",
             },
-            readinessState: { status: ready ? "UP" : "DOWN" },
+            readinessState: { status: isReady() ? "UP" : "DOWN" },
          },
          groups: ["livenessState", "readinessState"],
       });
@@ -434,6 +578,18 @@ export function registerHealthEndpoints(
       }
       if (!ready) {
          res.status(503).json({ status: "DOWN" });
+         return;
+      }
+      // Stuck on memory it cannot release: out of rotation, and liveness
+      // stays up so the process keeps its own exit as the last resort
+      // (memory.stuckExitAfterMs). Plain readiness, not only strict.
+      if (!isReady()) {
+         res.status(503).json({
+            status: "DOWN",
+            reason: "MEMORY_STUCK",
+            details:
+               "The memory governor is back-pressured on native memory it cannot release; GET /metrics publisher_memory_* and the server log say more.",
+         });
          return;
       }
       const problems = strict.value ? (options.loadProblems?.() ?? []) : [];

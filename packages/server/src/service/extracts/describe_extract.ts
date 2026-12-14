@@ -10,7 +10,8 @@
  * compares exactly and that `#(column) compare="exact"` does not acknowledge.
  *
  * Each dialect that describes is one {@link OriginDescriber} in
- * {@link ORIGIN_DESCRIBERS} (Postgres, BigQuery, DuckDB, Snowflake, SQL Server): it reads the
+ * {@link ORIGIN_DESCRIBERS} (Postgres, BigQuery, DuckDB, Snowflake, SQL Server,
+ * MySQL, Databricks, Trino): it reads the
  * origin's types, and {@link judgeExtractColumns} judges them the same for
  * every dialect. A `publisher` proxy is described by its remote
  * (`proxy_describe.ts`). MotherDuck and any other origin is refused with
@@ -18,20 +19,23 @@
  * query with `extract-origin-unreachable`, so an extract never falls back
  * to Malloy's own types.
  *
- * The one entry is {@link describeExtractColumns}; {@link extractQueryOf}
- * reads what it needs from a compiled query.
+ * The one entry is {@link describeExtractColumns}. The extract binder hands
+ * it a compiled query's SQL through an inspection's metadata read
+ * (`../compile_facts.ts`, `readMetadata`), which keeps the SQL inside it.
  */
 
 import type { Connection } from "@malloydata/malloy";
-import {
-   type ExtractDescribeColumn,
-   extractColumnShapes,
-} from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import { connectionTypeOf } from "../connection_type";
 import {
    BIGQUERY_CAST_TYPES,
    describeBigQueryColumns,
 } from "./bigquery_describe";
+import {
+   DATABRICKS_CAST_TYPES,
+   DATABRICKS_TEMPLATES,
+   describeDatabricksColumns,
+} from "./databricks_describe";
 import { describeDuckdbColumns, DUCKDB_CAST_TYPES } from "./duckdb_describe";
 import {
    DEFAULT_DESCRIBE_TIMEOUT_MS,
@@ -49,10 +53,12 @@ import {
    judgeExtractColumns,
    type OriginColumn,
 } from "./extract_types";
+import { describeMysqlColumns, MYSQL_CAST_TYPES } from "./mysql_describe";
 import {
    describePostgresColumns,
    POSTGRES_CAST_TYPES,
 } from "./postgres_describe";
+import { describeTrinoColumns, TRINO_CAST_TYPES } from "./trino_describe";
 import {
    describeSqlServerColumns,
    SQLSERVER_CAST_TYPES,
@@ -140,6 +146,13 @@ export const ORIGIN_DESCRIBERS: Readonly<Record<string, OriginDescriber>> = {
       describe: describeSqlServerColumns,
       castTypes: SQLSERVER_CAST_TYPES,
    },
+   mysql: { describe: describeMysqlColumns, castTypes: MYSQL_CAST_TYPES },
+   databricks: {
+      describe: describeDatabricksColumns,
+      castTypes: DATABRICKS_CAST_TYPES,
+      templates: DATABRICKS_TEMPLATES,
+   },
+   trino: { describe: describeTrinoColumns, castTypes: TRINO_CAST_TYPES },
 };
 
 /** What every describer writes and reports, together: what a proxy may relay. */
@@ -167,7 +180,7 @@ const PROXY_DUCKDB_UNSUPPORTED =
 export interface ExtractQuery {
    /** The SQL Malloy compiled for the origin. */
    readonly sql: string;
-   /** What the query's IR says of each output column ({@link extractColumnShapes}). */
+   /** What the query's IR says of each output column (`extractColumnShapes`). */
    readonly columns: readonly ExtractDescribeColumn[];
 }
 
@@ -190,19 +203,6 @@ export interface DescribeExtractOptions {
     * refused as an unreachable origin.
     */
    readonly timeoutMs?: number;
-}
-
-/**
- * The {@link ExtractQuery} of `prepared`, a query's `getPreparedQuery()`
- * compiled against its origin connection.
- */
-export function extractQueryOf(prepared: {
-   getPreparedResult(): { sql: string };
-}): ExtractQuery {
-   return {
-      sql: prepared.getPreparedResult().sql,
-      columns: extractColumnShapes(prepared),
-   };
 }
 
 /**

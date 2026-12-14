@@ -7,9 +7,6 @@
  * they are written in and the givens they read, and where each term is
  * written in a file, so a build copy can take it out.
  *
- * Read by the planner (`materialize_plan.ts`) and the build copy
- * (`materialize_build_copy.ts`).
- *
  * Pure.
  */
 
@@ -44,14 +41,12 @@ export function givenWhereNotOwnReason(shown: string): string {
    );
 }
 
-/** `{ declaration }` when there is one, else nothing. */
 export function withDeclaration(declaration: TermUse | undefined): {
    declaration?: TermUse;
 } {
    return declaration ? { declaration } : {};
 }
 
-/** A compiled declaration's location, or undefined when it has none. */
 export function declarationOf(def: SourceDefLike): TermUse | undefined {
    const location = def.location as
       | { url?: unknown; range?: MalloyRange }
@@ -70,7 +65,7 @@ export function declarationOf(def: SourceDefLike): TermUse | undefined {
  * The given-reading `where:` terms of a materialized source (the `given` kind
  * of its classified terms, {@link classifyWhereTerms}), each one its own
  * declaration writes and over stored columns only, or why one is not.
- * See the module comment for why each refusal is one. A term that reads both
+ * A term that reads both
  * a given and the current time is not this function's: rolling_window.ts
  * refuses it.
  */
@@ -192,7 +187,6 @@ export function readTimeTermsOf(
    };
 }
 
-/** A compiled given's name and declaring file, or undefined. */
 function givenDeclarationOf(
    given: unknown,
 ): { name: string; url: string } | undefined {

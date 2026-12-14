@@ -5,14 +5,18 @@ import type express from "express";
 import {
    internalErrorToHttpError,
    logInternalFailure,
+   QueryCancelledError,
    WriteRollbackFailedError,
    WriteRolledBackError,
 } from "../errors";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 
 type RouteHandler = (
    req: express.Request,
    res: express.Response,
+   /** With `cancelOnDisconnect`: aborted when the client goes away. */
+   disconnect?: AbortSignal,
 ) => Promise<unknown> | unknown;
 
 /**
@@ -46,13 +50,42 @@ export function apiRoute(
    {
       status = 200,
       errorBody,
-   }: { status?: number; errorBody?: ErrorBodyShape } = {},
+      cancelOnDisconnect = false,
+   }: {
+      status?: number;
+      errorBody?: ErrorBodyShape;
+      /**
+       * Hand the handler a {@link disconnectSignal}, for work it cancels when
+       * the client goes away (a package load). The cancel itself (the
+       * signal's own reason) is logged as cancelled and answered nothing:
+       * nobody is waiting. Any other failure is answered as usual.
+       */
+      cancelOnDisconnect?: boolean;
+   } = {},
 ): express.RequestHandler {
    return async (req, res) => {
+      const disconnect = cancelOnDisconnect ? disconnectSignal(res) : undefined;
       try {
-         const result = await handler(req, res);
+         const result = await handler(req, res, disconnect);
          if (!res.headersSent) res.status(status).json(result);
       } catch (error) {
+         // Only the cancel itself: any other failure (a 5xx after the load
+         // committed, say) is answered and logged as it always is.
+         if (disconnect?.aborted && error === disconnect.reason) {
+            logger.info("Request cancelled: the client disconnected", {
+               method: req.method,
+               path: req.path,
+               // A body's name only when it is a string: never an object
+               // a caller sent, logged as it is.
+               packageName:
+                  req.params.packageName ??
+                  (typeof req.body?.name === "string"
+                     ? req.body.name
+                     : undefined),
+               code: errorCodeOf(error),
+            });
+            return;
+         }
          sendRouteError(
             res,
             error as Error,
@@ -89,7 +122,8 @@ export function logRefusal(
  * through `refused` (the caller's, so at `warn`), a 5xx at `error` — by the
  * mapping when it logs that class itself, here otherwise (a 503 or 504, say).
  * A 501 is a feature this server lacks, not a fault, so it is not logged; nor
- * is a report write's rollback, which the write logged where it happened.
+ * is a report write's rollback, which the write logged where it happened, nor
+ * a cancelled query, whose client is gone.
  */
 export function sendRouteError(
    res: express.Response,
@@ -101,7 +135,10 @@ export function sendRouteError(
    const { json, status, headers } = internalErrorToHttpError(error, {
       onLogged: () => (logged = true),
    });
-   if (status < 500) {
+   // A cancelled query's client left: nobody reads the answer, so no line.
+   if (error instanceof QueryCancelledError) {
+      // fall through to the (unread) answer
+   } else if (status < 500) {
       refused(status);
    } else if (
       !logged &&

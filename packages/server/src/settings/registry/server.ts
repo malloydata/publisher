@@ -3,7 +3,7 @@
 
 import { DEFAULT_CALLER_HEADER } from "../../constants";
 import { setting } from "../setting";
-import { boolean, integer, oneOf, string, structured } from "../types";
+import { boolean, integer, list, oneOf, string, structured } from "../types";
 
 /** The configuration design's "Server (top level)" table. */
 export const server = [
@@ -70,6 +70,53 @@ export const server = [
       notes: "Maximum requests per minute one client may make to the REST server; over it, requests get `429` with `RateLimit-*` headers until the minute rolls over. Unset or `0` means no limit; any other value must be a non-negative integer or startup fails. `/health*` and `/metrics` are never limited. Clients are told apart by the connection's peer address, so behind a reverse proxy every client shares one bucket: rate-limit at the proxy there, or leave this unset. The MCP port is not covered.",
       defaultText: "`0` (no limit)",
       aliases: { env: ["PUBLISHER_RATE_LIMIT"] },
+   }),
+   setting({
+      key: "refuseOnDrift",
+      type: boolean(),
+      default: true,
+      description:
+         "Refuse the sources of a published version whose inputs fail their binding check.",
+      notes: "A published version compiles against its stored input contract and holds each table it reads to it on every load (docs/inputs.md). On, an input whose check fails is bound to the refusal provider: the sources that read it, and everything that depends on them, answer 409 `SOURCE_REFUSED`, and the rest of the version serves; the source answers again, with no reload, once the check passes. Off is observe mode: every load compiles against the live tables, as before contracts, and the check only reports (`/status` `inputFindings`). It is the switch that turns drift refusal off if it misbehaves.",
+   }),
+   setting({
+      key: "strictPublish",
+      type: boolean(),
+      default: true,
+      description:
+         "Refuse a publish whose load finds an error, with every finding; a warning never refuses.",
+      notes: "A strict load (docs/inputs.md, §4) refuses only on a finding with severity `error`: a publish whose package text is wrong answers 400, and one whose inputs fail their binding check answers 424, each with every finding. A warning (`load-type-field-precision`, `load-contract-large`, and the package warnings a load reports) is returned with the answer and never refuses. A publish request's `strict` query parameter overrides this for that request. A publish request that carries a `contractLocation` places a version its host already accepted, and is not strict unless it says `strict=true`.",
+   }),
+   setting({
+      key: "contractLargeColumns",
+      type: integer({ min: 1 }),
+      default: 5000,
+      description:
+         "Columns above which a version's inferred input contract warns `load-contract-large`.",
+      notes: "A published version's inferred input contract (docs/inputs.md) covers every column of every source it exports, and the columns everything else in it reads. Above this many columns, summed over every table it reads, each load that checks the contract reports the warning `load-contract-large`, naming the column and table counts. It never refuses anything, and there is no cap. Narrow the package's exported sources with `accept:` and `except:` to shrink the contract. Must be a positive integer, or startup fails.",
+   }),
+   setting({
+      key: "contractLocationRoots",
+      type: list({
+         ordered: false,
+         item: {
+            // A gs:// or s3:// bucket with a `/` after it (the whole bucket is
+            // `gs://bucket/`, written so) and a key of non-empty segments, an
+            // absolute path other than `/`, or a Windows drive path other than
+            // the drive alone (`C:\contracts`, either separator); no `..` or
+            // `.` segment, no empty one, no percent-encoding, `?`, `#` or
+            // control character, and a backslash only in a drive path.
+            pattern:
+               // eslint-disable-next-line no-control-regex
+               /^(?![\s\S]*(?:^|[/\\])\.{1,2}(?:[/\\]|$))(?![\s\S]*[%?#\u0000-\u001f\u007f])(?:(?:gs|s3):\/\/[a-z0-9][a-z0-9._-]*\/(?:[^/\\]+(?:\/[^/\\]+)*\/?)?|\/[^/\\]+(?:\/[^/\\]+)*\/?|[A-Za-z]:[/\\][^/\\]+(?:[/\\][^/\\]+)*[/\\]?)$/,
+            expected:
+               "gs://bucket/prefix, s3://bucket/prefix or absolute-path roots (a whole bucket written gs://bucket/; on Windows, C:\\path)",
+         },
+      }),
+      default: [],
+      description:
+         "Where a version's `contractLocation` may be, besides the environment's package storage.",
+      notes: "A host keeps each published version's input contract (docs/inputs.md, section 2) and names it as `contractLocation` on a placement, bind or reload. A `contractLocation` must be under the environment's package storage or under one of these roots: a `gs://bucket/prefix`, an `s3://bucket/prefix` or an absolute local path. A root matches by whole path segments of the same scheme and bucket: `gs://bucket/prefix` admits `gs://bucket/prefix/v1/contract.json`, never `gs://bucket-other/...` or `gs://bucket/prefix2/...`; a whole bucket is written `gs://bucket/`. A location with a `..` or `.` segment is refused, as is an object-store one with an empty segment, percent-encoding or a backslash; a local one is a path as the server's platform reads it (on Windows, `C:\\contracts\\v1.json` or a `file://` URL of one), resolved through its symlinks first and read at the resolved path. A local root is one only where the server's platform reads it as absolute: a drive path such as `C:\\contracts` is accepted everywhere but is a root only on a Windows server, and is ignored elsewhere. Nothing a request names (its `manifestLocation` included) widens this. Empty by default: package storage only. A relative path, `/` or a drive alone, another scheme, a bucket with no `/` after it, an empty segment, a backslash outside a Windows drive path, or a `?`, `#` or control character fails startup.",
    }),
    setting({
       key: "frameAncestors",

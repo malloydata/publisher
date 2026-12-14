@@ -101,11 +101,11 @@ given: ORG :: number is 1
 source: recent is duckdb.sql("select 1 as id, now() as at") -> { where: at > now() - 1 day; select: id } extend { where: id = $ORG }
 `;
 
-const BLANK_STORAGE_SOURCE = `##! experimental.persistence
+const FREE_PARAMETER_SOURCE = `##! experimental { persistence parameters }
 source: orders is duckdb.sql("select 1 as id, 'a' as category")
 
-#@ persist storage=""
-source: by_category is orders -> { group_by: category; aggregate: n is count() }
+#@ persist
+source: by_category(x::number) is orders -> { group_by: category; aggregate: n is count() }
 `;
 
 const ONE_PERSIST_SOURCE = `##! experimental.persistence
@@ -139,19 +139,18 @@ describe("publisher_materialization_eligibility_refused_total", () => {
       ).toBe(ELIGIBILITY_REFUSALS_PER_REFUSED_SOURCE);
    }, 30_000);
 
-   it("counts a source under its wire refusal, when the gates disagree", async () => {
-      // A blank `storage=` is refused for its placement on the wire, and is
-      // database to every other gate.
-      const pkg = await packages.create(BLANK_STORAGE_SOURCE);
+   it("counts a source under its wire refusal", async () => {
+      // An unbound parameter is refused on the wire, whatever its gates say.
+      const pkg = await packages.create(FREE_PARAMETER_SOURCE);
       const outcome = await computePackageBuildPlan(pkg);
       recordEligibilityRefusals(outcome.eligibilityRefused);
       const refused = Object.values(outcome.plan?.refusedSources ?? {});
-      expect(refused.map((r) => r.reason)).toEqual(["empty_storage"]);
+      expect(refused.map((r) => r.reason)).toEqual(["free_parameter"]);
       expect(
          await harness.collectAttributes(
             "publisher_materialization_eligibility_refused_total",
          ),
-      ).toEqual([{ reason: "empty_storage" }]);
+      ).toEqual([{ reason: "free_parameter" }]);
       expect(
          await harness.collectCounter(
             "publisher_materialization_eligibility_refused_total",

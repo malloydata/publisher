@@ -88,9 +88,11 @@ there for the primitive, then follow the application you need.
 | [materialization-v2-plan.md](materialization-v2-plan.md)   | The implementation plan for materialization v2 — `#(materialize)`, `#(rollup)`, routed views, the path report, telemetry and consistency — by phase.                                               |
 | [upgrading-to-0.23.md](upgrading-to-0.23.md) | Upgrade to 0.23.0: what fails the load or warns, which API values changed, and what operators do, by who has to act. |
 | [upgrading-to-0.24.md](upgrading-to-0.24.md) | Upgrade to 0.24.0: which requests now answer 400, which response fields changed, and which configurations fail at startup, by who has to act. |
+| [upgrading-to-0.25.md](upgrading-to-0.25.md) | Upgrading to 0.25 (0.25.0 and the 0.25.1 patch): `#@ persist` on a source read as `#(materialize)`; what a model now builds, refuses or warns, which statuses, materialization values and response fields changed, which configurations fail at load, the DuckDB memory defaults, and what operators do, by who has to act. |
 | [materialization-migration.md](materialization-migration.md) | Moving from `#@ persist` and the retired `#@ preaggregate` to v2's `#(materialize)` and `#(rollup)`: each v1 form, its v2 form, and which work today (v2 is always on). |
 | [preaggregation.md](preaggregation.md)                     | Roll a measure up to a coarse grain with `#(rollup)` so covered queries read a small table — what can be pre-aggregated, what routes, and what it costs.                                                |
 | [query-metadata.md](query-metadata.md)                     | Tag the statements Publisher sends so the backend's own reporting can attribute them — layers, the contract, and correlating an API call with a backend query. Off unless `PUBLISHER_QUERY_METADATA_ENABLED=on`. |
+| [database-sessions.md](database-sessions.md) | Partly built, in review: one session budget per database, reused sessions, login-rate limits, admission by lane, and retries that back off under pressure. |
 | [ducklake.md](ducklake.md)                                 | Attach a DuckLake catalog (read-only), understand catalog-format compatibility, and run offline / air-gapped.                                                                                            |
 | [theming.md](theming.md)                                   | Customize colors, fonts, and light/dark mode.                                                                                                                                                            |
 | [configuration.md](configuration.md)                       | Look up an env var / CLI flag, or tune the OOM guards.                                                                                                                                                   |
@@ -117,9 +119,13 @@ Skeletons, nothing shipped: each records what is decided elsewhere and lists the
 
 | Doc | Read it when you want to… |
 | --- | --- |
-| [freshness.md](freshness.md) | See the freshness and scheduling pass: the keys every stored-table annotation carries, what is decided, and what is open. |
+| [freshness.md](freshness.md) | Freshness and scheduling: what 0.25.0 does, the planned freshness design v1, and where they differ. |
 | [build-runner.md](build-runner.md) | See the proposed build runner: a Publisher started for exactly one build, which never serves queries. |
 | [materialization-architecture.md](materialization-architecture.md) | See the runtime contracts every built table shares (plan, instruction, run, manifest, status, serve verdict) and where today's code departs from them. |
+| [binding-unification-design.md](binding-unification-design.md) | See how stored tables and extracts converge on one binding decision at the query pin and one relation map at SQL generation, and the PR that removes each remaining duplicate. |
+| [semantic-interop.md](semantic-interop.md) | See how other semantic layers (MetricFlow, Apache Ossie, Snowflake semantic views, Databricks metric views) import into Malloy, reconcile, and export back. |
+| [external-pipelines.md](external-pipelines.md) | See the contract every pipeline Publisher runs out of process shares (dlt ingest and dbt): one child process per run, its framing, secrets, identity and cancel. |
+| [dbt.md](dbt.md) | See how Publisher runs dbt-core as a pipeline origin beside dlt, or accepts an external dbt run: in place by default, generations opt-in. |
 
 ## Full public docs
 

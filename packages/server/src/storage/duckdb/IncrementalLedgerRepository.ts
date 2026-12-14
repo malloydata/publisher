@@ -33,6 +33,15 @@ import { DuckDBConnection } from "./DuckDBConnection";
  * Writes are upserts because a boundary has one current value; a retried advance
  * lands on the same row and is a no-op.
  */
+/**
+ * The `storage_destination_name` every row's key holds: '' for a table in its
+ * connection's own warehouse, the only place a stored table lives since the
+ * storage tier was retired (the key cannot carry a NULL; see the schema).
+ * The column stays, so a row an older release wrote in a destination is
+ * never read as this table's.
+ */
+const DATABASE_PLACE = "";
+
 export class IncrementalLedgerRepository {
    constructor(private db: DuckDBConnection) {}
 
@@ -47,9 +56,7 @@ export class IncrementalLedgerRepository {
          [
             environmentId,
             table.connectionName,
-            // '' is the database sentinel the key stores; see the schema comment
-            // for why the key cannot carry a NULL.
-            table.storageDestinationName ?? "",
+            DATABASE_PLACE,
             table.physicalTableName,
          ],
       );
@@ -104,7 +111,7 @@ export class IncrementalLedgerRepository {
             entry.derivedStrategy,
             entry.physicalTableName,
             entry.connectionName,
-            entry.storageDestinationName ?? "",
+            DATABASE_PLACE,
             entry.advancedByMaterializationId,
             now,
             now,
@@ -132,7 +139,7 @@ export class IncrementalLedgerRepository {
          [
             environmentId,
             table.connectionName,
-            table.storageDestinationName ?? "",
+            DATABASE_PLACE,
             table.physicalTableName,
          ],
       );
@@ -171,11 +178,6 @@ function mapRow(row: Record<string, unknown>): IncrementalLedgerEntry {
       derivedStrategy: row.derived_strategy as IncrementalStrategy,
       physicalTableName: row.physical_table_name as string,
       connectionName: row.connection_name as string,
-      storageDestinationName:
-         typeof row.storage_destination_name === "string" &&
-         row.storage_destination_name.length > 0
-            ? row.storage_destination_name
-            : undefined,
       advancedByMaterializationId:
          row.advanced_by_materialization_id != null
             ? (row.advanced_by_materialization_id as string)

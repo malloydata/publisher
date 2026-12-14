@@ -33,7 +33,7 @@ const CALLERS: Record<string, number> = {
    "service/environment.ts:reloadAllModelsForPackage": 2,
    "service/environment.ts:loadRunManifest": 1,
    "service/environment.ts:rebindPackageFromStore": 1,
-   "service/environment.ts:bindManifest": 1,
+   "service/environment.ts:bindManifestUncounted": 1,
 };
 
 function sources(dir: string): string[] {
@@ -96,7 +96,8 @@ describe("Package.reloadAllModels", () => {
       const find = (node: ts.Node): void => {
          if (
             ts.isMethodDeclaration(node) &&
-            node.name.getText() === "reloadAllModels"
+            // reloadAllModels runs this under its deadline.
+            node.name.getText() === "reloadAllModelsBounded"
          ) {
             body = node.body;
          }

@@ -30,6 +30,7 @@
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
+import { isDuckDBRelationMissing } from "../../../relation_errors";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
 import { isFailedRead } from "../domain/types";
 import {
@@ -41,6 +42,7 @@ import {
 import { readTableColumns } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { relationDescribeSQL } from "./warehouse_sql";
+import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
 
 /**
  * How long a `DESCRIBE` or a catalog read may take before it reads as
@@ -86,10 +88,35 @@ export async function readUpstreamSchemas(args: {
    /**
     * False reads a table whose read still fails as failed even when
     * an earlier reading of it is known, for a caller that must tell a table
-    * it read from one it could not (`Package.withdrawChangedUpstreams`).
+    * it read from one it could not (the binding check's read).
     * Default true: the last reading stands in, so no address moves.
     */
    keepLastOnFailure?: boolean;
+   /**
+    * False reads without recording: a table's last reading still answers,
+    * but a reading this call makes is not kept as the table's last one, so
+    * a read a plan does not consume (the binding check's, a capture's)
+    * never moves what a later plan reads. Default true.
+    */
+   recordReading?: boolean;
+   /**
+    * Readings an earlier unrecorded call made, by `upstreamTableKey`, to keep
+    * now as those tables' last readings, read again for nothing: a plan that
+    * consumes a capture's reading records it as its own read would have: a
+    * table that has a last reading keeps it, unless `refresh`.
+    */
+   remember?: Readonly<Record<string, UpstreamSchemaReading>>;
+   /**
+    * The digest of the connection each {@link remember} reading was made
+    * on, by key. A reading made on a connection since replaced (its digest
+    * differs) is not kept: the table is read as if nothing were remembered.
+    */
+   rememberDigests?: Readonly<Record<string, string>>;
+   /**
+    * Filled with the digest of each connection this call read through, by
+    * connection name, for a caller that remembers a reading later.
+    */
+   digestsRead?: Map<string, string>;
    /**
     * Filled with each table whose read failed, by key: whether the
     * failure was a transient database error, and the driver's message
@@ -107,6 +134,7 @@ export async function readUpstreamSchemas(args: {
          const connection = await args.connection(name);
          connections.set(name, connection);
          digests.set(name, String((await connection.getDigest?.()) ?? ""));
+         args.digestsRead?.set(name, digests.get(name)!);
       } catch (err) {
          connections.set(name, undefined);
          connectionFailures.set(name, {
@@ -135,6 +163,37 @@ export async function readUpstreamSchemas(args: {
       const last = readingsOf(connections.get(table.connectionName)!).get(
          cached,
       );
+      const remembered = args.remember?.[key];
+      const rememberedOn = args.rememberDigests?.[key];
+      // A reading made on a connection since replaced is not this
+      // connection's: the table is read as if nothing were remembered.
+      if (
+         remembered &&
+         (rememberedOn === undefined ||
+            rememberedOn === digests.get(table.connectionName))
+      ) {
+         if ("columns" in remembered) {
+            // As the read it stands for would: kept when the table has no
+            // last reading, or under a refresh, which replaces it.
+            const keep = !last || args.refresh;
+            if (keep) {
+               readingsOf(connections.get(table.connectionName)!).set(
+                  cached,
+                  remembered,
+               );
+            }
+            out[key] = keep ? remembered : (last ?? remembered);
+         } else if (!isFailedRead(remembered.unread)) {
+            // What the catalog holds (a table gone, `not_found`): answered
+            // as itself, never the table's last columns, refresh or not.
+            out[key] = remembered;
+         } else {
+            // A failed read: the last reading stands in, as for a read,
+            // a refreshing one included.
+            out[key] = keepLast && last ? last : remembered;
+         }
+         continue;
+      }
       if (last && !args.refresh) {
          out[key] = last;
          continue;
@@ -194,7 +253,7 @@ export async function readUpstreamSchemas(args: {
             ...reading,
             dialect: connections.get(t.table.connectionName)!.dialectName,
          };
-         readings.set(t.cached, reading);
+         if (args.recordReading !== false) readings.set(t.cached, reading);
       } else if (isFailedRead(reading.unread)) {
          const last = keepLast ? readings.get(t.cached) : undefined;
          logger.warn(
@@ -250,19 +309,24 @@ async function readOnce(
          table.table,
          connections.get(table.connectionName)!.dialectName,
       );
-   const catalog = await readTableColumns({
-      tables: tables
-         .filter(({ table }) => describeOf(table) === undefined)
-         .map(({ key, table }) => ({
-            key,
-            connectionName: table.connectionName,
-            tableName: table.table,
-         })),
-      connection: async (name) => connections.get(name)!,
-      // A model's `connection.table('...')` path, resolved as SQL resolves it.
-      foldUnquoted: true,
-      timeoutMs,
-   });
+   const catalog = await inMetadataLane("upstream", () =>
+      readTableColumns({
+         tables: tables
+            .filter(({ table }) => describeOf(table) === undefined)
+            .map(({ key, table }) => ({
+               key,
+               connectionName: table.connectionName,
+               tableName: table.table,
+            })),
+         connection: async (name) => connections.get(name)!,
+         // A model's `connection.table('...')` path, resolved as SQL resolves it.
+         foldUnquoted: true,
+         timeoutMs,
+         // One deadline for every batch: a batch that waited for a worker
+         // or a session gets what is left, not the whole budget again.
+         deadline: Date.now() + timeoutMs,
+      }),
+   );
    const out = new Map<string, TableRead>();
    for (const { key, table } of tables) {
       const describe = describeOf(table);
@@ -337,18 +401,21 @@ async function describeRelation(
    transient?: boolean;
    detail?: string;
 }> {
-   let timer: ReturnType<typeof setTimeout> | undefined;
    let timedOut = false;
    try {
-      const result = await Promise.race([
-         connection.runSQL(describe, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
-         new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-               timedOut = true;
-               reject(new Error("the describe timed out"));
-            }, timeoutMs);
-         }),
-      ]);
+      const result = await withStatementDeadline(
+         timeoutMs,
+         () =>
+            inMetadataLane("upstream", () =>
+               connection.runSQL(describe, {
+                  rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+               }),
+            ),
+         () => {
+            timedOut = true;
+            return new Error("the describe timed out");
+         },
+      );
       const columns = (result.rows as Record<string, unknown>[])
          .map((r) => ({
             name: String(r.column_name ?? ""),
@@ -364,7 +431,7 @@ async function describeRelation(
    } catch (err) {
       // DuckDB's answer for a relation that does not exist ("Catalog Error:
       // Table with name t does not exist!"): what it holds, not a failure.
-      if (/\bdoes not exist\b/i.test(err instanceof Error ? err.message : "")) {
+      if (isDuckDBRelationMissing(err)) {
          return { reading: { unread: "not_found" } };
       }
       logger.warn("Upstream relation could not be described", {
@@ -375,7 +442,5 @@ async function describeRelation(
          transient: isTransientDatabaseError(err),
          detail: err instanceof Error ? err.message : String(err),
       };
-   } finally {
-      clearTimeout(timer);
    }
 }

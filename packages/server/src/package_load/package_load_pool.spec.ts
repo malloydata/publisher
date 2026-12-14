@@ -17,6 +17,7 @@
  * share to keep per-test overhead low and to match the production
  * deployment, where the pool spawns workers up-front and reuses them.
  */
+import { backgroundWorkInFlight } from "../service/background_work";
 import {
    afterAll,
    afterEach,
@@ -39,6 +40,7 @@ import {
    getPackageLoadSchemaCacheBytes,
    getPackageLoadWorkerCount,
    handleWorkerLog,
+   jobCutoffOf,
 } from "./package_load_pool";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
 import { observeUnreturnedPlanFindings } from "./unreturned_plan_findings";
@@ -50,9 +52,12 @@ import {
    DuckDBInstanceUnrecoverableError,
    DuckLakeCatalogUnavailableError,
    internalErrorToHttpError,
+   PackageLoadTimeoutError,
 } from "../errors";
 import { packageLoadFailureStatus } from "../service/package";
 import { loadOutcomeOrThrow } from "../service/package_load_gates";
+import { withPackageLoadDeadline } from "../service/package_load_deadline";
+import { currentSessionScope } from "../service/sessions/scope";
 import { memoryDuckdbConfig } from "../test_helpers/memory_duckdb";
 import { installSettings, withSettings } from "../test_helpers/settings_env";
 import { writeTempPackage } from "../test_helpers/temp_package";
@@ -590,9 +595,14 @@ describe("PackageLoadPool (work for the main thread)", () => {
          jobTimeoutMs?: number;
          mainThreadWorkBudgetMs?: number;
          refusedReadRetry?: RefusedReadRetry;
+         workers?: number;
       } = {},
    ) {
-      const pool = new PackageLoadPool(1, undefined, options);
+      const pool = new PackageLoadPool(
+         options.workers ?? 1,
+         undefined,
+         options,
+      );
       const { malloyConfig, duckdb } = memoryDuckdbConfig();
       const tableFetches: string[][] = [];
       const fetch = duckdb.fetchSchemaForTables.bind(duckdb);
@@ -616,10 +626,40 @@ describe("PackageLoadPool (work for the main thread)", () => {
          await pool.shutdown();
          await duckdb.close();
       };
-      return { duckdb, malloyConfig, tableFetches, load, tearDown };
+      return { duckdb, malloyConfig, pool, tableFetches, load, tearDown };
    }
 
    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+   it("counts this thread's schema read as background work until it settles, past the load's timeout", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "m.malloy"),
+         `source: s is duckdb.table('counted_t')\n`,
+      );
+      const before = backgroundWorkInFlight();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const { duckdb, load, tearDown } = await setUp(() => gate, {
+         jobTimeoutMs: 1_500,
+      });
+      try {
+         await duckdb.runSQL(
+            "create or replace table counted_t as select 1 as a",
+         );
+         // The load's deadline ends its worker; the read on this thread runs on.
+         await load(false).catch(() => undefined);
+         expect(backgroundWorkInFlight()).toBeGreaterThan(before);
+         release();
+         const deadline = Date.now() + 5_000;
+         while (backgroundWorkInFlight() > before && Date.now() < deadline) {
+            await sleep(20);
+         }
+         expect(backgroundWorkInFlight()).toBe(before);
+      } finally {
+         release();
+         await tearDown();
+      }
+   }, 20_000);
 
    it("starts a model once its own imports have compiled, not after unrelated ones (#1566)", async () => {
       // slow's table answers only once importer has asked for its own, and
@@ -694,7 +734,9 @@ source: t is base -> { group_by: a }
             handed.push({ codes: diagnostics.map((d) => d.code), packageName }),
       );
       try {
-         await expect(load(true)).rejects.toThrow(/timed out/);
+         await expect(load(true)).rejects.toThrow(
+            /ran past twice packageLoad\.jobTimeoutMs/,
+         );
          expect(handed).toEqual([
             { codes: ["persist_annotation_unparseable"], packageName: "pkg" },
          ]);
@@ -1754,7 +1796,9 @@ source: orders is duckdb.table('shared_t') extend {
       );
       try {
          await duckdb.runSQL("create or replace table late_t as select 1 as a");
-         await expect(load(false)).rejects.toThrow(/timed out/);
+         await expect(load(false)).rejects.toThrow(
+            /ran past twice packageLoad\.jobTimeoutMs/,
+         );
          // Past the moment the held fetch answers.
          await sleep(4000);
          fs.rmSync(path.join(tempDir, "late.malloy"));
@@ -1767,6 +1811,317 @@ source: orders is duckdb.table('shared_t') extend {
             "fine.malloy",
          ]);
       } finally {
+         await tearDown();
+      }
+   });
+
+   it("fails a job past twice its compile budget with a 504 PACKAGE_LOAD_TIMEOUT, not a retryable 503", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "stuck.malloy"),
+         `source: stuck is duckdb.table('never_answered')\n`,
+      );
+      const { load, tearDown } = await setUp(
+         (tables) =>
+            tables.includes("never_answered")
+               ? new Promise<void>(() => {})
+               : Promise.resolve(),
+         { jobTimeoutMs: 1500 },
+      );
+      try {
+         const failure = await loadOutcomeOrThrow(load(false)).catch(
+            (error: unknown) => error,
+         );
+         expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+         expect((failure as PackageLoadTimeoutError).setting).toBe(
+            "packageLoad.jobTimeoutMs",
+         );
+         expect((failure as PackageLoadTimeoutError).phase).toBe("compiling");
+         const answered = internalErrorToHttpError(failure as Error, {
+            log: false,
+         });
+         expect(answered.status).toBe(504);
+         expect(answered.json.reason).toBe("PACKAGE_LOAD_TIMEOUT");
+         expect(answered.headers?.["Retry-After"]).toBeUndefined();
+      } finally {
+         await tearDown();
+      }
+   });
+
+   it("cancels a job's schema reads when its compile limit stops it, with no load deadline in force", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "stuck.malloy"),
+         `source: stuck is duckdb.table('never_answered')\n`,
+      );
+      let read: AbortSignal | undefined;
+      const { load, tearDown } = await setUp(
+         (tables) => {
+            if (!tables.includes("never_answered")) return Promise.resolve();
+            read = currentSessionScope()?.signal;
+            return new Promise<void>(() => {});
+         },
+         { jobTimeoutMs: 1500 },
+      );
+      try {
+         await expect(load(false)).rejects.toBeInstanceOf(
+            PackageLoadTimeoutError,
+         );
+         // The read the job was waiting on is cancelled, so a Postgres
+         // statement behind it would be cancelled on the database.
+         expect(read).toBeDefined();
+         expect(read!.aborted).toBe(true);
+      } finally {
+         await tearDown();
+      }
+   });
+
+   it("answers a job its limit stopped with the timeout, though one of its reads was refused as busy before", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "m0.malloy"),
+         `source: s0 is duckdb.table('hang_t')\n`,
+      );
+      fs.writeFileSync(
+         path.join(tempDir, "m1.malloy"),
+         `source: s1 is duckdb.table('busy_t')\n`,
+      );
+      const busy =
+         "Connection 'duckdb' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.";
+      const { duckdb, load, tearDown } = await setUp(() => Promise.resolve(), {
+         jobTimeoutMs: 1500,
+      });
+      const realFetch = duckdb.fetchSchemaForTables;
+      let busyAnswered = false;
+      let hangAsked!: () => void;
+      const hanging = new Promise<void>((r) => (hangAsked = r));
+      // One read never answers; the other is refused as busy, only once the
+      // first is out (a refusal answers every later read of the job at once).
+      duckdb.fetchSchemaForTables = async (tables) => {
+         if (Object.values(tables).includes("hang_t")) {
+            hangAsked();
+            return new Promise(() => {});
+         }
+         await hanging;
+         busyAnswered = true;
+         return {
+            schemas: {},
+            errors: Object.fromEntries(
+               Object.keys(tables).map((key) => [key, busy]),
+            ),
+         };
+      };
+      try {
+         const failure = await load(false).catch((error: unknown) => error);
+         expect(busyAnswered).toBe(true);
+         expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      } finally {
+         duckdb.fetchSchemaForTables = realFetch;
+         await tearDown();
+      }
+   });
+
+   it("stops a job at its load's deadline when that comes before twice the compile budget", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "stuck.malloy"),
+         `source: stuck is duckdb.table('never_answered')\n`,
+      );
+      const { load, tearDown } = await setUp(
+         (tables) =>
+            tables.includes("never_answered")
+               ? new Promise<void>(() => {})
+               : Promise.resolve(),
+         { jobTimeoutMs: 600_000 },
+      );
+      const settings = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "3000" },
+      });
+      try {
+         const failure = await withPackageLoadDeadline("pkg", () =>
+            load(false),
+         ).catch((error: unknown) => error);
+         expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+         expect((failure as PackageLoadTimeoutError).setting).toBe(
+            "packageLoad.timeoutMs",
+         );
+         expect((failure as PackageLoadTimeoutError).phase).toBe("compiling");
+      } finally {
+         settings.restore();
+         await tearDown();
+      }
+   });
+
+   it("terminates a running job when its load is cancelled, answers its schema reads under the load's signal, and serves the next load on a new worker", async () => {
+      const stuckPath = path.join(tempDir, "stuck.malloy");
+      fs.writeFileSync(
+         stuckPath,
+         `source: stuck is duckdb.table('never_answered')\n`,
+      );
+      const signals: (AbortSignal | undefined)[] = [];
+      let asked!: () => void;
+      const reading = new Promise<void>((r) => (asked = r));
+      const { load, tearDown } = await setUp((tables) => {
+         if (!tables.includes("never_answered")) return Promise.resolve();
+         signals.push(currentSessionScope()?.signal);
+         asked();
+         return new Promise<void>(() => {});
+      });
+      const controller = new AbortController();
+      const why = new Error("client disconnected");
+      try {
+         const loading = withPackageLoadDeadline("pkg", () => load(false), {
+            disconnect: controller.signal,
+         });
+         await reading;
+         // The worker's read ran under the load's signal, so a Postgres
+         // statement it sent would be cancelled with it.
+         expect(signals).toHaveLength(1);
+         expect(signals[0]).toBeDefined();
+         expect(signals[0]!.aborted).toBe(false);
+         controller.abort(why);
+         await expect(loading).rejects.toBe(why);
+         expect(signals[0]!.aborted).toBe(true);
+         // No orphan: the worker that ran it is stopped, and the next load
+         // gets another one.
+         fs.rmSync(stuckPath);
+         fs.writeFileSync(
+            path.join(tempDir, "fine.malloy"),
+            `source: fine is duckdb.sql("select 1 as a")\n`,
+         );
+         const outcome = await load(false);
+         expect(outcome.models.map((m) => m.modelPath)).toEqual([
+            "fine.malloy",
+         ]);
+      } finally {
+         await tearDown();
+      }
+   });
+
+   it("takes a queued job off the queue when its load is cancelled, before any worker runs it", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "stuck.malloy"),
+         `source: stuck is duckdb.table('never_answered')\n`,
+      );
+      let asked!: () => void;
+      const reading = new Promise<void>((r) => (asked = r));
+      const { load, pool, tableFetches, tearDown } = await setUp((tables) => {
+         if (!tables.includes("never_answered")) return Promise.resolve();
+         asked();
+         return new Promise<void>(() => {});
+      });
+      const queue = (pool as unknown as { queue: unknown[] }).queue;
+      const first = new AbortController();
+      const second = new AbortController();
+      try {
+         // The pool's one worker is busy with the first load.
+         const running = withPackageLoadDeadline("pkg", () => load(false), {
+            disconnect: first.signal,
+         });
+         running.catch(() => undefined);
+         await reading;
+         const queued = withPackageLoadDeadline("pkg", () => load(false), {
+            disconnect: second.signal,
+         });
+         // Queued behind the busy worker.
+         while (queue.length === 0) await sleep(10);
+         const why = new Error("client disconnected");
+         second.abort(why);
+         await expect(queued).rejects.toBe(why);
+         // Taken off the queue while the worker is still busy, not skipped
+         // later when a worker frees.
+         expect(queue).toHaveLength(0);
+         // It never reached a worker: only the first load read a table.
+         expect(tableFetches).toHaveLength(1);
+         first.abort(new Error("done"));
+         await expect(running).rejects.toThrow("done");
+      } finally {
+         await tearDown();
+      }
+   });
+
+   it("loads every package of a boot queue deeper than the deadline: a load nobody waits on starts it at dispatch", async () => {
+      // Each load waits 700 ms on its own read of the table (no worker cache,
+      // no refresh to share): four queued behind the one worker take about
+      // 2.8 s, so the last ones wait past the 1.5 s deadline before a
+      // worker takes them.
+      fs.writeFileSync(
+         path.join(tempDir, "slow.malloy"),
+         `source: slow is duckdb.table('slow_t')\n`,
+      );
+      const settings = installSettings({
+         env: {
+            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "1500",
+            PACKAGE_LOAD_SCHEMA_CACHE_BYTES: "0",
+         },
+      });
+      const { duckdb, load, tableFetches, tearDown } = await setUp(
+         (tables) =>
+            tables.includes("slow_t") ? sleep(700) : Promise.resolve(),
+         { jobTimeoutMs: 600_000 },
+      );
+      try {
+         await duckdb.runSQL("create or replace table slow_t as select 1 as a");
+         // Warm the worker, so its start does not count against any load.
+         await load(false);
+         const reads = () =>
+            tableFetches.filter((t) => t.includes("slow_t")).length;
+         const before = reads();
+         const started = performance.now();
+         const outcomes = await Promise.all(
+            [1, 2, 3, 4].map(() =>
+               withPackageLoadDeadline("pkg", () => load(false)),
+            ),
+         );
+         // Every load read the table itself, one after another, so the
+         // last waited in the queue past its 1.5 s from the start.
+         expect(reads() - before).toBe(4);
+         expect(performance.now() - started).toBeGreaterThan(2000);
+         for (const outcome of outcomes) {
+            expect(outcome.models.map((m) => m.compilationError)).toEqual([
+               undefined,
+            ]);
+         }
+      } finally {
+         settings.restore();
+         await tearDown();
+      }
+   });
+
+   it("counts a request load's wait for a worker against its deadline", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "stuck.malloy"),
+         `source: stuck is duckdb.table('held_t')\n`,
+      );
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      let asked!: () => void;
+      const reading = new Promise<void>((r) => (asked = r));
+      const { duckdb, load, tableFetches, tearDown } = await setUp((tables) => {
+         if (!tables.includes("held_t")) return Promise.resolve();
+         asked();
+         return held;
+      });
+      const settings = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "800" },
+      });
+      try {
+         await duckdb.runSQL("create or replace table held_t as select 1 as a");
+         // The one worker is busy with a job outside any load's deadline.
+         const running = load(false);
+         await reading;
+         // A publish or reload request queued behind it.
+         const failure = await withPackageLoadDeadline(
+            "pkg",
+            () => load(false),
+            { startedAt: performance.now() },
+         ).catch((error: unknown) => error);
+         expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+         expect((failure as PackageLoadTimeoutError).phase).toBe(
+            "waiting for a package-load worker",
+         );
+         expect(tableFetches).toHaveLength(1);
+         release();
+         await expect(running).resolves.toBeDefined();
+      } finally {
+         settings.restore();
+         release();
          await tearDown();
       }
    });
@@ -1798,7 +2153,9 @@ source: orders is duckdb.table('shared_t') extend {
                throw new Error("The first load should have timed out");
             },
             (error: Error) => {
-               expect(error.message).toMatch(/timed out/);
+               expect(error.message).toMatch(
+                  /ran past twice packageLoad\.jobTimeoutMs/,
+               );
                fs.rmSync(stuckPath);
                return load(false);
             },
@@ -2047,5 +2404,23 @@ describe("PackageLoadPool spawning inside withoutMetrics", () => {
          expect(metricsAreSuppressed()).toBe(true);
       });
       expect(seen).toEqual([false]);
+   });
+});
+
+describe("a job's cutoff", () => {
+   it("is the earlier of twice the compile budget and the load's deadline, however long both are", () => {
+      // Both past what one timer takes (2^31 - 1 ms): the job's comes first.
+      expect(jobCutoffOf(0, 2_400_000_000, 3_000_000_000)).toEqual({
+         at: 2_400_000_000,
+         setting: "packageLoad.jobTimeoutMs",
+      });
+      expect(jobCutoffOf(0, 3_000_000_000, 2_400_000_000)).toEqual({
+         at: 2_400_000_000,
+         setting: "packageLoad.timeoutMs",
+      });
+      expect(jobCutoffOf(1000, 240_000, undefined)).toEqual({
+         at: 241_000,
+         setting: "packageLoad.jobTimeoutMs",
+      });
    });
 });

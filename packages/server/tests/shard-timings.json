@@ -189,7 +189,6 @@
     "src/service/compile_scopes.spec.ts": 2573,
     "src/service/configured_publish_retry.spec.ts": 3,
     "src/service/connection.spec.ts": 5223,
-    "src/service/connection_compile_only.spec.ts": 2,
     "src/service/connection_config.spec.ts": 271,
     "src/service/connection_federation.spec.ts": 23,
     "src/service/connection_fingerprint.spec.ts": 3,

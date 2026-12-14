@@ -84,8 +84,77 @@ curl -s http://localhost:4000/api/v0/environments | jq '.[].name'    # → list 
 - **`throttled`** — the memory governor has hit its back-pressure limit and is rejecting new package
   loads and queries to stay under `PUBLISHER_MEMORY_MAX_BYTES`. Already-loaded packages remain
   serviceable; the control plane should treat the worker as unhealthy for new load until memory
-  drops. Only reported when the memory governor is enabled (see
-  [configuration.md](configuration.md#operational-tuning-oom-guards)).
+  drops. While it holds, the governor gives memory back (it flushes DuckDB's allocator, squeezes idle
+  unlocked DuckDB instances and, when it lasts a minute, unloads idle non-`latest` package versions),
+  so it can clear on its own. Only reported when the memory governor is enabled (see
+  [configuration.md](configuration.md#operational-tuning-oom-guards)). A governor that cannot get
+  out of it on its own fails readiness, then exits: see
+  [a memory governor stuck on native memory](#a-memory-governor-stuck-on-native-memory).
+
+### A memory governor stuck on native memory
+
+The memory governor, on whenever `memory.maxBytes` is set (`PUBLISHER_MEMORY_MAX_BYTES`,
+`--memory-max-bytes` or the config file), refuses new queries and package loads with `503` once RSS
+crosses its high-water mark, and admits them again below the low-water mark (with
+`memory.backpressureEnabled` off it only samples and reports, refuses nothing, and is never stuck).
+Refusing work releases
+nothing. When the memory above the mark is the JS heap, the collector reclaims it once nothing new
+arrives. When it is native memory, DuckDB's buffers and the pages its allocator keeps, nothing
+running means nothing frees it, and the pod would answer `503` for good.
+
+The governor counts itself stuck when all of these hold for `memory.stuckReadinessAfterMs`
+(`PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS`, default 10 minutes):
+
+- back-pressure is active;
+- native memory (RSS less the heap in use, `publisher_memory_native_bytes`) outweighs the heap;
+- no work is in flight at any sample: a query, until its handler ends the response or settles (even
+  after its client went away), a package load, dry run, build-plan
+  re-derivation, container check or read, manifest bind, a version's table reclaim, an environment
+  being added, an admin table load,
+  a materialization run from its create until it settles, or a retrieval index build. A query that
+  begins under back-pressure counts once it has run a second: admission refuses queries and loads
+  within milliseconds, so traffic a load balancer keeps sending does not hold the pod in the window,
+  while a request that proceeds (a compile, a `sqlSource` read) still counts. Readiness never fails,
+  and the process never exits, on a sample at which such a request has just begun: the decision
+  waits for the next sample;
+- RSS has not fallen by 5% or more below where the window began. A smaller fall does not count:
+  readiness stays down and the exit wait runs on.
+
+Any sample that breaks one starts the window again, so the waits run from when every condition last
+began to hold, not from when back-pressure set in. Work that never settles (a database read that
+hangs with no timeout of its own) holds the rule off for as long as it hangs: the pod then keeps
+refusing, as it did before this rule, and restarting it is the operator's call. Stuck, it:
+
+1. fails `GET /health/readiness` with `503 {"status":"DOWN","reason":"MEMORY_STUCK"}`, sets
+   `publisher_memory_stuck` to `1`, and logs a warning with RSS, heap, native and the open DuckDB
+   instances by owner. The orchestrator stops routing to the pod only if it probes readiness: on
+   Kubernetes, give the container a `readinessProbe` on `/health/readiness`;
+2. if still stuck `memory.stuckExitAfterMs` (`PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS`, default 20
+   minutes) later, so with the default waits at least 30 minutes after the conditions first held (the
+   sum of the two waits as configured), logs an error with the
+   same figures and shuts down as SIGTERM does, minus the drain (access records and telemetry
+   flushed, the store closed), exiting with code `1`; a shutdown that hangs is cut off 60 seconds
+   past `PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS`. Liveness stays `200` throughout: the
+   exit is the restart. A SIGTERM shutdown already under way is left to finish, and until the server
+   has bound its listeners the exit is not armed: a governor stuck during startup only fails
+   readiness.
+
+**Something has to restart it.** Kubernetes does, and so does Docker with a restart policy
+(`--restart unless-stopped`). A server started by hand, or under a supervisor that does not restart
+it, stays down after the exit: set `memory.stuckExitAfterMs` to `0` there. The flag
+`--memory-stuck-exit-after-ms` wins over the variable, which wins over the config file, so set it
+wherever the server reads it, and pass no nonzero flag. Both waits run on a monotonic clock, so a
+wall-clock step neither shortens nor stretches them.
+
+It clears, and readiness passes again, when back-pressure clears, RSS falls by 5% or more, or work
+starts. `memory.stuckExitAfterMs` at `0` keeps a stuck pod running and unready (to take a heap or core
+dump, say); `memory.stuckReadinessAfterMs` at `0` turns the rule off. Neither does anything while
+`memory.maxBytes` is unset or `0`. A restart is the cure for a symptom: set
+`PUBLISHER_DUCKDB_MEMORY_LIMIT` so the DuckDB instances together fit under the governor's ceiling
+([performance.md](performance.md#duckdb-memory-the-limit-and-the-process)), and alert on
+`publisher_memory_stuck`. `publisher_duckdb_memory_bytes` reports what DuckDB's buffer managers hold,
+not everything DuckDB's allocator keeps, and an instance it could not read is counted in
+`publisher_duckdb_memory_unread_instances` instead: a low reading there does not clear DuckDB.
 
 ### `serving` does not mean everything loaded
 
@@ -124,6 +193,62 @@ A probe can ask the same question: `GET /health/readiness?strict=true` answers `
 entry's environment and package (the causes stay on `/status`), while anything is in `loadErrors`,
 where plain `/health/readiness` stays `200` once the server is ready
 ([readiness probes](configuration.md#readiness-probes)).
+
+### A load that runs out of time
+
+One deadline bounds each package load, `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS` (by default twice
+`PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`, 4 minutes), until the package is committed. A request load (a
+publish, a dry run, a reload, an MCP `reload_package`) counts from the request's arrival, so the fetch
+of the package's location and the waits for the package's lock and for a package-load worker count
+against it. A load nobody waits on (a boot load, a watch-mode recompile, a background retry, a
+manifest bind's recompile) counts from when a package-load worker takes its job, so a boot whose
+packages queue behind one worker loads every one of them however deep the queue. Until a worker takes
+its job, such a load's fetch and lock wait are not bounded. The first load of a published version is the exception: every request and query
+needing that version shares it, and it counts from its own start, so restoring its files and its waits
+for the files lock and for a worker count against it. A request that runs out of time waiting on it
+answers 504 and stops waiting; the shared load keeps its own deadline and, if it finishes, serves later
+requests. So is the copy a manifest bind loads beside the one served (a bind naming another contract
+location): it counts from its own start, and when it runs out of time the bind answers 504, the copy
+served keeps serving, and the version's manifest and contract location are put back.
+Either way it covers the compile and its schema reads, and the work after it.
+Separately, a compile still running at twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` has its worker
+stopped.
+
+At either bound the load is cancelled: the git clone is killed and an S3 request aborted, the worker
+job is taken off the queue or its worker terminated, and a cancel is sent to the database for each
+Postgres statement it sent. The cancel is an attempt: one that does not reach the database (its
+connection fails first) leaves that statement running on its session until it finishes. Nothing is
+committed, so a package that was serving keeps serving what it served before, with one exception: a
+publish of a version this server already holds with a new `manifestLocation` records the location
+before the version loads, and a load that then runs out of time leaves it recorded (the 504's message
+says so).
+
+Some work is not cancelled, and is only no longer waited on, or still waited on:
+
+- **A GCS download** is no longer waited on, but its request runs on until it finishes: the GCS client
+  takes no cancel.
+- **A `.zip` archive's extraction** (from S3, GCS or a local path) and **a local directory's copy** run
+  to the end, and the load answers once they have finished.
+- **A published version reclaiming what a deleted predecessor of the same id owed** runs to the end
+  before the load answers.
+- **A statement on a database other than Postgres** (DuckDB, BigQuery, Snowflake and the rest) is not
+  cancelled: it runs to its end on the database. The load still answers promptly, because a schema
+  read the worker sent ends with the worker, which is terminated, and a main-thread phase stops being
+  waited on at its next phase check, so the answer can overshoot the deadline by that one step.
+
+None of these commits anything (the recorded `manifestLocation` above is the one exception). A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
+the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
+worker`, `compiling`, and so on) and the setting. A boot or watch load reports the same message in
+`loadErrors`, with `codes: ["package-load-timeout"]`. A publish, a reload or an MCP `reload_package`
+whose client disconnects is cancelled the same way, logged as cancelled and answered nothing. A reload
+of a package not loaded yet loads it first as a load of its own: a disconnect during that first load
+only stops the request's wait, and the first load runs on. A report write whose reload runs out of
+time puts the previous text back and reloads it under a deadline of its own, then answers the same
+`504`, so it can hold its client for up to about twice `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`.
+
+A package that needs longer, or a database that answers its schema reads slowly, needs a higher
+`PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`; raise `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` too when the message
+says the compile ran out.
 
 ### Recovering from a fatal DuckDB error
 
@@ -204,8 +329,8 @@ The cap holds connections down; it does not bound memory. An abandoned instance 
 frees its buffer pool: each keeps up to its `memory_limit` until a restart. The in-memory catalog instances measured
 held about 50 MiB of buffer pool each when they died; file-backed and pooled-destination instances were not
 measured. The worst case is the abandoned count times `memory_limit`, on top of the live instances, and the count
-keeps rising past the cap. Left unset, `memory_limit` is about 80% of the container's memory for each instance, so
-set `PUBLISHER_DUCKDB_MEMORY_LIMIT`, and alert on any non-zero `publisher_duckdb_abandoned_instances`: each one is
+keeps rising past the cap. Left unset, `memory_limit` is derived from the memory ceiling (half of it, split across
+`duckdb.memoryBudgetInstances`); under `off` it is about 80% of the container's memory for each instance. Alert on any non-zero `publisher_duckdb_abandoned_instances`: each one is
 kept until a restart.
 
 Only Publisher's own database takes the whole process down: when `publisher.db` fails to reopen twice, or fails

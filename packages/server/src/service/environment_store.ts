@@ -1,7 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { codesOfLines } from "./annotation_reader";
+import { observeRefusedHandles } from "./inputs/inputs_metrics";
+import type { VersionContractStore } from "../storage/DatabaseInterface";
+import {
+   enterLoadPhase,
+   packageLoadSignal,
+   throwIfLoadAborted,
+} from "./package_load_deadline";
+import { codesOfLines, joinLoadMessages } from "./annotation_reader";
 import { initFailedLine, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
 import { Mutex } from "async-mutex";
@@ -35,6 +42,7 @@ import {
    PackageNotFoundError,
    PublisherConfigError,
    withFilesystemPath,
+   PackageLoadTimeoutError,
 } from "../errors";
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { errorCodeOf } from "../error_code";
@@ -106,9 +114,15 @@ import { refuseUnderSimulation } from "./simulation";
 import { VersionStore } from "./versions/version_store";
 import { runStoreBindingResolverFor } from "./versions/materialization_scope";
 import { keptTablesResolverFor } from "./materialization";
+import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
 import { destinationSessionsReady } from "./destination_sessions";
+import {
+   duckDBMemoryOvercommit,
+   warnIfDuckDBMemoryOvercommitted,
+} from "./duckdb_memory_budget";
+import type { UnloadCandidate } from "./duckdb_memory_release";
 import type {
    ConnectionAdmin,
    EnvironmentAdmin,
@@ -129,6 +143,7 @@ import {
    parseGitHubUrl,
    resolvePackageLocation,
 } from "./package_sources";
+import { sessionBroker } from "./sessions/instance";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
@@ -220,11 +235,9 @@ export function unrecoverableEntries(
  *   carries `transient`, `attempts` and `lastError`.
  * - A package that serves, but not from the current state (`stale: true`):
  *   its latest reload failed to compile, or a recompile kept a file's last
- *   good model; a version's rebind or a manifest bind a transient error
- *   stopped for the whole window (`transient`, `attempts`, `lastError`); or
- *   its stored tables serve over an upstream a transient error left unread
- *   (`transient`, `sources`, `lastError`), until a read succeeds. One entry
- *   per package: its messages joined, `transient` when any part is.
+ *   good model; or a version's rebind or a manifest bind a transient error
+ *   stopped for the whole window (`transient`, `attempts`, `lastError`). One
+ *   entry per package: its messages joined, `transient` when any part is.
  */
 export function packageLoadProblems(
    environmentName: string,
@@ -234,7 +247,6 @@ export function packageLoadProblems(
       | "getFailedExtractFindings"
       | "getStaleCompileErrors"
       | "getExhaustedTransientFailures"
-      | "getKeptUnreadUpstreams"
    >,
 ): LoadError[] {
    const loadErrors: LoadError[] = [];
@@ -268,23 +280,25 @@ export function packageLoadProblems(
             environment: environmentName,
             package: packageName,
             stale: true,
+            // A part's own coded lines, though it is the entry's only part.
+            ...codesField(part.message ?? ""),
             ...part,
          });
          return;
       }
-      entry.message = [entry.message, part.message]
-         .filter((m) => m !== undefined && m !== "")
-         .join(" ");
+      entry.message = joinLoadMessages(
+         [entry.message, part.message].filter(
+            (m): m is string => m !== undefined,
+         ),
+      );
+      // Every part's codes, wherever its coded line landed.
+      const codes = codesField(entry.message).codes;
+      if (codes) entry.codes = codes;
       if (part.transient) {
          entry.transient = true;
          entry.lastError = part.lastError ?? entry.lastError;
          if (part.attempts !== undefined) {
             entry.attempts = Math.max(entry.attempts ?? 0, part.attempts);
-         }
-         if (part.sources !== undefined) {
-            entry.sources = [
-               ...new Set([...(entry.sources ?? []), ...part.sources]),
-            ].sort();
          }
       }
       entry.failedAt ??= part.failedAt;
@@ -305,27 +319,22 @@ export function packageLoadProblems(
    for (const t of transient) {
       if (!t.serving) continue;
       const tried = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
+      // Only the last failure is kept, so only it is described: the attempts
+      // before it may have failed another way. A recompile that ran out of
+      // time is said as such, not as a database's error.
+      const last =
+         t.failure.lastErrorObject instanceof PackageLoadTimeoutError
+            ? "its last attempt's recompile ran out of time"
+            : "its last attempt failed on a transient database error";
+      const expired = `the retry window expired (${tried}) and ${last}`;
       const message =
          t.work === "rebind"
-            ? `Version ${t.versionId} could not be rebound from the store: a transient database error stopped every attempt for the whole retry window (${tried}), so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
-            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: a transient database error stopped every attempt for the whole retry window (${tried}), so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
+            ? `Version ${t.versionId} could not be rebound from the store: ${expired}, so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
+            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: ${expired}, so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
       add(t.packageName, {
          message,
          failedAt: t.failure.failedAt,
          ...transientFields(t.failure),
-      });
-   }
-   for (const kept of environment.getKeptUnreadUpstreams()) {
-      add(kept.packageName, {
-         message:
-            `${kept.versionId !== undefined ? `Version ${kept.versionId}: ` : ""}` +
-            `an upstream table of ${kept.sources.join(", ")} could not be read for a transient reason (upstream_unread), so ` +
-            `${kept.sources.length === 1 ? "it keeps" : "they keep"} serving the stored tables built before, ` +
-            `unchecked against the warehouse, until a read succeeds.`,
-         failedAt: kept.since,
-         transient: true,
-         sources: kept.sources,
-         ...(kept.lastError !== undefined ? { lastError: kept.lastError } : {}),
       });
    }
    loadErrors.push(...serving.values());
@@ -705,6 +714,14 @@ export class EnvironmentStore
     */
    constructor(serverRootPath: string, deps: EnvironmentStoreDeps = {}) {
       this.serverRootPath = serverRootPath;
+      // The inputs bound to the refusal provider, read per scrape.
+      observeRefusedHandles(() => {
+         let n = 0;
+         for (const environment of this.environments.values()) {
+            n += environment.refusedInputCount();
+         }
+         return n;
+      });
       this.packageSources = new PackageSources(deps, (location) =>
          this.resolveLocalPath(location),
       );
@@ -775,6 +792,14 @@ export class EnvironmentStore
       for (const env of this.environments.values()) {
          env.setMemoryGovernor(governor);
       }
+   }
+
+   /**
+    * Package loads running now, across every environment, a deleted one's
+    * included (see Environment.packageLoadsRunning).
+    */
+   public packageLoadsInFlight(): number {
+      return Environment.packageLoadsRunning();
    }
 
    /**
@@ -1483,6 +1508,11 @@ export class EnvironmentStore
          // Every environment's destinations are registered now: one check
          // of their sessions against the native pool, not one per load.
          destinationSessionsReady();
+         // Every configured package is loaded now: one sum of the DuckDB
+         // instances' memory caps against the ceiling.
+         warnIfDuckDBMemoryOvercommitted(
+            this.loadedPackageCopiesWithUnopenedSandbox(),
+         );
          this.emitReadinessLine();
       } catch (error) {
          markNotReady();
@@ -1743,6 +1773,11 @@ export class EnvironmentStore
       );
       this.attachHooks(environment, VERSION_HOOKS);
       environment.bindVersions(repository, environmentId, {
+         // A standalone server keeps its versions' input contracts in its
+         // own store (docs/inputs.md, §2).
+         ...(versionContractStoreOf(repository)
+            ? { contracts: versionContractStoreOf(repository) }
+            : {}),
          downloaderFor: (packageName, location) => (stagingPath) =>
             this.downloadPackageInto(
                environmentName,
@@ -1825,12 +1860,16 @@ export class EnvironmentStore
       packageLocation: string,
       targetPath: string,
    ): Promise<void> {
+      // A package load's fetch, cancelled with the load.
+      enterLoadPhase("fetching the package");
       await this.packageSources.fetchForPublish(
          environmentName,
          packageName,
          packageLocation,
          targetPath,
+         packageLoadSignal(),
       );
+      throwIfLoadAborted();
    }
 
    /**
@@ -2703,6 +2742,33 @@ export class EnvironmentStore
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
       }
+      // Absent, not empty, while no brokered database is held.
+      const databases = sessionBroker().status();
+      if (databases.length > 0) {
+         status.databases = databases;
+      }
+      // The binding check's findings (docs/inputs.md, §4): reported only.
+      // Absent, not empty, when every checked version matches its contract.
+      const inputFindings = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .inputFindingsForStatus()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (inputFindings.length > 0) {
+         status.inputFindings = inputFindings;
+      }
+      // The versions serving with refused sources (docs/inputs.md, §6).
+      // Absent, not empty, when nothing is refused.
+      const degraded = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .degradedForStatus()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (degraded.length > 0) {
+         status.degraded = degraded;
+      }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
          status.emptyReason = this.unconfiguredNotice;
@@ -2710,6 +2776,59 @@ export class EnvironmentStore
       if (this.initError) {
          status.initError = this.initError;
       }
+      const overcommit = duckDBMemoryOvercommit(
+         this.loadedPackageCopiesWithUnopenedSandbox(),
+      );
+      if (overcommit) {
+         status.duckdbMemoryOvercommit = overcommit;
+      }
+   }
+
+   /**
+    * Package copies held in memory across every environment whose sandbox
+    * is built but not yet open (Environment.loadedPackageCopiesWithUnopenedSandbox).
+    * Loads nothing.
+    */
+   public loadedPackageCopiesWithUnopenedSandbox(): number {
+      let copies = 0;
+      for (const environment of this.environments.values()) {
+         copies += environment.loadedPackageCopiesWithUnopenedSandbox();
+      }
+      return copies;
+   }
+
+   /**
+    * Every loaded version memory pressure might unload, across environments,
+    * with what pins it (Environment.versionUnloadCandidates). Loads and reads
+    * nothing.
+    */
+   public versionUnloadCandidates(): UnloadCandidate[] {
+      const candidates: UnloadCandidate[] = [];
+      for (const [environmentName, environment] of this.environments) {
+         for (const version of environment.versionUnloadCandidates()) {
+            candidates.push({
+               environmentName,
+               packageName: version.packageName,
+               versionId: version.versionId,
+               lastUsedAt: version.lastUsedAt,
+               mayBeLatest: version.mayBeLatest,
+               pinned: version.pinned,
+            });
+         }
+      }
+      return candidates;
+   }
+
+   /** Unload one loaded version to free its memory (Environment.unloadVersionForMemory). */
+   public unloadVersionForMemory(
+      candidate: Pick<
+         UnloadCandidate,
+         "environmentName" | "packageName" | "versionId"
+      >,
+   ): void {
+      this.environments
+         .get(candidate.environmentName)
+         ?.unloadVersionForMemory(candidate.packageName, candidate.versionId);
    }
 
    /** Why initialization failed, or null when it did not (or has not yet). */
@@ -2885,7 +3004,16 @@ export class EnvironmentStore
     * load, and `request`, a failed request, otherwise. A read that loads or
     * reloads from config passes its own.
     */
-   public async addEnvironment(
+   public addEnvironment(
+      ...args: Parameters<EnvironmentStore["addEnvironmentUncounted"]>
+   ): ReturnType<EnvironmentStore["addEnvironmentUncounted"]> {
+      // Counted for the memory governor: its packages download and load
+      // before the environment joins the map packageLoadsInFlight reads.
+      return trackBackgroundWork(() => this.addEnvironmentUncounted(...args));
+   }
+
+   /** {@link addEnvironment}'s body. */
+   private async addEnvironmentUncounted(
       environment: ApiEnvironment,
       skipInitialization: boolean = false,
       {
@@ -3552,4 +3680,16 @@ export class EnvironmentStore
          );
       }
    }
+}
+
+/** `repository`'s version contract store, when it keeps one. */
+function versionContractStoreOf(
+   repository: Partial<VersionContractStore>,
+): VersionContractStore | undefined {
+   return repository.getVersionContract &&
+      repository.putCapturedVersionContract &&
+      repository.setVersionContractLocation &&
+      repository.deleteVersionContract
+      ? (repository as VersionContractStore)
+      : undefined;
 }

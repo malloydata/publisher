@@ -73,6 +73,7 @@ import {
    wallClockMs,
 } from "./statement_timing";
 import { sqlString } from "./quoting";
+import { assertTestSeam } from "../test_seam";
 
 /** The `storageRead` block of an access record. */
 export interface StorageRead {
@@ -134,6 +135,7 @@ let logMaxRows = STORAGE_READ_LOG_MAX_ROWS;
 
 /** Lower the row cap; for tests. Pass nothing to restore it. */
 export function setStorageReadLogMaxRowsForTesting(rows?: number): void {
+   assertTestSeam("setStorageReadLogMaxRowsForTesting");
    logMaxRows = rows ?? STORAGE_READ_LOG_MAX_ROWS;
 }
 
@@ -264,6 +266,7 @@ const emptyingWaiters: Array<() => void> = [];
  * truncation is.
  */
 export function nextStorageReadLogEmptyingForTesting(): Promise<void> {
+   assertTestSeam("nextStorageReadLogEmptyingForTesting");
    return new Promise((resolve) => emptyingWaiters.push(resolve));
 }
 

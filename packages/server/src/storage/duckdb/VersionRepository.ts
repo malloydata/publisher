@@ -121,6 +121,7 @@ export class VersionRepository {
       options: {
          createPackage?: boolean;
          packageDescription?: string | null;
+         contractLocation?: string;
       } = {},
    ): Promise<{ version: Version; promoted: boolean }> {
       const { environmentId, packageName, versionId } = version;
@@ -193,6 +194,29 @@ export class VersionRepository {
             `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
          );
+         // Where the version's host keeps its contract, with the row: a
+         // capture left for other content is forgotten with it.
+         if (options.contractLocation !== undefined) {
+            await tx.run(
+               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, updated_at)
+                VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
+                ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+                   contract = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract END,
+                   contracts_malloy = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contracts_malloy END,
+                   captured_at = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.captured_at END,
+                   content_hash = excluded.content_hash,
+                   contract_location = excluded.contract_location,
+                   updated_at = excluded.updated_at`,
+               [
+                  environmentId,
+                  packageName,
+                  versionId,
+                  version.contentHash,
+                  options.contractLocation,
+                  now,
+               ],
+            );
+         }
          if (promoted) {
             await movePointer(
                tx,
@@ -348,6 +372,12 @@ export class VersionRepository {
             packageName,
             versionId,
          ]);
+         // Its input contract (migration 0022) goes in the same commit.
+         await tx.run(`DELETE FROM version_contracts WHERE ${KEY}`, [
+            environmentId,
+            packageName,
+            versionId,
+         ]);
          // `allowed` is asked last, after the version's row is gone and with
          // no statement between it and the package's: a publish that started
          // meanwhile keeps the package.
@@ -420,6 +450,8 @@ export class VersionRepository {
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
          await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, key);
+         // Its versions' input contracts (migration 0022) go in the same commit.
+         await tx.run(`DELETE FROM version_contracts ${byPackage}`, key);
          await tx.run(
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
@@ -595,6 +627,10 @@ async function deletePackageRows(
    packageName: string,
 ): Promise<void> {
    const byPackage = "WHERE environment_id = ? AND package_name = ?";
+   await tx.run(`DELETE FROM version_contracts ${byPackage}`, [
+      environmentId,
+      packageName,
+   ]);
    await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, [
       environmentId,
       packageName,

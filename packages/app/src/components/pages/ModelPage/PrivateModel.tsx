@@ -118,8 +118,10 @@ export function usePrivateFile(args: {
 }
 
 /**
- * The Model view of a private file: its sources are queried through the
- * published file, so it says so and links to each of them there.
+ * The line above a private file's Model view. The file's author browses and
+ * runs it like any other file (the page reads it with the hidden-files flag);
+ * this says that people and agents outside the package cannot, and links to
+ * each published source they query instead.
  */
 export function PrivateModelNote({
    sources,
@@ -132,47 +134,47 @@ export function PrivateModelNote({
    onNavigate: (href: string, event: MouseEvent) => void;
 }) {
    return (
-      <Box data-testid="private-model-note">
-         <Typography variant="body1">
-            This file is private: people query its sources through{" "}
+      <Box
+         data-testid="private-model-note"
+         sx={{ maxWidth: "1200px", mx: "auto", mb: 1 }}
+      >
+         <Typography variant="body2" color="text.secondary">
+            This file is private to the package: people and agents outside it
+            query its sources through{" "}
             <Box component="span" sx={{ fontFamily: MONO_FONT_FAMILY }}>
                {PUBLISHED_FILE}
             </Box>
-            .
+            {sources.length > 0 ? ": " : "."}
+            {sources.map((source, index) => {
+               const href = sourceHref(source);
+               return (
+                  <Fragment key={source}>
+                     {index > 0 && " · "}
+                     <Link
+                        href={href}
+                        sx={{ fontFamily: MONO_FONT_FAMILY }}
+                        onClick={(event) => {
+                           // A modified or non-primary click (a new tab, a
+                           // new window) is the browser's to follow; a plain
+                           // one is routed here, once.
+                           if (
+                              event.button !== 0 ||
+                              event.metaKey ||
+                              event.ctrlKey ||
+                              event.shiftKey ||
+                              event.altKey
+                           )
+                              return;
+                           event.preventDefault();
+                           onNavigate(href, event);
+                        }}
+                     >
+                        {source}
+                     </Link>
+                  </Fragment>
+               );
+            })}
          </Typography>
-         {sources.length > 0 && (
-            <Typography variant="body2" sx={{ mt: 1.5 }}>
-               {sources.map((source, index) => {
-                  const href = sourceHref(source);
-                  return (
-                     <Fragment key={source}>
-                        {index > 0 && " · "}
-                        <Link
-                           href={href}
-                           sx={{ fontFamily: MONO_FONT_FAMILY }}
-                           onClick={(event) => {
-                              // A modified or non-primary click (a new tab, a
-                              // new window) is the browser's to follow; a plain
-                              // one is routed here, once.
-                              if (
-                                 event.button !== 0 ||
-                                 event.metaKey ||
-                                 event.ctrlKey ||
-                                 event.shiftKey ||
-                                 event.altKey
-                              )
-                                 return;
-                              event.preventDefault();
-                              onNavigate(href, event);
-                           }}
-                        >
-                           {source}
-                        </Link>
-                     </Fragment>
-                  );
-               })}
-            </Typography>
-         )}
       </Box>
    );
 }

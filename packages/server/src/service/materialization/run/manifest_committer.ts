@@ -26,7 +26,7 @@ import {
    newestIncrementalEntries,
    ServingReader,
    runStoreBindingResolverFor,
-   storedServingEntries,
+   newestServingEntries,
    SUPERSEDED_TABLES_KEY,
 } from "../../versions/materialization_scope";
 import type {
@@ -38,7 +38,6 @@ import {
    BuildInstruction,
    BuildManifestResult,
    FreshnessManifest,
-   isLegacyFailedEntry,
    ManifestEntry,
    ManifestReference,
    SourceFailure,
@@ -290,19 +289,10 @@ export class ManifestCommitter {
       // package's lock, after the load (see commit).
       finish: (served: Served) => Promise<void> = async () => {},
    ): Promise<void> {
-      // Bound with the freshness facts the run stamped from its tables'
-      // declarations (freshness_stamp.ts), as a host's manifest binds with
-      // the ones it stamps. A failed source mirrored into `entries` (the
-      // `ManifestEntry.error` deprecation window) names the previous
-      // generation's real table under auto-run's stable names, so binding it
-      // would serve stale rows as fresh; skip it.
-      const builtEntries = Object.fromEntries(
-         Object.entries(entries).filter(
-            ([, entry]) => !isLegacyFailedEntry(entry),
-         ),
-      );
+      // Bound with each table's `dataAsOf`, which the run stamped
+      // (freshness_stamp.ts); the bind holds it to its declarations.
       const manifestEntries: FreshnessManifest = {};
-      for (const [sourceEntityId, entry] of Object.entries(builtEntries)) {
+      for (const [sourceEntityId, entry] of Object.entries(entries)) {
          // Only database entries: a storage entry here would substitute a
          // table on the source's OWN connection, where it does not exist.
          // Storage entries serve via the bindings below.
@@ -317,10 +307,20 @@ export class ManifestCommitter {
                // the served copy binds a v1 table with.
                ...boundSchemaOf(entry.schema),
                ...boundNativeSchemaOf(entry.nativeSchema),
-               ...freshnessFactsOf(entry),
+               // The age its declarations' freshness is measured from;
+               // the window, fallback and max are the declarations' alone,
+               // stamped at bind (binding_lifecycle.ts).
+               ...(entry.dataAsOf !== undefined
+                  ? { dataAsOf: entry.dataAsOf }
+                  : {}),
                // An incremental delta's late-row check, which the package
                // warning names (`incremental-late-rows`).
                ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
+               // A repeated merge_key=, which the package warning names
+               // (`incremental-merge-key-not-unique`) on every replica.
+               ...(entry.mergeKeyNotUnique
+                  ? { mergeKeyNotUnique: entry.mergeKeyNotUnique }
+                  : {}),
                ...(entry.contract !== undefined
                   ? { contract: entry.contract }
                   : {}),
@@ -338,7 +338,7 @@ export class ManifestCommitter {
          packageName,
          versionId,
          database: manifestEntries,
-         extracts: builtEntries,
+         extracts: entries,
          commit: async (outcome) => {
             if (outcome.loaded) {
                logger.info("Auto-run: loaded manifest into package models", {
@@ -380,7 +380,7 @@ export class ManifestCommitter {
             packageName,
             reader.owned !== undefined ? { version: reader.owned } : undefined,
          )) ?? [];
-      return storedServingEntries(list, reader, excludeId);
+      return newestServingEntries(list, reader, excludeId);
    }
 
    /** See materialization_scope.ts, `newestIncrementalEntries`. */
@@ -453,14 +453,9 @@ export class ManifestCommitter {
          const local = cached[sourceEntityId];
          if (!local) continue;
          // Local entry is the base; caller-supplied (defined) fields override it.
-         // Its freshness facts are left out: a standalone run stamped them,
-         // and on a host's run the host's facts are the only ones that hold.
-         const {
-            dataAsOf: _dataAsOf,
-            freshnessWindowSeconds: _window,
-            freshnessFallback: _fallback,
-            ...unstamped
-         } = local;
+         // Its anchor is left out: the run stamps its own, and the caller's
+         // reference supplies the carried table's.
+         const { dataAsOf: _dataAsOf, ...unstamped } = local;
          const merged: ManifestEntry = withoutForeignBuild(
             { ...unstamped },
             ref,
@@ -518,6 +513,16 @@ export class ManifestCommitter {
                ...(e.ledger ? { ledger: e.ledger } : {}),
                // How old its rows are, for an extract built over it.
                ...(e.dataAsOf ? { dataAsOf: e.dataAsOf } : {}),
+               // Its columns, which every stored entry carries.
+               ...(e.schema?.length ? { schema: e.schema } : {}),
+               ...(e.nativeSchema?.length
+                  ? { nativeSchema: e.nativeSchema }
+                  : {}),
+               // A repeated merge_key= its build found, so a run that does
+               // not build it does not drop the warning every replica shows.
+               ...(e.mergeKeyNotUnique
+                  ? { mergeKeyNotUnique: e.mergeKeyNotUnique }
+                  : {}),
             };
          }
       }
@@ -717,42 +722,40 @@ export function referenceManifestToEntries(
  * `builtAt` when `ref` carries a ledger entry another run advanced. The
  * merged entry would otherwise carry one build's boundary beside another's
  * `builtAt`, and an extension over it would read that boundary as the build
- * it is (incremental_upstream.ts).
+ * it is (incremental_upstream.ts). Its `mergeKeyNotUnique`, a finding of one
+ * build of one table, goes whenever `ref` names a build not shown to be
+ * `base`'s: another `builtAt`, a ledger entry another run (or no named run)
+ * advanced, or another table or connection.
  */
 function withoutForeignBuild(
    base: ManifestEntry,
    ref: ManifestEntry,
 ): ManifestEntry {
    const out = { ...base };
-   if (out.ledger && ref.builtAt !== undefined && ref.builtAt !== out.builtAt) {
-      delete out.ledger;
-   }
-   if (
-      out.builtAt !== undefined &&
+   const otherBuiltAt =
+      ref.builtAt !== undefined && ref.builtAt !== base.builtAt;
+   const otherAdvance =
       ref.ledger !== undefined &&
-      ref.builtAt === undefined &&
       (ref.ledger.advancedBy === undefined ||
-         ref.ledger.advancedBy !== base.ledger?.advancedBy)
-   ) {
+         ref.ledger.advancedBy !== base.ledger?.advancedBy);
+   if (otherBuiltAt) delete out.ledger;
+   if (out.builtAt !== undefined && ref.builtAt === undefined && otherAdvance) {
       delete out.builtAt;
    }
+   const otherTable =
+      (ref.physicalTableName !== undefined &&
+         ref.physicalTableName !== base.physicalTableName) ||
+      (ref.connectionName !== undefined &&
+         ref.connectionName !== base.connectionName);
+   if (otherBuiltAt || otherAdvance || otherTable) {
+      delete out.mergeKeyNotUnique;
+   }
+   // Another table's columns are not this one's: a reference that names
+   // another table and no schema leaves the entry for the carried-schema
+   // read to fill, never paired with the bound table's columns.
+   if (otherTable) {
+      delete out.schema;
+      delete out.nativeSchema;
+   }
    return out;
-}
-
-/** An entry's freshness facts, each only when set (manifest_loader.ts reads the same). */
-function freshnessFactsOf(
-   entry: ManifestEntry,
-): Pick<
-   FreshnessManifest[string],
-   "dataAsOf" | "freshnessWindowSeconds" | "freshnessFallback"
-> {
-   return {
-      ...(entry.dataAsOf !== undefined ? { dataAsOf: entry.dataAsOf } : {}),
-      ...(entry.freshnessWindowSeconds !== undefined
-         ? { freshnessWindowSeconds: entry.freshnessWindowSeconds }
-         : {}),
-      ...(entry.freshnessFallback !== undefined
-         ? { freshnessFallback: entry.freshnessFallback }
-         : {}),
-   };
 }

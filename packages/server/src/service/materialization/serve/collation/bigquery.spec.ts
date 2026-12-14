@@ -42,8 +42,11 @@ import {
 } from "../../domain/column_contract";
 import { admissionCallerDetail } from "../read_admission";
 import {
+   fieldKey,
+   keepingLastRead,
    readStringCapabilities,
    recordStringCapabilities,
+   type StringCapabilities,
 } from "../source_capability";
 import type { DryRunFallbackTold } from "../source_capability";
 import recordedDryRuns from "../../../../test_helpers/bigquery_dry_run_fixtures.json";
@@ -391,7 +394,7 @@ const COPY = [
 
 /** A bind holding `contract` for the copy at `h`. */
 const boundCopy = (contract: ColumnContract) =>
-   makeSnapshot([], {}, undefined, undefined, new Map([["h", contract]]));
+   makeSnapshot([], {}, undefined, new Map([["h", contract]]));
 
 function runnable(connection: Connection, query: string): QueryMaterializer {
    return new SingleConnectionRuntime({ connection })
@@ -779,13 +782,7 @@ describe("a BigQuery database table, looked up", () => {
          ],
          authorRunnable: materializer.loadQuery(query),
          reads: STRING_READS,
-         bind: makeSnapshot(
-            [],
-            {},
-            undefined,
-            undefined,
-            new Map([["h", contract]]),
-         ),
+         bind: makeSnapshot([], {}, undefined, new Map([["h", contract]])),
       });
    };
 
@@ -1248,6 +1245,60 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
       });
    }
 
+   describe("a later read of the same model (keepingLastRead)", () => {
+      /** What reading this model's capabilities over `catalog` records. */
+      const readOver = async (catalog: Catalog) => {
+         const { connection } = stubBigQuery(catalog);
+         const materializer = new SingleConnectionRuntime({
+            connection,
+         }).loadModel(SQL_MODEL);
+         const modelDef = (await materializer.getModel())._modelDef;
+         return readStringCapabilities({
+            modelDef,
+            load: (q) => materializer.loadQuery(q),
+            connection: async () => connection,
+         });
+      };
+      const wordsField = (caps: StringCapabilities, name: string) =>
+         caps.sources.get("words")?.fields.get(fieldKey([name]));
+
+      it("never restores a field a read that succeeded judged (a referenced table collated since)", async () => {
+         const last = await readOver(base());
+         expect(wordsField(last, "word")?.collation).toBe("binary");
+         const next = await readOver(
+            base({
+               dryRun: answeringAs(
+                  "customerProbe",
+                  collating(DRY_RUNS.customerProbe, "probe_value_0", "und:ci"),
+               ),
+               datasets: publicSamples({ shakespeare: { word: "und:ci" } }),
+            }),
+         );
+         expect(next.sources.get("words")?.gap).toBe(
+            "referenced_table_collated",
+         );
+         const kept = keepingLastRead(last, next);
+         expect(wordsField(kept, "word")?.collation).not.toBe("binary");
+         expect(wordsField(kept, "corpus")).toBeUndefined();
+      });
+
+      it("keeps what the last read found when the dry run itself fails", async () => {
+         const last = await readOver(base());
+         const next = await readOver(
+            base({
+               dryRun: answeringAs("customerProbe", DRY_RUNS.notFound),
+            }),
+         );
+         expect(wordsField(next, "corpus")).toEqual({
+            collation: "unknown",
+            unread: true,
+         });
+         const kept = keepingLastRead(last, next);
+         expect(wordsField(kept, "word")).toEqual(wordsField(last, "word"));
+         expect(wordsField(kept, "corpus")).toEqual(wordsField(last, "corpus"));
+      });
+   });
+
    it("dry-runs at most 8 sources at once, and tells each source past the bound why", async () => {
       let inFlight = 0;
       let most = 0;
@@ -1437,7 +1488,6 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
                      { tableName: `proj.ds.${t.address}_t` },
                   ]),
                ) as never,
-               undefined,
                Object.fromEntries(bound.map((t) => [t.address, t.key ?? S1P])),
                new Map([
                   ["h", SQL_COPY],
@@ -1757,7 +1807,6 @@ source: scoped is words extend {
             bind: makeSnapshot(
                [],
                {},
-               undefined,
                undefined,
                new Map([
                   [

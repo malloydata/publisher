@@ -76,7 +76,7 @@ import type { FinishedBuildPlan } from "../../service/materialization/plan/build
 import { captureTableContract } from "../../service/materialization/run/column_contract_capture";
 import {
    declaredFreshnessIndex,
-   stampDeclaredFreshness,
+   stampDataAsOf,
 } from "../../service/materialization/run/freshness_stamp";
 import type { ManifestEntry } from "../../service/materialization/domain/types";
 import {
@@ -250,17 +250,8 @@ function settingsFor(env: Record<string, string> = {}) {
    };
 }
 
-/**
- * Install the fixture's settings with the switches as given. The router reads
- * them per query, so a loaded package can be queried every way; the v1
- * cutover's bindings are pushed at bind, so a fixture queried under
- * `cutover` is rebound first ({@link LoadedFixture.rebind}).
- */
-export function withSwitch(
-   _materialize: Switch,
-   /** Settings of the fixture's own, over the switch's. */
-   env: Record<string, string> = {},
-): () => void {
+/** Install the fixture's own settings; the returned function restores them. */
+export function withSwitch(env: Record<string, string> = {}): () => void {
    return installSettings(settingsFor(env)).restore;
 }
 
@@ -506,7 +497,7 @@ export async function loadFixture(
       | { key: unknown; compiled: Promise<FinishedBuildPlan> }
       | undefined;
    const runPlan = (): Promise<FinishedBuildPlan> => {
-      const key = pkg.getBuildPlan();
+      const key = pkg.getBuildPlan({ mechanism: "stored" });
       if (runPlanCache?.key !== key) {
          runPlanCache = { key, compiled: compilePackageBuildPlan(pkg) };
       }
@@ -940,7 +931,9 @@ async function buildAll(
    // an extension that inherits its annotation.
    // Rollups only when asked (`#(rollup)`), each
    // recorded with its origin, as a build records it.
-   const entries = Object.entries(pkg.getBuildPlan()?.sources ?? {})
+   const entries = Object.entries(
+      pkg.getBuildPlan({ mechanism: "stored" })?.sources ?? {},
+   )
       .map(([sourceID, e]) => ({ ...e, sourceID }))
       .filter((e) => options.includeRollups || e.origin !== "rollup")
       .sort(
@@ -1080,11 +1073,14 @@ async function buildAll(
    }
    // Every table was built by this run, so none is carried with an anchor of
    // its own.
-   const declared = declaredFreshnessIndex(pkg.getBuildPlan());
+   const declared = declaredFreshnessIndex(
+      pkg.getBuildPlan({ mechanism: "stored" }),
+      pkg.getExtractPlan?.(),
+   );
    const stamp = (entries: Record<string, Record<string, unknown>>) =>
       Object.assign(
          entries,
-         stampDeclaredFreshness(
+         stampDataAsOf(
             entries as unknown as Record<string, ManifestEntry>,
             declared,
             new Set(),

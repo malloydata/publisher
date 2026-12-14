@@ -1801,6 +1801,51 @@
       ]
     }
   },
+  "SessionLoginTimeoutError": {
+    "class": "SessionLoginTimeoutError",
+    "http": {
+      "status": 502,
+      "json": {
+        "code": 502,
+        "message": "Connection 'pg' did not finish logging in to its database within 10 s (sessions.waitMs)",
+        "reason": "CONNECTION_FAILED"
+      },
+      "logged": true,
+      "logs": [
+        [
+          "warn",
+          "Database login did not finish in time"
+        ]
+      ]
+    },
+    "mcp": {
+      "message": "Connection 'pg' did not finish logging in to its database within 10 s (sessions.waitMs), so the query for env/pkg/m.malloy never ran: the database is slow to accept a login, or unreachable.",
+      "suggestions": [
+        "The query and the model are fine. Do not rewrite them.",
+        "Retry once. If it fails again, report that the database is not accepting logins in time rather than changing the query."
+      ],
+      "reason": "CONNECTION_FAILED",
+      "logs": [
+        [
+          "warn",
+          "Database login did not finish in time during executeQuery"
+        ]
+      ]
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Connection 'pg' did not finish logging in to its database within 10 s (sessions.waitMs)",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "UnconfiguredConnectionError": {
     "class": "UnconfiguredConnectionError",
     "http": {
@@ -1855,7 +1900,7 @@
       "message": "The connection pool is full.",
       "suggestions": [
         "Retry shortly; this clears as other queries on the connection finish.",
-        "If it persists, run fewer queries at once on this connection, or ask the operator to raise PUBLISHER_POSTGRES_POOL_MAX."
+        "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit that binds: the cap for one database is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach it, and PUBLISHER_SESSIONS_TOTAL caps the server; raising one that is not the lowest changes nothing."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": []
@@ -1996,7 +2041,8 @@
       "json": {
         "code": 503,
         "message": "Query execution failed: this query needed more memory than the server allows.",
-        "reason": "QUERY_RESOURCES_EXHAUSTED"
+        "reason": "QUERY_RESOURCES_EXHAUSTED",
+        "cause": "spill_refused"
       },
       "logged": true,
       "logs": [
@@ -2009,14 +2055,61 @@
     "mcp": {
       "message": "Query execution failed: this query needed more memory than the server allows.",
       "suggestions": [
-        "This is not a mistake in the query: the server's database engine ran out of memory for it, and could not spill to disk.",
+        "This is not a mistake in the query: it needed more memory than the server allows, and this package's sandboxed database engine may not spill to disk to make room.",
         "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory."
       ],
       "reason": "QUERY_RESOURCES_EXHAUSTED",
+      "details": {
+        "cause": "spill_refused"
+      },
       "logs": []
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: Query execution failed: this query needed more memory than the server allows.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "QueryResourcesExhaustedError (memory)": {
+    "class": "QueryResourcesExhaustedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Query execution failed: this query needed more memory than the server allows. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query.",
+        "reason": "QUERY_RESOURCES_EXHAUSTED",
+        "cause": "memory"
+      },
+      "logged": true,
+      "logs": [
+        [
+          "warn",
+          "Query exceeded the database engine's memory"
+        ]
+      ]
+    },
+    "mcp": {
+      "message": "Query execution failed: this query needed more memory than the server allows. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query.",
+      "suggestions": [
+        "This is not a mistake in the query: the server's database engine ran out of memory for it.",
+        "Narrow the query (fewer groups, a tighter filter), or ask the operator to raise the memory limit the message names (PUBLISHER_DUCKDB_MEMORY_LIMIT, or PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's reads). Retrying unchanged may fail the same way: it succeeds only if other queries were holding the memory."
+      ],
+      "reason": "QUERY_RESOURCES_EXHAUSTED",
+      "details": {
+        "cause": "memory"
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Query execution failed: this query needed more memory than the server allows. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow the query.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -3068,6 +3161,42 @@
       ]
     }
   },
+  "ContractLocationUnreadableError": {
+    "class": "ContractLocationUnreadableError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "No contract at <storage path>.",
+        "reason": "CONTRACT_UNREADABLE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "No contract at gs://host/contracts/sales-1.0.0.json.",
+      "suggestions": [
+        "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
+        "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns."
+      ],
+      "reason": "CONTRACT_UNREADABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "No contract at gs://host/contracts/sales-1.0.0.json.",
+      "suggestions": [
+        "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
+        "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns."
+      ],
+      "reason": "CONTRACT_UNREADABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractDescribeOriginRefusedError": {
     "class": "ExtractDescribeOriginRefusedError",
     "http": {
@@ -3796,18 +3925,32 @@
       ]
     }
   },
-  "ExtractUnavailableError not built": {
-    "class": "ExtractUnavailableError",
+  "SourceRefusedError extract not built": {
+    "class": "SourceRefusedError",
     "http": {
       "status": 409,
       "json": {
         "code": 409,
         "message": "EXTRACT_AWAITING_BUILD: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
-        "reason": "EXTRACT_AWAITING_BUILD",
+        "reason": "SOURCE_REFUSED",
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of source credible.orders is built yet.",
+          "why": "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_AWAITING_BUILD"
         }
       },
       "logged": false,
@@ -3819,12 +3962,26 @@
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "Retry once the extract is built."
       ],
-      "reason": "EXTRACT_AWAITING_BUILD",
+      "reason": "SOURCE_REFUSED",
       "details": {
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of source credible.orders is built yet.",
+          "why": "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_AWAITING_BUILD"
         }
       },
       "logs": []
@@ -3835,12 +3992,26 @@
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "Retry once the extract is built."
       ],
-      "reason": "EXTRACT_AWAITING_BUILD",
+      "reason": "SOURCE_REFUSED",
       "details": {
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of source credible.orders is built yet.",
+          "why": "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_AWAITING_BUILD"
         }
       },
       "logs": [
@@ -3851,19 +4022,33 @@
       ]
     }
   },
-  "ExtractUnavailableError refused": {
-    "class": "ExtractUnavailableError",
+  "SourceRefusedError extract refused": {
+    "class": "SourceRefusedError",
     "http": {
       "status": 409,
       "json": {
         "code": 409,
         "message": "EXTRACT_REFUSED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it was refused when the package loaded (extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly). Its readers are answered only from its own table, never from its origin or from another table of credible.",
-        "reason": "EXTRACT_REFUSED",
+        "reason": "SOURCE_REFUSED",
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy",
           "findingCode": "extract-type-unmapped"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "extract-type-unmapped",
+          "severity": "error",
+          "message": "The extract credible.orders was refused when the package loaded.",
+          "why": "The finding's code says why; it answers once the package or its origin is fixed.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_REFUSED"
         }
       },
       "logged": false,
@@ -3875,13 +4060,27 @@
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
       ],
-      "reason": "EXTRACT_REFUSED",
+      "reason": "SOURCE_REFUSED",
       "details": {
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy",
           "findingCode": "extract-type-unmapped"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "extract-type-unmapped",
+          "severity": "error",
+          "message": "The extract credible.orders was refused when the package loaded.",
+          "why": "The finding's code says why; it answers once the package or its origin is fixed.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_REFUSED"
         }
       },
       "logs": []
@@ -3892,14 +4091,375 @@
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
       ],
-      "reason": "EXTRACT_REFUSED",
+      "reason": "SOURCE_REFUSED",
       "details": {
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
           "modelPath": "sales.malloy",
           "findingCode": "extract-type-unmapped"
+        },
+        "finding": {
+          "id": "",
+          "scope": "source",
+          "cause": "origin",
+          "code": "extract-type-unmapped",
+          "severity": "error",
+          "message": "The extract credible.orders was refused when the package loaded.",
+          "why": "The finding's code says why; it answers once the package or its origin is fixed.",
+          "phase": "query",
+          "detectedAt": "1970-01-01T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_REFUSED"
         }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "InputsRefusedError": {
+    "class": "InputsRefusedError",
+    "http": {
+      "status": 424,
+      "json": {
+        "code": 424,
+        "message": "The version's inputs fail their binding check (1 error): The input of source a source does not exist. Fix the tables it reads, or publish without strict.",
+        "reason": "INPUTS_REFUSED",
+        "inputFindings": [
+          {
+            "id": "3f8966d3fcfcbad3",
+            "scope": "source",
+            "cause": "origin",
+            "code": "load-table-missing",
+            "severity": "error",
+            "message": "The input of source a source does not exist.",
+            "why": "The table the version's contract is bound to was not found.",
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The version's inputs fail their binding check (1 error): The input of source a source does not exist. Fix the tables it reads, or publish without strict.",
+      "suggestions": [
+        "The package text compiles; the tables it reads do not match what it needs. The findings say which.",
+        "Fix those tables, or publish without strict to accept the version with those sources refused."
+      ],
+      "reason": "INPUTS_REFUSED",
+      "details": {
+        "inputFindings": [
+          {
+            "id": "3f8966d3fcfcbad3",
+            "scope": "source",
+            "cause": "origin",
+            "code": "load-table-missing",
+            "severity": "error",
+            "message": "The input of source a source does not exist.",
+            "why": "The table the version's contract is bound to was not found.",
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The version's inputs fail their binding check (1 error): The input of source a source does not exist. Fix the tables it reads, or publish without strict.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "InputsGenerationStaleError": {
+    "class": "InputsGenerationStaleError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "The binding record's generation 6 is not newer than the generation this version has applied, 7; nothing was applied. Send the record as it now stands, with a newer generation.",
+        "reason": "INPUTS_GENERATION_STALE",
+        "appliedGeneration": 7
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The binding record's generation 6 is not newer than the generation this version has applied, 7; nothing was applied. Send the record as it now stands, with a newer generation.",
+      "suggestions": [
+        "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation."
+      ],
+      "reason": "INPUTS_GENERATION_STALE",
+      "details": {
+        "appliedGeneration": 7
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The binding record's generation 6 is not newer than the generation this version has applied, 7; nothing was applied. Send the record as it now stands, with a newer generation.",
+      "suggestions": [
+        "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation."
+      ],
+      "reason": "INPUTS_GENERATION_STALE",
+      "details": {
+        "appliedGeneration": 7
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "SourceRefusedError": {
+    "class": "SourceRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Source orders is refused: Source a source reads a column its input no longer has. A column in the version's contract is absent from the table it is bound to.",
+        "reason": "SOURCE_REFUSED",
+        "finding": {
+          "id": "3f8966d3fcfcbad3",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-type-field-missing",
+          "severity": "error",
+          "message": "Source a source reads a column its input no longer has.",
+          "why": "A column in the version's contract is absent from the table it is bound to.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source orders is refused: Source a source reads a column its input no longer has. A column in the version's contract is absent from the table it is bound to.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
+        "It answers again once the table is restored and the version's inputs are checked again (`POST …/versions/{v}/checks` with `{\"mode\":\"refused\"}`), with no republish; or republish the package to adopt the change. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "details": {
+        "finding": {
+          "id": "3f8966d3fcfcbad3",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-type-field-missing",
+          "severity": "error",
+          "message": "Source a source reads a column its input no longer has.",
+          "why": "A column in the version's contract is absent from the table it is bound to.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Source orders is refused: Source a source reads a column its input no longer has. A column in the version's contract is absent from the table it is bound to.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: a table this source reads no longer matches what the published version was built against, so the source is refused whole, with everything that depends on it.",
+        "It answers again once the table is restored and the version's inputs are checked again (`POST …/versions/{v}/checks` with `{\"mode\":\"refused\"}`), with no republish; or republish the package to adopt the change. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "details": {
+        "finding": {
+          "id": "3f8966d3fcfcbad3",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-type-field-missing",
+          "severity": "error",
+          "message": "Source a source reads a column its input no longer has.",
+          "why": "A column in the version's contract is absent from the table it is bound to.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "ModelRefusedError": {
+    "class": "ModelRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Model broken.malloy is refused: Model file broken.malloy did not compile, so it is refused. 'no_such_field' is not defined",
+        "reason": "MODEL_REFUSED",
+        "finding": {
+          "id": "5b1e0c2a9d4f7e31",
+          "scope": "model",
+          "cause": "model_text",
+          "code": "load-model-refused",
+          "severity": "error",
+          "message": "Model file broken.malloy did not compile, so it is refused.",
+          "why": "'no_such_field' is not defined",
+          "location": {
+            "sourceName": "broken.malloy"
+          },
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Model broken.malloy is refused: Model file broken.malloy did not compile, so it is refused. 'no_such_field' is not defined",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: this model file of the published version did not compile when the version loaded, or a file it imports did not, so the file is refused. The finding says which file and why.",
+        "Query another model of the package: the rest of the version still answers. The file answers once a version that compiles is published."
+      ],
+      "reason": "MODEL_REFUSED",
+      "details": {
+        "finding": {
+          "id": "5b1e0c2a9d4f7e31",
+          "scope": "model",
+          "cause": "model_text",
+          "code": "load-model-refused",
+          "severity": "error",
+          "message": "Model file broken.malloy did not compile, so it is refused.",
+          "why": "'no_such_field' is not defined",
+          "location": {
+            "sourceName": "broken.malloy"
+          },
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Model broken.malloy is refused: Model file broken.malloy did not compile, so it is refused. 'no_such_field' is not defined",
+      "suggestions": [
+        "The query is fine. Do not rewrite it: this model file of the published version did not compile when the version loaded, or a file it imports did not, so the file is refused. The finding says which file and why.",
+        "Query another model of the package: the rest of the version still answers. The file answers once a version that compiles is published."
+      ],
+      "reason": "MODEL_REFUSED",
+      "details": {
+        "finding": {
+          "id": "5b1e0c2a9d4f7e31",
+          "scope": "model",
+          "cause": "model_text",
+          "code": "load-model-refused",
+          "severity": "error",
+          "message": "Model file broken.malloy did not compile, so it is refused.",
+          "why": "'no_such_field' is not defined",
+          "location": {
+            "sourceName": "broken.malloy"
+          },
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "VersionLoadRefusedError": {
+    "class": "VersionLoadRefusedError",
+    "http": {
+      "status": 422,
+      "json": {
+        "code": 422,
+        "message": "The version is refused: The version's curation file index.malloy did not compile, so the version is refused. 'no_such_field' is not defined",
+        "reason": "VERSION_LOAD_REFUSED",
+        "inputFindings": [
+          {
+            "id": "9a0c3d1e2b4f5a67",
+            "scope": "model",
+            "cause": "model_text",
+            "code": "load-curation-refused",
+            "severity": "error",
+            "message": "The version's curation file index.malloy did not compile, so the version is refused.",
+            "why": "'no_such_field' is not defined",
+            "location": {
+              "sourceName": "index.malloy"
+            },
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The version is refused: The version's curation file index.malloy did not compile, so the version is refused. 'no_such_field' is not defined",
+      "suggestions": [
+        "The version's index.malloy, which decides what it publishes, did not compile when it loaded, so nothing of the version serves. The findings say why.",
+        "Publish a version whose index.malloy compiles."
+      ],
+      "reason": "VERSION_LOAD_REFUSED",
+      "details": {
+        "inputFindings": [
+          {
+            "id": "9a0c3d1e2b4f5a67",
+            "scope": "model",
+            "cause": "model_text",
+            "code": "load-curation-refused",
+            "severity": "error",
+            "message": "The version's curation file index.malloy did not compile, so the version is refused.",
+            "why": "'no_such_field' is not defined",
+            "location": {
+              "sourceName": "index.malloy"
+            },
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The version is refused: The version's curation file index.malloy did not compile, so the version is refused. 'no_such_field' is not defined",
+      "suggestions": [
+        "The version's index.malloy, which decides what it publishes, did not compile when it loaded, so nothing of the version serves. The findings say why.",
+        "Publish a version whose index.malloy compiles."
+      ],
+      "reason": "VERSION_LOAD_REFUSED",
+      "details": {
+        "inputFindings": [
+          {
+            "id": "9a0c3d1e2b4f5a67",
+            "scope": "model",
+            "cause": "model_text",
+            "code": "load-curation-refused",
+            "severity": "error",
+            "message": "The version's curation file index.malloy did not compile, so the version is refused.",
+            "why": "'no_such_field' is not defined",
+            "location": {
+              "sourceName": "index.malloy"
+            },
+            "phase": "load",
+            "detectedAt": "2026-12-12T00:00:00.000Z"
+          }
+        ]
       },
       "logs": [
         [
@@ -4142,60 +4702,151 @@
       ]
     }
   },
-  "ExtractUnavailableError expired": {
-    "class": "ExtractUnavailableError",
+  "SourceRefusedError load-table-expired": {
+    "class": "SourceRefusedError",
     "http": {
       "status": 409,
       "json": {
         "code": 409,
-        "message": "EXTRACT_EXPIRED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: its table is older than its freshness.max= (its rows are 7200s old; freshness.max=\"1h\"). Its readers are answered only from its own table, never from its origin or from another table of credible.",
-        "reason": "EXTRACT_EXPIRED",
-        "extract": {
-          "target": "credible.orders",
-          "queryName": "orders_extract",
-          "modelPath": "sales.malloy",
-          "generation": 3,
-          "dataAsOf": "2026-12-02T00:00:00.000Z",
-          "freshnessMaxSeconds": 3600
+        "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+        "reason": "SOURCE_REFUSED",
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
         }
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "EXTRACT_EXPIRED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: its table is older than its freshness.max= (its rows are 7200s old; freshness.max=\"1h\"). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
       "suggestions": [
-        "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
-        "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness bound, and its freshness.fallback refuses a live answer.",
+        "It answers again once a build of the table is bound. The rest of the package still answers."
       ],
-      "reason": "EXTRACT_EXPIRED",
+      "reason": "SOURCE_REFUSED",
       "details": {
-        "extract": {
-          "target": "credible.orders",
-          "queryName": "orders_extract",
-          "modelPath": "sales.malloy",
-          "generation": 3,
-          "dataAsOf": "2026-12-02T00:00:00.000Z",
-          "freshnessMaxSeconds": 3600
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
         }
       },
       "logs": []
     },
     "mcpSetup": {
-      "message": "EXTRACT_EXPIRED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: its table is older than its freshness.max= (its rows are 7200s old; freshness.max=\"1h\"). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
       "suggestions": [
-        "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
-        "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness bound, and its freshness.fallback refuses a live answer.",
+        "It answers again once a build of the table is bound. The rest of the package still answers."
       ],
-      "reason": "EXTRACT_EXPIRED",
+      "reason": "SOURCE_REFUSED",
       "details": {
-        "extract": {
-          "target": "credible.orders",
-          "queryName": "orders_extract",
-          "modelPath": "sales.malloy",
-          "generation": 3,
-          "dataAsOf": "2026-12-02T00:00:00.000Z",
-          "freshnessMaxSeconds": 3600
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "SourceRefusedError load-table-expired, an extract's": {
+    "class": "SourceRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+        "reason": "SOURCE_REFUSED",
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_EXPIRED"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness bound, and its freshness.fallback refuses a live answer.",
+        "It answers again once a build of the table is bound. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "details": {
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_EXPIRED"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness bound, and its freshness.fallback refuses a live answer.",
+        "It answers again once a build of the table is bound. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "details": {
+        "finding": {
+          "id": "5d25e5d780fd8bc7",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-expired",
+          "severity": "error",
+          "message": "The stored table of a source is past its freshness bound.",
+          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        },
+        "detail": {
+          "legacyReason": "EXTRACT_EXPIRED"
         }
       },
       "logs": [
@@ -4829,7 +5480,7 @@
       "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
       "suggestions": [
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-        "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
+        "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": []
@@ -4838,7 +5489,7 @@
       "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
       "suggestions": [
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-        "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
+        "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": [
@@ -5136,6 +5787,147 @@
         [
           "error",
           "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "QueryCancelledError": {
+    "class": "QueryCancelledError",
+    "http": {
+      "status": 499,
+      "json": {
+        "code": 499,
+        "message": "Query cancelled: client disconnected"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: Query cancelled: client disconnected",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Query cancelled: client disconnected",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "PackageLoadTimeoutError at the load's deadline": {
+    "class": "PackageLoadTimeoutError",
+    "http": {
+      "status": 504,
+      "json": {
+        "code": 504,
+        "message": "Package sales did not load within packageLoad.timeoutMs (240000 ms): it was waiting for a package-load worker when the deadline passed, so the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]",
+        "reason": "PACKAGE_LOAD_TIMEOUT"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Package sales did not load within packageLoad.timeoutMs (240000 ms): it was waiting for a package-load worker when the deadline passed, so the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]",
+      "suggestions": [
+        "Nothing was committed: a package that was serving keeps serving what it served before the load.",
+        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+      ],
+      "reason": "PACKAGE_LOAD_TIMEOUT",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Package sales did not load within packageLoad.timeoutMs (240000 ms): it was waiting for a package-load worker when the deadline passed, so the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]",
+      "suggestions": [
+        "Nothing was committed: a package that was serving keeps serving what it served before the load.",
+        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+      ],
+      "reason": "PACKAGE_LOAD_TIMEOUT",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageLoadTimeoutError after a request recorded something": {
+    "class": "PackageLoadTimeoutError",
+    "http": {
+      "status": 504,
+      "json": {
+        "code": 504,
+        "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing else was committed, but version 1.0.0's manifest location <storage path> was recorded before the load, and stays. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
+        "reason": "PACKAGE_LOAD_TIMEOUT"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing else was committed, but version 1.0.0's manifest location gs://b/m.json was recorded before the load, and stays. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
+      "suggestions": [
+        "The package serves what it served before, but what the message says the request recorded stays recorded.",
+        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+      ],
+      "reason": "PACKAGE_LOAD_TIMEOUT",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing else was committed, but version 1.0.0's manifest location gs://b/m.json was recorded before the load, and stays. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
+      "suggestions": [
+        "The package serves what it served before, but what the message says the request recorded stays recorded.",
+        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+      ],
+      "reason": "PACKAGE_LOAD_TIMEOUT",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageLoadTimeoutError past the compile budget": {
+    "class": "PackageLoadTimeoutError",
+    "http": {
+      "status": 504,
+      "json": {
+        "code": 504,
+        "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
+        "reason": "PACKAGE_LOAD_TIMEOUT"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
+      "suggestions": [
+        "Nothing was committed: a package that was serving keeps serving what it served before the load.",
+        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+      ],
+      "reason": "PACKAGE_LOAD_TIMEOUT",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Package sales did not load: its compile ran past twice packageLoad.jobTimeoutMs (240000 ms in all), so its package-load worker was stopped, the load was cancelled and nothing was committed. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]",
+      "suggestions": [
+        "Nothing was committed: a package that was serving keeps serving what it served before the load.",
+        "Do not retry at once in a loop: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation holding the package, a slow database); otherwise ask the operator to raise the setting the message names."
+      ],
+      "reason": "PACKAGE_LOAD_TIMEOUT",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
         ]
       ]
     }

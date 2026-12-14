@@ -4,6 +4,7 @@
 import type { ExtractDeclarationFinding } from "../errors";
 import { logger } from "../logger";
 import { externalEnv } from "../settings/external";
+import { assertTestSeam } from "../test_seam";
 
 /**
  * The registration status a package reports through
@@ -178,6 +179,7 @@ function isStrict(): boolean {
 export function setPackageLifecycleStrictForTesting(
    value: boolean | undefined,
 ): void {
+   assertTestSeam("setPackageLifecycleStrictForTesting");
    strict = value;
 }
 
@@ -508,6 +510,11 @@ export class PackageLoadTracker {
 
    has(packageName: string): boolean {
       return this.loads.has(packageName);
+   }
+
+   /** How many packages are loading now. */
+   get size(): number {
+      return this.loads.size;
    }
 
    names(): IterableIterator<string> {

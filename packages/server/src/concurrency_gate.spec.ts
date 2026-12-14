@@ -24,6 +24,8 @@ import { join } from "path";
 import express from "express";
 import request from "supertest";
 
+import { QueryTimeoutError } from "./errors";
+import { raceStatementAbort } from "./service/statement_cancel";
 import { buildRouteApp, registeredRoutes } from "./test_helpers/route_app";
 import { installSettings } from "./test_helpers/settings_env";
 
@@ -147,6 +149,41 @@ describe("compile and sqlSource are admission-controlled", () => {
       ).toBe(503);
    });
 
+   it("keeps a timed-out sqlSource's slot until its describe settles, though it answered", async () => {
+      // A describe the driver cannot cancel, answered at the deadline as the
+      // controller does (raceStatementAbort), while the database runs on.
+      installCap("1");
+      const describe = deferred<void>();
+      const app = buildRouteApp({
+         connectionController: {
+            getConnectionSqlSource: async () => {
+               const deadline = new AbortController();
+               const answer = raceStatementAbort(deadline.signal, async () => {
+                  await describe.promise;
+                  return { source: "{}" };
+               });
+               // The deadline passes once the describe is running.
+               deadline.abort(new QueryTimeoutError("deadline"));
+               return (await answer) as never;
+            },
+         },
+      });
+      const body = { sqlStatement: "SELECT 1" };
+      expect((await request(app).post(SQL_SOURCE_PATH).send(body)).status).toBe(
+         504,
+      );
+      expect(
+         (await request(app).post(SQL_SOURCE_PATH).send(body)).status,
+         "the first describe is still running in the database, so its slot is held",
+      ).toBe(503);
+      describe.resolve();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(
+         (await request(app).post(SQL_SOURCE_PATH).send(body)).status,
+         "the describe settled, so its slot is back",
+      ).toBe(504);
+   });
+
    it("serves both when the cap is disabled, so the 503 above is the gate and not the harness", async () => {
       // limit === 0 makes the middleware a pass-through. If this also returned 503
       // the cases above would prove nothing about admission control.
@@ -262,5 +299,23 @@ describe("the concurrency gate guards exactly the routes that do database work",
          source,
          "compile_tool.ts acquires no query slot, so MCP compile bypasses the cap",
       ).toContain('querySlots.tryAcquire("mcp:compile")');
+   });
+});
+
+describe("every gated route releases its running count when its handler settles", () => {
+   it("wraps the handler of each route behind the slot middleware in QuerySlots.guard", () => {
+      const routes = registeredRoutes(buildRouteApp({}));
+      const gated = routes.filter((r) => r.gated);
+      expect(gated.length).toBeGreaterThan(0);
+      expect(
+         gated.filter((r) => !r.guarded).map((r) => `${r.method} ${r.path}`),
+      ).toEqual([]);
+      expect(routes.filter((r) => r.guarded && !r.gated)).toEqual([]);
+      // Admission before the handler starts: the slot first, then the guard.
+      expect(
+         gated
+            .filter((r) => !r.slotBeforeGuard)
+            .map((r) => `${r.method} ${r.path}`),
+      ).toEqual([]);
    });
 });

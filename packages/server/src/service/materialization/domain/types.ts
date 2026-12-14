@@ -36,9 +36,17 @@ export { entryDestination } from "./physical_table";
  * (`INCREMENTAL_LATE_ROWS_CODE`, domain/incremental.ts) while it is bound.
  */
 export type LateRows = NonNullable<ManifestEntry["lateRows"]>;
+
+/**
+ * The manifest entry's `mergeKeyNotUnique`: the newest check of an
+ * incremental source's `merge_key=` found a key repeated in its rows. A
+ * delta or skip that does not check the key again carries it onto its entry;
+ * raised as a package warning (`INCREMENTAL_MERGE_KEY_NOT_UNIQUE_CODE`,
+ * domain/incremental.ts) while it is bound.
+ */
+export type MergeKeyNotUnique = NonNullable<ManifestEntry["mergeKeyNotUnique"]>;
 export type BuildInstruction = components["schemas"]["BuildInstruction"];
 export type ManifestReference = components["schemas"]["ManifestReference"];
-export type Realization = components["schemas"]["Realization"];
 /**
  * One incremental source's `covered_through` boundary as it travels on the
  * wire: reported on `ManifestEntry.ledger`, and returned verbatim in
@@ -104,24 +112,6 @@ export type RefusedSource = components["schemas"]["RefusedSource"];
 export type RefusedReason = RefusedSource["reason"];
 
 /**
- * Whether a run manifest entry records a FAILED source, in the deprecated
- * shape.
- *
- * Run manifests at rest (in `publisher.db` and bound manifest files) may hold a
- * failed source INTO `entries`, and this build still mirrors failures there.
- * Its `physicalTableName` names a table the build never created; with stable
- * auto-run names (`selfAssignTableName`) that is the PREVIOUS generation's real
- * table, which would be served as though fresh.
- *
- * Applied at the READ boundaries a persisted manifest enters through:
- * `splitManifestEntries` and `getMostRecentManifestEntries`. Delete this with
- * `ManifestEntry.error`.
- */
-export function isLegacyFailedEntry(entry: { error?: string | null }): boolean {
-   return Boolean(entry?.error);
-}
-
-/**
  * Malloy-facing build manifest: maps a sourceEntityId to the physical table backing
  * that persist source. This is the shape the Malloy runtime consumes when
  * (re)loading models so persist references resolve to materialized tables.
@@ -138,17 +128,21 @@ export interface BuildManifest {
 }
 
 /**
- * A wire manifest entry carrying the control-plane freshness fields alongside
- * the physical `tableName`. This is what the publisher retains at bind so the
- * serve path can re-evaluate `age vs window` per query (see
- * {@link ../freshness}). A `{ tableName }`-only value is structurally
- * assignable here (the freshness fields are optional), so callers that only
- * know a table name — e.g. the post-build auto-load — bind un-gated entries.
+ * A bound manifest entry: the physical `tableName`, its `dataAsOf`, and,
+ * once the snapshot stamps them from the table's declarations alone
+ * (`domain/freshness.ts` `withDeclaredFreshness`), its window, fallback and
+ * max. This is what the publisher retains at bind so the serve path can
+ * re-evaluate `age vs window` per query (see {@link ../freshness}). A
+ * `{ tableName }`-only value is structurally assignable here (the freshness
+ * fields are optional), so callers that only know a table name — e.g. the
+ * post-build auto-load — bind entries the snapshot then stamps.
  *
  *  - `dataAsOf`   the artifact's data-as-of instant (snapshot start); the age
- *                 anchor. `age = now - dataAsOf`. Absent ⇒ never stale.
- *  - `freshnessWindowSeconds`  the version's effective window. Absent ⇒ un-gated.
- *  - `freshnessFallback`       per-version read-time policy when stale.
+ *                 anchor. `age = now - dataAsOf`. Absent ⇒ never stale. The
+ *                 one freshness fact a wire entry gives.
+ *  - `freshnessWindowSeconds`  the declared window. Absent ⇒ un-gated.
+ *  - `freshnessFallback`       what the source answers past the bound
+ *                              (`live`, `refuse`; the retired `stale_ok` reads as `refuse`).
  */
 export interface FreshnessAwareManifestEntry {
    tableName: string;
@@ -187,7 +181,12 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok";
+   freshnessFallback?: "live" | "refuse" | "stale_ok";
+   /**
+    * The table's declared `freshness.max`, in seconds, once a snapshot
+    * stamps it (`domain/freshness.ts` `withDeclaredFreshness`).
+    */
+   freshnessMaxSeconds?: number;
    /**
     * The database table's columns as its build captured them (the wire
     * entry's `schema`), in DuckDB's spelling; absent for a table whose
@@ -213,6 +212,12 @@ export interface FreshnessAwareManifestEntry {
     * an incremental delta, raised as a package warning while it is bound.
     */
    lateRows?: LateRows;
+   /**
+    * The wire entry's `mergeKeyNotUnique`: the newest check of an incremental
+    * source's `merge_key=` found a key repeated, raised as a package warning
+    * while it is bound, on every replica that binds it.
+    */
+   mergeKeyNotUnique?: MergeKeyNotUnique;
    /**
     * The wire entry's `ledger` and `builtFrom`, as an incremental extension's
     * standalone refresh reads them: which build of its parent's table it last

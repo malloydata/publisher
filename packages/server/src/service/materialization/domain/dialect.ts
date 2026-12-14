@@ -167,7 +167,7 @@ export interface Capabilities {
     * column as written (Postgres, DuckDB, and SQL Server, which has no
     * session time zone), BigQuery's TIMESTAMP is UTC by
     * definition, or the passthrough session's zone is pinned to UTC
-    * (Snowflake). Elsewhere such an extract is refused at load
+    * (Snowflake, MySQL). Elsewhere such an extract is refused at load
     * (`extract-watermark-unsupported`).
     */
    naiveWatermarkExact: boolean;
@@ -459,6 +459,9 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       tableOwnership: true,
       castsToIntegerType: true,
       foldsTableNameCase: true,
+      // An extract's build reads on a session it pins to UTC and checks
+      // (extracts/databricks_build_session.ts).
+      naiveWatermarkExact: true,
       leafBudget: 120,
    }),
    trino: Object.freeze({
@@ -481,6 +484,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       caseBlindColumnNames: true,
       catalogHidesTables: true,
       tableOwnership: true,
+      naiveWatermarkExact: true,
    }),
    sqlserver: Object.freeze({
       ...NONE,

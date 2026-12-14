@@ -178,7 +178,7 @@ function escapeIdentifierText(name: string): string {
  * `parseString`). A tab is accepted raw, so it is left alone and text that
  * already compiled is unchanged.
  */
-function escapeControl(text: string): string {
+export function escapeControl(text: string): string {
    // eslint-disable-next-line no-control-regex
    return text.replace(/[\u0000-\u0008\u000a-\u001f\u007f]/g, (c) =>
       c === "\n"
@@ -324,23 +324,6 @@ export function numberLiteral(text: string): string {
       throw new Error(`not a Malloy number literal: ${JSON.stringify(text)}`);
    }
    return text;
-}
-
-/** A date, `YYYY-MM-DD`, and a timestamp, the date and `HH:MM[:SS[.fff]]`. */
-const DATE_TEXT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
-const TIMESTAMP_TEXT =
-   /^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?$/;
-
-/**
- * A Malloy date or timestamp literal (`@2024-01-01`, `@2024-01-01 10:20:30`)
- * for a value read back from a compiled literal. Throws on anything else, a
- * zone included, so nothing but a plain time literal is spliced as one.
- */
-export function timeLiteral(type: "date" | "timestamp", text: string): string {
-   if (!(type === "date" ? DATE_TEXT : TIMESTAMP_TEXT).test(text)) {
-      throw new Error(`not a Malloy ${type} literal: ${JSON.stringify(text)}`);
-   }
-   return `@${text}`;
 }
 
 /**
