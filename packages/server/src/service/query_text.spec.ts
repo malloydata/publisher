@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { derivationTerminals } from "./caller_joins";
 import {
    extractRunQueryCall,
@@ -392,11 +392,31 @@ describe("service/query_text", () => {
 
       it("reads many unterminated block comment openers in one pass", () => {
          // Each opener after the first that finds no closer does not search
-         // again: a megabyte of them strips at once.
-         const text = "/* x ".repeat(200_000);
-         const started = performance.now();
-         expect(strip(text)).toBe(text);
-         expect(performance.now() - started).toBeLessThan(2_000);
+         // again. Counted, not timed: the characters every search for a
+         // closer reads stay linear in the text, where searching again from
+         // each opener reads a quadratic number.
+         const scanned = (openers: number): number => {
+            const text = "/* x ".repeat(openers);
+            const indexOf = String.prototype.indexOf;
+            let read = 0;
+            const spy = spyOn(String.prototype, "indexOf").mockImplementation(
+               function (this: string, search: string, from?: number) {
+                  if (search === "*/" && this === text) {
+                     read += text.length - (from ?? 0);
+                  }
+                  return indexOf.call(this, search, from);
+               },
+            );
+            try {
+               expect(strip(text)).toBe(text);
+            } finally {
+               spy.mockRestore();
+            }
+            return read;
+         };
+         for (const openers of [1_000, 10_000]) {
+            expect(scanned(openers)).toBeLessThanOrEqual(5 * openers);
+         }
       });
 
       it("blanks a string-literal body but keeps both delimiters", () => {
