@@ -11,7 +11,10 @@
 #   protection.
 # - `macos_windows` (cross-platform-nightly.yml on a PR labelled
 #   `cross-platform` and on dispatch; release-gates.yml's gate on main): the
-#   whole suite in one job per OS, as every leg ran before the split.
+#   whole suite on each OS, split the same way: the client suites in one job
+#   per OS and the server suites in four shards per OS. The
+#   `Platform: (macOS, Windows)` job needs every one of them, and
+#   release-gates.yml marks the commit from it.
 #
 # Both default to what build.yml wants, so a bare `uses:` runs the Linux split.
 
@@ -26,7 +29,7 @@ on:
         required: false
         default: true
       macos_windows:
-        description: Run the whole suite on macOS and on Windows, one job each.
+        description: Run the whole suite on macOS and on Windows, split into parallel jobs.
         type: boolean
         required: false
         default: false
@@ -287,21 +290,30 @@ jobs:
 
   # ------------------------------------------------------ macOS and Windows ---
   #
-  # The whole suite in one job per OS. Not on every PR: it took 28-32 minutes
-  # median per OS, up to 66, against 10-12 for the Linux split. It runs on
-  # main as it moves, as a release gate (release-gates.yml), and on a PR
-  # labelled `cross-platform` or on dispatch (cross-platform-nightly.yml).
-  # Never on Credible's runners, which are Linux x64 only.
-  cross_platform_test:
-    name: >-
-      Platform: (${{ matrix.os }})
+  # The whole suite on each OS, split like the Linux suite so a run waits about
+  # as long as its slowest job rather than the sum: the client suites in one
+  # job per OS, and the server suites in four shards per OS. In one job per OS
+  # the server suites alone took 40 (Windows) to 51 (macOS) minutes. Not on
+  # every PR: it runs on main as it moves, as a release gate
+  # (release-gates.yml), and on a PR labelled `cross-platform` or on dispatch
+  # (cross-platform-nightly.yml). Never on Credible's runners, which are Linux
+  # x64 only.
+  #
+  # `Platform: (macOS, Windows)` needs every one of these jobs and passes only
+  # when all of them passed; release-gates.yml marks the commit from it.
+  #
+  # The Windows steps that come first, in both jobs: a temp directory on D:,
+  # and Defender's real-time monitoring off (see the note at the top).
+
+  cross_platform_clients:
+    name: "Platform: (${{ matrix.os }}) SDK, Console, skills, examples, scripts, CLI"
     if: inputs.macos_windows
     strategy:
       fail-fast: false
       matrix:
         os: [ windows-latest, macos-latest ]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 30
 
     steps:
       - name: Configure Temp Directory (Windows)
@@ -325,21 +337,6 @@ jobs:
       - uses: ./.github/actions/setup-workspace
         with:
           restore-cache: ${{ inputs.restore_cache }}
-
-      # Prints what the D: profile above relies on, so a slow extension LOAD
-      # can be told apart from extensions that landed on C: or a Defender that
-      # is still scanning. Reports only; it never fails the job.
-      - name: Report DuckDB extension location and Defender state (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, IsTamperProtected, AMRunningMode | Format-List
-          foreach ($root in @("$env:WINDOWS_USERPROFILE.duckdb\extensions", "$env:USERPROFILE\.duckdb\extensions")) {
-            "== $root"
-            Get-ChildItem -Recurse -File -Path $root -ErrorAction SilentlyContinue |
-              Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } } |
-              Format-Table -AutoSize
-          }
 
       # Component and hook specs render against a DOM registered in a bun
       # preload (packages/sdk/test/setup.ts). Run on every OS because a preload
@@ -397,10 +394,63 @@ jobs:
         run: bun run test:cli
         shell: bash
 
-      # Split into three bun-test invocations (three processes), one per layer:
-      # unit specs under src/, component specs (tests/component: real DuckDB,
-      # compiler and worker pool, but no fixed ports), and integration specs
-      # (tests/integration: real servers and sockets, run serially).
+  cross_platform_server:
+    name: "Platform: (${{ matrix.os }}) server (${{ matrix.shard }}/4)"
+    if: inputs.macos_windows
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ windows-latest, macos-latest ]
+        shard: [ 1, 2, 3, 4 ]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Configure Temp Directory (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $TEMP_DIR = "$env:WINDOWS_USERPROFILE\Temp"
+          New-Item -ItemType Directory -Force -Path $TEMP_DIR | Out-Null
+          "TEMP=$TEMP_DIR" >> $env:GITHUB_ENV
+          "TMP=$TEMP_DIR"  >> $env:GITHUB_ENV
+
+      - name: Disable Windows Defender (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: "true"
+
+      - uses: ./.github/actions/setup-workspace
+        with:
+          restore-cache: ${{ inputs.restore_cache }}
+
+      # Prints what the D: profile above relies on, so a slow extension LOAD
+      # can be told apart from extensions that landed on C: or a Defender that
+      # is still scanning. Reports only; it never fails the job.
+      - name: Report DuckDB extension location and Defender state (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, IsTamperProtected, AMRunningMode | Format-List
+          foreach ($root in @("$env:WINDOWS_USERPROFILE.duckdb\extensions", "$env:USERPROFILE\.duckdb\extensions")) {
+            "== $root"
+            Get-ChildItem -Recurse -File -Path $root -ErrorAction SilentlyContinue |
+              Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } } |
+              Format-Table -AutoSize
+          }
+
+      # This shard's part of each of the three layers, in three bun-test
+      # processes: unit specs under src/, component specs (tests/component:
+      # real DuckDB, compiler and worker pool, but no fixed ports), and
+      # integration specs (tests/integration: real servers and sockets, run
+      # serially). Every layer is split four ways with bun's `--shard`; unit
+      # and component are balanced by the per-file durations Linux measured
+      # (packages/server/tests/shard-timings.json, which lists no integration
+      # spec), integration by file.
       #
       # The three processes run at the same time. They share no state: the
       # integration servers own packages/server's publisher.db and
@@ -408,9 +458,9 @@ jobs:
       # uses a temp directory or a directory of its own under the working
       # directory. Each process loads Malloy and DuckDB once, as it would alone,
       # so running them side by side takes about as long as the longest rather
-      # than their sum. Splitting further does not pay on one machine:
-      # `bun test --parallel` reloads those modules for every file and made the
-      # unit suite slower, not faster.
+      # than their sum. `bun test --parallel` does not pay on one machine: it
+      # reloads those modules for every file and made the unit suite slower,
+      # not faster.
       #
       # The unit and component suites run in the background into logs that
       # are printed once all three have finished, so the outputs do not
@@ -418,15 +468,19 @@ jobs:
       - name: Run unit, component and integration tests
         env:
           USERPROFILE: ${{ runner.os == 'Windows' && env.WINDOWS_USERPROFILE || '' }}
+          SHARD: ${{ matrix.shard }}/4
         run: |
+          timings=tests/shard-timings.json
           unit_log="$RUNNER_TEMP/server-unit-tests.log"
-          bun run --cwd packages/server test:unit --serial > "$unit_log" 2>&1 &
+          bun run --cwd packages/server test:unit --serial \
+            --shard="$SHARD" --timings="$timings" > "$unit_log" 2>&1 &
           unit_pid=$!
           component_log="$RUNNER_TEMP/server-component-tests.log"
-          bun run --cwd packages/server test:component > "$component_log" 2>&1 &
+          bun run --cwd packages/server test:component \
+            --shard="$SHARD" --timings="$timings" > "$component_log" 2>&1 &
           component_pid=$!
 
-          if bun run --cwd packages/server test:integration --serial; then
+          if bun run --cwd packages/server test:integration --serial --shard="$SHARD"; then
             integration_status=0
           else
             integration_status=$?
@@ -449,4 +503,31 @@ jobs:
 
           echo "unit tests exit $unit_status, component tests exit $component_status, integration tests exit $integration_status"
           [ "$unit_status" -eq 0 ] && [ "$component_status" -eq 0 ] && [ "$integration_status" -eq 0 ]
+        shell: bash
+
+  # The roll-up release-gates.yml marks the commit from: green only when every
+  # macOS and Windows job above ran and passed. A failed, cancelled or skipped
+  # job fails it, so resharding never touches the gate. `!cancelled()` rather
+  # than `always()`, so a cancelled run reports this job cancelled, not red.
+  # Skipped itself when the caller asks for Linux only, and a skipped job is
+  # not a success to the gate.
+  cross_platform_test:
+    name: "Platform: (macOS, Windows)"
+    if: ${{ !cancelled() && inputs.macos_windows }}
+    needs:
+      - cross_platform_clients
+      - cross_platform_server
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every macOS and Windows job to pass
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          failed=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success") | .key] | join(", ")')
+          if [ -n "$failed" ]; then
+            echo "::error::macOS and Windows test jobs did not pass: $failed"
+            exit 1
+          fi
         shell: bash
