@@ -209,6 +209,28 @@ class LatencyKeep(unittest.TestCase):
         self.assertIsNone(dr.spread([155]))
 
 
+class ReplaysAgree(unittest.TestCase):
+    """The scheduled routine's rule over the Decisions of its replays of one edit."""
+
+    def test_kept_only_when_every_one_of_two_replays_kept_it(self):
+        kept, short = ("kept", dr.LATENCY_HELD), ("undecided", "no_measured_gain")
+        self.assertEqual(dr.replays_agree([kept, kept]), ("kept", dr.LATENCY_HELD, None))
+        self.assertEqual(dr.replays_agree([kept]), ("undecided", "more_runs", None))
+        self.assertEqual(dr.replays_agree([]), ("undecided", "more_runs", None))
+        self.assertEqual(dr.replays_agree([kept, short]), ("undecided", "no_measured_gain", 2))
+
+    def test_a_drop_on_either_replay_drops_it_whatever_the_other_said(self):
+        kept, unsure, drop = ("kept", dr.LATENCY_HELD), ("undecided", "simulated"), ("dropped", "rows_changed")
+        self.assertEqual(dr.replays_agree([kept, drop]), ("dropped", "rows_changed", 2))
+        self.assertEqual(dr.replays_agree([unsure, drop]), ("dropped", "rows_changed", 2))
+        self.assertEqual(dr.replays_agree([drop]), ("dropped", "rows_changed", 1))
+
+    def test_a_replay_is_decided_by_the_band_and_floor_it_compared_with(self):
+        self.assertEqual(dr.bounds_of({"latencyBand": 0.3, "minDeltaMs": 9}), (0.3, 9.0))
+        self.assertEqual(dr.bounds_of({}), (dr.LATENCY_BAND, dr.MIN_DELTA_MS))
+        self.assertEqual(dr.bounds_of(None), (dr.LATENCY_BAND, dr.MIN_DELTA_MS))
+
+
 class DecideQuality(unittest.TestCase):
     KEPT = {"result": "kept", "reason": None, "rules": {"twice": {"ok": True, "detail": "2"}}, "explain": {}}
 

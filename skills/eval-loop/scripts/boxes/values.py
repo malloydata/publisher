@@ -353,7 +353,9 @@ class Comparison(Value):
 class Decision(Value):
     """The keep rule applied to a comparison: `kept`, `dropped` or
     `undecided`, the rule as data, each condition's outcome, the items lost,
-    and the reason in words."""
+    and the reason in words. `comparison_id` is "" when there was no
+    Comparison to read: the Decision is then undecided
+    (decide.without_comparison)."""
     PREFIX: ClassVar[str] = "dc"
     NOT_CONTENT: ClassVar[tuple[str, ...]] = ("at",)
     comparison_id: str
@@ -367,7 +369,8 @@ class Decision(Value):
     at: str = ""
 
     def parents(self) -> list[str]:
-        return [self.comparison_id] + ([self.candidate_id] if self.candidate_id else [])
+        # A Decision made with no Comparison (decide.without_comparison) names its candidate alone.
+        return [x for x in (self.comparison_id, self.candidate_id) if x]
 
 
 @dataclasses.dataclass(frozen=True)

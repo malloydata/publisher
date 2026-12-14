@@ -42,7 +42,8 @@ is pushed or published (improve_mode.py).
 For speed, `--mode improve` tries a `#(rollup)` or a `#(materialize)` on the
 source that costs most, builds it as an experiment, replays twice, and keeps
 it only if the latency keep rule (boxes/decide_rules.py latency_keep) keeps
-it on both replays. `--queries
+it on both replays. Each replay is compared and decided by the functions
+`R measure --confirm` uses (boxes/chain.py confirm_replay). `--queries
 <file>` times a file of logged queries in place of the stored ones.
 
 `--max-cost-usd` bounds a quality routine's model spend: answering stops once
@@ -55,7 +56,9 @@ the kind needs and stops the ones it started. It publishes nothing: run
 `eval.py publish` first when the model on disk is what should be measured.
 
 What happened is written to <workdir>/routines/<label>.json, and its path is
-the last line printed. The exit status says whether the number can be used:
+the last line printed. Each decision `--mode improve` makes on a speed edit is
+a stored Decision, with its Comparison, in <workdir>/routines/<label>.record:
+the record's own rows, written by the writer R uses (boxes/store.py). The exit status says whether the number can be used:
 
   0  done: the number is recorded
   1  a step failed; nothing after it ran

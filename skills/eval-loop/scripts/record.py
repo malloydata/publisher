@@ -7610,27 +7610,6 @@ def proxy_guard(a, role: str) -> None:
                       "--confirm <candidate> --candidate-package <test package> --baseline-package <target>)")
 
 
-def simulated_run(run: pathlib.Path) -> bool:
-    """Whether a replay ran under simulated materialization: its run.json
-    says so, or a row was routed to a table in `simulated` mode."""
-    try:
-        if json.loads((run / "run.json").read_text()).get("materializationMode") == "simulated":
-            return True
-    except (OSError, ValueError):
-        pass
-    try:
-        lines = (run / "results.jsonl").read_text().splitlines()
-    except OSError:
-        return False
-    for line in lines:
-        try:
-            if ((json.loads(line).get("served_by") or {}).get("mode")) == "simulated":
-                return True
-        except ValueError:
-            continue
-    return False
-
-
 def stored_pin(a, cid: str) -> dict:
     """What the record holds of a candidate this state does not know (one an earlier workflow run opened,
     confirmed after a resume): its baseline replay, from its `candidate_run` rows. The replays that
@@ -7727,9 +7706,12 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     # The confirm's Comparison is stored whatever the run's status: the app
     # shows each query before and with the candidate.
     beside_pkg = bool(getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None))
-    c_value, cmp_error = confirm_comparison(
-        a, st, run, sc, base_name, cid, beside_pkg, None if beside_pkg else pinned.get("noise_runs")) \
-        if role == "confirm" else (None, None)
+    # The confirm decided, by the one path (confirm_decision: Compare, then Decide, both stored). Its aims
+    # are this run's candidate's, or the ones an earlier run recorded for it (`known`): never another
+    # candidate's of the same number. With none known, the workload's typical query decides.
+    c_value, cmp_, result, reason, cmp_error = confirm_decision(
+        a, st, run, sc, base_name, cid, beside_pkg, None if beside_pkg else pinned.get("noise_runs"),
+        pinned.get("targets") or []) if role == "confirm" else (None, None, None, None, None)
     if role == "confirm":
         st["confirm_n"] = st["replay_n"]
         if mine is not None:
@@ -7752,21 +7734,23 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             st["base_replays"] = [*(st.get("base_replays") or []), label]
             st["base_n"] = st["replay_n"]
             st.setdefault("replay_workloads", {})[label] = str(workload)
-    if role == "confirm" and json.loads((run / "run.json").read_text()).get("status") in ("aborted", "incomplete"):
-        # Too many queries errored (measure_rules.run_status): the host did not
-        # answer, so too little was compared. That says nothing about the
-        # candidate's answers; it stays undecided. The stored reason keeps its
-        # old word, `aborted`.
+    if role == "confirm" and reason == "aborted":
+        # Too many queries errored (measure_rules.run_status, read by the keep
+        # rule from the replay's Scorecard): the host did not answer, so too
+        # little was compared. That says nothing about the candidate's
+        # answers; it stays undecided. The stored reason keeps its old word,
+        # `aborted`.
         print(f"# candidate {cid} is undecided: most queries in its confirm replay errored, so too few "
               f"answers were compared. Fix what the first error names (often the host is not serving the "
               f"package yet) and run R measure --confirm {cid} again.", file=sys.stderr)
         undecided(a, st, cand, cid, "aborted")
         st.save()
         return rc or 1
-    if role == "confirm" and simulated_run(run):
+    if role == "confirm" and reason == "simulated":
         # Under simulated materialization no table exists: every time is live
         # and every answer came from the warehouse, so a same-answers verdict
-        # would confirm tables that were never read.
+        # would confirm tables that were never read. The keep rule says so
+        # (the Scorecard's `simulated` total, measure_replay.simulated).
         print(f"# candidate {cid} is undecided: its confirm replay {label} ran on a server with "
               f"--materialize-simulate, which builds no table, so it measured nothing of the "
               f"candidate. Restart the model server without --materialize-simulate, build the "
@@ -7775,14 +7759,11 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         st.save()
         return 1
     if role == "confirm":
-        # The one latency keep rule (boxes/decide_rules.latency_keep): kept
-        # only when a stored table answered the queries the candidate was
-        # aimed at, no answer changed, every answer was checked, no query is
-        # slower beyond the band, and a query it was aimed at got measurably
-        # faster. Its aims are this run's candidate's, or the ones an earlier
-        # run recorded for it (`known`): never another candidate's of the
-        # same number. With none known, the workload's typical query decides.
-        cmp_, result, reason = replay_decision(a, st, run, sc, c_value, pinned.get("targets") or [], cid)
+        # The one latency keep rule (boxes/decide_rules.latency_keep), as
+        # confirm_decision read it above: kept only when a stored table
+        # answered the queries the candidate was aimed at, no answer changed,
+        # every answer was checked, no query is slower beyond the band, and a
+        # query it was aimed at got measurably faster.
         cmp_ = cmp_ or {}
         if result in ("kept", "dropped") or reason == "no_measured_gain":
             # No measured gain prints its numbers too: the conductor reads which query moved how far.
@@ -7963,12 +7944,9 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
 
 def replay_bounds(a, meta: dict) -> tuple[float, float]:
     """The band and floor a replay compared times by (run.json `latencyBand`
-    and `minDeltaMs`), else the set's (decide_rules.band_of, min_delta_of)."""
+    and `minDeltaMs`), else the set's (decide_rules.bounds_of)."""
     import config
-    cfg = config.load(a.set_dir) if (a.set_dir / "eval.toml").is_file() else None
-    band, floor = meta.get("latencyBand"), meta.get("minDeltaMs")
-    return (float(band) if band is not None else decide_rules.band_of(cfg),
-            float(floor) if floor is not None else decide_rules.min_delta_of(cfg))
+    return decide_rules.bounds_of(meta, config.load(a.set_dir) if (a.set_dir / "eval.toml").is_file() else None)
 
 
 def kept_tree(st: State) -> tuple[str | None, str]:
@@ -8007,51 +7985,32 @@ def kept_model_guard(a, st: State) -> None:
               + ". A dropped edit stays stored with its candidate (its model_edit diff), to apply again later")
 
 
-def confirm_comparison(a, st: State, run: pathlib.Path, sc, base: str | None, cid: str, beside: bool,
-                       noise: list[str] | None = None):
-    """A confirm replay's Scorecard `sc` beside its base replay's, through
-    Compare (chain.replay_comparison: the base's noise over `noise`, the
+def confirm_decision(a, st: State, run: pathlib.Path, sc, base: str | None, cid: str, beside: bool,
+                     noise: list[str] | None, aimed: list[str]):
+    """A confirm replay decided, by the one path every caller of the latency
+    keep rule takes (boxes/chain.confirm_replay): its Scorecard `sc` beside
+    its base replay's through Compare (the base's noise over `noise`, the
     other replays of the base's model, then each query's move by the run's
     band, floor and noise), stored with the candidate, both run labels and
     which base it was compared with (BASE_KINDS): the package replayed beside
-    it, a replay of this workflow run, or a baseline of another. Returns the
-    Comparison (None when there is none) and why there is none or it holds
-    nothing."""
-    from boxes import chain, compare as compare_box, decide as decide_box
+    it, a replay of this workflow run, or a baseline of another. Then the
+    keep rule through Decide (decide.replay_rule, which is
+    decide_rules.latency_keep), stored as the candidate's decision. With no
+    Comparison the decision is undecided, and it is stored too.
+
+    Returns the Comparison (None when there is none), the Comparison as the
+    replay's lists (decide.replay_lists, None when there is none to read),
+    the result, its reason code, and why there is no Comparison or it holds
+    nothing. R reads the result and the reason here and nowhere else."""
+    from boxes import chain, decide as decide_box
     band, floor = replay_bounds(a, json.loads((run / "run.json").read_text()))
     store = record_store(a, st)
-    try:
-        c = chain.replay_comparison(store, run, base, sc, band, floor, noise=noise)
-    except compare_box.CompareRefused as exc:
-        return None, str(exc)
-    if c is None:
-        return None, f"its baseline replay {base} is neither recorded here nor beside it"
     rows = store.rows("measurement", run_id=base)
     kind = "beside" if beside else "same_run" if rows and rows[-1].get("workflow_run_id") == st.wf else "baseline"
-    store.write_comparison(c, {"candidate_id": cid, "base_run_id": base, "candidate_run_id": run.name,
-                               "base_kind": kind})
-    if decide_box.replay_lists(c, band, floor) is None:
-        return c, f"its baseline replay {base} holds no query to compare with"
-    return c, None
-
-
-def replay_decision(a, st: State, run: pathlib.Path, sc, c, aimed: list[str],
-                    cid: str) -> tuple[dict | None, str, str | None]:
-    """The latency keep rule over one confirm replay's Comparison `c`
-    (confirm_comparison), through Decide: decide.replay_rule
-    (decide_rules.latency_keep), stored as the candidate's decision
-    (instrument replay). With no Comparison, the rule reads nothing and
-    nothing is stored. Returns the Comparison as the replay's lists
-    (decide.replay_lists, None when there is none), the result and its
-    reason code."""
-    from boxes import decide as decide_box, store as box_store
-    band, floor = replay_bounds(a, json.loads((run / "run.json").read_text()))
-    if c is None:
-        result, reason = decide_rules.latency_keep(None, answered=sc.totals.get("answered"), aimed=aimed)
-        return None, result, reason
-    d = decide_box.decide(c, decide_box.replay_rule(band, floor), aimed, cid, at=now())
-    record_store(a, st).write_decision(d, c)
-    return decide_box.replay_lists(c, band, floor), d.result, box_store.decision_reason(d) or None
+    c, d, lists, error = chain.confirm_replay(
+        store, run, base, sc, aimed, cid, band, floor, noise=noise, at=now(),
+        bookkeeping={"candidate_id": cid, "base_run_id": base, "candidate_run_id": run.name, "base_kind": kind})
+    return c, lists, d.result, decide_box.reason_code(d) or None, error
 
 
 def noise_said(noise: dict, s: dict) -> str:

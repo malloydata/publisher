@@ -75,7 +75,7 @@ import json
 import math
 from typing import Any
 
-from boxes import compare_rules, measure_rules, values
+from boxes import compare_rules, measure_replay, measure_rules, values
 from boxes.measure_replay import rows_sha
 
 import ledger  # noqa: E402
@@ -280,7 +280,8 @@ def verdict(row: dict[str, Any] | None, key: dict[str, Any] | None, moved: dict[
     return {**base, "status": status, "score": score, "answer": kind, "why": why}
 
 
-def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values.Golden) -> dict[str, Any]:
+def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values.Golden,
+           settings: dict[str, Any] | None = None) -> dict[str, Any]:
     import query_replay  # noqa: E402  (imports this module; read here, at call time)
     n = len(verdicts)
     count = {s: sum(1 for v in verdicts if v["status"] == s) for s in (*STATUSES, UNDECIDED)}
@@ -310,7 +311,7 @@ def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values
             # and whether a table answered in simulated mode (none exists): the
             # keep rule's first two tests, as R reads them off the run.
             "status": measure_rules.run_status(stopped=False, moved=False, items=len(rows), void=summary["errors"]),
-            "simulated": any((r.get("served_by") or {}).get("mode") == "simulated" for r in rows),
+            "simulated": measure_replay.simulated(settings, rows),
             "rewritten": [v["qid"] for v in verdicts if v.get("rewritten")]}
 
 
@@ -347,7 +348,7 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
     measured = {it["qid"] for it in m.items}
     verdicts = [verdict(it["event"], by_qid.get(it["qid"]), moved, touched, rewritten) for it in m.items]
     verdicts += [verdict(None, x, moved, touched, rewritten, expected) for x in k.items if x["qid"] not in measured]
-    t = totals(verdicts, rows, k)
+    t = totals(verdicts, rows, k, m.settings)
     t["moved_sources"] = moved
     t["narrowed_to"] = sorted(expected) if expected is not None else None
     return values.Scorecard(

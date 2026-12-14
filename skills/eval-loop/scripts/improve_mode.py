@@ -539,9 +539,9 @@ def speed_issues(run: pathlib.Path) -> list[dict[str, Any]]:
 
 
 def target_answers(run: pathlib.Path, targets: list[str]) -> dict[str, dict[str, Any]]:
-    """What answered each targeted query in one replay, from its path report:
-    `{qid: {"kind", "skipped"}}`. `kind` is None when the server sent no path
-    report, and the query is absent when the replay did not time it."""
+    """What the server said of each targeted query in one replay, from its
+    path report: `{qid: {"kind", "skipped"}}`. For the words of an attempt
+    only (why_live): the decision reads the replay's Scorecard, not this."""
     path = run / "results.jsonl"
     rows = read_jsonl(path) if path.is_file() else []
     want = set(targets)
@@ -550,54 +550,56 @@ def target_answers(run: pathlib.Path, targets: list[str]) -> dict[str, dict[str,
             for r in rows if r.get("qid") in want and not r.get("error")}
 
 
-def still_live(answers: dict[str, dict[str, Any]]) -> list[str]:
-    """The targeted queries the path report says no table answered."""
-    return sorted(q for q, a in answers.items() if a["kind"] == "live")
-
-
 def why_live(answers: dict[str, dict[str, Any]], verdicts: list[dict[str, Any]] | None = None) -> str:
     """The server's own reason a targeted query was answered live: a table that
     does not serve at all, else the first skip on the first live query."""
     for v in verdicts or []:
         if v.get("verdict") not in (None, "serves", "awaiting_build"):
             return f"{v.get('source')} does not serve: {v.get('message') or v.get('reason')}"
-    for q in still_live(answers):
+    for q in sorted(q for q, a in answers.items() if a["kind"] == "live"):
         for sk in answers[q]["skipped"]:
             return f"{q}: {sk.get('reason')}" + (f" ({sk['detail']})" if sk.get("detail") else "")
     return "no table answered them, and the path report gave no reason"
 
 
-def speed_verdict(summaries: list[dict[str, Any]], answers: list[dict[str, dict[str, Any]]],
-                  targets: list[str]) -> tuple[str, dict[str, str]]:
-    """The speed edit's result over its replays: (kept, dropped or undecided,
-    the reason for each replay that did not keep it).
+def record_of(R: Any) -> Any:
+    """The record of the decisions this routine makes: a boxes Store in the
+    workdir, beside the routine's own file (`routines/<label>.record`). Every
+    Decision the routine makes is a row there, written by the one writer
+    (boxes/store.Store.write_decision), as R's are in its out folder."""
+    from boxes import store as box_store
+    return box_store.Store(R.cfg.workdir() / "routines" / f"{R.label}.record",
+                           str(R.cfg.get("model", "package") or ""))
 
-    Each replay is decided by the one latency keep rule
-    (decide_rules.latency_keep, the rule R measure --confirm and the boxes
-    read): a stored table answered a targeted query, no answer changed, every
-    answer was checked, no query is slower beyond the band, and a targeted
-    query got measurably faster. Two replays, because one replay's total moves by itself
-    (an unchanged package measured 11 to 24% apart on a loaded machine): it
-    is kept only when both keep it, dropped when either drops it, and
-    undecided otherwise."""
-    why: dict[str, str] = {}
-    results = []
-    for n, s in enumerate(summaries, 1):
-        a = answers[n - 1] if n <= len(answers) else {}
-        answered = {q: (None if x["kind"] is None else "live" if x["kind"] == "live" else "table")
-                    for q, x in a.items()}
-        result, reason = decide_rules.latency_keep(s.get("compare") or {}, answered=answered, aimed=targets)
-        results.append(result)
-        if result != "kept":
-            words = decide_rules.REASON_WORDS[reason]
-            if reason == "none_from_storage":
-                words += f"; {why_live(a)}"
-            why[f"replay {n}"] = words
-    if len(summaries) < 2:
-        why["twice"] = f"{len(summaries)} replay(s) of the edit"
-    result = ("dropped" if "dropped" in results else
-              "kept" if len(results) >= 2 and all(r == "kept" for r in results) else "undecided")
-    return result, why
+
+def candidate_of(st: Any, base_subject_id: str, cluster: pathlib.Path, what: str, targets: list[str]) -> str:
+    """The edit as a Candidate in the routine's record (its diff, what it
+    aims at, the model it applies to): a Decision is stored under the
+    candidate it decides. Returns its id."""
+    from boxes import values
+    diff = (cluster / "edit.patch").read_text() if (cluster / "edit.patch").exists() else ""
+    c = values.Candidate(base_subject_id=base_subject_id, diff=diff, aims=sorted(targets), title=what)
+    if not st.rows("candidate", candidate_id=c.id):
+        st.write_candidate(c)
+    return c.id
+
+
+def decide_replay(R: Any, st: Any, run: pathlib.Path, base: str, targets: list[str], cid: str) -> tuple[Any, Any]:
+    """One replay of a speed edit decided by the path `R measure --confirm`
+    takes: the finished replay folder Measured and Scored against the base
+    replay's rows (boxes/chain.replay_run), then Compare and Decide, both
+    stored (boxes/chain.confirm_replay). Nothing is read from the replay's
+    own summary. Returns the Decision and the Comparison as lists (None when
+    there is no Comparison)."""
+    from boxes import chain
+    import ledger
+    meta = json.loads((run / "run.json").read_text())
+    band, floor = decide_rules.bounds_of(meta, R.cfg)
+    _, sc = chain.replay_run(st, run, base)
+    _, d, lists, _ = chain.confirm_replay(
+        st, run, base, sc, sorted(targets), cid, band, floor, at=ledger.now(),
+        bookkeeping={"candidate_id": cid, "base_run_id": base, "candidate_run_id": run.name, "base_kind": "baseline"})
+    return d, lists
 
 
 def build_said(build: dict[str, Any]) -> str:
@@ -631,8 +633,22 @@ def edit_sources(repo: pathlib.Path, issue: dict[str, Any]) -> set[str]:
 def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                    base_commit: str | None = None) -> dict[str, Any]:
     """Improve, commit, build, replay twice, decide, keep or drop. A replay
-    compares with the stored replay of the night, so `base_commit` is unused."""
+    compares with the stored replay of the night, so `base_commit` is unused.
+
+    Each replay is decided by the one latency keep rule on the one path
+    (decide_replay: the Comparison and the Decision `R measure --confirm`
+    makes, stored in the routine's record). Two replays, because one replay's
+    total moves by itself and the routine has one replay of the unchanged
+    model to compare with: the edit is kept only when both Decisions keep it,
+    dropped when either drops it, and undecided otherwise
+    (decide_rules.replays_agree, which reads the Decisions alone).
+
+    After the first replay the second is skipped when the first Decision says
+    no stored table answered what the edit aimed at: a table that never
+    answers cannot be the speed-up. That is read from the Decision, so the
+    whole rule ran first: a changed answer still drops the edit."""
     import attempts
+    from boxes import chain, decide
     cfg, s, label = R.cfg, R.s, R.label
     # Nobody is here to approve a table. The edit is measured and left on a
     # branch, and merging the branch is the approval.
@@ -645,50 +661,66 @@ def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     replays = [f"{name}-1", f"{name}-2"]
     runs = cfg.workdir() / "runs"
     failed, early = None, None
+    decided: list[tuple[Any, Any]] = []
+    st, cid = record_of(R), ""
     if R.do(f"experiment {name}", "experiment", "start", name, *s) != 0:
         failed = "the edit could not be served and built as an experiment"
     else:
         for r in replays:
+            if failed is not None or early is not None:
+                break
             # Exit 1 is a replay that ran and found changed rows: a result.
-            if failed is None and early is None and R.do(
-                    f"query-replay {r}", "query-replay", *s, "--experiment", name,
+            if R.do(f"query-replay {r}", "query-replay", *s, "--experiment", name,
                     "--from", label, "--baseline", label, "--label", r, "--no-share",
                     "--touched", ",".join(sorted(touched))) not in (0, 1):
                 failed = f"the replay {r} did not run"
-            if failed is None and early is None and r == replays[0]:
-                # A table that never answers a targeted query cannot be the
-                # speed-up, whatever the clock says: stop before the second
-                # replay, and record the server's reason.
-                a = target_answers(runs / r, out["targets"])
-                if a and len(still_live(a)) == len(a):
-                    meta = runs / r / "run.json"
-                    mat = (json.loads(meta.read_text()).get("materialization") or {}) \
-                        if meta.exists() else {}
-                    early = (f"no targeted query was answered by a table; "
-                             f"{why_live(a, mat.get('serveVerdicts'))}")
+                break
+            if not cid:
+                # The night's replay as values, once: the base every replay of the edit is compared with.
+                base_m = chain.replay_base(st, runs / r, label)
+                if base_m is not None and not st.rows("measurement", run_id=label):
+                    chain.replay_run(st, runs / label)
+                cid = candidate_of(st, base_m.subject_id if base_m is not None else "", cluster, what,
+                                   out["targets"])
+            d, lists = decide_replay(R, st, runs / r, label, out["targets"], cid)
+            decided.append((d, lists))
+            if r == replays[0] and decide.reason_code(d) == "none_from_storage":
+                meta = runs / r / "run.json"
+                mat = (json.loads(meta.read_text()).get("materialization") or {}) if meta.exists() else {}
+                early = (f"no targeted query was answered by a table; "
+                         f"{why_live(target_answers(runs / r, out['targets']), mat.get('serveVerdicts'))}")
         R.do(f"stop {name}", "experiment", "stop", name, *s)
-    out["runs"] = replays if early is None else replays[:1]
+    out["runs"] = replays[:len(decided)] if failed is None else replays
     before = len(attempts.read(cfg.set_dir))
     result, rules, effect = "undecided", {}, {}
     if failed is None:
-        got = [json.loads((runs / r / "summary.json").read_text())
-               for r in out["runs"] if (runs / r / "summary.json").exists()]
-        if early:
-            rules = {"replay 1": f"{decide_rules.REASON_WORDS['none_from_storage']}; {early}"}
-        else:
-            result, rules = speed_verdict(got, [target_answers(runs / r, out["targets"]) for r in replays],
-                                          out["targets"])
-        outcome = result
-        last = (got[-1].get("compare") or {}) if got else {}
+        codes = [(d.result, decide.reason_code(d) or None) for d, _ in decided]
+        result, _, _ = decide_rules.replays_agree(codes)
+        # Why each replay did not keep it, in the rule's words, with the server's reason for a live answer.
+        for n, (res, reason) in enumerate(codes, 1):
+            if res != "kept":
+                words = decide_rules.REASON_WORDS.get(reason or "", reason or "")
+                if reason == "none_from_storage":
+                    words += f"; {early if n == 1 and early else why_live(target_answers(runs / replays[n - 1], out['targets']))}"
+                rules[f"replay {n}"] = words
+        if len(decided) < decide_rules.UNATTENDED_REPLAYS and early is None:
+            rules["twice"] = f"{len(decided)} replay(s) of the edit"
+        # What the replay itself reported of its builds; the times are the Comparison's.
+        last = decided[-1][1] or {} if decided else {}
+        try:
+            summary = json.loads((runs / out["runs"][-1] / "summary.json").read_text()) if out["runs"] else {}
+        except (OSError, ValueError):
+            summary = {}
         effect = {"totalBeforeMs": last.get("total_before_ms"),
                   "totalAfterMs": last.get("total_after_ms"),
-                  "buildBefore": last.get("build_before"),
-                  "buildAfter": got[-1].get("build") if got else None}
+                  "buildBefore": (summary.get("compare") or {}).get("build_before"),
+                  "buildAfter": summary.get("build")}
         diff = (cluster / "edit.patch").read_text() if (cluster / "edit.patch").exists() else None
         attempts.append(cfg.set_dir, attempts.row(
-            what=what, outcome=outcome, baseline=label,
+            what=what, outcome=result, baseline=label,
             candidates=out["runs"], targets=out["targets"], issue_ids=[iid], failed=rules,
             effect=effect, diff=diff))
+        out["decisions"] = [d.id for d, _ in decided]
     accepted = result == "kept"
     out["effect"] = effect
     build = (effect.get("buildAfter") or {})

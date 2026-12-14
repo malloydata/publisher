@@ -1791,9 +1791,10 @@ def served_refusals(tables: list[dict[str, Any]],
 
 
 def simulated_replay(rows: list[dict[str, Any]], meta: dict[str, Any]) -> bool:
-    """Whether a replay ran on a server simulating materialization."""
-    return meta.get("materializationMode") == "simulated" or any(
-        (r.get("served_by") or {}).get("mode") == "simulated" for r in rows)
+    """Whether a replay ran on a server simulating materialization: Measure's one test
+    (boxes/measure_replay.simulated), over the run's own pin and its rows."""
+    from boxes import measure_replay
+    return measure_replay.simulated({measure_replay.MATERIALIZATION_MODE: meta.get("materializationMode")}, rows)
 
 
 # ------------------------------------------------------------------ prediction

@@ -111,6 +111,15 @@ def min_delta_of(cfg: Any = None) -> float:
     return float(MIN_DELTA_MS if value is None else value)
 
 
+def bounds_of(meta: dict[str, Any] | None, cfg: Any = None) -> tuple[float, float]:
+    """The band and floor a replay is decided by: the ones it compared times
+    by (its run.json `latencyBand` and `minDeltaMs`), else the set's
+    (band_of, min_delta_of). The same for R and the scheduled routine."""
+    band, floor = (meta or {}).get("latencyBand"), (meta or {}).get("minDeltaMs")
+    return (float(band) if band is not None else band_of(cfg),
+            float(floor) if floor is not None else min_delta_of(cfg))
+
+
 # How a query's typical time moved (speed).
 MOVES = ("faster", "slower", "within")
 
@@ -651,6 +660,36 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
     if not measured_gain(cmp_, aimed_):
         return "undecided", "no_measured_gain"
     return "kept", LATENCY_HELD
+
+
+# The scheduled routine confirms a latency edit against one replay of the
+# unchanged model (the night's), so no noise is measured across replays as R
+# measures it (two base replays). It replays the edit this many times instead.
+UNATTENDED_REPLAYS = 2
+
+
+def replays_agree(decided: Iterable[tuple[str, str | None]],
+                  needed: int = UNATTENDED_REPLAYS) -> tuple[str, str | None, int | None]:
+    """A latency edit over several replays of it, each already decided by the
+    keep rule (a stored Decision: decide.replay_rule). It reads those
+    Decisions and nothing else: no row, no time, no summary.
+
+      dropped    any replay's Decision dropped it
+      kept       at least `needed` replays were decided and every one kept it
+      undecided  otherwise
+
+    Returns (result, reason code, which replay gave the reason, counted from
+    1; None when no single replay did). The reason is that replay's own:
+    the first that dropped it, else the first that left it undecided. Every
+    replay kept and fewer than `needed` of them is `more_runs`."""
+    got = list(decided)
+    for want in ("dropped", "undecided"):
+        hit = next(((n, reason) for n, (result, reason) in enumerate(got, 1) if result == want), None)
+        if hit:
+            return want, hit[1], hit[0]
+    if len(got) < needed:
+        return "undecided", "more_runs", None
+    return "kept", LATENCY_HELD, None
 
 
 # ------------------------------------------------------------------ the app

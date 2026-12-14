@@ -458,6 +458,20 @@ def unauthorized(publisher: str) -> str:
 
 # --------------------------------------------------------------------------- the box
 
+# The Measurement setting that says how the server was materializing when a replay ran.
+MATERIALIZATION_MODE = "materialization_mode"
+SIMULATED = "simulated"
+
+
+def simulated(settings: dict[str, Any] | None, rows: list[dict[str, Any]]) -> bool:
+    """Whether a replay ran under simulated materialization, which builds no
+    table: its run says so (the Measurement's `materialization_mode`), or a
+    row was routed to a table in `simulated` mode. The one test: Score's
+    `simulated` total is this, and the keep rule reads that total."""
+    return (settings or {}).get(MATERIALIZATION_MODE) == SIMULATED or any(
+        isinstance(r.get("served_by"), dict) and r["served_by"].get("mode") == SIMULATED for r in rows)
+
+
 def measurement_of(items: list[dict[str, Any]], rows: list[dict[str, Any]], source_rows: dict[str, int | None],
                    subject_id: str, workload_id: str, started: str, ended: str,
                    settings: dict[str, Any] | None = None) -> values.Measurement:
@@ -627,7 +641,11 @@ def measure_run(run_dir: Any, w: values.Workload, subject: values.Subject) -> va
     return measurement_of(items, rows, summary.get("source_rows") or {}, subject.id, w.id,
                           meta.get("started") or "", meta.get("ended") or meta.get("started") or "",
                           {"repeats": meta.get("repeats"), "cold": meta.get("cold"), "rows_kept": ROWS_KEPT,
-                           "rows_sha_digits": ROWS_SHA_DIGITS})
+                           "rows_sha_digits": ROWS_SHA_DIGITS,
+                           # How the server was materializing, when the run says (query_replay's
+                           # `materializationMode`): `simulated` builds no table, and Score says so.
+                           **({MATERIALIZATION_MODE: meta["materializationMode"]}
+                              if meta.get("materializationMode") else {})})
 
 
 def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str, *, repeats: int | None = None,

@@ -99,22 +99,9 @@ def try_splits(k: values.Check, bookkeeping: dict[str, Any], target: str) -> lis
 
 
 def decision_reason(d: values.Decision) -> str:
-    """The first condition that failed (dropped) or could not be read
-    (undecided). Kept: the code of a rule that has its own (latency_keep's
-    `latency_rule_held`), else the search rule's (decide_rules.KEPT_REASON):
-    every decision ends with a reason. The answer rule's is the reason code
-    R decide records (keep_answer.reason_code)."""
-    if any(cond.get("check") == "answer_keep" for cond in d.rule.get("conditions") or []):
-        final = bool(((d.rule["conditions"][0].get("params")) or {}).get("final"))
-        return keep_answer.reason_code(d.conditions, final) or ""
-    want = {"dropped": False, "undecided": None, "kept": True}.get(d.result, "")
-    coded = next((x for x in d.conditions if "code" in x and x.get("held") is want), None) if want != "" else None
-    if coded is not None:
-        return coded["code"] or ""  # the reason code of a rule that has its own (latency_keep)
-    if want is True:
-        from boxes import decide, decide_rules
-        return decide_rules.KEPT_REASON["search"] if d.rule.get("name") == decide.SEARCH_RULE["name"] else ""
-    return next((x["name"] for x in d.conditions if x.get("held") is want), "") if want != "" else ""
+    """A Decision's reason code: Decide's own reading (decide.reason_code)."""
+    from boxes import decide
+    return decide.reason_code(d)
 
 
 class Store:
@@ -398,24 +385,27 @@ class Store:
                                            for n, i in enumerate(c.items, 1)])
         return c.id
 
-    def write_decision(self, d: values.Decision, c: values.Comparison, loop: dict[str, Any] | None = None) -> str:
+    def write_decision(self, d: values.Decision, c: values.Comparison | None,
+                       loop: dict[str, Any] | None = None) -> str:
         """A boxes Decision as a decision row. Its `reason` is the name of
         the first condition that failed (dropped) or could not be read
         (undecided), the boxes' code for why. `loop` is the search loop's
-        standing after a change kept at the search check (search_loop.bar)."""
+        standing after a change kept at the search check (search_loop.bar).
+        `c` is None for a Decision made with no Comparison
+        (decide.without_comparison): the row then names none."""
         if not d.candidate_id:
             raise SystemExit("Refused: a decision is stored under the candidate it decides, and none was named.\n"
                              "Fix: record the change with `box.py candidate` and pass --candidate.")
         earlier = [r for r in self.rows("decision", candidate_id=d.candidate_id) if r["decision_id"] != d.id]
+        gained = sum(1 for i in c.items if i["moved"] == "gained") if c is not None else 0
         self.put("decision", d.id, [{
             "candidate_id": d.candidate_id, "target": self.target, "round": len(earlier) + 1, "at": d.at,
             "rule": d.rule["name"], "result": d.result, "reason": decision_reason(d),
             "failed_rules": ",".join(x["name"] for x in d.conditions if x["held"] is False),
-            "gained": sum(1 for i in c.items if i["moved"] == "gained"), "lost": len(d.lost),
-            "net": sum(1 for i in c.items if i["moved"] == "gained") - len(d.lost),
+            "gained": gained, "lost": len(d.lost), "net": gained - len(d.lost),
             "regressions": ",".join(d.lost), "explanation": d.reason, "decision_id": d.id,
-            "comparison_id": d.comparison_id, "instrument": c.instrument, "rule_json": j(d.rule),
-            "conditions_json": j(d.conditions), "aims_json": j(d.aims), **(loop or {})}])
+            "comparison_id": d.comparison_id, "instrument": c.instrument if c is not None else d.rule.get("instrument"),
+            "rule_json": j(d.rule), "conditions_json": j(d.conditions), "aims_json": j(d.aims), **(loop or {})}])
         return d.id
 
     # A check's numbers, each a column of its row (record.SCHEMA["check"]).

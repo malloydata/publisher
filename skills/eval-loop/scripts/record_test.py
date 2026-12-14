@@ -5803,6 +5803,10 @@ class LatencyTest(Base):
         self.assertNotIn("kept", ev)
         (u,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"]
         self.assertEqual(u["reason"], "aborted")
+        # The keep rule said so, and its Decision is stored: R tests nothing of its own.
+        (d,) = [r for r in self.rows("opt_decision__") if r["instrument"] == "replay"]
+        self.assertEqual((d["result"], d["reason"], bool(d["decision_id"] and d["rule_json"] and d["conditions_json"])),
+                         ("undecided", "aborted", True))
 
     def test_a_confirm_replayed_under_simulation_is_undecided_not_confirmed(self):
         # Same answers, but no table exists: every answer and time is live.
@@ -5811,6 +5815,9 @@ class LatencyTest(Base):
         self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
                          {"simulated"})
         self.assertIn("without --materialize-simulate", self.err)
+        (d,) = [r for r in self.rows("opt_decision__") if r["instrument"] == "replay"]
+        self.assertEqual((d["result"], d["reason"], bool(d["decision_id"] and d["rule_json"] and d["conditions_json"])),
+                         ("undecided", "simulated", True))
 
     def test_a_confirm_replay_no_table_answered_leaves_it_undecided(self):
         ev = self.confirm(served={}, summary={"as_of_extended": ["w0", "w1"]})

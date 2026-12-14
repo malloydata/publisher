@@ -62,6 +62,14 @@ Three checks read what the latency instruments need:
 
 A rule with `in_order: true` reads its conditions in order, and the first
 that does not hold decides: failed is dropped, unread is undecided.
+
+ONE PATH. Every caller makes its Decision here: `box.py decide`, `R decide`,
+`R measure --confirm`, `R measure --search`, `eval.py optimize` (through R)
+and the scheduled routine (improve_mode.py). No caller reads a rule's result
+its own way. When there is no Comparison to read (the base is not here, or
+Compare refused the pair), `without_comparison` makes the Decision: it is
+undecided, never kept, and its reason says what is missing. `reason_code` is
+the one reading of a Decision's reason code.
 """
 from __future__ import annotations
 
@@ -310,6 +318,53 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
         reason = "kept: " + "; ".join(x["detail"] for x in conds)
     return values.Decision(comparison_id=c.id, candidate_id=candidate_id, result=result, rule=rule,
                            aims=aims, conditions=conds, lost=lost, reason=reason, at=at)
+
+
+def without_comparison(rule: dict[str, Any], candidate_totals: dict[str, Any] | None, aims: list[str] | None,
+                       candidate_id: str, why: str, at: str = "") -> values.Decision:
+    """The Decision of a candidate that has no Comparison: its base is not
+    here, or Compare refused the pair. No condition could be read, so the
+    result is undecided and `why` says what is missing. It is never kept and
+    never dropped: an error carries no evidence.
+
+    `candidate_totals` are the candidate Scorecard's totals when it has one.
+    The latency rule reads from them what it can say with no base: the replay
+    was aborted or ran under simulated materialization, or no stored table
+    answered what the candidate aimed at (decide_rules.latency_keep with no
+    comparison). Every other condition is unread."""
+    aims = list(aims or [])
+    t = candidate_totals or {}
+    conds = []
+    for cond in rule["conditions"]:
+        if cond["check"] == "latency_keep":
+            _, code = decide_rules.latency_keep(
+                None, answered=t.get("answered"), aimed=aims, aborted=t.get("status") in ("aborted", "incomplete"),
+                simulated=bool(t.get("simulated")))
+            said = decide_rules.REASON_WORDS[code] + ("" if code != "compare_unreadable" else f": {why}")
+            conds.append({"name": cond["name"], "held": None, "detail": said, "code": code})
+        else:
+            conds.append({"name": cond["name"], "held": None, "detail": why})
+    return values.Decision(comparison_id="", candidate_id=candidate_id, result="undecided", rule=rule, aims=aims,
+                           conditions=conds, lost=[], reason="undecided: " + conds[0]["detail"], at=at)
+
+
+def reason_code(d: values.Decision) -> str:
+    """A Decision's reason code (decide_rules.REASONS), the one the record
+    stores: the first condition that failed (dropped) or could not be read
+    (undecided). Kept: the code of a rule that has its own (latency_keep's
+    `latency_rule_held`), else the search rule's (decide_rules.KEPT_REASON):
+    every decision ends with a reason. The answer rule's is the keep rule's
+    own (keep_answer.reason_code). Every caller reads the code here."""
+    if any(cond.get("check") == "answer_keep" for cond in d.rule.get("conditions") or []):
+        final = bool(((d.rule["conditions"][0].get("params")) or {}).get("final"))
+        return keep_answer.reason_code(d.conditions, final) or ""
+    want = {"dropped": False, "undecided": None, "kept": True}.get(d.result, "")
+    coded = next((x for x in d.conditions if "code" in x and x.get("held") is want), None) if want != "" else None
+    if coded is not None:
+        return coded["code"] or ""  # the reason code of a rule that has its own (latency_keep)
+    if want is True:
+        return decide_rules.KEPT_REASON["search"] if d.rule.get("name") == SEARCH_RULE["name"] else ""
+    return next((x["name"] for x in d.conditions if x.get("held") is want), "") if want != "" else ""
 
 
 def replay_rule(band: float = decide_rules.LATENCY_BAND,

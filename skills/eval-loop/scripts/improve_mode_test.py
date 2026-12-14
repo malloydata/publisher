@@ -653,46 +653,52 @@ class Speed(Base):
         text = sh(self.repo, "show", "eval/night:evals/attempts.jsonl")
         return [json.loads(x) for x in text.splitlines()]
 
-    def compare(self, **kw):
-        return {"compare": {"rows_changed": [], "broke": [], "slower": [], "compared": 3,
-                            "faster": [{"qid": "a"}], "total_ratio": 0.4,
-                            "total_before_ms": 400.0, "total_after_ms": 160.0, **kw},
-                "build": {"tables": 1, "build_ms": 30}}
+    # --- real replay folders, as query_replay.py writes them (results.jsonl, rows/, run.json, summary.json)
+    BASE_ROWS = {"a": 1000.0, "b": 300.0, "c": 200.0}
 
-    def test_the_costliest_source_an_edit_can_help_is_first(self):
-        # `events` costs most and needs a build, not an edit.
-        self.assertEqual([i["issue_id"] for i in im.speed_issues(self.run)],
-                         ["perf-hot-orders", "perf-items"])
+    def replay_rows(self, ms=None, served=None, over=None):
+        """A replay's rows: each query's time (`ms`), what answered it (`served`, a path report's
+        servedBy; live when not named) and any other field of its row (`over`)."""
+        ms, served, over = {**self.BASE_ROWS, **(ms or {})}, served or {}, over or {}
+        return [{"qid": q, "source": "orders", "query": f"run: orders -> {q}", "modelPath": "m.malloy", "count": 1,
+                 "median_ms": t, "min_ms": t, "max_ms": t, "rows_sha": f"sha-{q}", "rows": [{"n": 1}],
+                 "served_by": served.get(q, {"kind": "live"}),
+                 "served_from": ["storage"] if served.get(q, {}).get("kind") not in (None, "live") else ["none"],
+                 **over.get(q, {})} for q, t in ms.items()]
 
-    def test_a_speed_edit_is_decided_by_the_one_latency_rule_on_both_replays(self):
-        # decide_rules.latency_keep on each replay: kept only when both keep it.
-        ok, table = self.compare(), {"a": {"kind": "rollup", "skipped": []}}
-        self.assertEqual(im.speed_verdict([ok, ok], [table, table], ["a"]), ("kept", {}))
-        self.assertEqual(im.speed_verdict([ok], [table], ["a"]),
-                         ("undecided", {"twice": "1 replay(s) of the edit"}))
-        # A replay in which the targeted query got no faster keeps nothing: undecided, with why.
-        self.assertEqual(im.speed_verdict([ok, self.compare(faster=[], total_ratio=1.0)], [table, table], ["a"]),
-                         ("undecided", {"replay 2": decide_rules.REASON_WORDS["no_measured_gain"]}))
-        # Nor does a gain on a query the edit was not aimed at.
-        self.assertEqual(im.speed_verdict([ok, self.compare(faster=[{"qid": "b"}])], [table, table], ["a"])[0],
-                         "undecided")
-        # No replay timed the target: whether a table answered it is unknown.
-        result, why = im.speed_verdict([ok, ok], [{}, {}], ["a"])
-        self.assertEqual((result, why["replay 1"]), ("undecided", decide_rules.REASON_WORDS["answerer_unknown"]))
-        for bad, result, reason in ((self.compare(rows_changed=["a"]), "dropped", "rows_changed"),
-                                    (self.compare(broke=["a"]), "dropped", "query_failed"),
-                                    (self.compare(slower=[{"qid": "b"}]), "dropped", "slower"),
-                                    (self.compare(missing=["c"]), "undecided", "answers_unchecked"),
-                                    (self.compare(compared=0), "undecided", "nothing_compared"),
-                                    ({"build": None}, "undecided", "compare_unreadable")):
-            self.assertEqual(im.speed_verdict([ok, bad], [table, table], ["a"]),
-                             (result, {"replay 2": decide_rules.REASON_WORDS[reason]}), reason)
+    def write_replay(self, label, rows, base=None, meta=None, source_rows=None):
+        """One finished replay folder under the workdir, compared with `base` as query_replay.py compares it.
+        `source_rows`: how many rows each source held when it ran."""
+        from boxes import chain
+        import ledger
+        d = self.root / "w" / "runs" / label
+        (d / "rows").mkdir(parents=True, exist_ok=True)
+        summary = {"source_rows": source_rows or {"orders": 10},
+                   **({"by_source": json.loads((d / "summary.json").read_text())["by_source"]}
+                      if (d / "summary.json").is_file() else {})}
+        if base:
+            folder = self.root / "w" / "runs" / base
+            old = [json.loads(x) for x in (folder / "results.jsonl").read_text().splitlines()]
+            summary["compare"] = {"baseline": base, "build_before": None, **chain.rows_lists(
+                old, rows, 0.2, 5.0, json.loads((folder / "summary.json").read_text())["source_rows"],
+                summary["source_rows"])}
+            summary["build"] = {"tables": 1, "build_ms": 30}
+        (d / "run.json").write_text(json.dumps({
+            "status": "complete", "phase": "query-replay", "package": "p", "environment": "e",
+            "publisher": "http://localhost:4890", "packageSha": f"sha-of-{label}", "latencyBand": 0.2,
+            "minDeltaMs": 5.0, "baselineRun": base, "started": "2026-12-14T00:00:00Z", **(meta or {})}))
+        for r in rows:
+            (d / "rows" / f"{r['qid']}.json").write_text(json.dumps(r.get("rows", [])))
+        ledger.write_events(d / "results.jsonl", [{k: v for k, v in r.items() if k != "rows"} for r in rows])
+        (d / "summary.json").write_text(json.dumps(summary))
+        return d
 
-    def go(self, summary, kinds=None, mat=None, model="#(materialize)\nsource: orders is t\n"):
-        """`kinds`: what answered target `a` in each replay, in order; None
-        writes no results (a server with no path report). `model` is the
-        model the agent's edit leaves."""
-        kinds = list(kinds or [])
+    def routine(self, replays, model="#(materialize)\nsource: orders is t\n"):
+        """The speed routine over real replay folders: the night's replay is the base, and `replays` are
+        the rows each replay of the edit returns, in order."""
+        self.write_replay("night", self.replay_rows())
+        replays = list(replays)
+
         def improve(*args):
             d = self.run / "artifacts" / "clusters" / "perf-hot-orders"
             d.mkdir(parents=True, exist_ok=True)
@@ -702,23 +708,71 @@ class Speed(Base):
             return 0
 
         def replay(*args):
-            d = self.root / "w" / "runs" / args[args.index("--label") + 1]
-            d.mkdir(parents=True)
-            (d / "summary.json").write_text(json.dumps(summary))
-            (d / "run.json").write_text(json.dumps({"latencyBand": 0.2, "materialization": mat or {}}))
-            if kinds:
-                kind = kinds.pop(0)
-                (d / "results.jsonl").write_text(json.dumps(
-                    {"qid": "a", "served_by": {"kind": kind},
-                     "skipped": [{"reason": "GRAIN_TOO_COARSE",
-                                  "detail": "the query groups by `month`, which the rollup does not"}]
-                     if kind == "live" else []}) + "\n")
-            return 1 if summary["compare"]["rows_changed"] else 0
+            rows, meta = replays.pop(0)
+            meta = dict(meta or {})
+            d = self.write_replay(args[args.index("--label") + 1], rows, base="night",
+                                  source_rows=meta.pop("source_rows", None), meta=meta)
+            return 1 if json.loads((d / "summary.json").read_text())["compare"]["rows_changed"] else 0
         R = FakeRoutine(self.cfg, "night", {"improve": improve, "query-replay": replay})
         return im.improve_speed(R), R
 
+    def test_a_simulated_materialization_is_never_kept_by_the_scheduled_routine(self):
+        # The reviewer's case (P1-3). The rows are the base's, the aimed query is routed to a rollup that
+        # simulated materialization never built, and its time is quicker. The boxes say undecided
+        # (simulated). The routine reduced what answered to "a table" and kept it on two replays.
+        table = {"a": {"kind": "rollup", "mode": "simulated"}}
+        rows = self.replay_rows(ms={"a": 400.0}, served=table)
+        r, _ = self.routine([(rows, None), (rows, None)])
+        e = r["edits"][0]
+        self.assertEqual((e["outcome"], r["kept"]), ("undecided", 0), e.get("why"))
+        self.assertIn(decide_rules.REASON_WORDS["simulated"], e["why"])
+        self.assertEqual(sh(self.repo, "show", "eval/night:pkg/m.malloy"), "source: orders is t")
+
+    def test_the_costliest_source_an_edit_can_help_is_first(self):
+        # `events` costs most and needs a build, not an edit.
+        self.assertEqual([i["issue_id"] for i in im.speed_issues(self.run)],
+                         ["perf-hot-orders", "perf-items"])
+
+    TABLE = {"a": {"kind": "materialized"}}
+
+    def faster(self, served=None, **over):
+        """A replay in which the aimed query `a` got faster, answered by a stored table."""
+        return self.replay_rows(ms={"a": 400.0}, served=self.TABLE if served is None else served, over=over)
+
+    def decisions(self):
+        """The decisions the routine stored, in order: its record is a boxes Store beside its own file."""
+        from boxes.store import Store
+        return sorted(Store(self.root / "w" / "routines" / "night.record", "p").rows("decision"),
+                      key=lambda d: d["round"])
+
+    def test_a_speed_edit_is_decided_by_the_one_latency_rule_on_both_replays(self):
+        # Each replay's Decision is the keep rule's, stored by the one writer with its rule and conditions.
+        r, _ = self.routine([(self.faster(), None), (self.faster(), None)])
+        self.assertEqual(r["kept"], 1)
+        rows = self.decisions()
+        self.assertEqual([(d["rule"], d["result"], d["reason"], d["instrument"]) for d in rows],
+                         [("replay_keep", "kept", "latency_rule_held", "replay")] * 2)
+        self.assertEqual({d["candidate_id"] for d in rows}, {rows[0]["candidate_id"]})
+        self.assertTrue(all(d["decision_id"] and d["comparison_id"] and d["rule_json"] and d["conditions_json"]
+                            for d in rows))
+        self.assertEqual(json.loads(rows[0]["aims_json"]), ["a"])
+        self.assertEqual(r["edits"][0]["decisions"], [d["decision_id"] for d in rows])
+        # A replay in which the targeted query got no faster keeps nothing: undecided, with why.
+        for second, result, reason in (
+                (self.replay_rows(served=self.TABLE), "undecided", "no_measured_gain"),
+                # Nor does a gain on a query the edit was not aimed at.
+                (self.replay_rows(ms={"b": 100.0}, served=self.TABLE), "undecided", "no_measured_gain"),
+                (self.faster(b={"median_ms": 900.0}), "dropped", "slower"),
+                (self.faster(b={"error": "500", "median_ms": None}), "dropped", "query_failed"),
+                ([x for x in self.faster() if x["qid"] != "c"], "undecided", "answers_unchecked")):
+            self.setUp()
+            r, _ = self.routine([(self.faster(), None), (second, None)])
+            e = r["edits"][0]
+            self.assertEqual((e["outcome"], self.decisions()[-1]["reason"]), (result, reason), reason)
+            self.assertIn(f"replay 2: {decide_rules.REASON_WORDS[reason]}", e["why"])
+
     def test_an_accepted_speed_edit_is_built_replayed_twice_and_kept_with_its_cost(self):
-        r, R = self.go(self.compare(), kinds=["materialized", "materialized"])
+        r, R = self.routine([(self.faster(), None), (self.faster(), None)])
         self.assertEqual((r["kept"], r["branch"]), (1, "eval/night"))
         self.assertEqual([n.split()[0] for n, _ in R.ran],
                          ["improve", "experiment", "query-replay", "query-replay", "stop"])
@@ -729,14 +783,14 @@ class Speed(Base):
         # A result the row limit cut blocks only on the source the edit is for.
         self.assertEqual(replay[replay.index("--touched") + 1], "orders")
         body = sh(self.repo, "log", "-1", "--format=%B", "eval/night")
-        self.assertIn("total 400.0 -> 160.0 ms", body)
+        self.assertIn("total 1500.0 -> 900.0 ms", body)
         self.assertIn("It builds 1 table(s) in 30 ms on each refresh", body)
         row = self.recorded()[-1]
         self.assertEqual((row["outcome"], row["issueIds"], row["effect"]["totalAfterMs"]),
-                         ("kept", ["perf-hot-orders"], 160.0))
+                         ("kept", ["perf-hot-orders"], 900.0))
 
     def test_an_edit_that_adds_persist_on_a_source_is_refused_before_it_is_built(self):
-        r, R = self.go(self.compare(), model="#@ persist\nsource: orders is t\n")
+        r, R = self.routine([], model="#@ persist\nsource: orders is t\n")
         self.assertEqual([n.split()[0] for n, _ in R.ran], ["improve"])
         self.assertEqual(r["edits"][0]["outcome"], "skipped")
         self.assertEqual(r["edits"][0]["why"], "`#@ persist` on source `orders`: it belongs on a "
@@ -753,13 +807,17 @@ class Speed(Base):
                          "It builds 1 table(s) in 80 ms on each refresh.")
 
     def test_a_speed_edit_whose_table_answers_the_target_in_both_replays_is_kept(self):
-        r, _ = self.go(self.compare(), kinds=["rollup", "rollup"])
+        rollup = {"a": {"kind": "rollup"}}
+        r, _ = self.routine([(self.faster(rollup), None), (self.faster(rollup), None)])
         self.assertEqual(r["kept"], 1)
 
+    LIVE = {"skipped": [{"reason": "GRAIN_TOO_COARSE",
+                         "detail": "the query groups by `month`, which the rollup does not"}]}
+
     def test_a_built_table_that_answers_no_target_stops_after_one_replay(self):
-        mat = {"serveVerdicts": [{"source": "orders_by_month", "verdict": "live",
-                                  "message": "fields_not_carried"}]}
-        r, R = self.go(self.compare(), kinds=["live"], mat=mat)
+        mat = {"materialization": {"serveVerdicts": [{"source": "orders_by_month", "verdict": "live",
+                                                      "message": "fields_not_carried"}]}}
+        r, R = self.routine([(self.replay_rows(ms={"a": 400.0}, over={"a": self.LIVE}), mat)])
         self.assertEqual([n.split()[0] for n, _ in R.ran],
                          ["improve", "experiment", "query-replay", "stop"])
         e = r["edits"][0]
@@ -767,39 +825,45 @@ class Speed(Base):
         self.assertEqual(e["outcome"], "undecided")
         self.assertIn("orders_by_month does not serve: fields_not_carried", e["why"])
         self.assertEqual(self.recorded()[-1]["candidates"], ["night-c1-1"])
+        self.assertEqual([(d["result"], d["reason"]) for d in self.decisions()], [("undecided", "none_from_storage")])
+
+    def test_a_changed_answer_drops_the_edit_even_when_no_table_answered_its_target(self):
+        # The reviewer's second point (P1-3, L1): the routine stopped on "no table answered the target"
+        # before the whole rule ran, so a changed answer was read as undecided. Changed answers come first.
+        rows = self.replay_rows(over={"a": self.LIVE, "b": {"rows_sha": "other", "rows": [{"n": 2}]}})
+        r, R = self.routine([(rows, None), (rows, None)])
+        e = r["edits"][0]
+        self.assertEqual(e["outcome"], "dropped", e["why"])
+        self.assertIn(decide_rules.REASON_WORDS["rows_changed"], e["why"])
+        self.assertEqual(self.decisions()[0]["reason"], "rows_changed")
 
     def test_faster_on_the_clock_is_not_enough_when_the_target_stayed_live(self):
-        # The second replay answered the target live: the noise band passed it,
-        # the path report does not.
-        r, _ = self.go(self.compare(), kinds=["rollup", "live"])
+        # The second replay answered the target live: the clock passed it, the path report does not.
+        r, _ = self.routine([(self.faster({"a": {"kind": "rollup"}}), None),
+                             (self.replay_rows(ms={"a": 400.0}, over={"a": self.LIVE}), None)])
         self.assertEqual(r["edits"][0]["outcome"], "undecided")
         self.assertIn("replay 2: no stored table answered the calls it was aimed at", r["edits"][0]["why"])
         self.assertIn("GRAIN_TOO_COARSE", r["edits"][0]["why"])
 
-    def test_a_target_no_table_can_answer_may_stay_live_when_it_is_not_counted_faster(self):
-        # Targets a and b; the table answers a, which is the faster one. b (a
-        # distinct count, say) stays live and is not slower.
-        answers = {"a": {"kind": "rollup", "skipped": []},
-                   "b": {"kind": "live", "skipped": [{"reason": "NOT_MERGEABLE"}]}}
-        ok = self.compare()
-        self.assertEqual(im.speed_verdict([ok, ok], [answers, answers], ["a", "b"]), ("kept", {}))
-
     def test_no_path_report_fails_the_table_rule(self):
-        # A server that sends no path report: kind is None on every query.
-        answers = {"a": {"kind": None, "skipped": []}, "b": {"kind": None, "skipped": []}}
-        ok = self.compare()
-        self.assertEqual(im.speed_verdict([ok, ok], [answers, answers], ["a", "b"]),
-                         ("undecided", {f"replay {n}": decide_rules.REASON_WORDS["answerer_unknown"] for n in (1, 2)}))
+        # A server that sends no path report: nothing says what answered the aimed query.
+        silent = self.replay_rows(ms={"a": 400.0}, served={"a": {"kind": None}}, over={"a": {"served_from": []}})
+        r, _ = self.routine([(silent, None), (silent, None)])
+        self.assertEqual(r["edits"][0]["outcome"], "undecided")
+        self.assertEqual([d["reason"] for d in self.decisions()], ["answerer_unknown"] * 2)
+        self.assertIn(decide_rules.REASON_WORDS["answerer_unknown"], r["edits"][0]["why"])
 
     def test_moved_data_under_the_aimed_query_leaves_a_speed_edit_undecided(self):
         # The source of the query it was made for moved between the replays:
         # that query is set aside, so nothing shows the edit held.
-        r, _ = self.go(self.compare(set_aside=["a"], data_moved=["a"]), kinds=["rollup", "rollup"])
-        self.assertEqual(r["edits"][0]["outcome"], "undecided")
+        moved = (self.faster(a={"rows_sha": "other", "rows": [{"n": 2}]}), {"source_rows": {"orders": 12}})
+        r, _ = self.routine([moved, moved])
+        self.assertEqual(r["edits"][0]["outcome"], "undecided", r["edits"][0]["why"])
         self.assertIn(decide_rules.REASON_WORDS["data_moved"], r["edits"][0]["why"])
 
     def test_a_speed_edit_that_changes_rows_is_taken_off_and_recorded(self):
-        r, _ = self.go(self.compare(rows_changed=["a"]))
+        changed = self.faster(a={"rows_sha": "other", "rows": [{"n": 2}]})
+        r, _ = self.routine([(changed, None), (changed, None)])
         self.assertEqual(r["edits"][0]["outcome"], "dropped")
         self.assertIn("a call returned other rows with its tables", r["edits"][0]["why"])
         self.assertEqual(sh(self.repo, "show", "eval/night:pkg/m.malloy"), "source: orders is t")

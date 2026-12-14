@@ -109,6 +109,25 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class NoComparison(unittest.TestCase):
+    """A candidate with no Comparison to read is undecided, never kept, and says what is missing."""
+
+    def test_the_latency_rule_reads_what_it_can_from_the_candidate_s_own_totals(self):
+        rule = decide.replay_rule(0.2, 5.0)
+        for totals, code in (({"status": "aborted"}, "aborted"), ({"simulated": True}, "simulated"),
+                             ({"answered": {"a": "live"}}, "none_from_storage"),
+                             ({"answered": {"a": "table"}}, "compare_unreadable"), (None, "compare_unreadable")):
+            d = decide.without_comparison(rule, totals, ["a"], "cd-1", "its baseline replay is not here")
+            self.assertEqual((d.result, decide.reason_code(d), d.comparison_id), ("undecided", code, ""), code)
+            self.assertEqual(d.parents(), ["cd-1"])
+        self.assertIn("its baseline replay is not here", d.reason)
+
+    def test_every_other_rule_is_unread(self):
+        d = decide.without_comparison(decide.SEARCH_RULE, None, ["q"], "cd-1", "the pair was refused")
+        self.assertEqual((d.result, [x["held"] for x in d.conditions]), ("undecided", [None] * 4))
+        self.assertEqual(decide.reason_code(d), "every_item_judged")
+
+
 class Moves(unittest.TestCase):
     def test_each_item_timed_on_both_sides_gets_the_rules_word_and_the_rest_none(self):
         def card(ms, mid):

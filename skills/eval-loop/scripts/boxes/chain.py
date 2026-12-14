@@ -153,6 +153,51 @@ def replay_comparison(st: box_store.Store, run_dir: pathlib.Path, base: str | No
     return decide.with_moves(c, bsc, sc, band, min_delta_ms)
 
 
+def confirm_replay(st: box_store.Store, run_dir: pathlib.Path, base: str | None, sc: values.Scorecard,
+                   aims: list[str], candidate_id: str, band: float, min_delta_ms: float,
+                   noise: list[str] | None = None, bookkeeping: dict[str, Any] | None = None, at: str = ""
+                   ) -> tuple[values.Comparison | None, values.Decision, dict[str, Any] | None, str | None]:
+    """One confirm replay decided, and stored. The one path for a latency
+    decision: `R measure --confirm` and the scheduled routine both call this,
+    so both read the same Comparison with the same rule and store the same
+    Decision.
+
+    Compare: the replay's Scorecard `sc` beside its base replay's
+    (replay_comparison), stored with the workflow's names for it
+    (`bookkeeping`). Decide: the replay's keep rule (decide.replay_rule, which
+    is decide_rules.latency_keep) with the run's band and floor, for the
+    queries the candidate aimed at (`aims`), stored under `candidate_id`.
+    Every test of the rule is read from the Comparison: aborted and simulated
+    are totals of the candidate's Scorecard, so no caller tests them itself.
+
+    With no Comparison (the base is neither recorded nor beside the run, or
+    Compare refused the pair) the Decision is decide.without_comparison's:
+    undecided, with what is missing. Returns the Comparison (or None), the
+    Decision, the Comparison as the replay's lists (decide.replay_lists; None
+    when there is none to read), and why there is no Comparison or it holds
+    nothing (None when it holds one)."""
+    from boxes import compare, decide
+    rule = decide.replay_rule(band, min_delta_ms)
+    c, error = None, None
+    try:
+        c = replay_comparison(st, run_dir, base, sc, band, min_delta_ms, noise=noise)
+        if c is None:
+            error = f"its baseline replay {base} is neither recorded here nor beside it"
+    except compare.CompareRefused as exc:
+        error = str(exc)
+    if c is None:
+        d = decide.without_comparison(rule, sc.totals, aims, candidate_id, error or "", at=at)
+        st.write_decision(d, None)
+        return None, d, None, error
+    st.write_comparison(c, bookkeeping)
+    lists = decide.replay_lists(c, band, min_delta_ms)
+    if lists is None:
+        error = f"its baseline replay {base} holds no query to compare with"
+    d = decide.decide(c, rule, aims, candidate_id, at=at)
+    st.write_decision(d, c)
+    return c, d, lists, error
+
+
 def replay_scorecard(run_dir: pathlib.Path, base: values.Measurement | None
                      ) -> tuple[values.Workload, values.Subject, values.Measurement, values.Scorer, values.Scorecard]:
     """A finished replay folder measured (measure_replay.measure_run) and each

@@ -154,6 +154,16 @@ class Referee(unittest.TestCase):
                row("b", 200), row("c", 300, source="users")]
         self.assertEqual(boxes_outcome(BASE, sim)[0], ("undecided", "simulated"))
 
+    def test_a_replay_whose_run_says_simulated_is_simulated_whatever_its_rows_say(self):
+        # A server simulating materialization can route no query to a table. The run's own pin says the mode
+        # (query_replay's materializationMode), Measure keeps it, and Score's total is the one test of it.
+        w = values.Workload(set_name="t", version="v1", items=items_of(BASE))
+        rows = [row("a", 50, by=T), *BASE[1:]]
+        for settings, want in (({measure_replay.MATERIALIZATION_MODE: "simulated"}, True),
+                               ({measure_replay.MATERIALIZATION_MODE: "published"}, False), ({}, False)):
+            m = measure_replay.measurement_of(w.items, rows, {}, "sb", w.id, "t0", "t1", settings)
+            self.assertIs(score_replay.score(m, score_replay.goldens(m, w.id), w).totals["simulated"], want)
+
     def test_a_live_query_moving_less_than_its_own_noise_is_not_slower(self):
         # FeederWatch run 1: a query no table answered moved 155 -> 192 ms
         # with the tables, and 155 -> 331 ms between two replays of the
