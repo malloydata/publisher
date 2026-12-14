@@ -381,28 +381,35 @@ export class VersionService<P = unknown> {
             this.requireHost().releaseVersion(packageName, versionId, loaded),
          // After the cache has kept it: a load an evict overtook is released
          // instead, and must not report itself served.
-         loaded: (packageName, versionId, loaded) => {
-            void this.latestOf(packageName).then(
-               (latest) => {
-                  // Still the one served: an archive or a delete may have
-                  // unloaded it while `latest` was read, and a version no
-                  // longer served must not report itself serving.
-                  if (this.cache.peek(packageName, versionId) !== loaded)
-                     return;
-                  this.host?.onVersionLoaded?.(
-                     packageName,
-                     loaded,
-                     latest === versionId,
-                  );
-               },
-               (error) =>
-                  logger.warn("Could not read latest after a version loaded", {
-                     packageName,
-                     error,
-                  }),
+         loaded: (packageName, versionId, loaded) =>
+            this.reportLoaded(packageName, versionId, loaded),
+      });
+   }
+
+   /** A copy of a version was cached: report it served ({@link VersionHost.onVersionLoaded}). */
+   private reportLoaded(
+      packageName: string,
+      versionId: string,
+      loaded: P,
+   ): void {
+      void this.latestOf(packageName).then(
+         (latest) => {
+            // Still the one served: an archive or a delete may have
+            // unloaded it while `latest` was read, and a version no
+            // longer served must not report itself serving.
+            if (this.cache.peek(packageName, versionId) !== loaded) return;
+            this.host?.onVersionLoaded?.(
+               packageName,
+               loaded,
+               latest === versionId,
             );
          },
-      });
+         (error) =>
+            logger.warn("Could not read latest after a version loaded", {
+               packageName,
+               error,
+            }),
+      );
    }
 
    /** The loaded `latest` of a package, without loading or reading anything. */
@@ -1967,6 +1974,96 @@ export class VersionService<P = unknown> {
          this.filesLocks,
          `${packageName}@${dirName.toLowerCase()}`,
       ).runExclusive(fn);
+   }
+
+   /**
+    * Load a version again beside the copy served (a re-check of its
+    * inputs), and serve the new copy in its place only once it has loaded:
+    * the copy served serves on while it loads, and if the load fails.
+    * `retire` takes the copy replaced (the host releases it, or holds it for
+    * a build still running on it). Call it holding the version's lock.
+    */
+   async reloadBeside(
+      packageName: string,
+      versionId: string,
+      retire: (previous: P) => void,
+   ): Promise<P> {
+      // Read with the copy: an unload while the new one loads bumps it.
+      const generation = this.cache.generationOf(packageName, versionId);
+      const expected = await this.getVersion(packageName, versionId);
+      const fresh = await this.loadFromRegistry(packageName, versionId);
+      try {
+         await this.replaceCopy(
+            packageName,
+            versionId,
+            fresh,
+            generation,
+            expected,
+            retire,
+         );
+      } catch (error) {
+         this.requireHost().releaseVersion(packageName, versionId, fresh);
+         throw error;
+      }
+      return fresh;
+   }
+
+   /**
+    * Serve `fresh`, loaded off the cache, in place of the copy cached now,
+    * which `retire` takes (by default released: its connections drain as an
+    * eviction's do). A load in flight for the version is overtaken, as by
+    * an evict.
+    *
+    * Only if nothing took the version out of the cache since `generation`
+    * was read. A delete or an archive did: refused (404, 410), and the
+    * caller releases `fresh`, so a deleted version's copy never returns to
+    * the cache. A memory unload did, with the row still the one loaded:
+    * `fresh` serves. A version published again since is refused.
+    */
+   private async replaceCopy(
+      packageName: string,
+      versionId: string,
+      fresh: P,
+      generation: number,
+      expected: Version,
+      retire: (previous: P) => void = (previous) =>
+         this.requireHost().releaseVersion(packageName, versionId, previous),
+   ): Promise<void> {
+      let swap = this.cache.replaceIfGeneration(
+         packageName,
+         versionId,
+         fresh,
+         generation,
+      );
+      if (swap === undefined) {
+         const now = this.cache.generationOf(packageName, versionId);
+         const row = await this.registry.getVersion(
+            this.environmentId,
+            packageName,
+            versionId,
+         );
+         if (!row) throw versionNotFound(packageName, versionId);
+         if (row.archived) throw versionArchived(packageName, versionId);
+         if (
+            row.contentHash === expected.contentHash &&
+            row.createdAt.getTime() === expected.createdAt.getTime()
+         ) {
+            swap = this.cache.replaceIfGeneration(
+               packageName,
+               versionId,
+               fresh,
+               now,
+            );
+         }
+         if (swap === undefined) {
+            throw new PackageVersionError(
+               "VERSION_CONFLICT",
+               `Version ${versionId} of package ${packageName} changed while it was loaded again; try again.`,
+            );
+         }
+      }
+      if (swap.previous !== undefined) retire(swap.previous);
+      this.reportLoaded(packageName, versionId, fresh);
    }
 
    /** Load a registered version for the cache, restoring a missing tree. */

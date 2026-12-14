@@ -1544,6 +1544,29 @@ describe("what a version's binding check reports", () => {
       expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(before);
    });
 
+   it("keeps the copy serving when a re-check's load fails", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      const before = await version(env, "1.0.0");
+      // The version's files are gone, here and at their location: the
+      // re-check's load fails.
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), {
+         recursive: true,
+         force: true,
+      });
+      fs.rmSync(path.join(root, "sources", "csv-1.0.0"), {
+         recursive: true,
+         force: true,
+      });
+      const failed = await env
+         .recheckVersion(PKG, "1.0.0", "route")
+         .catch((e: unknown) => e);
+      expect(failed).toBeInstanceOf(Error);
+      // The copy loaded before serves on, as it was.
+      expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(before);
+      expect(await version(env, "1.0.0")).toBe(before);
+   }, 60_000);
+
    it("keeps a version's last verdicts for its content only, and forgets them when it is deleted", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       fs.writeFileSync(

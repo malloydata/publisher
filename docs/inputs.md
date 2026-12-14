@@ -466,7 +466,9 @@ no stored table satisfies. The freshness keys follow the annotation pass
 
 **A periodic check, standalone.** `POST …/checks` with `mode: refused` ships in 0.25.0. In 0.25.0 a
 re-check loads the version again against its contract: held inputs compile from the contract, not
-the warehouse, and every input is read fresh for the check. A check that reads without
+the warehouse, and every input is read fresh for the check. Since 0.25.1 the new copy loads beside
+the one served, which serves on until the new copy takes its place; a re-check whose load fails or
+times out leaves the version served as it was. A check that reads without
 recompiling is a later follow-up. `mode: gates` is not supported yet: it answers 400 (decided
 2026-12-12). A crontab
 that re-checks refused handles every 15 minutes:

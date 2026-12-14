@@ -3656,13 +3656,8 @@ export class Environment {
                ),
             trackPublish: (packageName, fn) =>
                this.trackPackageLoad(packageName, fn),
-            releaseVersion: (packageName, versionId, loaded) => {
-               this.stopRefusedRecheck(packageName, versionId, loaded);
-               this.retireConnectionGeneration(
-                  `package ${packageName} version ${versionId}`,
-                  () => loaded.releaseConnections(),
-               );
-            },
+            releaseVersion: (packageName, versionId, loaded) =>
+               this.releaseVersionCopy(packageName, versionId, loaded),
             bindVersionManifest: (loaded, manifestPath, options) =>
                this.bindVersionManifest(loaded, manifestPath, options),
             downloaderFor: hooks.downloaderFor,
@@ -3918,20 +3913,34 @@ export class Environment {
          versions.withVersionLock(packageName, versionId, async () => {
             const resident = versions.cache.peek(packageName, versionId);
             if (resident) {
-               // Admitted before the copy is taken out of service, so memory
-               // pressure answers 503 with the copy still serving.
+               // Admitted before the new copy loads, so memory pressure
+               // answers 503 with the copy still serving.
                this.assertCanAdmitNewPackage(
                   packageName,
                   "re-check a version's inputs",
                   false,
                );
                this.recheckPrevious.set(key, resident.getInputVerdicts());
-               // A build of the version may still be running on this copy:
-               // its connections are released once the build settles.
-               this.takeOutOfService(packageName, versionId);
             }
             if (trigger === "query") this.recheckByQuery.add(key);
             try {
+               // The new copy loads beside the one served, which serves on
+               // until it takes its place, and if its load fails or times
+               // out. A build of the version may still be running on the
+               // copy replaced: its connections are released once the build
+               // settles.
+               if (resident) {
+                  return await versions.reloadBeside(
+                     packageName,
+                     versionId,
+                     (previous) =>
+                        this.retireReplacedCopy(
+                           packageName,
+                           versionId,
+                           previous,
+                        ),
+                  );
+               }
                const now = await versions.getLoaded(packageName, versionId);
                if (!now) {
                   throw new BadRequestError(
@@ -5382,6 +5391,39 @@ export class Environment {
    /** Whether a materialization of the version is registered and not yet settled (registerVersionBuild). */
    private isVersionBuilding(packageName: string, versionId: string): boolean {
       return this.versionBuilds.has(versionBuildKey(packageName, versionId));
+   }
+
+   /**
+    * Release `copy`, a version's copy another took the place of: now,
+    * unless a build of the version is running, which may hold it; then once
+    * the build settles (see registerVersionBuild).
+    */
+   private retireReplacedCopy(
+      packageName: string,
+      versionId: string,
+      copy: Package,
+   ): void {
+      if (!this.isVersionBuilding(packageName, versionId)) {
+         this.releaseVersionCopy(packageName, versionId, copy);
+         return;
+      }
+      const k = versionBuildKey(packageName, versionId);
+      const held = this.pendingVersionReleases.get(k) ?? [];
+      held.push(copy);
+      this.pendingVersionReleases.set(k, held);
+   }
+
+   /** Release a version's copy that serves no more: its connections drain, then close. */
+   private releaseVersionCopy(
+      packageName: string,
+      versionId: string,
+      loaded: Package,
+   ): void {
+      this.stopRefusedRecheck(packageName, versionId, loaded);
+      this.retireConnectionGeneration(
+         `package ${packageName} version ${versionId}`,
+         () => loaded.releaseConnections(),
+      );
    }
 
    /**
