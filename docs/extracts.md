@@ -176,10 +176,9 @@ it, or a `setupSQL` that attaches it) is not held to it: it reads the destinatio
 reader of the database may, so keeping such a connection away from packages is the operator's job.
 A destination that shares its catalog with a managed connection must build into a
 `destinationSchema` of its own, never `main` ([ducklake.md](ducklake.md)). One that builds into
-`main` leaves its tables in `main` (extracts and stored tables) unprotected from other packages' model text, since `main`
-is the database's own schema, which model text reads: 0.25.1 warns `destination-builds-into-main` at the
-environment's load and on each connection or destination update, and from 0.26.0 the load
-fails.
+`main` would leave its tables in `main` (extracts and stored tables) unprotected from other packages'
+model text, since `main` is the database's own schema, which model text reads, so the environment's
+load fails (0.25.1 warned `destination-builds-into-main` instead).
 
 Everything else in a destination's schema is refused, with the code `extract-read-out-of-scope`:
 

@@ -398,29 +398,23 @@ describe("Environment: connections and storage destinations are disjoint", () =>
          expect(has(messages, REACHES)).toBe(false);
       });
 
-      it("boots, warning destination-builds-into-main, with a destination that builds into main on a managed connection's catalog (0.25.1)", () => {
+      it("refuses at boot a destination that builds into main on a managed connection's catalog (0.26.0)", () => {
          for (const destination of [
             onCatalog("managed", asTier),
             onCatalog("managed", asTier, { destinationSchema: "main" }),
          ]) {
-            const messages = warnings(
-               onCatalog("models", asModels, {}, { managed: true }),
-               destination,
+            expect(() =>
+               makeEnvironment(
+                  [onCatalog("models", asModels, {}, { managed: true })],
+                  [destination],
+               ),
+            ).toThrow(
+               /its tables in main \(extracts and stored tables\) would not be protected[^]*sets ducklakeConnection\.destinationSchema/,
             );
-            const warned = messages.filter((m) =>
-               m.startsWith("destination-builds-into-main:"),
-            );
-            expect(warned.length).toBe(1);
-            expect(warned[0]).toContain(
-               "Its tables in main (extracts and stored tables) are not protected from other packages' model text",
-            );
-            expect(warned[0]).toContain("From 0.26.0");
-            sinon.restore();
          }
       });
 
-      it("updates, warning destination-builds-into-main, when a connection or destination update makes that pair (0.25.1)", async () => {
-         const warn = sinon.stub(logger, "warn").returns(logger as never);
+      it("refuses a connection or destination update that makes that pair, and keeps the stored one (0.26.0)", async () => {
          const managedModels = onCatalog(
             "models",
             asModels,
@@ -431,37 +425,30 @@ describe("Environment: connections and storage destinations are disjoint", () =>
          const own = onCatalog("managed", asTier, {
             destinationSchema: "materialized",
          });
-         const warnedCount = () =>
-            warn
-               .getCalls()
-               .filter((c) =>
-                  String(c.args[0]).startsWith("destination-builds-into-main:"),
-               ).length;
          const byConnection = makeEnvironment(
             [tenantPostgresConnection("warehouse")],
             [intoMain],
          );
-         expect(warnedCount()).toBe(0);
-         await byConnection.update({
-            name: "test-env",
-            connections: [managedModels],
-         });
+         await expect(
+            byConnection.update({
+               name: "test-env",
+               connections: [managedModels],
+            }),
+         ).rejects.toThrow(BadRequestError);
          expect(byConnection.listApiConnections().map((c) => c.name)).toEqual([
-            "models",
+            "warehouse",
          ]);
-         expect(warnedCount()).toBeGreaterThan(0);
-         const before = warnedCount();
          const byDestination = makeEnvironment([managedModels], [own]);
-         expect(warnedCount()).toBe(before);
-         await byDestination.update({
-            name: "test-env",
-            storageDestinations: [intoMain],
-         });
+         await expect(
+            byDestination.update({
+               name: "test-env",
+               storageDestinations: [intoMain],
+            }),
+         ).rejects.toThrow(BadRequestError);
          expect(
             byDestination.listStorageDestinations()[0].ducklakeConnection
                ?.destinationSchema,
-         ).toBeUndefined();
-         expect(warnedCount()).toBeGreaterThan(before);
+         ).toBe("materialized");
       });
 
       describe("a readableSchemas entry the destination builds into", () => {
