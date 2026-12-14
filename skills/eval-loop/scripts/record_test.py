@@ -9971,7 +9971,7 @@ class LockRaceTest(unittest.TestCase):
         record.lock_places = lambda a: [self.out, self.repo]
         self.rival = {"holder": "conductor-2", "workflow": None, "out": "elsewhere", "at": record.now()}
 
-        def read_lock(place, reads=[0]):
+        def read_lock(place, name=record.LOCK_NAME, reads=[0]):
             # The repository's lock is free when this conductor reads it (in
             # its check, then in its loop), and another conductor creates it
             # before this one can.
@@ -9981,7 +9981,7 @@ class LockRaceTest(unittest.TestCase):
                     return None
                 (self.repo / record.LOCK_NAME).write_text(json.dumps(self.rival))
                 return None
-            return self._read(place)
+            return self._read(place, name)
         record.read_lock = read_lock
         os.environ["R_HOLDER"] = "conductor-1"
 

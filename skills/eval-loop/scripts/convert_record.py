@@ -1355,9 +1355,11 @@ def into_store(folder: pathlib.Path, store: pathlib.Path, dry: bool) -> dict[str
     store.mkdir(parents=True, exist_ok=True)
     tmps = {t: store / f".{t}.parquet.convert.tmp" for t in record.SCHEMA}
     try:
-        record.duckdb("set TimeZone = 'UTC';\n" + "".join(store_sql(t, groups[t], tmps[t]) for t in record.SCHEMA))
-        for t, tmp in tmps.items():
-            os.replace(tmp, record.store_file(store, t))
+        # A writer of the store like any other: it holds the store's lock (record.store_lock).
+        with record.store_lock(store):
+            record.duckdb("set TimeZone = 'UTC';\n" + "".join(store_sql(t, groups[t], tmps[t]) for t in record.SCHEMA))
+            for t, tmp in tmps.items():
+                os.replace(tmp, record.store_file(store, t))
     finally:
         for tmp in tmps.values():
             tmp.unlink(missing_ok=True)

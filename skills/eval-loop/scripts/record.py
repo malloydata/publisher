@@ -199,6 +199,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import csv
 import datetime
 import hashlib
@@ -210,6 +211,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 # A golden's record_json holds its truth rows, uncapped: a long list key goes
@@ -1365,7 +1367,7 @@ SAFETY_REFUSALS = {
     "lock_held": "another conductor holds the run's lock",
     "lock_unwritable": "the run's lock could not be written, so nothing keeps a second conductor out",
 }
-SAFETY_WORDS = ("held-out golden", "golden audit", "run is void", "conductor holds", "the lock")
+SAFETY_WORDS = ("held-out golden", "golden audit", "run is void", "conductor holds", "run's lock")
 # The other codes a script reads: the budget (a step's stop reason), the keep
 # rule asking for a written reason (decide_rules.REASONS), and each gate a
 # reason may pass (CANDIDATE_GATES), which a refusal at that gate carries.
@@ -2431,12 +2433,60 @@ def lock_places(a) -> list[pathlib.Path]:
     return places
 
 
-def read_lock(place: pathlib.Path) -> dict | None:
+def read_lock(place: pathlib.Path, name: str = LOCK_NAME) -> dict | None:
     try:
-        got = json.loads((place / LOCK_NAME).read_text())
+        got = json.loads((place / name).read_text())
     except (OSError, ValueError):
         return None
     return got if isinstance(got, dict) else None
+
+
+# How long a holder that took over a stale lock waits before it reads the lock
+# back: two that take one over in the same moment both write it, and the one
+# whose name it no longer holds lets go.
+LOCK_SETTLE_S = 0.1
+
+
+def take_lock_file(place: pathlib.Path, name: str, body: dict, ttl_s: float, gone=None) -> tuple[str, dict | None]:
+    """Take the lock file `name` in `place` for body["holder"]: the one way a
+    lock file is taken, for the run's lock (take_lock) and a local store's
+    (store_lock). Returns what happened and the lock it concerns:
+
+      ("created", None)     no lock was there; it is this holder's now
+      ("refreshed", None)   this holder held it already
+      ("took_over", lock)   another holder's stale lock, taken over: the caller says so
+      ("held", lock)        another holder's live lock: not taken
+
+    A lock is stale when no command touched it for `ttl_s`, or when `gone(lock)`
+    says its holder is gone. A new lock is created whole, by a link, so two
+    holders cannot both create it and none reads a half-written one. A stale
+    one is replaced whole, then read back after LOCK_SETTLE_S. A file that is
+    there and is no lock is written over. An OSError is the caller's."""
+    me, path, text = body["holder"], place / name, json.dumps(body)
+    place.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text)
+        old = read_lock(place, name)
+        if old is None:
+            try:
+                os.link(tmp, path)
+                return "created", None
+            except FileExistsError:
+                old = read_lock(place, name)
+        if old is None or old.get("holder") == me:
+            os.replace(tmp, path)
+            return "refreshed" if old else "created", None
+        if not (lock_age(old) >= ttl_s or (gone is not None and gone(old))):
+            return "held", old
+        if read_lock(place, name) != old:  # another holder took it over first
+            return "held", read_lock(place, name) or old
+        os.replace(tmp, path)
+        time.sleep(LOCK_SETTLE_S)
+        now_ = read_lock(place, name)
+        return ("took_over", old) if (now_ or {}).get("holder") == me else ("held", now_ or old)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def lock_age(lock: dict) -> float:
@@ -2480,38 +2530,25 @@ def take_lock(a, wf: str | None) -> None:
     taken = []  # the places this call took: given back if a later one is refused
     try:
         for place in lock_places(a):
-            old = read_lock(place)
-            if old and old.get("holder") != me:
-                print(f"# took over a stale lock of {old.get('holder')} in {place} (no R command for "
-                      f"{int(lock_age(old) // 60)} min)", file=sys.stderr)
-            body = json.dumps({"holder": me, "workflow": wf, "out": str(a.out), "at": now(), "pid": os.getpid()})
-            path = place / LOCK_NAME
+            body = {"holder": me, "workflow": wf, "out": str(a.out), "at": now(), "pid": os.getpid()}
             try:
-                place.mkdir(parents=True, exist_ok=True)
-                if old is None:
-                    # No lock was here when read: create it only if no other
-                    # conductor created one since, so two begins cannot both win.
-                    try:
-                        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-                    except FileExistsError:
-                        now_lock = read_lock(place)
-                        if now_lock and now_lock.get("holder") != me:
-                            raise lock_refusal([(place, now_lock)]) from None
-                        path.write_text(body)
-                    else:
-                        with os.fdopen(fd, "w") as f:
-                            f.write(body)
-                else:
-                    path.write_text(body)
-                if (old or {}).get("holder") != me:
-                    taken.append(place)
+                got, lock = take_lock_file(place, LOCK_NAME, body, LOCK_TTL_S)
             except OSError as exc:
                 if place == pathlib.Path(a.out):
                     # The out folder's lock is the one every R command checks.
-                    raise Refused(f"could not write the lock in {place}: {exc}.",
+                    raise Refused(f"could not write the run's lock in {place}: {exc}.",
                                   "make the out folder writable, then run the command again",
                                   reason="lock_unwritable") from exc
                 print(f"# could not write the lock in {place}: {exc}", file=sys.stderr)
+                continue
+            if got == "held":
+                # Another conductor created it since this one looked: two begins cannot both win.
+                raise lock_refusal([(place, lock)])
+            if got == "took_over":
+                print(f"# took over a stale lock of {lock.get('holder')} in {place} (no R command for "
+                      f"{int(lock_age(lock) // 60)} min)", file=sys.stderr)
+            if got != "refreshed":
+                taken.append(place)
     except Refused:
         # Refused part way: give back what this call took, so a conductor that
         # lost the race blocks no one. A lock this conductor held before stays.
@@ -2519,6 +2556,75 @@ def take_lock(a, wf: str | None) -> None:
             if (read_lock(place) or {}).get("holder") == me:
                 (place / LOCK_NAME).unlink(missing_ok=True)
         raise
+
+
+# ---------------------------------------------------------------- a local store's lock
+# A local store is read, merged and replaced whole (local_load), so two
+# writers at once would each merge into the file as it was, and the second
+# replace would drop the first one's rows: two conductors, or two runs, that
+# push to one store. Every writer takes the store's lock first. It is the
+# run's lock file again (take_lock_file), under another name in the store's
+# folder, with three differences: its holder is one process, so two commands
+# of one conductor wait for each other; a writer waits for it, up to
+# STORE_LOCK_WAIT_S, since a merge takes seconds; and it is stale as soon as
+# its process is gone (on this machine) or after STORE_LOCK_TTL_S.
+STORE_LOCK = ".writer.lock"
+STORE_LOCK_TTL_S = 10 * 60
+STORE_LOCK_WAIT_S = 5 * 60
+
+
+def process_gone(lock: dict) -> bool:
+    """Whether the process that holds a store's lock is gone: only said of one on this machine."""
+    import socket
+    if lock.get("host") != socket.gethostname() or not str(lock.get("pid") or "").isdigit():
+        return False
+    try:
+        os.kill(int(lock["pid"]), 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+@contextlib.contextmanager
+def store_lock(store: pathlib.Path):
+    """Hold the lock of a local store while its files are read, merged and
+    replaced. Waits for another writer up to STORE_LOCK_WAIT_S, then refuses
+    with its name. A lock whose writer is gone is taken over, and said."""
+    import socket
+    me = f"{holder_name()}, {socket.gethostname()} pid {os.getpid()}"
+    deadline = time.monotonic() + STORE_LOCK_WAIT_S
+    said = False
+    while True:
+        body = {"holder": me, "store": str(store), "at": now(), "host": socket.gethostname(), "pid": os.getpid()}
+        try:
+            got, lock = take_lock_file(store, STORE_LOCK, body, STORE_LOCK_TTL_S, gone=process_gone)
+        except OSError as exc:
+            raise Refused(f"could not write the lock of the local store {store}: {exc}.",
+                          "make the store's folder writable, then run the command again") from exc
+        if got != "held":
+            break
+        if time.monotonic() >= deadline:
+            raise Refused(f"another writer holds the lock of the local store {store}: {lock.get('holder')}, for "
+                          f"{int(lock_age(lock))} s. Nothing was stored, and nothing is marked stored.",
+                          f"run the command again once that writer is done; if it is gone, the lock expires "
+                          f"{STORE_LOCK_TTL_S // 60} minutes after it was taken, or remove "
+                          f"{store / STORE_LOCK}")
+        if not said:
+            said = True
+            print(f"# waiting for another writer of {store}: {lock.get('holder')}", file=sys.stderr)
+        time.sleep(0.2)
+    if got == "took_over":
+        why = (f"pid {lock.get('pid')} is not running" if process_gone(lock)
+               else f"held for {int(lock_age(lock) // 60)} min, over the limit of {STORE_LOCK_TTL_S // 60}")
+        print(f"# took over the store's lock of {lock.get('holder')} in {store}: its writer is gone ({why})",
+              file=sys.stderr)
+    try:
+        yield
+    finally:
+        if (read_lock(store, STORE_LOCK) or {}).get("holder") == me:
+            (store / STORE_LOCK).unlink(missing_ok=True)
 
 
 def check_lock(a) -> None:
@@ -13088,7 +13194,8 @@ def cmd_parquet(a) -> int:
 #
 #   local    files, no host needed: one typed Parquet file per table,
 #            <dir>/<table>.parquet, holding one row per key (LOAD_KEYS); a
-#            push merges each batch into it and replaces the file whole. <dir>
+#            push merges each batch into it and replaces the file whole,
+#            holding the store's lock so two writers both land (store_lock). <dir>
 #            is [storage] dir, else <[truth] package_dir>/rows: the history
 #            package's rows/ folder, which record.local.malloy reads.
 #   command  the host's keyed loader, run by the shell: `append`, with these
@@ -13169,12 +13276,14 @@ def local_load(store: pathlib.Path, files: list[pathlib.Path]) -> list[str]:
     table's batches, in the order given, into <store>/<table>.parquet by key
     (a later row replaces an earlier one), typed from SCHEMA. A table with no
     file yet gets an empty one, so every source of the model reads a file.
-    Returns the tables changed."""
+    Returns the tables changed. The store's lock is held from the read to the
+    last replace (store_lock), so two writers at once both land."""
     store.mkdir(parents=True, exist_ok=True)
     groups = batches_by_table(files)
-    jobs = [(t, groups.get(t, []), store_file(store, t), store_file(store, t))
-            for t in SCHEMA if t in groups or not store_file(store, t).is_file()]
-    write_parquet(jobs)
+    with store_lock(store):
+        jobs = [(t, groups.get(t, []), store_file(store, t), store_file(store, t))
+                for t in SCHEMA if t in groups or not store_file(store, t).is_file()]
+        write_parquet(jobs)
     return [t for t in SCHEMA if t in groups]
 
 

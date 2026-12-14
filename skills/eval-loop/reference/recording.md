@@ -45,6 +45,12 @@ asked. The comment above `storage()` in `record.py` lists every placeholder.
 DuckDB writes the Parquet: the `duckdb` command, or `uv`, which runs it from
 Python; `R push` refuses when neither is there.
 
+A local store has one writer at a time. `R push` and `R flush` take the
+store's lock (`.writer.lock` in its folder, with the holder and the time)
+while they read, merge and replace its files, so two runs that push to one
+store both land. A second writer waits, up to five minutes, then refuses and
+marks nothing stored. A lock whose writer is gone is taken over, and said.
+
 ## What is stored
 
 - **The set.** Questions (`case`), their goldens with both derivation queries

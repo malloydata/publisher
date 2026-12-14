@@ -1130,7 +1130,8 @@ class PiecesTest(record_test.Base):
         self.out.mkdir(parents=True)
         (self.out / record.LOCK_NAME).write_text(json.dumps({"holder": "other", "at": record.now()}))
         old, seen = record.read_lock, []
-        record.read_lock = lambda place: seen.append(place) or (old(place) if len(seen) > 3 else None)
+        record.read_lock = lambda place, name=record.LOCK_NAME: seen.append(place) or (
+            old(place, name) if len(seen) > 3 else None)
         os.environ["R_HOLDER"] = "me"
         try:
             self.assertIn("another conductor holds this run's lock: other",
