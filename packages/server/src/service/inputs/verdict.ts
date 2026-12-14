@@ -31,3 +31,50 @@ export interface InputVerdict {
    /** When this verdict was reached (ISO 8601). */
    at: string;
 }
+
+/**
+ * The verdicts a host's binding record set (docs/inputs.md, §3, I13), each
+ * with the refusal this server's own check had reached for its handle when
+ * the record covered it, or null. Kept by identity: a check that does not
+ * finish carries a verdict on as the same object, so what set it carries
+ * with it. In memory only, like the verdicts themselves.
+ */
+const recordedVerdicts = new WeakMap<InputVerdict, InputVerdict | null>();
+
+/** Mark `verdict` as one a host's binding record set. */
+export function markRecorded(verdict: InputVerdict): InputVerdict {
+   recordedVerdicts.set(verdict, null);
+   return verdict;
+}
+
+/**
+ * `recorded` (a host's verdict) set on a handle whose verdict was `before`:
+ * a host's refusal over a refusal this server's own check reached keeps
+ * that refusal beneath it, since the server's finding governs its own
+ * re-check ({@link ownRefusalOf}).
+ */
+export function coverVerdict(
+   recorded: InputVerdict,
+   before: InputVerdict | undefined,
+): InputVerdict {
+   const own =
+      recorded.verdict === "refused" && before
+         ? ownRefusalOf(before)
+         : undefined;
+   if (!own) return recorded;
+   const covering = { ...recorded };
+   recordedVerdicts.set(covering, own);
+   return covering;
+}
+
+/**
+ * The refusal this server's own check reached for a handle whose verdict is
+ * `verdict`, or undefined: a host's verdict holds one only when it covered
+ * one ({@link coverVerdict}).
+ */
+export function ownRefusalOf(verdict: InputVerdict): InputVerdict | undefined {
+   if (recordedVerdicts.has(verdict)) {
+      return recordedVerdicts.get(verdict) ?? undefined;
+   }
+   return verdict.verdict === "refused" ? verdict : undefined;
+}
