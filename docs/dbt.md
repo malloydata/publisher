@@ -373,8 +373,9 @@ persisted query) may read a dbt output.
 **Decided:**
 
 - **One cadence rule for dbt and ingest.** A dbt-provided source's cadence is set on its `#(pipeline) dbt=`
-  injection point with whatever key [freshness](freshness.md#5-open-decisions) Decision 3 picks
-  for `#(pipeline) dlt=` (Decision 2). There is no `dbt.schedule` key.
+  injection point as for `#(pipeline) dlt=` (Decision 2): its `freshness.window`, which the
+  planned freshness design v1 makes the cadence ([freshness](freshness.md#5-open-decisions),
+  Decision 3). There is no `dbt.schedule` key.
 - **`dataAsOf` is the run's start** (freshness Decision 10; [§4](#4-plan-run-and-manifest)).
 - **Past the bound,** in either mode, is freshness Decision 13 (open).
 
@@ -541,7 +542,7 @@ New keys, codes and fields this page introduces, each pending (name pending: Kyl
   collides; [§1](#1-two-ways-a-dbt-run-reaches-publisher)); under `child`, `dbt.target` becomes the
   target Publisher generates, and `dbt.manifest`, `dbt.semanticManifest` and `dbt.catalog` become
   overrides of the paths a run writes ([S1](dbt-roadmap.md#the-open-source-primitives)).
-- `#(pipeline)`: the cadence key, once freshness Decision 3 picks it (the annotation and its `dbt=` key are decided; [external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)).
+- `#(pipeline)`: the cadence key is `freshness.window`, settled by freshness Decision 3 under the planned design v1 (the annotation and its `dbt=` key are decided; [external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)).
 - Codes: `dbt-manifest-stale`; the ambiguous-selection refusal's code; the deps lock and tree-hash check's code; the snapshot shrink guard's code; the
   two-packages-one-project ownership warning's code.
 - Manifest: `dbt { relation, runId, manifestHash }`, `generation`.

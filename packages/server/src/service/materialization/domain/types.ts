@@ -128,16 +128,19 @@ export interface BuildManifest {
 }
 
 /**
- * A wire manifest entry carrying the control-plane freshness fields alongside
- * the physical `tableName`. This is what the publisher retains at bind so the
- * serve path can re-evaluate `age vs window` per query (see
- * {@link ../freshness}). A `{ tableName }`-only value is structurally
- * assignable here (the freshness fields are optional), so callers that only
- * know a table name — e.g. the post-build auto-load — bind un-gated entries.
+ * A bound manifest entry: the physical `tableName`, its `dataAsOf`, and,
+ * once the snapshot stamps them from the table's declarations alone
+ * (`domain/freshness.ts` `withDeclaredFreshness`), its window, fallback and
+ * max. This is what the publisher retains at bind so the serve path can
+ * re-evaluate `age vs window` per query (see {@link ../freshness}). A
+ * `{ tableName }`-only value is structurally assignable here (the freshness
+ * fields are optional), so callers that only know a table name — e.g. the
+ * post-build auto-load — bind entries the snapshot then stamps.
  *
  *  - `dataAsOf`   the artifact's data-as-of instant (snapshot start); the age
- *                 anchor. `age = now - dataAsOf`. Absent ⇒ never stale.
- *  - `freshnessWindowSeconds`  the version's effective window. Absent ⇒ un-gated.
+ *                 anchor. `age = now - dataAsOf`. Absent ⇒ never stale. The
+ *                 one freshness fact a wire entry gives.
+ *  - `freshnessWindowSeconds`  the declared window. Absent ⇒ un-gated.
  *  - `freshnessFallback`       what the source answers past the bound
  *                              (`live`, `refuse`; the retired `stale_ok` reads as `refuse`).
  */
@@ -180,9 +183,8 @@ export interface FreshnessAwareManifestEntry {
    freshnessWindowSeconds?: number;
    freshnessFallback?: "live" | "refuse" | "stale_ok";
    /**
-    * The table's effective `freshness.max`, in seconds: on a host's entry,
-    * its tightening; once a snapshot stamps it
-    * (`domain/freshness.ts` `effectiveFreshnessMax`), the bound it is held to.
+    * The table's declared `freshness.max`, in seconds, once a snapshot
+    * stamps it (`domain/freshness.ts` `withDeclaredFreshness`).
     */
    freshnessMaxSeconds?: number;
    /**

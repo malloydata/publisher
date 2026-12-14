@@ -78,8 +78,8 @@ One build: its states, trigger, cancellation, and the slot it holds. Defined tod
 What a run built, bound by the replicas that serve it. Defined today by:
 
 - v0 `BuildManifest` and `ManifestEntry`, v1 `RunManifest` and `ManifestEntry`;
-- [freshness](materialization.md#freshness-a-window-and-a-fallback): `freshnessWindowSeconds`,
-  `freshnessFallback` and `dataAsOf`, and who stamps them;
+- [freshness](materialization.md#freshness-a-window-and-a-fallback): `dataAsOf`, the one freshness
+  fact an entry carries (the window, fallback and bound are the declaration's alone);
 - [extracts](extracts.md#manifest-entries): an extract's entry, `snapshot`, `upstreams`;
 - [supplying the ledger yourself](materialization.md#supplying-the-ledger-yourself): `ledger`;
 - [package versions](package-versions.md#bind-a-version-to-a-build-manifest): binding a manifest.
@@ -110,7 +110,7 @@ Whether a query is answered from a built table, and why not. Defined today by:
   contract, live (a warehouse-backed source under `live`, with a healthy upstream) or refused (a
   warehouse-backed source under `refuse` or with a broken upstream, and an extract or ingest
   source);
-- [freshness](freshness.md): the open freshness decisions.
+- [freshness](freshness.md): freshness in 0.25.0, and the planned freshness design v1.
 
 In v1 the serve verdict is a row of `VersionStatus.serveVerdicts` (Decision 3).
 
@@ -154,13 +154,13 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   every planned entry or refused source declared `refuse` carries it, and an extract resolves to
   `refuse`, fixed ([freshness](freshness.md), Decision 6).
 - **Divergence 5. Manifest: freshness was stamped on every entry but an extract's** (removed in
-  0.25.0). A standalone run stamps every kind's entry by one rule
+  0.25.0). Every kind is held to one rule, from its declaration alone
   (`materialization/run/freshness_stamp.ts`, `declaredFreshnessIndex` with the package's
-  extracts): the declared window, the fallback (an extract's `refuse`, fixed) and the declared max;
-  an extract keeps the `dataAsOf` its build read at. The bound is the declaration's for every kind,
-  and a host's `freshnessMaxSeconds` only tightens it (`domain/freshness.ts`
-  `effectiveFreshnessMax`), an extract's included. The echo check (`readEchoedGeneration`) ignores
-  the freshness fields.
+  extracts, read by the bind through `domain/freshness.ts` `withDeclaredFreshness`): the declared
+  window, the fallback (an extract's `refuse`, fixed) and the declared max. A manifest entry
+  carries only `dataAsOf` (an extract keeps the one its build read at); a window, fallback or max
+  a host still sends on one is ignored, an extract's included. The echo check
+  (`readEchoedGeneration`) ignores the freshness fields.
 - **Divergence 11. Serving verdict: a rollup answered live on any store failure, whatever its
   fallback** (removed in 0.25.0). The behaviour Decision 6 decided stays (a rollup falls to its base
   source, unless `refuse`), because a rollup only accelerates: its base answers the same question.

@@ -76,7 +76,7 @@ import type { FinishedBuildPlan } from "../../service/materialization/plan/build
 import { captureTableContract } from "../../service/materialization/run/column_contract_capture";
 import {
    declaredFreshnessIndex,
-   stampDeclaredFreshness,
+   stampDataAsOf,
 } from "../../service/materialization/run/freshness_stamp";
 import type { ManifestEntry } from "../../service/materialization/domain/types";
 import {
@@ -1080,7 +1080,7 @@ async function buildAll(
    const stamp = (entries: Record<string, Record<string, unknown>>) =>
       Object.assign(
          entries,
-         stampDeclaredFreshness(
+         stampDataAsOf(
             entries as unknown as Record<string, ManifestEntry>,
             declared,
             new Set(),
