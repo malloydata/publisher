@@ -3930,6 +3930,15 @@ class SearchFirstTest(Base):
         self.R("candidate", "--targets", "q4", "--title", "a definition")
         self.assertEqual(self.state()["candidates"]["3"]["base_labels"], [f"q-{wf}-2a-k", f"q-{wf}-2b-k"])
 
+    def test_a_resume_builds_the_next_candidate_on_the_newest_kept_edit(self):
+        """Two edits kept at search, then one kept on its answer check: the next candidate is built on that
+        last one, and R serves it as the base. (Stored run 8 resumed onto the search edit beneath it.)"""
+        wf = self.kept_at_search()
+        self.answer_edit_checked(wf)
+        before = self.resume()
+        self.assertEqual(before["base_candidate"], f"{wf}_c3")
+        self.assertEqual(self.state()["base_candidate"], f"{wf}_c3")
+
     def test_a_resume_keeps_the_reruns_a_confirm_check_already_paid_for(self):
         """R decide reruns a confirm check's unread held-out questions on the base, a round at a time. Their
         runs are measurements that name the check, so a resume finds them and no round is paid for twice."""
@@ -7268,8 +7277,17 @@ class ResumeKeepsACandidatesBaseTest(ReopenTest):
         self.assertEqual(after["base_labels"], before["base_labels"])
         for k in ("base_labels", "baseline", "baseline_check"):
             self.assertEqual(after["candidates"]["2"][k], before["candidates"]["2"][k], k)
+        # Its own round of reruns, some on the base: each rerun is read once, never twice.
+        self.fake.accept_rc = 4
+        self.R("decide", "--no-auto")
+        for _ in range(6):
+            self.R("measure", "--rerun")
+        before = self.resume()
+        self.assertEqual(self.state()["candidates"]["2"]["base_labels"], before["candidates"]["2"]["base_labels"])
+        self.assertEqual(self.state()["candidates"]["2"]["reruns"], before["candidates"]["2"]["reruns"])
+        self.fake.accept_rc = 0
         self.R("decide")
-        self.assertEqual(self.accept_call()["--baseline"], base)
+        self.assertEqual(self.accept_call()["--baseline"], base + [f"q-{wf}-c2r1b{i}" for i in (1, 2, 3)])
         # The next candidate's base is still the kept one's runs, reruns and all.
         self.assertEqual(self.state()["candidates"]["2"]["last"], "kept")
 

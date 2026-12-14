@@ -3563,6 +3563,16 @@ def resume(a) -> int:
                                      for i in items}}
     if st.get("pending"):
         rebuild_selection(a, st, st["pending"], rows_dir)
+    if kind == "quality" and kept_quality(st):
+        # The next candidate is built on the newest kept edit, whichever check kept it (cmd_decide,
+        # measure_search): R serves that one as its base.
+        st["base_candidate"] = kept_quality(st)[-1][1]["id"]
+    if not wfrow.get("signoff_by"):
+        # Every workflow row written since these were stored says who signs off: this one is older.
+        print(f"# the record of workflow run {wf} was written before a run's budget, its spend outside the run "
+              f"folders and the model's git trees were stored. So this run has no budget here; what its judge "
+              f"check, the golden agent's routes and any agent call cost is not in its spend; and R cannot tell "
+              f"which model's files it keeps (a latency run's kept-model guard says nothing).", file=sys.stderr)
     st.save()
     summary = {"workflow": wf, "target": target, "next_seq": st["seq"], "open_step": st.get("step"),
                "baseline_check": st.get("baseline_check"), "baseline_replay": st.get("baseline_replay"),
@@ -3593,9 +3603,12 @@ def rebuild_candidates(st: State, R: dict[str, list[dict]], events: dict[str, di
     - an open round of reruns, from the decision that asked for it (`rerun_plan_json`) and the reruns of
       that round that finished: R measure --rerun goes on with the ones left."""
     checks = st.get("checks") or {}
+    # A candidate's own reruns on its base are `candidate_run` rows of role baseline too: they are its
+    # reruns (c["reruns"]), read beside its base, never part of it.
+    own = {(r.get("candidate_id"), r["run_id"]) for r in R.get("measurement") or [] if r.get("selection") == "rerun"}
     base_of: dict[str, list[str]] = {}
     for r in R.get("candidate_run") or []:
-        if r.get("role") == "baseline":
+        if r.get("role") == "baseline" and (r["candidate_id"], r["run_id"]) not in own:
             base_of.setdefault(r["candidate_id"], []).append(r["run_id"])
     decided: dict[str, list[dict]] = {}
     for d in R.get("decision") or []:
