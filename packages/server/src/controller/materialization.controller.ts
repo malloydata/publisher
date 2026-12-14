@@ -389,6 +389,12 @@ export class MaterializationController {
          ...(ref.builtAt !== undefined
             ? { builtAt: referenceInstant(ref.builtAt, "builtAt") }
             : {}),
+         // The address its table was built at: a reference filed under
+         // another seeds nothing (`address_moved`, manifest_committer.ts).
+         ...referenceBuiltAddress(
+            ref.builtAddress,
+            ref.sourceEntityId as string,
+         ),
          // Carried unparsed, as a host stores it: a contract that does not
          // read is none (domain/column_contract.ts).
          ...(ref.contract !== undefined && ref.contract !== null
@@ -795,6 +801,24 @@ function referenceInstant(raw: unknown, field: string): string {
       );
    }
    return raw;
+}
+
+/**
+ * A reference's `builtAddress`: absent (null reads as absent), or a string
+ * (refused otherwise, 400). Whether it is the reference's own address is the
+ * service's check, which declines one that is not.
+ */
+function referenceBuiltAddress(
+   raw: unknown,
+   sourceEntityId: string,
+): { builtAddress?: string } {
+   if (raw === undefined || raw === null) return {};
+   if (typeof raw !== "string") {
+      throw new BuildInstructionsInvalidError(
+         `Manifest reference for '${sourceEntityId}': 'builtAddress' must be a string when present`,
+      );
+   }
+   return { builtAddress: raw };
 }
 
 /**

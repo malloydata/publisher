@@ -1129,6 +1129,21 @@ source reseeds). Each verdict names the table generation it judged (`table`), so
 about a table it has since replaced and rebuilds once per generation. A catalog read that fails or
 times out leaves the table unread, answered live and read again, never `incompatible`.
 
+From 0.26.0, every build also records the content address it built the table at, as the entry's
+`builtAddress`: a stored source's, a persisted view's or query's, and a rollup's entry carry it. A
+host stores it and echoes it unchanged, and never files an entry under another `sourceEntityId`.
+Malloy substitutes a table by its address alone, so the pre-edit table of a source whose definition
+moved its address (a filter edit), filed under the new address, would answer the old rows as
+current. Every bind declines an entry whose `builtAddress` is not the address it is filed under:
+its source answers live, and the decline is logged and counted on
+`publisher_served_copy_bind_total` with reason `address_moved`. An entry without the field, written
+before 0.26.0, binds as before. A build holds its upstreams to the same rule: a host echoes
+`builtAddress` on each `referenceManifest` entry, and a reference whose `builtAddress` is not its
+`sourceEntityId` neither seeds the run's builds nor is carried onto its manifest (logged as
+`address_moved`; nothing else stands in for it, so a build that reads it fails as one whose upstream
+is missing), and neither does such a bound manifest entry. An extract's entry has no `builtAddress`: its generation is matched
+to its address by `extract.address`, which every extract entry carries.
+
 **After an upgrade to this release, every stored table built by an earlier release answers live**
 (`contract_missing`) until it is rebuilt. Run a full build once, `POST …/materializations` on a
 standalone server or a host's full build of every materialized package, to rebuild them. On a

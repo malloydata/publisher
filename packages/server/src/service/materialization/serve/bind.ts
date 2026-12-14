@@ -48,6 +48,7 @@ import type {
    UnreadReason,
 } from "../domain/types";
 import {
+   addressMoved,
    type Binding,
    primaryKeyColumnsOf,
    primaryKeysOf,
@@ -131,7 +132,8 @@ export interface ConnectionGuard {
  * A name written as SQL is parsed and re-quoted; one its dialect cannot read
  * or quote is declined (`unquotable_name`), and the rest still bind. An
  * entry built on another connection than its address's sources are on is
- * declined (`connection_mismatch`, {@link connectionMismatch}).
+ * declined (`connection_mismatch`, {@link connectionMismatch}), and one
+ * whose `builtAddress` is not its key (`address_moved`, {@link addressMoved}).
  */
 export function bindDatabaseEntries(args: {
    entries: FreshnessManifest;
@@ -156,6 +158,15 @@ export function bindDatabaseEntries(args: {
       // names: no planned source is at it to read it.
       const withheld = args.guard?.withheld?.has(sourceEntityId);
       if (withheld || eligibility?.eligibleEntityIds.has(sourceEntityId)) {
+         const moved = addressMoved(sourceEntityId, entry);
+         if (moved !== undefined) {
+            declined.push({
+               reason: "address_moved",
+               sourceEntityId,
+               detail: moved,
+            });
+            continue;
+         }
          const mismatch = connectionMismatch(
             entry.connectionName,
             args.connections.get(sourceEntityId),

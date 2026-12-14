@@ -24,6 +24,7 @@ export { plansAnyTable } from "./domain/one_plan";
 export { sourceChain } from "./text/source_map";
 export { withheldKeysOf, withoutWithheldKeys } from "./plan/addressing";
 export { connectionMismatch, connectionsByAddress } from "./serve/bind";
+export { addressMoved } from "./domain/binding";
 export { loadVerdictOfPlan } from "./package_warnings";
 export {
    materializationSummary,

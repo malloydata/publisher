@@ -83,6 +83,7 @@ import {
    reportRefusedLoadPlan,
    withNameProblems,
    withheldKeysOf,
+   addressMoved,
    connectionMismatch,
    connectionsByAddress,
    withoutWithheldKeys,
@@ -4907,6 +4908,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          if (mismatch !== undefined) {
             recordSourceDeclined("connection_mismatch");
             leaveOut(`is not this package's table: ${mismatch}`);
+            continue;
+         }
+         // Built for another definition than the one at its key (a host
+         // filed the pre-edit table under the source's new address): Malloy
+         // would substitute it by its key alone, and a `#@ persist` leg read
+         // its old rows as current. Every manifest a package compiles or
+         // serves over is quoted here first, so none holds it.
+         const moved = addressMoved(sourceEntityId, entry);
+         if (moved !== undefined) {
+            recordSourceDeclined("address_moved");
+            leaveOut(`is not this package's table: ${moved}`);
             continue;
          }
          if (!connectionName) {

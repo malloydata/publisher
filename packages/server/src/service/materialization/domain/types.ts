@@ -232,6 +232,12 @@ export interface FreshnessAwareManifestEntry {
    contract?: unknown;
    /** The wire entry's `builtAt`: which build of the table a verdict judged. */
    builtAt?: string;
+   /**
+    * The wire entry's `builtAddress`: the content address its table was
+    * built at. A bind declines an entry whose `builtAddress` is not its key
+    * (`address_moved`, serve/bind.ts `addressMoved`).
+    */
+   builtAddress?: string;
 }
 
 /** See {@link FreshnessAwareManifestEntry.heldRead}. */
