@@ -35,6 +35,15 @@ names them: `../reference/framework.md`.
 Never open a run's folder, `held-out/`, or the stored golden or answer rows
 (`concepts.md`, "Who reads which golden").
 
+**The golden audit, before you begin.** From `R begin` on, a free script
+reads your own tool calls. A shell command, a file read or a search that
+names one of those places voids the run, even when it opened nothing: a
+path in text a shell command writes can count. So write your notes with a
+file tool, never with a shell command, and never type the sealed folder's
+name in one. It runs before every step that costs money and at `R show`;
+a void run says so there, with the one thing to do (`concepts.md`, "The
+golden audit").
+
 **One conductor at a time.** `R begin` locks the run's out folder, the eval
 repo and the skills worktree; `R end` unlocks them. Set `R_HOLDER` to your
 agent's name when several agents share a session. A lock with no R command
@@ -61,7 +70,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    INVALID only because answers were voided, run `R check --recover`
    (`../reference/measurement.md`, "Voided answers"). If an answer run stops
    after its answers were paid for, `R measure` prints the rebuild that
-   records it for free: run that, never `R measure` again first. Otherwise find and
+   records it for free: run that, never `R measure` again first. If the
+   session itself ends after a VALID base check and before the first
+   candidate, a fresh session keeps that check: `R begin --take-over`
+   (`../reference/recording.md`, "The golden audit"). Otherwise find and
    clear the cause (`concepts.md`, "When something is stuck") and measure
    again. Whether to stop after a second INVALID is your judgement (no
    script stops it): when you do not know the cause, `R end --status stopped
@@ -292,11 +304,14 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         with `doubted_golden`: repair, then reopen. A
         repaired question is set aside for the rest of the run and awaits
         sign-off (`../reference/repair-agent.md`, "Who signs a repair").
-      - **refused because a held-out golden was read**: the run is void.
-        Stop the loop, skip steps 3 and 4, run `R end` (it refuses, as
-        expected), report the agent and call it named
+      - **refused because the run is void** (the golden audit found a call
+        that names a place a held-out golden is kept; any command may say
+        so, and `R show` leads with it): stop the loop, skip steps 3 and 4,
+        run `R end` (it refuses, as expected), report the call it named
         (`<out>/audit/<workflow>.json`), and start again from a fresh
-        session.
+        session. There, a run that stopped before its first candidate keeps
+        its paid base check: `R begin --take-over`
+        (`../reference/recording.md`, "The golden audit").
 
 3. **Confirm check.** Kept edits that no check of every question measured
    yet (kept at search, or on `focus`) and no answer-phase candidate will

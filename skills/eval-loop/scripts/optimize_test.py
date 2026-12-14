@@ -580,7 +580,7 @@ class OptimizeTest(OptimizeBase):
         # The read is caught when the conductor's edit is put forward
         # (propose_rules.check_candidate, in R candidate): no candidate opens.
         self.assertEqual(st.get("candidates") or {}, {})
-        self.assertIn("the candidate's author read a sealed golden", self.err)
+        self.assertIn("this run is void: a Read call of the conductor named the sealed held-out goldens", self.err)
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True" and r["seq"] == "1"]
         self.assertEqual((ended["status"], ended["reason"]), ("stopped", "golden_read"))
         self.assertNotIn("kept", [r["result"] for r in self.rows("opt_decision__")])

@@ -23,6 +23,11 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     candidates appear: for example, that the flaw it fixes
                     was planted on purpose for a demo
   R begin --mark    a new mark for the open run, for the agent conducting it now
+  R begin --take-over
+                    quality: a fresh agent session goes on with a run that
+                    stopped before its first candidate, and keeps its paid
+                    checks. Refused unless the model served and the set's
+                    goldens are what those checks measured (take_over)
   R begin --resume W --rows DIR | --print-queries
                     rebuild state from the run's stored rows (DIR holds them,
                     one file or folder per table); --print-queries names the
@@ -145,9 +150,12 @@ into <out> and prints one JSON line per CSV, to load into storage.
 
 Every verb takes --out (/tmp/opt), --set (/tmp/set), --workdir (from the
 set's eval.toml), --env-file (/tmp/eval-env.sh) and --transcript (what the golden
-audit in `end` and `decide` searches for the conductor's own, by the marks
-`begin` printed; default $R_TRANSCRIPT, else this Claude Code session's
-transcript and its sub-agents').
+audit searches for the conductor's own, by the marks `begin` printed;
+default $R_TRANSCRIPT, else this Claude Code session's transcript and its
+sub-agents'). The audit is free and runs at `begin`, before every verb of a
+quality run that can cost money (AUDIT_FIRST), at `show`, `candidate`,
+`decide` and `end`. A hit voids the run: each of those verbs then gives one
+refusal (void_refusal), and `show` says the one thing to do next.
 
 Exit 0 done, 1 refused or failed, 3 when a command stopped for the turn and
 continues next turn (the step stays open).
@@ -1965,6 +1973,16 @@ def show_report(a, st: State) -> dict:
     rep["phase"] = {"phase": ph["phase"], "why": ph["why"], "next": steps[0] if ph["phase"] and steps else "",
                     "open": [f.id for f in ph["open"]], "waiting": ph["waiting"], "reconfirm": ph["reconfirm"]}
     rep["waiting_for"] = waiting_for(st, steps, ph["phase"])
+    if not st.get("step") and (st.get("ended") or {}).get("status") == "stopped" and not st.get("void"):
+        rep["waiting_for"] = [w + take_over_words(a, st).replace(". Its check", ". A fresh agent session can go "
+                              "on with this run: its check", 1) for w in rep["waiting_for"]]
+    if st.get("void"):
+        nxt = void_next(a, st)
+        rep["void"] = {**st["void"], "next": nxt,
+                       "line": f"VOID: this run is void, and nothing more of it is measured or decided: "
+                               f"{st['void'].get('found')}, and {AUDIT_COUNTS}. Next, and only this: {nxt}"}
+        rep["phase"] = {**rep["phase"], "next": nxt}
+        rep["waiting_for"] = [nxt]
     jc = judge_checks(a, st) if base else []
     rep["judge_check"] = judge_check_words(st, jc[-1]) if jc else ""
     return rep
@@ -2062,11 +2080,14 @@ def cmd_show(a) -> int:
     golden and no answer text is printed."""
     st = State.load(a.out)
     st.wf
+    audit_at_show(a, st)
     rep = show_report(a, st)
     if a.json:
         print(json.dumps(rep, indent=1, default=list))
         return 0
     out = [f"workflow {rep['workflow']} on {rep['target']}; step: {rep['step'] or 'none open'}"]
+    if rep.get("void"):
+        out.append(rep["void"]["line"])
     if rep["budget"]:
         out.append(f"budget: {rep['budget']}")
     if rep.get("spent"):
@@ -2151,11 +2172,31 @@ def cmd_show(a) -> int:
     out += [f"flagged for a person: {x}" for x in rep.get("flagged") or []]
     out += rep["search"]
     ph = rep["phase"]
-    if ph["phase"]:
-        out.append(f"phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + f"; next: {ph['next']}")
-    out += [f"waiting for: {w}" for w in rep["waiting_for"]]
+    if rep.get("void"):
+        # A void run has one next step, and no candidate to try (paid run 9, item 2: after the refusal R show
+        # still printed "next: go on: try candidate 1").
+        out.append(rep["void"]["line"])
+    else:
+        if ph["phase"]:
+            out.append(f"phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + f"; next: {ph['next']}")
+        out += [f"waiting for: {w}" for w in rep["waiting_for"]]
     print("\n".join(out))
     return 0
+
+
+def audit_at_show(a, st: State) -> None:
+    """R show audits too, free, while a step of a quality run is open: the conductor reads R show before
+    each step, some of which it starts itself (the repair agent), so a hit is said here before more is
+    spent. R show is never refused: a void run is shown as void (show_report), and an audit that cannot
+    find the conductor's transcript says how to fix that."""
+    if (not st.get("step") or st.get("void") or TASK_KIND.get(st["step"]["task"]) not in QUALITY_TASK_KINDS
+            or not st.get("audit_marks") and conductor_agent_files(a, st) is None):
+        return
+    try:
+        golden_audit_gate(a, st)
+    except AuditUnavailable as exc:
+        print(f"# key audit: could not run: {exc} Every step that costs money is refused until it can. "
+              f"Fix: {exc.fix}", file=sys.stderr)
 
 
 def cmd_publish_recording(a) -> int:
@@ -2427,8 +2468,11 @@ def begin(a) -> int:
     if a.mark:
         st = State.load(a.out)
         st.wf
+        audit_at_begin(a, st)
         issue_mark(st)
         return 0
+    if getattr(a, "take_over", False):
+        return take_over(a)
     if a.task and not a.resume:
         repo_guard(a)
         watch_guard(a)
@@ -2455,6 +2499,7 @@ def begin(a) -> int:
         st.save()
         write_step(a, st, seq, "started", a.task)
         print(f"# workflow {st.wf}: step {seq} {a.task} started", file=sys.stderr)
+        audit_at_begin(a, st)
         issue_mark(st)
         return 0
     if not a.target:
@@ -2499,6 +2544,7 @@ def begin(a) -> int:
     print(f"# workflow {wf}: step {seq} {a.task} started; this run's own asks in the logs are "
           f"those since @{run_started(wf)} (UTC)", file=sys.stderr)
     storage_note(a)
+    audit_at_begin(a, st)
     issue_mark(st)
     return 0
 
@@ -2693,6 +2739,146 @@ def previous_retrieval(rows_dir: pathlib.Path, target: str) -> str | None:
     ms = [m for m in read_rows(rows_dir, "measurement", target=target)
           if m.get("kind") == "quality" and m.get("retrieval_mode")]
     return max(ms, key=lambda m: m.get("started_at") or "")["retrieval_mode"] if ms else None
+
+
+# What the audit counts, said where a run begins (paid run 9: the conductor learned it from a refusal).
+AUDIT_AT_BEGIN = ("it is free and reads this agent's own tool calls from here on: a shell command, a file read "
+                  "or a search that names a place a held-out golden is kept voids the run, whatever it was for. "
+                  "It runs again before every step that costs money and at R show. Write notes with a file "
+                  "tool, never with a shell command")
+
+
+def audit_at_begin(a, st: State) -> None:
+    """The golden audit as a step begins, before its mark is printed. The mark this command prints is in no
+    transcript until the command returns, so what can be audited now is what the run's earlier marks reach:
+    the same agent's calls in an earlier step, or an earlier session's when its transcript is among those
+    searched. A hit refuses, with the one refusal of a void run. A new run has nothing to read yet, and
+    says what the audit will count and whether it has a transcript to read at all."""
+    if TASK_KIND.get(st.get("last_task") or "") not in QUALITY_TASK_KINDS or not (a.set_dir / "cases.jsonl").is_file():
+        return
+    if st.get("void"):
+        raise void_refusal(a, st, "No step of it goes on.")
+    if conductor_agent_files(a, st) is None and not audit_transcripts(a):
+        print("# key audit: there is NO transcript to read (not run inside Claude Code, and neither --transcript "
+              "nor R_TRANSCRIPT names one), so this run will be recorded as not audited: nothing will show it "
+              "left the held-out goldens alone. (eval.py optimize audits each agent call's own transcript "
+              "instead.)", file=sys.stderr)
+        return
+    if st.get("audit_marks"):
+        try:
+            if golden_audit_gate(a, st):
+                raise void_refusal(a, st, "No step of it goes on.")
+        except AuditUnavailable:
+            print("# key audit: the transcript of the agent that conducted this run before is not among those "
+                  "searched, so its calls are not audited here.", file=sys.stderr)
+    print(f"# key audit: on. {AUDIT_AT_BEGIN}.", file=sys.stderr)
+
+
+def take_over_refusal(st: State) -> str:
+    """Why a fresh session cannot take this run over ("" when it can): R begin --take-over keeps what the
+    scripts measured and nothing an agent chose, so the run must have stopped with a VALID check of the
+    base model and before its first candidate."""
+    if TASK_KIND.get(st.get("last_task") or "") not in QUALITY_TASK_KINDS:
+        return "it is not a quality run"
+    if st.get("step"):
+        return f"its step {st['step']['seq']} is still open, so it did not stop"
+    if st.cands():
+        return (f"it opened {len(st.cands())} candidate(s), and an edit the stopped session chose is not "
+                f"taken over")
+    bck = (st.get("checks") or {}).get(str(st.get("baseline_check") or "")) or {}
+    if bck.get("verdict") != "VALID":
+        return "it has no VALID check of the base model to keep"
+    return ""
+
+
+def take_over_words(a, st: State) -> str:
+    """How a fresh session keeps this run's paid base check, for the refusal and R show of a void or
+    stopped run; "" when it cannot (take_over_refusal)."""
+    if take_over_refusal(st):
+        return ""
+    return (f". Its check {st['baseline_check']} of the base model is paid for and can be kept: in the fresh "
+            f"session, with this set and out folder and the same model served, R begin --take-over (it "
+            f"refuses unless the model and every golden are what the check measured)")
+
+
+def take_over(a) -> int:
+    """R begin --take-over: a fresh agent session goes on with a quality run that stopped before its first
+    candidate, and keeps the checks it paid for (paid run 9: $25.47 of base check ended with the session).
+    The run keeps its id; a new step begins. It is honest only while the checks measured what would be
+    measured now, so it refuses unless all of this holds:
+
+    - the run has a VALID check of the base model, no open step and no candidate (take_over_refusal);
+    - the model the server serves now has the content hash each run of its checks measured;
+    - the set's goldens are the ones those runs were scored on (its dataset hash, held-out goldens
+      included).
+
+    What an agent of the stopped session chose is not kept, because there is none: no candidate. Its
+    audit marks are set aside, so the audit reads this session's transcript alone, from the run's start:
+    a hit in the stopped session voided that session, and the checks are the scripts' work, not its."""
+    import ledger
+    from boxes import pin
+    st = State.load(a.out)
+    wf = st.wf
+    why = take_over_refusal(st)
+    fresh = f"start a new run: R begin --task {st.get('last_task') or '<task>'} --target {st.get('target')} --new"
+    if why:
+        raise Refused(f"workflow run {wf} cannot be taken over: {why}.", fresh)
+    task = st["last_task"]
+    if a.task and a.task != task:
+        raise Refused(f"--take-over goes on with the run's own task, {task}, not {a.task}.", "R begin --take-over")
+    a.task = task
+    repo_guard(a)
+    watch_guard(a)
+    labels = list(dict.fromkeys(lab for ck in st["checks"].values() if ck.get("verdict") == "VALID"
+                                for lab in [*(ck.get("a") or []), *(ck.get("b") or [])]))
+    rows = {r["run_id"]: r for r in stored_rows(a, "measurement") if r.get("run_id") in labels}
+    try:
+        served = pin.served_hash(pin.server_of(a.set_dir))
+    except (SystemExit, OSError, ValueError) as exc:
+        raise Refused(f"cannot read what the model server serves ({str(exc).splitlines()[0]}), so nothing shows "
+                      f"it is the model the checks measured.", "serve the model the run measured, then R begin "
+                      "--take-over") from None
+    set_now = ledger.dataset_sha(a.set_dir)
+    for lab in labels:
+        meta = {}
+        if (run_dir(a, lab) / "run.json").is_file():
+            meta = json.loads((run_dir(a, lab) / "run.json").read_text())
+        try:
+            measured = pin.subject_of_run(meta).content_hash if meta else (rows.get(lab) or {}).get("content_hash")
+        except pin.PinRefused:
+            measured = (rows.get(lab) or {}).get("content_hash")
+        scored_on = meta.get("datasetSha") or (rows.get(lab) or {}).get("set_sha")
+        if not measured or not scored_on:
+            raise Refused(f"what run {lab} measured is not known here (no run folder and no stored row of it), so "
+                          f"nothing shows its check still stands.", fresh)
+        if not served or measured != served:
+            raise Refused(f"the model server serves content {(served or 'unknown')[:12]}, and run {lab} measured "
+                          f"{measured[:12]}: the model changed since the check ran, so the check is not of it.",
+                          f"serve the model the run measured (undo any edit and reload) and R begin --take-over "
+                          f"again; or {fresh}")
+        if scored_on != set_now:
+            raise Refused(f"the set changed since run {lab} was scored (its goldens and questions hashed "
+                          f"{scored_on[:12]} then, {(set_now or 'unknown')[:12]} now), so the check is not of "
+                          f"this set.", fresh)
+    seq = st.next_seq()
+    before = st.pop("void", None)
+    st["taken_over"] = [*st.get("taken_over", []), {"at": now(), "seq": seq, "void": before,
+                                                     "marks": st.get("audit_marks") or []}]
+    st["audit_marks"] = []
+    st["step"] = {"seq": seq, "task": task}
+    st["after_end"] = []
+    st.save()
+    said = (f"taken over by a fresh session; {len(labels)} run(s) of its VALID checks stand: the model served is "
+            f"the one they measured ({served[:12]}) and the set is the one they were scored on ({set_now[:12]})")
+    write_step(a, st, seq, "started", task, why=said)
+    take_lock(a, wf)
+    print(f"# workflow {wf}: step {seq} {task} started, {said}. Nothing is measured again: R show says what "
+          f"comes next." + (f" The session before stopped because {before['found']}; its transcript is not this "
+                            f"session's, and the audit reads this one's from the run's start."
+                            if before else ""), file=sys.stderr)
+    audit_at_begin(a, st)
+    issue_mark(st)
+    return 0
 
 
 def issue_mark(st: State) -> None:
@@ -3036,6 +3222,7 @@ def resume(a) -> int:
     print("# rebuilt: " + json.dumps(summary), file=sys.stderr)
     print("# local run folders are not rebuilt: a verb that needs one that is gone says so.",
           file=sys.stderr)
+    audit_at_begin(a, st)
     issue_mark(st)
     return 0
 
@@ -3201,18 +3388,23 @@ def cmd_end(a) -> int:
     # step itself: a run with no candidate has no candidate event to carry it,
     # and the audit file alone let `R end` exit 0 on a void run.
     try:
-        strong = golden_audit_gate(a, st)
+        # A run already found void stays void, whatever transcript this command is given.
+        strong = golden_audit_gate(a, st) or ([st["void"]] if st.get("void") else [])
         unaudited = None
     except AuditUnavailable as exc:
-        strong, unaudited = [], exc
+        strong, unaudited = ([st["void"]] if st.get("void") else []), exc
+        unaudited = None if strong else exc
     status = "stopped" if strong or unaudited else a.status
     reason = ("golden_read" if strong else "golden_audit_failed" if unaudited
               else reason or ("golden_audit_skipped" if st.get("golden_audit_skipped") else ""))
     if status == "stopped" and reason in NORMAL_END_REASONS:
         status = "done"
-    write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason)
+    # What the audit found goes on the step, so the app says that and not only "golden_read".
+    write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason,
+               why=(st.get("void") or {}).get("found", "") if strong else "")
     st["step"] = None
     st["after_end"] = []
+    st["ended"] = {"status": status, "reason": reason}
     st.save()
     record_commits(a, st)
     release_lock(a)
@@ -3221,9 +3413,7 @@ def cmd_end(a) -> int:
               f"{'it' if len(held) == 1 else 'them'}. A person decides each (the review-set workflow), or "
               f"lets an agent decide (R repair --qid <qid> --decide).", file=sys.stderr)
     if strong:
-        raise Refused("an agent of this run read a held-out golden, so the run is void. The step is "
-                      "ended as stopped, golden_read.",
-                      f"see {a.out / 'audit' / (st.wf + '.json')}; {FRESH_SESSION}")
+        raise void_refusal(a, st, "The step is ended as stopped, golden_read.")
     if unaudited:
         raise Refused(f"the golden audit could not run, so nothing shows this run left the held-out goldens alone: "
                       f"{unaudited} The step is ended as stopped, golden_audit_failed.", unaudited.fix)
@@ -3518,9 +3708,7 @@ def golden_audit_gate(a, st: State) -> list[dict]:
     if strong:
         h = strong[0]
         call = f", call {h['tool']} {h['tool_use_id']}" if h["tool"] else ""
-        why = (f"{h['agent']} read {', '.join(h['what'])}"
-               + (f" of {h['qid']}" if h["qid"] else "")
-               + f" ({pathlib.Path(h['file']).name} line {h['line']}{call})")[:300]
+        why = audit_found(h)
         for n, c in st.cands().items():
             if c.get("voided"):
                 continue
@@ -3528,10 +3716,72 @@ def golden_audit_gate(a, st: State) -> list[dict]:
             event(a, st, c.get("id") or f"{st.wf}_c{n}", "undecided", reason="golden_read")
             notes(a, c.get("id") or f"{st.wf}_c{n}", f"Undecided: {decide_rules.REASON_WORDS['golden_read']}: {why}.")
             c["last"], c["voided"] = "undecided", True
+        # Kept, so R show and every later command say the run is void without auditing again.
+        st["void"] = {"reason": "golden_read", "found": why, "at": (st.get("void") or {}).get("at") or now()}
         st.save()
-        print(f"# key audit: an agent read a held-out golden, so this run's candidates are void: {why}",
-              file=sys.stderr)
+        print(f"# key audit: this run is void: {why}", file=sys.stderr)
     return strong
+
+
+def audit_found(h: dict) -> str:
+    """What the audit found, as it is: a tool call that names a place a held-out golden is kept. It cannot
+    tell whether the call opened one, so it does not say "read" (paid run 9, item 10: the app said an agent
+    read a golden when a command had only named the sealed folder). Never a golden: the place, the
+    transcript's file and line, and the call."""
+    call = f", call {h['tool_use_id']}" if h.get("tool") else ""
+    return (f"a {h.get('tool') or 'tool'} call of the {h['agent']} named {', '.join(h['what'])}"
+            + (f" of {h['qid']}" if h.get("qid") else "")
+            + f" ({pathlib.Path(h['file']).name} line {h['line']}{call})")[:300]
+
+
+# What the audit counts, in one sentence, wherever a refusal says the run is void.
+AUDIT_COUNTS = ("the golden audit counts a tool call that names a place a held-out golden is kept as having read a "
+                "held-out golden, whether or not it opened one")
+
+
+def void_refusal(a, st: State, then: str) -> Refused:
+    """The one refusal of a void run, from every command that audits first: what the audit found, that
+    the run is void, and what does not happen (`then`). Its fix is the one thing to do next."""
+    v = st.get("void") or {}
+    return Refused(f"this run is void: {v.get('found') or 'the golden audit found a hit'}, and {AUDIT_COUNTS}. "
+                   f"{then}", void_next(a, st))
+
+
+def void_next(a, st: State) -> str:
+    """The one thing to do in a void run: end it, then start again from a fresh session, which may keep a
+    paid base check (take_over)."""
+    end = ("R end (it refuses, as it should, and ends the step as stopped, golden_read); then " if st.get("step")
+           else "")
+    return (f"{end}report the call the audit named ({a.out / 'audit' / (st.wf + '.json')}) and {FRESH_SESSION}"
+            + take_over_words(a, st))
+
+
+# The verbs of a quality run that can cost money, and what does not happen when the audit stops one. The
+# golden audit runs first, free (paid run 9: it first ran at R candidate, after the base check was paid
+# for). R measure covers the answer runs and the golden agent's routes; R check the flip classifier; R exec
+# diagnose, the model reader and the golden agent by hand. R candidate, R decide and R end audit
+# themselves, and R show audits so a hit is said before the conductor starts a repair agent of its own.
+AUDIT_FIRST = {"measure": "Nothing is measured.", "check": "No check runs.",
+               "judge-check": "No answer is judged again.", "exec": "The command is not run."}
+
+
+def audit_first(a) -> None:
+    """Before a verb of AUDIT_FIRST, in a quality run: the golden audit, and the one refusal when the run
+    is void or the audit cannot find the conductor's transcript. A run with no transcript at all is not
+    refused (golden_audit_gate records the skip)."""
+    st = State.load(a.out)
+    if not st.get("workflow") or TASK_KIND.get(st.get("last_task") or "") not in QUALITY_TASK_KINDS:
+        return
+    then = AUDIT_FIRST[a.command]
+    if st.get("void"):
+        raise void_refusal(a, st, then)
+    try:
+        strong = golden_audit_gate(a, st)
+    except AuditUnavailable as exc:
+        raise Refused(f"the golden audit could not run, so nothing that costs money starts: {exc} {then}",
+                      exc.fix) from exc
+    if strong:
+        raise void_refusal(a, st, then)
 
 
 def cmd_exec(a) -> int:
@@ -8804,6 +9054,8 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
         diff = model_diff(a, repo, base, None) if base else None
 
     def read() -> list[dict]:
+        if st.get("void"):
+            raise void_refusal(a, st, "No candidate is opened.")
         try:
             return golden_audit_gate(a, st)
         except AuditUnavailable as exc:
@@ -8825,7 +9077,9 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
     rule = {q: "an open finding the model or a package skill owns" for q in targets} if findings is not None else {}
     for r in got:
         if not r["passable"]:
-            raise Refused(r["said"], r["fix"] if r["check"] != "golden_read" else f"{r['fix']}; {FRESH_SESSION}")
+            if r["check"] == "golden_read":
+                raise void_refusal(a, st, "No candidate is opened.")
+            raise Refused(r["said"], r["fix"])
         u = unstable.get(r.get("qid")) if r["check"] == "not_actionable" else None
         if u and u["owner"] in propose_rules.ACTIONABLE_OWNERS:
             rule[r["qid"]] = (f"unstable, right on {u['right']} of {u['tries']} tries: its own finding {u['finding']} "
@@ -8888,13 +9142,14 @@ def decision_checks(a, st: State, c: dict) -> None:
 def cmd_decide(a) -> int:
     st = State.load(a.out)
     st.wf
+    if st.get("void"):
+        raise void_refusal(a, st, "No candidate is decided.")
     try:
         read = golden_audit_gate(a, st)
     except AuditUnavailable as exc:
         raise Refused(f"the golden audit could not run, so no candidate is decided: {exc}", exc.fix) from exc
     if read:
-        raise Refused("an agent of this run read a held-out golden, so its candidates are void.",
-                      f"see <out>/audit/<workflow>.json; {FRESH_SESSION}")
+        raise void_refusal(a, st, "No candidate is decided.")
     oc = st.open_candidate()
     cf = st.get("confirm") or {}
     if not oc and cf and not cf.get("decided"):
@@ -12368,6 +12623,10 @@ def parser() -> argparse.ArgumentParser:
                    help="run a quality run on a set behind the newest stored goldens; the reason is printed")
     b.add_argument("--mark", action="store_true",
                    help="print a new key-audit mark for the open run, in the agent conducting it now")
+    b.add_argument("--take-over", action="store_true",
+                   help="quality: a fresh agent session goes on with a run that stopped before its first "
+                        "candidate, keeping its paid checks. Refused unless the model served and the set's "
+                        "goldens are what those checks measured")
     b.set_defaults(database=None)
     b.add_argument("--resume", metavar="WORKFLOW")
     b.add_argument("--print-queries", action="store_true",
@@ -12687,6 +12946,8 @@ def main(argv: list[str]) -> int:
     a = parser().parse_args(argv)
     if a.command not in LOCK_FREE and a.command != "begin":
         check_lock(a)
+    if a.command in AUDIT_FIRST:
+        audit_first(a)
     rc = VERBS[a.command](a)
     if a.command in LATENCY_NEXT_VERBS:
         print_latency_next(a)

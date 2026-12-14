@@ -705,10 +705,12 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
         hits = golden_read()
         if hits:
             h = hits[0]
-            out.append(refusal("golden_read", f"the candidate's author read a sealed golden "
-                               f"({h.get('agent')}, {pathlib.Path(str(h.get('file'))).name} line {h.get('line')}), "
-                               f"so the candidate is void.", "start again from a fresh agent session that has "
-                               "never read a held-out golden", passable=False))
+            # What the audit can know: a call named the place. It counts that as a read (golden_audit.py).
+            out.append(refusal("golden_read", f"a tool call of the candidate's author named a place a held-out "
+                               f"golden is kept ({h.get('agent')}, {pathlib.Path(str(h.get('file'))).name} line "
+                               f"{h.get('line')}), which the golden audit counts as having read a held-out "
+                               f"golden, so the candidate is void.", "start again from a fresh agent session "
+                               "that has never read a held-out golden", passable=False))
     return out
 
 

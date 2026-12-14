@@ -16,7 +16,10 @@ an `improve-quality` run on this set must start in a fresh session
 1. Unless told to use the set as it is, run `sample-logs` first, inside this
    workflow run.
 2. `R begin --task measure-quality --target <target>` (or, after
-   `sample-logs`, inside the same workflow run).
+   `sample-logs`, inside the same workflow run). From here the golden audit
+   reads your own tool calls, free, before every step that costs money: a
+   shell command that names a place a held-out golden is kept voids the run,
+   so write notes with a file tool (`concepts.md`, "The golden audit").
 3. `R measure`, then `R measure` again: run a and run b. When one exits 3, run
    the same command again next turn. `R measure` refuses a server that also
    serves another package with models, a target model that names a stored

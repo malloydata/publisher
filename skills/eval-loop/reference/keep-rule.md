@@ -48,7 +48,7 @@ first row that applies decides. A candidate ends **kept**, **dropped** or
 
 | # | Test | Result (reason) |
 |---|---|---|
-| 1 | An agent read a held-out golden (the golden audit, `recording.md`) | undecided (`golden_read`) |
+| 1 | The golden audit found a call that names a place a held-out golden is kept, which it counts as a read (`recording.md`) | undecided (`golden_read`) |
 | 2 | The base's check or the candidate's check is not valid (`measurement.md`, "The check does this part") | undecided (`check_invalid`) |
 | 3 | Fewer than 2 candidate runs | dropped (`twice`) |
 | 4 | The score: the pooled pass rate over the scored working questions does not rise, or net is 0 or less. Also when it has already lost: even if every pending try went the edit's way, it would not rise. There is no override | dropped (`score_rises`) |

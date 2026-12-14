@@ -187,12 +187,41 @@ copy.
 
 ## The golden audit
 
-`R end` and `R decide` run `scripts/golden_audit.py` over the conductor's own
-transcript since the run began and write `<out>/audit/<workflow>.json`. It
-looks for a read of a holdout or test golden. A hit writes an `undecided`
-event with reason `golden_read` for each candidate of the run; `R decide` then
-refuses, and `R end` refuses (exit 1) and ends the step as stopped with reason
-`golden_read`.
+`scripts/golden_audit.py` reads the conductor's own transcript since the run
+began and writes `<out>/audit/<workflow>.json`. It looks for a tool call that
+names a place a holdout or test golden is kept, and counts that call as a
+read: it cannot tell a call that opened the place from one that only named
+it. It is free, and it runs:
+
+- at `R begin`, which says what it counts and whether it has a transcript
+  to read;
+- before every step that can cost money: each `R measure` (the answer runs
+  and the golden agent's routes), `R check` (the flip classifier), `R
+  judge-check` and `R exec` (diagnose, the model reader, the golden agent by
+  hand);
+- at `R show`, so a hit is said before you start a repair agent;
+- at `R candidate`, `R decide` and `R end`.
+
+A hit voids the run, and every one of those commands then gives the same
+refusal: what the audit found (the tool, the place, the transcript's file
+and line), that the run is void, and the one thing to do next. Nothing is
+measured or decided after it. `R show` prints one `VOID:` line with the same
+words, first and last, and no other next step. A hit writes an `undecided`
+event with reason `golden_read` for each candidate of the run, and `R end`
+refuses (exit 1) and ends the step as stopped with reason `golden_read`,
+with what the audit found on the step's row.
+
+**A fresh session can keep the paid checks.** When the run stopped with a
+VALID check of the base model and before its first candidate, a new agent
+session with the same set and out folder runs `R begin --take-over`. The run
+keeps its id and a new step begins. It refuses unless the model served has
+the content hash each run of those checks measured and the set's dataset
+hash (every golden, held-out ones included) is the one they were scored on.
+The stopped session's audit marks are set aside, so the audit reads the
+fresh session's transcript, from the run's start. Nothing an agent of the
+stopped session chose is kept: a run that opened a candidate is not taken
+over. The same command takes over a run that stopped for any other reason
+before its first candidate.
 
 - **Whose transcript.** Only the agent that ran `R begin`. Every `R begin`
   prints a new mark as its last line (`# key audit mark ka-<hex>`) and keeps
@@ -207,8 +236,9 @@ refuses, and `R end` refuses (exit 1) and ends the step as stopped with reason
   sub-agent at `<session>/subagents/agent-<id>.jsonl`. The audit searches those,
   or `--transcript <file or folder>` (repeatable), or `$R_TRANSCRIPT` (paths
   split by `:`).
-- **Could not audit.** When no transcript holds the newest mark, `R decide`
-  refuses and `R end` ends the step as stopped, `golden_audit_failed`. Fix:
+- **Could not audit.** When no transcript holds the newest mark, every
+  command above but `R show` and `R begin` refuses, and `R end` ends the step
+  as stopped, `golden_audit_failed`. Fix:
   run `R begin --mark` in the conducting agent with its output shown (no
   `2>/dev/null`), then the command again. With no transcript at all (another
   agent CLI, a hosted conductor), nothing is refused: the step ends with

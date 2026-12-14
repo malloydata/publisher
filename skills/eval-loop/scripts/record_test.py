@@ -1824,8 +1824,8 @@ class EditKindTest(ModelRepoBase):
         self.assertIn("a person changes it between runs", msg)
 
 
-class GoldenAuditTest(Base):
-    """R end and R decide read the run's transcript for reads of a golden."""
+class AuditFixtures:
+    """Made-up transcripts of a conductor, for the golden audit's tests."""
 
     def transcript(self, *entries, mark=True):
         """A transcript of the conductor: it ran R begin and got the newest
@@ -1853,6 +1853,16 @@ class GoldenAuditTest(Base):
         return {"type": "assistant", "timestamp": ts, "message": {"content": [
             {"type": "tool_use", "id": "toolu_9", "name": "Read", "input": {"file_path": path}}]}}
 
+    def hit(self):
+        """A transcript of this run's conductor in which a call named the sealed folder, after R begin."""
+        later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        return self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
+
+
+class GoldenAuditTest(AuditFixtures, Base):
+    """The golden audit in R: it reads the run's transcript for a call that names a place a held-out golden
+    is kept, at R begin, before every paid step, at R show, R candidate, R decide and R end."""
+
     def test_a_read_of_the_set_voids_the_candidates(self):
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")
@@ -1865,7 +1875,8 @@ class GoldenAuditTest(Base):
         [ev] = [r for r in self.rows("opt_candidate_event__") if r["reason"] == "golden_read"]
         self.assertEqual((ev["candidate_id"], ev["event"]), (f"{wf}_c1", "undecided"))
         notes = (self.out / "notes" / f"{wf}_c1.md").read_text()
-        self.assertIn("conductor read the sealed held-out goldens (held-out/)", notes)
+        # What the audit found, as it is: a call that named the place (it cannot tell a read from a mention).
+        self.assertIn("a Read call of the conductor named the sealed held-out goldens (held-out/)", notes)
         self.assertIn("toolu_9", notes)
         self.assertTrue((self.out / "audit" / f"{wf}.json").is_file())
         # R end audits again, refuses too, and writes no second event.
@@ -1960,11 +1971,209 @@ class GoldenAuditTest(Base):
         self.assertIn("nothing to audit", self.err)
         self.assertFalse([r for r in self.rows("opt_step__") if r["reason"] in ("golden_audit_failed", "golden_read")])
 
+    # ---- paid run 9: the audit first ran at R candidate, after $25.47 of base check; and R show went on
+    # offering candidate 1 after the refusal.
+
+    def test_the_audit_stops_every_paid_step_before_it_starts(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        t = self.hit()
+        self.fake.calls.clear()
+        for verb in (("measure",), ("check",), ("judge-check",), ("measure", "--search"),
+                     ("exec", "--", "EVAL", "diagnose", "--run", "x"),
+                     ("exec", "--", "SCRIPT", "read_model.py", "ask")):
+            msg = self.refused(*verb, "--transcript", t)
+            self.assertIn("this run is void: a Read call of the conductor named the sealed held-out goldens", msg)
+            self.assertIn("counts a tool call that names a place a held-out golden is kept as having read", msg)
+            self.assertIn("fresh agent session", msg)
+        # Nothing ran: no answer, no judge, no agent.
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.state()["void"]["reason"], "golden_read")
+
+    def test_the_audit_runs_and_passes_before_each_paid_step(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        t = self.transcript()
+        for verb in (("measure",), ("measure",), ("check",), ("show",)):
+            self.R(*verb, "--transcript", t)
+            self.assertIn("key audit: 0 reads of a held-out golden", self.err, verb)
+        self.assertNotIn("void", self.state())
+
+    def test_a_hit_found_after_the_base_check_is_said_by_show_with_one_next_step(self):
+        self.baseline()
+        self.judged()
+        rc, before = self.R("show")
+        self.assertIn("waiting for:", before)
+        rc, out = self.R("show", "--transcript", self.hit())
+        [first, last] = [x for x in out.splitlines() if x.startswith("VOID:")]
+        self.assertEqual(first, last)
+        self.assertEqual(out.splitlines()[-1], last)
+        self.assertIn("this run is void, and nothing more of it is measured or decided: a Read call of the "
+                      "conductor named the sealed held-out goldens (held-out/)", last)
+        self.assertIn("Next, and only this: R end (it refuses, as it should", last)
+        # No candidate to try, and nothing else to wait for.
+        self.assertNotIn("waiting for:", out)
+        self.assertNotIn("next: go on", out)
+        self.assertNotIn("try candidate", out)
+        # It stays void without the transcript: the state says so, and every paid step is refused.
+        self.assertIn("VOID:", self.R("show")[1])
+        self.assertIn("this run is void", self.refused("measure", "--search"))
+        self.assertIn("this run is void", self.refused("candidate", "--targets", "q1", "--title", "t"))
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual(rep["waiting_for"], [rep["void"]["next"]])
+
+    def test_the_end_of_a_void_run_stores_what_the_audit_found(self):
+        self.baseline()
+        msg = self.refused("end", "--transcript", self.hit())
+        self.assertIn("this run is void", msg)
+        self.assertIn("The step is ended as stopped, golden_read.", msg)
+        [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["reason"] == "golden_read"]
+        self.assertIn("a Read call of the conductor named the sealed held-out goldens (held-out/)", ended["why"])
+        # The step is over, so the one thing left is the fresh session, which may keep the paid check.
+        out = self.R("show")[1]
+        self.assertIn("Next, and only this: report the call the audit named", out)
+        self.assertNotIn("R end (it refuses", out)
+        self.assertIn("R begin --take-over", out)
+
+    def test_begin_says_what_the_audit_counts_before_anything_is_paid(self):
+        self.transcript(mark=False)
+        self.R("begin", "--task", "improve-quality", "--target", TARGET, "--transcript", str(self.tmp / "session.jsonl"))
+        self.assertIn("key audit: on.", self.err)
+        self.assertIn("names a place a held-out golden is kept voids the run", self.err)
+        self.assertIn("Write notes with a file tool, never with a shell command", self.err)
+        # The mark stays the last line: a cut output still shows it.
+        self.assertIn("key audit mark", self.err.splitlines()[-1])
+
+    def test_begin_with_no_transcript_says_the_run_will_not_be_audited(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.assertIn("there is NO transcript to read", self.err)
+
+    def test_a_later_step_of_a_void_run_does_not_begin(self):
+        # A holdout question of the set itself, which R begin seals: begin seals again, from the working copy.
+        with (self.set / "cases.jsonl").open("a") as f:
+            f.write(json.dumps({"qid": "h1", "split": "holdout", "golden": {"kind": "scalar", "value": {"n": 1}}}) + "\n")
+        self.R("begin", "--task", "sample-logs", "--target", TARGET)
+        t = self.hit()
+        self.assertIn("this run is void", self.refused("begin", "--task", "measure-quality", "--transcript", t))
+
     def test_a_key_read_says_to_start_from_a_fresh_session(self):
         self.baseline(task="measure-quality")
         later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
         t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
         self.assertIn("fresh agent session that has never read a held-out golden", self.refused("end", "--transcript", t))
+
+
+class TakeOverTest(AuditFixtures, Base):
+    """R begin --take-over: a fresh session goes on with a run that stopped before its first candidate and
+    keeps its paid base check (paid run 9: the check was paid, the session was voided, nothing was kept)."""
+
+    def served(self, content="c0ffee"):
+        """The model server serves `content`: FakeEval's runs measured c0ffee."""
+        from boxes import pin
+        return mock.patch.multiple(pin, served_hash=lambda server: content,
+                                   server_of=lambda set_dir: argparse.Namespace())
+
+    def stopped(self):
+        """A run whose base check is VALID and whose session was voided before any candidate."""
+        with (self.set / "cases.jsonl").open("a") as f:
+            f.write(json.dumps({"qid": "h1", "split": "holdout", "golden": {"kind": "scalar", "value": {"n": 1}}}) + "\n")
+        self.baseline()
+        self.refused("end", "--transcript", self.hit())
+        return self.state()["workflow"]
+
+    def fresh(self, *entries):
+        """Another session's transcript: it got the newest mark, and made `entries`."""
+        f = self.tmp / "fresh.jsonl"
+        e = ({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_f", "name": "Bash",
+                                                            "input": {"command": "R begin --take-over"}}]}},
+             {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_f",
+                                                       "content": f"# key audit mark {self.marks[-1]}: ..."}]}},
+             *entries)
+        f.write_text("".join(json.dumps(x) + "\n" for x in e))
+        return str(f)
+
+    def test_a_fresh_session_keeps_the_paid_base_check_and_pays_for_nothing(self):
+        wf = self.stopped()
+        self.fake.calls.clear()
+        with self.served():
+            self.R("begin", "--take-over")
+        st = self.state()
+        self.assertEqual((st["workflow"], st["step"]["task"], st["baseline_check"]), (wf, "improve-quality", 1))
+        self.assertNotIn("void", st)
+        self.assertEqual(len(st["audit_marks"]), 1)  # the stopped session's marks are set aside
+        self.assertEqual(st["taken_over"][0]["void"]["reason"], "golden_read")
+        self.assertIn("2 run(s) of its VALID checks stand", self.err)
+        self.assertIn("key audit mark", self.err.splitlines()[-1])
+        [row] = [r for r in self.rows("opt_step__") if r["event"] == "started" and "taken over" in r["why"]]
+        self.assertEqual(row["task"], "improve-quality")
+        # The fresh session's transcript is clean, so the run goes on: the check stands, a candidate opens.
+        t = self.fresh()
+        out = self.R("show", "--transcript", t)[1]
+        self.assertIn("check 1 (baseline, the base): VALID", out)
+        self.assertNotIn("VOID", out)
+        self.judged()
+        self.R("candidate", "--targets", "q1", "--title", "t", "--transcript", t)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
+        # No answer, judge or agent ran for any of it.
+        self.assertEqual([w[:2] for w in self.fake.calls if w[:2] in (["EVAL", "run"], ["EVAL", "diagnose"])], [])
+
+    def test_the_stopped_sessions_hit_is_not_the_fresh_sessions(self):
+        self.stopped()
+        with self.served():
+            self.R("begin", "--take-over")
+        # Both transcripts are searched: only the one that got the new mark is the conductor's.
+        self.R("show", "--transcript", str(self.tmp / "session.jsonl"), "--transcript", self.fresh())
+        self.assertIn("key audit: 0 reads of a held-out golden", self.err)
+        self.assertNotIn("void", self.state())
+
+    def test_a_hit_in_the_fresh_session_voids_the_run_again(self):
+        self.stopped()
+        with self.served():
+            self.R("begin", "--take-over")
+        later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        t = self.fresh(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
+        self.assertIn("this run is void", self.refused("measure", "--search", "--transcript", t))
+
+    def test_a_changed_model_is_refused(self):
+        self.stopped()
+        with self.served("0ther"):
+            msg = self.refused("begin", "--take-over")
+        self.assertIn("the model changed since the check ran", msg)
+        self.assertIn("serves content 0ther", msg)
+        self.assertIn("measured c0ffee", msg)
+        self.assertIsNone(self.state().get("step"))
+        self.assertEqual(self.state()["void"]["reason"], "golden_read")
+
+    def test_a_changed_golden_is_refused(self):
+        self.stopped()
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        cases[0]["golden"]["rubric"] = "something else"
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        with self.served():
+            msg = self.refused("begin", "--take-over")
+        self.assertIn("the set changed since run", msg)
+        self.assertIn("start a new run", msg)
+
+    def test_a_run_that_opened_a_candidate_is_not_taken_over(self):
+        self.baseline()
+        self.judged()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("end", "--status", "stopped", "--reason", "budget_reached")
+        with self.served():
+            msg = self.refused("begin", "--take-over")
+        self.assertIn("it opened 1 candidate(s), and an edit the stopped session chose is not taken over", msg)
+
+    def test_an_open_run_and_a_run_with_no_valid_check_are_not_taken_over(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        with self.served():
+            self.assertIn("is still open, so it did not stop", self.refused("begin", "--take-over"))
+            self.R("end", "--status", "stopped", "--reason", "budget_reached")
+            self.assertIn("no VALID check of the base model to keep", self.refused("begin", "--take-over"))
+
+    def test_a_run_stopped_for_another_reason_says_a_fresh_session_can_go_on(self):
+        self.baseline()
+        self.R("end", "--status", "stopped", "--reason", "turn_limit")
+        out = self.R("show")[1]
+        self.assertIn("A fresh agent session can go on with this run: its check 1 of the base model is paid for", out)
+        self.assertIn("R begin --take-over", out)
 
 
 class RerunTest(Base):

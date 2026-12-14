@@ -146,17 +146,23 @@ edit refuses and cannot be passed. A working golden needs `--why "business
 constant: ..."` when the figure is not the answer. `improve.py` runs the same
 check on its own edits (`--leak-ok <qid> --why "..."`).
 
-**The golden audit.** `R end` and `R decide` read the conductor's own
-transcript since `R begin` (`scripts/golden_audit.py`), found by the mark
-`R begin` prints last, so never send its output to `/dev/null`. A tool call
-that opens one of the places above voids every candidate of the run: `R
-decide` refuses, and `R end` ends the step as stopped, `golden_read`. Only
-where a tool call reads counts, not text you receive; your own `R` and
-`eval.py` commands are not counted, but another command on their line is.
-The read stays in the session, so start again from a fresh session. When the
-audit cannot find your transcript it says how to fix it (`R begin --mark`);
-with none, it records `golden_audit_skipped`. What it can and cannot catch:
-`../reference/recording.md`, "The golden audit".
+**The golden audit.** It reads the conductor's own transcript since `R
+begin` (`scripts/golden_audit.py`), found by the mark `R begin` prints last,
+so never send its output to `/dev/null`. It is free and runs at `R begin`,
+before every step that costs money, at `R show`, and at `R candidate`, `R
+decide` and `R end`. A shell command, a file read or a search that names one
+of the places above voids the run, whether or not it opened the place: the
+audit cannot tell, so it counts the call as a read. Write your notes with a
+file tool, never with a shell command, and never type the sealed folder's
+name in one. Text you receive is not counted, and neither are your own `R`
+and `eval.py` commands, but another command on their line is.
+A void run measures and decides nothing more: every command gives the same
+refusal, and `R show` says the one thing to do. The call stays in the
+session, so start again from a fresh session; there `R begin --take-over`
+keeps a paid base check when the run stopped before its first candidate.
+When the audit cannot find your transcript it says how to fix it (`R begin
+--mark`); with none, it records `golden_audit_skipped`. What it can and
+cannot catch: `../reference/recording.md`, "The golden audit".
 
 ## When a quality number counts
 
