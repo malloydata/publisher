@@ -49,6 +49,10 @@ describe("diffColumns folds", () => {
 
    it("unmatched: folds only when one unmatched captured column folds to the name", () => {
       expect(matched(["a"], ["A"], "unmatched")).toEqual(["A"]);
-      expect(matched(["a", "A"], ["x"], "unmatched")).toEqual(["gone", "gone"]);
+      // Two unmatched captured columns fold to "id": neither takes it.
+      expect(matched(["Id", "iD"], ["id"], "unmatched")).toEqual([
+         "gone",
+         "gone",
+      ]);
    });
 });
