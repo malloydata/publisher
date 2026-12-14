@@ -155,7 +155,7 @@ export interface IncrementalRunContext {
     */
    malformedCallerLedger?: ReadonlyMap<
       string,
-      { defect: string; reasonCode?: "lineage_changed" }
+      { defect: string; reasonCode?: "lineage_changed" | "table_renamed" }
    >;
    /**
     * The `lateRows` the package's bound manifest reports, by content address:

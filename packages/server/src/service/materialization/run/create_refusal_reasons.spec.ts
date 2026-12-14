@@ -237,10 +237,35 @@ describe("a stale ledger entry is dropped, never a 400", () => {
          expect(validated.stale).toHaveLength(1);
          expect(validated.stale[0].entry).toBe(entry as never);
          expect(validated.stale[0].defect).toMatch(defect);
-         expect(validated.stale[0].reseeds === true).toBe(reseeds);
+         expect(validated.stale[0].reseeds !== undefined).toBe(reseeds);
          expect(validated.ledger).not.toContain(entry as never);
       });
    }
+
+   it("reports why a source seeds: lineage_changed for a moved definition, table_renamed for its entry naming another table", () => {
+      const moved = validateInstructions(
+         STALE_PLAN,
+         [STALE_DAILY] as never,
+         [STALE_LEDGER({ sourceEntityId: "e-old" })] as never,
+         false,
+      );
+      expect(moved.stale[0].reseeds).toEqual({
+         physicalTableName: "daily_t",
+         reasonCode: "lineage_changed",
+      });
+      // The same definition's entry, for the table it built before.
+      const renamed = validateInstructions(
+         STALE_PLAN,
+         [STALE_DAILY] as never,
+         [STALE_LEDGER({ physicalTableName: "daily_old" })] as never,
+         false,
+      );
+      expect(renamed.stale[0].reseeds).toEqual({
+         physicalTableName: "daily_t",
+         reasonCode: "table_renamed",
+      });
+      expect(renamed.ledger).toEqual([]);
+   });
 
    it("still answers a table named twice 400, a request error", () => {
       expect(() =>

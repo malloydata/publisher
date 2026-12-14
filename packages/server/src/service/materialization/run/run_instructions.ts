@@ -1356,7 +1356,12 @@ export function validateInstructions(
    // (the build loop's order).
    const instructed = new Map<
       string,
-      { sourceEntityId: string; refresh: string | null; reseed: boolean }
+      {
+         sourceEntityId: string;
+         refresh: string | null;
+         reseed: boolean;
+         physicalTableName: string;
+      }
    >();
    for (const instruction of instructions) {
       const planSource = planSourceOf(instruction);
@@ -1370,6 +1375,7 @@ export function validateInstructions(
             sourceEntityId: planSource.sourceEntityId,
             refresh: planSource.refresh ?? null,
             reseed: runReseed || instruction.reseed === true,
+            physicalTableName: instruction.physicalTableName,
          },
       );
    }
@@ -1393,9 +1399,27 @@ export function validateInstructions(
    for (const entry of ledger) {
       const target = instructed.get(recordedTableKey(entry));
       if (!target) {
+         // Its source, under the same definition, building another table
+         // that has no entry of its own: the table was renamed, and that
+         // source seeds under `table_renamed`, so the host sees why.
+         const renamed = [...instructed.entries()].find(
+            ([key, t]) =>
+               t.sourceEntityId === entry.sourceEntityId &&
+               t.refresh === "incremental" &&
+               !t.reseed &&
+               !seen.has(key),
+         )?.[1];
          stale.push({
             entry,
             defect: "it names a table this run's instructions do not build",
+            ...(renamed
+               ? {
+                    reseeds: {
+                       physicalTableName: renamed.physicalTableName,
+                       reasonCode: "table_renamed" as const,
+                    },
+                 }
+               : {}),
          });
          continue;
       }
@@ -1417,7 +1441,10 @@ export function validateInstructions(
                "it was measured under a different definition of its source " +
                "(its sourceEntityId is not the plan's), as after a publish " +
                "or rollback that changed the source",
-            reseeds: true,
+            reseeds: {
+               physicalTableName: target.physicalTableName,
+               reasonCode: "lineage_changed",
+            },
          });
          continue;
       }
@@ -1428,13 +1455,18 @@ export function validateInstructions(
 
 /**
  * A ledger entry {@link validateInstructions} dropped as stale, and why.
- * `reseeds`: it names an instructed incremental source, which then rebuilds
- * in full (`lineage_changed`); the others name nothing this run advances.
+ * `reseeds`: the instructed table whose incremental source then rebuilds in
+ * full, and the reason its run reports: `lineage_changed` for an entry
+ * measured under another definition, `table_renamed` for one naming another
+ * table of the same definition. The others name nothing this run advances.
  */
 export interface StaleLedgerEntry {
    entry: LedgerEntry;
    defect: string;
-   reseeds?: true;
+   reseeds?: {
+      physicalTableName: string;
+      reasonCode: "lineage_changed" | "table_renamed";
+   };
 }
 
 /** The ledger a run reads, with the stale entries dropped from it. */

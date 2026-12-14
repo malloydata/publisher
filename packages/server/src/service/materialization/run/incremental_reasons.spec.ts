@@ -261,6 +261,30 @@ describe("incremental refresh fallback reasons", () => {
       );
    });
 
+   it("seeds with table_renamed, and does not fail the run, when the caller's entry named another table of its source", async () => {
+      const caller = {
+         ...context(),
+         callerLedger: new Map(),
+         malformedCallerLedger: new Map([
+            [
+               "analytics.daily",
+               {
+                  defect:
+                     "it names a table this run's instructions do not build",
+                  reasonCode: "table_renamed",
+               },
+            ],
+         ]),
+      } as unknown as IncrementalRunContext;
+      const step = await planSourceRefresh({
+         context: caller,
+         lineage: LINEAGE,
+         target: target(),
+         columns: COLUMNS,
+      });
+      expect(step).toMatchObject({ mode: "seed", reasonCode: "table_renamed" });
+   });
+
    it("seeds with plan_error when the delta cannot be planned", async () => {
       const failing: DeltaTarget = {
          ...target(),

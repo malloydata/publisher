@@ -1203,9 +1203,9 @@ export class MaterializationService {
                );
                if (reseeds) {
                   malformedLedger.push({
-                     physicalTableName: entry.physicalTableName,
+                     physicalTableName: reseeds.physicalTableName,
                      defect,
-                     reasonCode: "lineage_changed",
+                     reasonCode: reseeds.reasonCode,
                   });
                }
             }

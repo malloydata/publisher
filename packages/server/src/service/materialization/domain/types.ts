@@ -67,7 +67,7 @@ export interface MalformedLedgerEntry {
    physicalTableName: string;
    defect: string;
    /** Set for a stale entry; a malformed one seeds under `ledger_entry_malformed`. */
-   reasonCode?: "lineage_changed";
+   reasonCode?: "lineage_changed" | "table_renamed";
 }
 
 /** How a delta advances the serving table. */

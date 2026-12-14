@@ -705,6 +705,22 @@ describe("MaterializationService", () => {
             expect(ctx.repository.createMaterialization.called).toBe(false);
          });
 
+         it("drops an entry naming another table of the same definition, and its source seeds under table_renamed", async () => {
+            const created = await creating({
+               ledger: [entry({ physicalTableName: '"orders_v0"' })],
+            });
+            expect(created.status).toBe("PENDING");
+            const run = await runOptions();
+            expect(run.ledger).toEqual([]);
+            expect(run.malformedLedger).toEqual([
+               {
+                  physicalTableName: '"orders_v1"',
+                  defect: expect.stringContaining("do not build"),
+                  reasonCode: "table_renamed",
+               },
+            ]);
+         });
+
          it("drops an entry measured under a different source definition, and its source seeds", async () => {
             // The publish/rollback case: the caller echoed faithfully, but the
             // instructing version's address moved. One stale entry must not
