@@ -18,6 +18,7 @@ import { MaterializedTableDropRefusedError } from "../../../errors";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import type { ManifestEntry } from "../domain/types";
 import type { RegisteredManifest } from "../host";
+import { ManifestUnusableError } from "./manifest_loader";
 import { Reclaimer } from "./reclaimer";
 import { ownedTableComment } from "./table_ownership";
 
@@ -321,14 +322,6 @@ for (const site of SITES) {
 
       for (const [label, read] of [
          [
-            "is not there (404)",
-            async () => {
-               throw Object.assign(new Error("No build manifest"), {
-                  code: 404,
-               });
-            },
-         ],
-         [
             "answers a server error (5xx)",
             async () => {
                throw Object.assign(new Error("backend error"), { code: 503 });
@@ -354,6 +347,48 @@ for (const site of SITES) {
             expect(err.heldBy).toMatchObject({ versionId: "1.0.0" });
          });
       }
+
+      for (const problem of ["not_found", "invalid"] as const) {
+         it(`refuses, naming the fix rather than a retry, when a registered manifest is unusable (${problem})`, async () => {
+            const err = await refusal(
+               site.drop(
+                  environment([manifest("gs://b/m1.json")], async () => {
+                     throw new ManifestUnusableError(
+                        problem,
+                        "No build manifest at gs://b/m1.json",
+                     );
+                  }),
+               ),
+            );
+            expect(err.message).toContain(
+               `the manifest of version 1.0.0 of package '${PKG}' cannot be used`,
+            );
+            expect(err.message).toContain(
+               "Bind that version to a manifest that can be read, or archive or delete it, first.",
+            );
+            expect(err.message).not.toContain("Retry");
+         });
+      }
+
+      it("reads at most 8 manifests at a time", async () => {
+         let inFlight = 0;
+         let most = 0;
+         const listed = Array.from({ length: 20 }, (_, i) =>
+            manifest(`gs://b/m${i}.json`, { versionId: `1.0.${i}` }),
+         );
+         await passes(
+            site,
+            site.drop(
+               environment(listed, async () => {
+                  most = Math.max(most, ++inFlight);
+                  await new Promise((resolve) => setTimeout(resolve, 2));
+                  inFlight--;
+                  return other();
+               }),
+            ),
+         );
+         expect(most).toBe(8);
+      });
 
       it("refuses when a manifest_path changes between the read and the locks", async () => {
          const reads: string[] = [];

@@ -240,7 +240,7 @@ describe("a drop against the manifests registered on this server", () => {
       expect(await tableExists()).toBe(true);
    });
 
-   it("refuses while a registered version's manifest cannot be read, naming that version", async () => {
+   it("refuses while a registered version's manifest is not there, naming that version and the fix", async () => {
       await publish("2.0.0");
       await repo.setVersionManifestPath(
          ENV_ID,
@@ -250,9 +250,11 @@ describe("a drop against the manifests registered on this server", () => {
       );
       env.getVersionService()!.cache.evict(PKG, "1.0.0");
       const err = await refusedWith("TABLE_IN_USE");
+      // Nothing is there, so a retry fails the same way: the fix is named.
       expect(err.message).toContain(
-         `the manifest of version 1.0.0 of package '${PKG}' could not be read`,
+         `the manifest of version 1.0.0 of package '${PKG}' cannot be used`,
       );
+      expect(err.message).toContain("archive or delete it");
       expect(await tableExists()).toBe(true);
    });
 

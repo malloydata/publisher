@@ -116,6 +116,7 @@ import {
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
 import { readRunHistory } from "../../versions/run_history";
+import { ManifestUnusableError } from "./manifest_loader";
 
 /**
  * The one occasion a reclaim drops on: a run's delete is record-only, so
@@ -1893,38 +1894,68 @@ export class Reclaimer {
          // Listed again under the locks, where a failure refuses the drop.
          return { read: [] };
       }
-      const fetches = new Map<string, ReturnType<typeof readManifest>>();
-      const read = await Promise.all(
-         holders.map(async (holder): Promise<RegisteredManifestRead> => {
-            if (holder.unreadable !== undefined) {
-               return { holder, error: holder.unreadable };
-            }
-            let fetching = fetches.get(holder.manifestLocation);
-            if (!fetching) {
-               fetching = readManifest(holder.manifestLocation);
-               fetches.set(holder.manifestLocation, fetching);
-            }
-            try {
-               const { tableNameManifest, extractEntries } = await fetching;
-               return {
-                  holder,
-                  entries: [
-                     ...Object.values(tableNameManifest).map((e) => ({
-                        physicalTableName: e.tableName,
-                        connectionName: e.connectionName,
-                     })),
-                     ...Object.values(extractEntries).map((e) => ({
-                        physicalTableName: e.physicalTableName,
-                        connectionName: e.connectionName,
-                        storageDestinationName: entryDestination(e),
-                     })),
-                  ],
-               };
-            } catch (error) {
-               return { holder, error: errMessage(error) };
-            }
-         }),
+      // Each location once, at most REGISTERED_MANIFEST_READS at a time.
+      type Fetched = Awaited<ReturnType<typeof readManifest>>;
+      const locations = [
+         ...new Set(
+            holders
+               .filter((h) => h.unreadable === undefined)
+               .map((h) => h.manifestLocation),
+         ),
+      ];
+      const fetched = new Map<
+         string,
+         { manifest: Fetched } | { error: unknown }
+      >();
+      let next = 0;
+      await Promise.all(
+         Array.from(
+            { length: Math.min(REGISTERED_MANIFEST_READS, locations.length) },
+            async () => {
+               while (next < locations.length) {
+                  const location = locations[next++];
+                  try {
+                     fetched.set(location, {
+                        manifest: await readManifest(location),
+                     });
+                  } catch (error) {
+                     fetched.set(location, { error });
+                  }
+               }
+            },
+         ),
       );
+      const read = holders.map((holder): RegisteredManifestRead => {
+         if (holder.unreadable !== undefined) {
+            return { holder, error: holder.unreadable };
+         }
+         const result = fetched.get(holder.manifestLocation)!;
+         if ("error" in result) {
+            return {
+               holder,
+               error: errMessage(result.error),
+               // Nothing usable is there: a retry fails the same way.
+               permanent: result.error instanceof ManifestUnusableError,
+            };
+         }
+         {
+            const { tableNameManifest, extractEntries } = result.manifest;
+            return {
+               holder,
+               entries: [
+                  ...Object.values(tableNameManifest).map((e) => ({
+                     physicalTableName: e.tableName,
+                     connectionName: e.connectionName,
+                  })),
+                  ...Object.values(extractEntries).map((e) => ({
+                     physicalTableName: e.physicalTableName,
+                     connectionName: e.connectionName,
+                     storageDestinationName: entryDestination(e),
+                  })),
+               ],
+            };
+         }
+      });
       return { read };
    }
 
@@ -1997,6 +2028,18 @@ export class Reclaimer {
          );
       }
       const unread = before.read.find((r) => r.error !== undefined);
+      if (unread?.permanent) {
+         // Not there, or not a manifest: a retry fails the same way.
+         const fix =
+            unread.holder.versionId !== undefined
+               ? "Bind that version to a manifest that can be read, or archive or delete it, first."
+               : "Bind the package to a manifest that can be read, or delete the package, first.";
+         throw refuse(
+            `the manifest of ${manifestLabel(unread.holder)} cannot be ` +
+               `used (${unread.error}), so it may name it. ${fix}`,
+            unread.holder,
+         );
+      }
       if (unread) {
          throw refuse(
             `the manifest of ${manifestLabel(unread.holder)} could not be ` +
@@ -3441,7 +3484,12 @@ interface RegisteredManifestRead {
    holder: RegisteredManifest;
    entries?: ({ physicalTableName: string } & ManifestEntryPlace)[];
    error?: string;
+   /** The location holds no usable manifest (`ManifestUnusableError`): a retry fails the same way. */
+   permanent?: boolean;
 }
+
+/** How many registered manifests one drop reads at a time. */
+const REGISTERED_MANIFEST_READS = 8;
 
 /**
  * What {@link Reclaimer.dropRecordedTable} read of the registered manifests
