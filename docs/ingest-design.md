@@ -121,7 +121,7 @@ the same handle: one of the environment's syncs and a stream. The root's connect
 storage destination over its catalog, and generations go in that destination's
 `destinationSchema`, never `main` or a schema the connection reads, as an extract's do
 ([connections](connections.md#a-managed-connection-writes-with-its-destinations-credentials)); otherwise the load fails,
-`pipeline-invalid`, naming what is missing. The tag sits on the source, never the `type:` (D4).
+`ingest-landing-invalid`, naming what is missing. The tag sits on the source, never the `type:` (D4).
 
 **Keys:** `dlt=`, the one tool key ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)),
 `freshness.window=`, resolved as an extract's, and `freshness.max=`, from the tag; with no max, the bound is twice the window
@@ -183,12 +183,12 @@ Each origin is checked against the contract before a build starts, and a mismatc
 
 | [Shared contract](materialization-architecture.md#the-contracts) | Ingest adds (names pending) |
 |---|---|
-| Plan entry | the pipeline kind's, `runner: dlt`, with `dlt { handle }` and no `sql`; never live, since its fallback is `refuse`, fixed (D7, Appendix D) |
-| Instruction | the top-level `generation` and `reseed`; under `dlt`, a repair `interval`, `maxDroppedRows` and `importFrom`, set by a host |
+| Plan entry | the pipeline kind's, `runner: dlt`, `neverLive: true`, `dlt { handle, sync, stream, address, destination }`; no `extract` block, no `sql` (D7, Appendix D) |
+| Instruction | the top-level `generation` and `reseed`; under `dlt`, `mode`, `base`, a repair `interval`, `maxDroppedRows` and `importFrom` |
 | Run | build failures `ingest-*` under `extract_finding`, with `ingest-merge-key-null` for a NULL key, `ingest-child-unavailable` and `ingest-child-lost` among them (Appendix F) |
-| Manifest | the top-level `generation`; cursor and key in the snapshot's tag; under `dlt`, `failureCode` and `definitionRevision` on a prefix commit, and `importedFrom` |
+| Manifest | the top-level `generation`; cursor and key in the snapshot's tag; under `dlt`, `base`, `failureCode` and `definitionRevision` on a prefix commit, and `importedFrom` |
 | Merge key | compound keys; the staged copy keeps one row per key and drops rows older than the head's, then the extract's own apply commits it (Appendix C) |
-| Status | a `serveVerdicts` row with `dlt { sourceVersion, sourceDigest, sourceAccount, parked, skipped }` |
+| Status | a `serveVerdicts` row with `dlt { sourceVersion, sourceDigest, sourceAccount, parked, skipped }`; v0's `extracts[]` row stays (Appendix D) |
 | Configuration | `syncs`; `sync.command` and `sync.sourcesDir` (§8, Appendix F) |
 
 **One commit per entry per run, and never a partial range.** On any stream failure, a type mismatch
@@ -267,11 +267,12 @@ keeps serving.*
 - **Failures back off; an ingest parks at once on a deterministic code,** `ingest-credential-rejected`,
   `ingest-stream-too-large`, `ingest-row-drop-guard`, `ingest-source-account-changed`, `ingest-plan-invalid`, `ingest-chain-head-missing`, or `ingest-staging-full` when
   it alone overflowed (Appendix G). A run that builds nothing for an ordered ingest keeps its newest entry, so it
-  serves while it fails or parks, unlike an extract ([extracts](extracts.md#building-a-generation)). Parked is decided from the last build's failure and holds while the sync's
+  serves while it fails or parks, unlike an extract ([extracts](extracts.md#building-a-generation)), until
+  `dataAsOf + freshness.max` (twice the window by default); then readers get `load-table-expired`. Parked is decided from the last build's failure and holds while the sync's
   `definitionRevision` is unchanged since that build, so it survives a restart. A write that changes `source`, `settings` or
   `secrets` bumps it and re-arms the ingest; a no-op write or push doesn't. Only Publisher's scheduler skips a parked
   ingest, and a scheduled run records the skip (proposed for v1: `RunOutcome.skippedCount`, and `dlt.skipped` on the
-  entry it carries forward); a host reads `parked` (§9) and doesn't instruct it.
+  entry it carries forward); a host reads `dlt.parked` (§9) and doesn't instruct it.
 
 ## 8. Execution and security
 
@@ -330,12 +331,14 @@ Running ingest behind a host, in build runners, is the host's milestone, after M
 
 **Proposed for publisher-v1,** for the maintainers; this page does not edit it:
 - **Proposed: syncs in v1's resource model** ([§3.1](publisher-v1.md#31-one-resource-model)): a sync is a child of its
-  environment, beside connections and storage destinations; deleting one a package ingests answers 409 `SYNC_IN_USE` (§9).
+  environment, beside connections and storage destinations (§9).
 - **Proposed: the build's `owner=` comment stays on generations,** our answer to open question 57
   ([§7](publisher-v1.md#7-open-questions)) (B.5). An admin-only listener serves no environment, so
   `SCHEMA_IS_DESTINATION` cannot fire there, and the comment is what refuses an admin write into an ingest's table.
 
 **Proposed for a later release,** each additive; owner: the maintainers:
+- **`parked` as a shared field** for any kind whose scheduled refresh can be skipped (freshness v1's "why the last
+  refresh was skipped"); until a ruling, it is `dlt.parked`.
 - **A `paused` flag on a sync,** so a standalone operator can stop a sync without unpublishing the packages that
   ingest it.
 - **A standing per-stream drop tolerance,** a hint in `planned` that a built-in sets in code and `url` takes from a
@@ -353,19 +356,19 @@ D3 and D5 were withdrawn; D14, D15 and D18 are a host's, in its own docs.
 | # | Decision | Chosen, and why | Ask |
 |---|---|---|---|
 | D1 | What lands now | Publisher-run ingest now: N0 and N1 first, then M1; the skill stays as it ships until M1 replaces it. Cost: the cursor bug (B.2) stays until M1, and its users move at M1 by the import (D16) | decided |
-| D2 | Admin fixes | N0, a breaking fix (`!`), checks `Host` and `Origin`; N1 answers 409 `TABLE_OWNED_ELSEWHERE` to an admin load or `PUT` into a table a build marked as its own | decided |
+| D2 | Admin fixes | N0 and N1, shipped in 0.25.0 (§4, B.5) | decided |
 | D4 | Where the tag sits | On the `virtual()` source, never the `type:`: a type names no producer ([inputs §1](inputs.md#1-the-rule-and-its-terms)) | decided |
 | D6 | Kind, address, origins, retention | §5's generations on the incremental-extract path, address, two origins and retention. The address hashes the sync's `source`, which no write changes, so a sync recreated with another source starts a new chain. It omits the version, so only the package's latest version builds an ingest; an older version skips it standalone, and an instruction naming it answers 400; either way it reads the chain's bound generation. Costs: rows the source has since dropped go with a chain; standalone `auto` keeps every generation of a loaded version ([building a generation](extracts.md#building-a-generation)), so an hourly `none` stream adds a full table per run, and every run adds a tagged snapshot | decided |
 | D7 | Contract fields | §5's table: an ingest is the pipeline origin kind with `runner: dlt`, its own fields under its `dlt` key, `generation` and `reseed` top-level, and no `sql`; it is generational and never-live by mechanism, not by kind ([the principle](materialization-architecture.md#the-principle)). Names pending | decided |
 | D8 | The commit rule | §5's: never a partial range; a delta's checked prefix on any failure; a full generation whole, or its prefix on a first build with no head; nothing on cancel. A failed range costs only its span | decided |
-| D9 | The row-drop guard | A full generation from the source is counted against the chain's head, the newest committed generation, read in the build's open transaction: every committed generation passed the guard, and only the latest version builds. It counts a keyed stream's head keys absent from the staged rows (an anti-join, so a key change drops them all), a keyless one's net shrink; a count that errors refuses. Past §5's allowance it is refused, `ingest-row-drop-guard` with `{wouldDrop, headRows, allowance}`, and the ingest parks. A run's per-source `maxDroppedRows: N` (§9) replaces the allowance, and an empty pull is accepted only when N covers every head row; the accepting run pulls again, and past N is refused again. The admin load's `maxDeletedRows` defaults to 0 (`admin-api-doc.yaml:1487-1492`); this allowance is wider because a source drops rows in the ordinary course. It fails a build, never serving, and is deterministic, so parking fits | decided |
+| D9 | The row-drop guard | A full generation from the source is counted against the chain's head, the newest committed generation, read in the build's open transaction: every committed generation passed the guard, and only the latest version builds. It counts a keyed stream's head keys absent from the staged rows (an anti-join, so a key change drops them all), a keyless one's net shrink; a count that errors refuses. Past §5's allowance it is refused, `ingest-row-drop-guard` with `{wouldDrop, headRows, allowance}`, and the ingest parks. A run's per-source `maxDroppedRows: N` (§9) replaces the allowance, and an empty pull is accepted only when N covers every head row; the accepting run pulls again, and past N is refused again. It fails a build, never serving, and is deterministic, so parking fits | decided |
 | D10 | Reader pinning | Extend the per-statement rename to a `virtual()` root (§7): a new generation binds with no recompile, and Malloy needs no change. It is the interim until binding unification's P2 relation map (§3) | decided |
 | D11 | Runs, readers, records | §7's run slots, stored-reader refusal and one event batch per run; a host records generations as an extract's, with no second write path into the admin API's table loads | decided |
 | D12 | Cadence and parking | `freshness.window` is the cadence ([freshness](freshness.md#5-open-decisions), Decision 3); back off; park only on deterministic codes; a change to the sync's definition, which bumps its `definitionRevision`, re-arms | decided |
 | D13 | Execution | Publisher starts the dlt child everywhere, by `sync.command`, as an [external pipelines](external-pipelines.md) child; behind a host, a build runner is that Publisher. Whether the child runs only in a build runner is [build runner](build-runner.md#9-open-decisions) Decision 4, the maintainers' to rule | decided |
 | D16 | Existing tables | The first build of an address imports `<sync>.<stream>` as generation 1 only when its snapshots carry the skill's commit message, `dlt-sync <run> <stream>[ cursor=<col>]` (`dlt_sync.py:253-254`). No rows are re-pulled; one plan-only child call (`RunInput.planOnly`) gives the cursor and key; generation 1 records `importedFrom` | decided |
 | D17 | One stream in two packages | Allowed: generations are per package, so each imports (D16) and pulls. The warning `ingest-pulled-twice` is computed live on each metadata and status read from the other packages' latest loaded versions, never at load (Appendix C) | decided |
-| D19 | What M1 builds of inputs | The package-provider step ([the resolution order](inputs.md#the-resolution-order)), the binding record for an ingest's handle ([the binding record](inputs.md#the-binding-record)), rename pinning (D10), and the record's virtual map on the package's `Runtime`/`MalloyConfig.virtualMap`, set where package runtimes are made (`model_runtime.ts:183-189`) and merged with the served-copy map in `buildVirtualMap` (`serve/bindings.ts:67`). Model info reads the same map, for schema only, since Malloy's `modelDefToModelInfo` takes none ([Malloy ask 9](inputs.md#appendix-d-publisher-work-and-malloy-asks)); that read goes once Malloy takes the runtime's map. M1 builds on reader refusal (inputs' I6 and I7, built). Binding unification's P1 replaces the virtual map with the relation map (§3) | decided |
+| D19 | What M1 builds of inputs | The package-provider step ([the resolution order](inputs.md#the-resolution-order)), the binding record for an ingest's handle (Appendix C), rename pinning (D10), and the record's virtual map on `MalloyConfig.virtualMap` (`model_runtime.ts:183-189`, `serve/bindings.ts:67`), which model info also reads for schema until Malloy takes it ([Malloy ask 9](inputs.md#appendix-d-publisher-work-and-malloy-asks)). It builds on inputs' I6 and I7; P1's relation map replaces the virtual map (§3) | decided |
 
 ## Appendix B. The skill today, and N0 and N1
 
@@ -402,28 +405,28 @@ the cron's load, and the skill's docs at M1 remove it. The old table stays until
 ## Appendix C. Declaration and binding rules
 
 Each load finding is a line of the load error, `<file>:<line>: [<code>] <message>`, and fails the load unless it says
-it warns. A finding about the annotation takes its route's code word, `pipeline`
-([annotation rules](annotation-rules.md#the-rules-one-per-decision)); build and provider failures are `ingest-*`. The
+it warns. What the route reader finds in the note takes its route's code word, `pipeline`
+([annotation rules](annotation-rules.md#the-rules-one-per-decision)); every other finding is `ingest-*`. The
 declaration rows ship with the first ingest release, as experimental.
 
 | Rule | Detail |
 |---|---|
-| Root | `<connection>.virtual('<sync>.<stream>')::<T>`, its handle the `dlt=` value; another root, a root with no `::<T>`, another handle than `dlt=` names, one that is not exactly `<sync>.<stream>`, or a stream name outside `^[a-z_][a-z0-9_]{0,62}$` fails the load, `pipeline-invalid`. A sync's name is checked when the sync is written (`^[a-z][a-z0-9_]{0,62}$`, and not `main`, `memory`, `system`, `temp`, `information_schema`, `pg_catalog`, `materialized` or `staging`, reserved because the import reads the skill's schema of the same name). The connection must be a `managed` DuckLake connection with a storage destination over the same catalog, matched as [its build](connections.md#a-managed-connection-writes-with-its-destinations-credentials) matches one; otherwise the load fails, `pipeline-invalid`, naming what is missing: the managed connection, the destination, or a `destinationSchema` that is unset, `main` or a schema the connection reads |
-| Tool key | exactly one: a note with no `dlt=`, or with `dbt=` too, fails the load, `pipeline-invalid` ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)) |
+| Root | `<connection>.virtual('<sync>.<stream>')::<T>`; another root, or one with no `::<T>`, fails the load, `pipeline-invalid`. A sync's name is checked when the sync is written: `^[a-z][a-z0-9_]{0,62}$`, and not `main`, `memory`, `system`, `temp`, `information_schema`, `pg_catalog`, `materialized` or `staging`. The connection must be a `managed` DuckLake connection with a storage destination over the same catalog, matched as [its build](connections.md#a-managed-connection-writes-with-its-destinations-credentials) matches one; otherwise the load fails, `ingest-landing-invalid`, naming what is missing: the managed connection, the destination, or a `destinationSchema` that is unset, `main` or a schema the connection reads |
+| Tool key | exactly one: a note with no `dlt=`, or with `dbt=` too, fails the load, `pipeline-invalid` ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)). A `dlt=` that is not exactly `<sync>.<stream>`, has a stream name outside `^[a-z_][a-z0-9_]{0,62}$`, or differs from the root's handle fails it, `pipeline-invalid` |
 | Notebook | `#(pipeline) dlt=` in a `.malloynb` cell, where it is never read, fails the load, `pipeline-invalid` |
 | Keys | `freshness.window=`, resolved as an extract's ([the build plan](extracts.md#the-build-plan)), and `freshness.max=`, from the tag only; with no max, twice the window ([freshness](freshness.md#5-open-decisions), Decision 12). One that is not a duration fails the load, `pipeline-invalid`. Every other key fails it, `pipeline-unknown-key`: `into`, `refresh`, `watermark`, `merge_key`, `lookback`, `mode`, `key`, `cursor`, `lag`, `floor` and `freshness.fallback` among them |
-| The sync | a handle naming a sync the package's environment lacks fails the load, `pipeline-invalid`: the load reads the environment's syncs, whose plan applies before packages load; one naming a stream the source lacks fails at run time, `ingest-stream-unknown`. A package may name any sync of its environment; what it writes is the landing's, the root's managed connection, which is the bar a host checks |
-| One declaration per handle | a second source of one package declaring the same handle, on any connection, fails the load, `pipeline-invalid`: one package never pulls one stream into two landings |
+| The sync | a handle naming a sync the package's environment lacks fails the load, `ingest-sync-unknown`: the load reads the environment's syncs, whose plan applies before packages load; one naming a stream the source lacks fails at run time, `ingest-stream-unknown`. A package may name any sync of its environment; what it writes is the landing's, the root's managed connection, which is the bar a host checks |
+| One declaration per handle | a second source of one package declaring the same handle, on any connection, fails the load, `ingest-handle-duplicate`: one package never pulls one stream into two landings |
 | Types | [inputs §9](inputs.md#9-decided-and-open), item 2's mapping, with dlt's `timezone` hint false for `timestamp` and true for `timestamptz` |
-| Declared columns | checked at load from the compiled type: a reserved column name or one that is not an identifier, more than 300 fields, or, where the source's catalog is known at load, a type without the stream's key or cursor fails the load, `pipeline-invalid` |
+| Declared columns | checked at load from the compiled type: a reserved column name or one that is not an identifier, more than 300 fields, or, where the source's catalog is known at load, a type without the stream's key or cursor fails the load, `ingest-type-invalid` |
 | Type check | each staged range: a declared column never sent, nullability (every declared column is nullable until `type:` can say otherwise, Malloy ask 3; a NULL key still fails), and a value that doesn't fit. A failure fails its range, `ingest-type-mismatch`, and §5's commit rule applies ([inputs §4](inputs.md#4-the-binding-check), "A provider that writes a table checks before it commits"). The backstop for a key or cursor the load could not see is the child's plan-time `TYPE_MISMATCH`, before any source call, as `ingest-type-mismatch`, which does not park. At load, inputs' check, with `detail.contractOrigin: declared`, and never `load-type-field-precision`, since the hints map `number` to `double` ([inputs §9](inputs.md#9-decided-and-open), item 6) |
 | Merge key | a delta applies through the extract's own apply (`extract_delta.ts:235`, `commitDelta`), with no new merge. Before it, the ingest's staged copy keeps one row per key, the last the source returned, and drops a row whose cursor is older than the head generation's row for that key, as admin loads do (`storage_table_load.ts:1379-1395`), one head join per delta. A NULL key fails its range, `ingest-merge-key-null`, and §5's commit rule applies; nothing reseeds, unlike an extract ([incremental extracts](extracts.md#incremental-extracts), "The merge-key check") |
 | Type changes | an added field is a new column in the next delta; a removed one stays as a column readers stop seeing; a retyped one takes a full generation from the chain's copy. Older versions read the chain too: a new generation that fails an older version's type, because a column was dropped or retyped, is not bound for that version, which keeps its last satisfying generation until its bound expires ([inputs §5](inputs.md#5-serving-and-refusal)) |
-| Binding | step 2 resolves the handle to the ingest's address, and the rename reads the bound generation (§3, §7); `load-virtual-source-unbound` never applies to an ingest's handle ([inputs Appendix A](inputs.md#appendix-a-codes-and-warnings)) |
+| Binding | step 2 resolves the handle to the ingest's address, and the rename reads the bound generation (§3, §7). Its binding record names provider `package` and the bound generation as its relation, and a host's [push](inputs.md#the-binding-record) sends no `target` for it, since that table changes every build. `load-virtual-source-unbound` never applies to an ingest's handle ([inputs Appendix A](inputs.md#appendix-a-codes-and-warnings)) |
 | Refusal | inputs' refusal provider ([inputs §5](inputs.md#5-serving-and-refusal)) |
 | Readers | before the first build 409 `SOURCE_REFUSED` with `load-table-unbuilt` ([inputs §5](inputs.md#5-serving-and-refusal)); past its bound, 409 `SOURCE_REFUSED` with `load-table-expired`, never retried on another replica ([inputs §5](inputs.md#5-serving-and-refusal), "Expiry is a contract break"; [freshness §2.1](freshness.md#21-the-keys-and-a-tables-states)) |
 | Stored readers | refused, `extract_reader_stored`, as an extract's are ([extracts](extracts.md#stored-tables-over-an-extract)) |
-| Across packages | reads on ice ([inputs §3](inputs.md#the-resolution-order)); two packages ingesting one stream each pull, and status warns `ingest-pulled-twice`, live, never at load (D17). A host whose replicas each load only some packages warns from its plan instead |
+| Across packages | reads on ice ([inputs §3](inputs.md#the-resolution-order)); two packages ingesting one stream each pull, and status warns `ingest-pulled-twice`, live, never at load (D17) |
 | Read scope | an ingest's tables are read only through its own package's `#(pipeline)` source, at the snapshot its binding names; model text naming one any other way, from another package included, is refused, `extract-read-out-of-scope` ([extracts](extracts.md#what-model-text-reads-in-a-destinations-schema)). That rule names only a package's own extracts, so as written it refuses this read too (§11) |
 | Flag | each file that writes `type:`, `::` or `.virtual(` needs `##! experimental.virtual_source` until Malloy graduates them ([inputs Appendix D](inputs.md#appendix-d-publisher-work-and-malloy-asks), Malloy asks 4 and 5) |
 
@@ -434,34 +437,30 @@ declaration rows ship with the first ingest release, as experimental.
 
 | Field | Value |
 |---|---|
-| the kind (v0 `PersistSourcePlan.origin`; v1 `kind`, which `StoredKind` gains) | `pipeline` |
+| v0 `PersistSourcePlan.origin`; v1 `kind`, which `StoredKind` gains | `pipeline` |
 | `runner` | `dlt` |
-| `mechanism` (v1) | `extract`, the generational, never-live one; `api-doc.v1.yaml`'s description of it widens to a pipeline entry's runner block |
-| `connectionName` | the landing connection |
-| `columns` | the type's fields |
-| `sourceEntityId` | the address |
-| `neverLive` | derived from the resolved fallback, `refuse`, fixed for a pipeline over a `virtual()` source ([materialization architecture](materialization-architecture.md#removed), Divergence 2) |
-| `reads` | `[]` |
-| `freshness` | the resolved window and bound |
-| `dlt` | `handle`, and `modelPath`, the declaring file |
+| `mechanism` (v1) | `extract`, the generational, never-live one; `api-doc.v1.yaml`'s description of it widens to a pipeline entry |
+| `neverLive` | `true`, from its fixed `refuse` fallback ([materialization architecture](materialization-architecture.md#removed), Divergence 2) |
+| `dlt` | `{handle, sync, stream, address, destination}` |
+| `connectionName`, `columns`, `sourceEntityId`, `reads`, `freshness` | the landing connection, the type's fields, the address, `[]`, the resolved window and bound |
 
-An ingest entry has no `sql`. v0 requires one today (`api-doc.yaml:13697`), so `sql` leaves `required`, which
-changes v0 clients' generated code.
+It has no `extract` block and no `sql`. v0 requires `sql` today (`api-doc.yaml:13697`), so it leaves `required`,
+which changes v0 clients' generated code.
 
 **v0, an exception to [its freeze](publisher-v1.md#what-10-promises)** (§11): `sql` optional, the new kind and `runner`, and the run options. Only a package that declares the experimental `#(pipeline) dlt=`
 emits them, so a v0 client that rejects an unknown enum value meets one only from a package that opted in.
 
-**The instruction** carries the top-level `generation` and `reseed` every kind built in generations reads
-([materialization architecture](materialization-architecture.md#removed), Divergence 3), and per entry under `dlt`:
-- `maxDroppedRows`, the drop a guarded run accepts, from the run's `sources` (§9);
-- an optional repair `interval {from, to}`, from the run's `sources`;
+**The instruction** carries the top-level `generation` and `reseed`
+([materialization architecture](materialization-architecture.md#removed), Divergence 3), and under `dlt`:
+- `mode`, a full generation or a delta, and `base {generation, entry}`, what a delta builds on;
+- `maxDroppedRows` and an optional repair `interval {from, to}`, from the run's `sources` (§9);
 - an optional `importFrom {address, snapshot}`, set only by a host: for a handle the previous version bound
   elsewhere, or a table the host names (D16).
 
 **The manifest entry** is an extract's ([manifest entries](extracts.md#manifest-entries)), with the top-level
-`generation`, plus under `dlt`:
-- an imported generation 1 (D16) or a broken chain's copy adds `importedFrom {address, snapshot}`;
-- a prefix commit adds `failureCode` and `definitionRevision`; `failures` names only sources that built nothing.
+`generation` and a table `<address>__g<n>`, plus under `dlt`: `base`; `importedFrom {address, snapshot}` on an
+imported generation 1 (D16) or a broken chain's copy; and on a prefix commit `failureCode` and `definitionRevision`.
+`failures` names only sources that built nothing.
 
 **The commit's snapshot tag** holds the address, the generation, the boundary (the end of the last range committed
 in order, §6), the stream's cursor, key and mode as the source code gave them, that code's identity (the sources
@@ -471,10 +470,15 @@ refuses the commit, `ingest-source-account-changed`; an account where the tag ha
 accepts any. `dataAsOf` is `max(base's dataAsOf, the to of the last range committed in order)`, so a repair never
 moves it back.
 
-**The status row** is a `serveVerdicts` row, carrying what every row carries
-([materialization architecture](materialization-architecture.md#open-decisions), Decision 3), with no `extracts[]`
-row, plus `dlt { sourceVersion, sourceDigest, sourceAccount, parked }` and the proposed `skipped` (§7). Before its
-first build its state is `awaiting_build`. A parked row-drop adds `{wouldDrop, headRows, allowance}`. When it is next
+**The status row** is a `serveVerdicts` row, on v0's per-package `GET …/packages/{p}/status` and in v1, carrying what
+every row carries ([materialization architecture](materialization-architecture.md#open-decisions), Decision 3) and
+`dlt { sourceVersion, sourceDigest, sourceAccount, parked }`, with the proposed `skipped` (§7); `parked` is
+`serveVerdicts[].dlt.parked` in both. The v1 row keeps `extract`, the generational binding state (`state`,
+`generation`, `manifestGeneration`): on a status row `extract` means that state, while on the plan entry, instruction
+and manifest entry it means the `#(extract)` build spec, which an ingest lacks. v0's `/api/v0/status` keeps an
+`extracts[]` row for an ingest with its required fields (`target`, `modelPath`, `address`, `state`,
+`physicalTableName`, `generation`, `manifestGeneration`), `runner: "dlt"` and a `dlt` block, without `parked`. Before
+its first build its state is `awaiting_build`. A parked row-drop adds `{wouldDrop, headRows, allowance}`. When it is next
 due and why a refresh was skipped are every table's ([freshness §3.3](freshness.md#33-triggers-windows-or-a-schedule-never-both)).
 
 **One owner per fact:**
@@ -524,7 +528,7 @@ every run `ingest-child-unavailable`. One child runs at a time per Publisher pro
 |---|---|
 | `runId`, `asOf`, `protocol` | the host's run id; its clock at run start, after which no interval ends; the dlt contract's version |
 | `sources.dir`, `source`, `settings`, `secrets` | the host's per-run copy of `sync.sourcesDir`, the whole directory (no `.dlt/secrets.toml`, no symlinks, at most 50 MiB), which `source` must resolve inside; `<name>.py:<fn>`, or `builtin:<name>` resolved inside the `-dlt` image (§8); its parameters; each secret by the environment variable that holds it, never by value |
-| `staging` | `{dir, maxBytes}`, one per (run, sync), made by the host before the request, `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB; past it, `ingest-staging-full`, Appendix G). It counts everything under the staging directory, a URL download as it is written; one range's extract and normalize can pass it by that range's normalized files, which the disk must also hold. `sync.workDir` holds three trees: `sources/` (2750, the per-run copy, read-only to the child), `staging/` (3770, sticky) and `host/` (0700, the parent's only) |
+| `staging` | `{dir, maxBytes}`, one per (run, sync), made by the host before the request, `maxBytes` from `sync.stagingMaxBytes` (default 20 GiB; past it, `ingest-staging-full`, Appendix G). It counts everything under the staging directory, a URL download as it is written. `sync.workDir` holds three trees: `sources/` (2750, the per-run copy, read-only to the child), `staging/` (3770, sticky) and `host/` (0700, the parent's only) |
 | `streams[].name`, `.type` | the stream; the type's top-level fields `{name, type}` in Malloy's names, which the child hints and stages |
 | `streams[].cursor`, `.key` | from the base snapshot's tag; null on a full generation from the source |
 | `streams[].boundary`, `.interval` | the base snapshot's boundary, or null; `{from, to}` for a repair, or null |
@@ -538,7 +542,7 @@ every run `ingest-child-unavailable`. One child runs at a time per Publisher pro
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]`, `sourceAccount` and `sourceVersion` (optional) | the stream's plan, a pure function of the request; `sourceAccount` and `sourceVersion` name the account the credential reaches and a built-in's version (Appendix D) |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]` | the range is staged as Parquet |
 | `stream_failed` | `stream`, `range`, `code` | the stream ends; an open set: `CREDENTIAL_REJECTED`, `SOURCE_ERROR`, `STREAM_UNKNOWN`, `STREAM_TOO_LARGE`, `STAGING_FULL`, `TYPE_MISMATCH`. The host maps each to its kebab build-failure code (`ingest-credential-rejected`, `ingest-source-error`, `ingest-stream-unknown`, `ingest-stream-too-large`, `ingest-staging-full`, `ingest-type-mismatch`) under `SourceFailure.code: extract_finding` (`types.ts:81-91`; [build failure codes](materialization.md#build-failure-codes)), an unknown one to `ingest-source-error` |
-| `finished` | `code`, when the run can't go on | the shared last event; a child that exits without it is `ingest-child-lost` |
+| `finished` | `outcome`, and `code` when the run can't go on | the shared last event; a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that exits without it is `ingest-child-lost` |
 
 **The built-in sources** each report `sourceAccount`. `url` has one stream, `file`, and reports a digest of its URL's
 scheme, host, non-default port and path. Any `settings` URL with a query string is refused at write; a tokened URL
@@ -594,7 +598,7 @@ goes in `secrets.url`, read first. An operator's source that reports no account 
 | Host, before commit | a staged range breaks the type, has a NULL key, or names a path outside staging | `ingest-type-mismatch`, `ingest-merge-key-null` or `ingest-path-outside-staging`; §5's commit rule applies; never a reseed |
 | Host, a full generation from the source | it would drop past the allowance, or is empty over rows | `ingest-row-drop-guard`, refused before it commits, parked; a run whose `maxDroppedRows` covers the drop commits it |
 | Host, at commit or on a broken chain | another build committed; a head mismatch, a missing base snapshot or an unconfirmed commit | `extract-build-conflict`; or, in any run, N+1 copies the head at its tagged snapshot, pulling nothing, and lifts no park; an order's `interval` is left to a retry, as `ingest-interval-not-applied`. An unreadable head parks as `ingest-chain-head-missing` until a reseed ([building a generation](extracts.md#building-a-generation), [incremental extracts](extracts.md#incremental-extracts)) |
-| A cancel | the run is cancelled | the shared cancel ([external pipelines §2](external-pipelines.md#2-the-child-contract)); the build checks its own cancel before committing, so a cancelled run commits nothing |
+| A cancel | the run is cancelled | the shared cancel ([external pipelines §2](external-pipelines.md#2-the-child-contract)), ending in `finished` with `outcome: "cancelled"`; the build checks its own cancel before committing, so a cancelled run commits nothing |
 | Host restart, a lost build runner | a run was live | as a killed child (Appendix F) |
 
 ## Appendix H. The worked example and its test
@@ -686,7 +690,7 @@ run with `maxDroppedRows: 200` binding.
 | Unit | interval, range and boundary rules; bound forms; the type-to-hint map; the child's type rule; tag validation |
 | Contract | the child's spec, run against the command from outside; the `runner: dlt` plan entry in v0 and v1 |
 | Load | each `#(pipeline) dlt=` finding; binding and pinning; a stored reader's refusal; `SOURCE_REFUSED` on a failed check |
-| HTTP slice | the sync's write-only secret; a sync `source` that is a path, or a changed one, refused; `ingest-pulled-twice` and `ingest-source-account-unreported` on status; N1's 409 with `DELETE` passing; `adminGuard` with no `Origin`, a same-site origin, DNS rebinding and a widened listener with no list |
+| HTTP slice | the sync's write-only secret; a sync `source` that is a path, or a changed one, refused; `ingest-pulled-twice` and `ingest-source-account-unreported` on status |
 | Integration | Publisher, the child and a local DuckLake end to end; Appendix H; a property test that any mix of runs, failures, repairs, reseeds and broken chains leaves the chain equal to the source |
 | Crash matrix | a kill at each boundary of a build commits nothing past the prefix, and the next build recovers from the chain's copy |
 | Browser | the Console flow |
