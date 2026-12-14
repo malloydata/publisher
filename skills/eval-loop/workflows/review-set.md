@@ -30,7 +30,9 @@ Before step 1, your host's setup has pulled the set into `<set>`
 
    **Who signs.** A person, unless the set's owner turned the review agent on
    (`[signoff]` in the set's `eval.toml`: `by = "review_agent"` and
-   `turned_on_by = "<their name>"`). The review agent then signs with
+   `turned_on_by = "<their name>"`). The setting is the one the run began
+   with: turned on during a run, it takes effect at the next run, and until
+   then a person signs. The review agent then signs with
    `--signer review_agent --reviewer <its name>`, and only a repair, or a new
    value where the data or the model is the authority and the derivations
    agree. A value or a definition a person vouched for, a define edit with no

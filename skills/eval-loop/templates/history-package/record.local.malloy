@@ -169,6 +169,11 @@ source: set_audit is duckdb.table('rows/set_audit.parquet') extend {
   primary_key: `key`
 }
 
+#(doc) Every stored golden_pin row: one per workflow_run_id, qid and pin.
+source: golden_pin is duckdb.table('rows/golden_pin.parquet') extend {
+  primary_key: `key`
+}
+
 #(doc) Every stored case row: one per target, qid, content_sha and revision, every revision kept.
 source: case_row is duckdb.table('rows/case.parquet') extend {
   dimension: row_key is concat(`key`, '|', revision::string)

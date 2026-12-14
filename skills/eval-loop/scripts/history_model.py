@@ -54,7 +54,8 @@ the app reads (workflows/build-history-app.md lists the views it runs):
   questions.malloy  questions, set_versions, set_noise, set_measured, recently_asked, log_samples, judge_checks
   runs.malloy       kind_status, run_facts, workflows, timeline, names
   targets.malloy    targets (picker, listed_targets, next_quality, next_latency, publish_queue), attention
-  boxes.malloy      the boxes' tables read as they are, measurement_voids, candidate_targets, messages, prices
+  boxes.malloy      the boxes' tables read as they are, measurement_voids, golden_pins, candidate_targets,
+                    messages, prices
   steps.malloy, measurements.malloy, measured.malloy, candidates.malloy, checks.malloy, answers.malloy,
   replays.malloy, changes.malloy, evidence.malloy, latency.malloy, search.malloy
                     steps, measurements, checks, answers, replays, candidates and their evidence, the quality

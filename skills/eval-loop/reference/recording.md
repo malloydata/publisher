@@ -176,6 +176,14 @@ Scorecards, so its run folders may be gone; only a judged copy (`R repair`),
 which is never stored, is read from its folder. One that cannot be finished is
 dropped with `R check --abandon`.
 
+What the run pinned when it began comes back from its rows too: each golden's
+hash (`golden_pin` rows, written when its improve-quality step began) and who
+signs off (on its workflow row). Neither is ever taken from the set as it is
+now, which would hide a change made during the run. A run recorded before
+these were stored says so: its questions read "first pin unknown", so a golden
+changed during the run is not caught for them, and a person signs every change
+off until the run ends.
+
 ## Who sees a golden
 
 The history app shows goldens to the people optimizing: values, canonical and

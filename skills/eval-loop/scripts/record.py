@@ -474,7 +474,13 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # A caveat from whoever ran it, shown wherever the run or its
         # candidates appear (`R begin --caveat`, `R caveat`): for example, that
         # the flaw the run fixes was planted on purpose for a demo.
-        ("caveat", "varchar", V)]),
+        ("caveat", "varchar", V),
+        # Who signs a change to a golden off, as the set's eval.toml said when
+        # the run began (golden_rules.signoff). Written once, at R begin; R
+        # caveat copies it. A resume reads it back, so a setting changed since
+        # is still refused (signoff_guard). Empty on a row written before it
+        # was stored: the run is then read as the strictest, a person signs.
+        ("signoff_by", "varchar", (*golden_rules.SIGNERS, "")), ("signoff_turned_on_by", "varchar", V)]),
     "step": (("workflow_run_id", "seq", "event"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("seq", "integer", V),
         ("task", "varchar", tuple(TASK_KIND)), ("kind", "varchar", KINDS),
@@ -944,6 +950,18 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("skip_reason", "varchar", V), ("label", "varchar", V), ("gaps_json", "varchar", V),
         ("checks_json", "varchar", V), ("patterns_json", "varchar", V), ("no_working_json", "varchar", V),
         ("retrieval_configured", "varchar", V), ("retrieval_previous", "varchar", V)]),
+    # A workflow run's pin of each golden (boxes/pin.workload's golden_sha, the
+    # hash of the golden's fixed part), one row per question, written when its
+    # improve-quality step begins (pin 1, `why` begin) and never written again.
+    # A question whose golden's hash differs from its pin is set aside for the
+    # rest of the run (CO2). A change nobody signs (a rename the model made)
+    # moves the pin with a row of its own, the next `pin` (`why` rename); the
+    # first stays. A resume reads each question's highest pin back
+    # (restore_pins), never the set as it is now.
+    "golden_pin": (("workflow_run_id", "qid", "pin"), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("qid", "varchar", V),
+        ("pin", "integer", V), ("golden_sha", "varchar", V), ("why", "varchar", ("begin", "rename")),
+        ("at", "timestamp", V)]),
     # The eval set (set_store.py). Keyed on target and qid with a revision:
     # readers take the highest revision per key, and nothing is updated.
     "case": (("target", "qid"), [
@@ -2553,6 +2571,8 @@ def begin(a) -> int:
         seq = st.next_seq()
         st["step"] = {"seq": seq, "task": a.task}
         st["last_task"] = a.task
+        if a.task == "improve-quality":
+            pin_goldens(a, st)
         st.save()
         write_step(a, st, seq, "started", a.task)
         print(f"# workflow {st.wf}: step {seq} {a.task} started", file=sys.stderr)
@@ -2583,17 +2603,19 @@ def begin(a) -> int:
         st["start_tree"] = snapshot_tree(a)
     import ledger
     harness = ledger.skills_git_sha(HERE.parent.parent) or ""
+    # Who signs off, as the run begins: an edit is refused once it changes (signoff_guard). It is on the
+    # run's workflow row, so a resume reads it back. A setting that cannot be read is the strictest.
+    st["signoff"] = signoff_now(a) or dict(STRICTEST_SIGNOFF)
     row = {"workflow_run_id": wf, "target": a.target, "origin": a.origin,
            "started_at": now(), "base_version": a.base_version,
            "request": a.request, "agents_version": a.agents_version,
            "harness_commit": harness.removesuffix("-dirty") or None,
-           "harness_dirty": harness.endswith("-dirty") if harness else None, "caveat": a.caveat or None}
+           "harness_dirty": harness.endswith("-dirty") if harness else None, "caveat": a.caveat or None,
+           "signoff_by": st["signoff"]["by"], "signoff_turned_on_by": st["signoff"].get("turnedOnBy") or None}
     write(a.out, "workflow", wf, [row])
     st["workflow_row"] = row  # `R caveat` writes it again, with its caveat
     if a.task == "improve-quality":
-        first_pin(a, st)
-        # Who signs off, as the run begins: an edit is refused once it changes (signoff_guard).
-        st["signoff"] = signoff_now(a)
+        pin_goldens(a, st)
     if audit is not None:
         write(a.out, "set_audit", wf, [{**audit, "workflow_run_id": wf, "target": a.target, "at": now()}])
     seq = st.next_seq()
@@ -2924,6 +2946,10 @@ def take_over(a) -> int:
             raise Refused(f"the set changed since run {lab} was scored (its goldens and questions hashed "
                           f"{scored_on[:12]} then, {(set_now or 'unknown')[:12]} now), so the check is not of "
                           f"this set.", fresh)
+    # What the run pinned when it began comes back from its own rows, never from the set as it is now.
+    restore_pins(st, [r for r in stored_rows(a, "golden_pin") if r.get("workflow_run_id") == wf],
+                 ([r for r in stored_rows(a, "workflow") if r.get("workflow_run_id") == wf] or [{}])[-1],
+                 improving=task == "improve-quality")
     seq = st.next_seq()
     before = void_of(a, st)   # read before the new step opens: what stopped the session before, if the audit did
     st.pop("void", None)
@@ -3045,7 +3071,8 @@ def truthy(v) -> bool:
 
 # The tables resume reads, and the history package's source for each: the
 # model `history_model.py` writes, which only modelers can read.
-RESUME_TABLES = {"workflow": "workflows", "step": "steps", "measurement": "measurements", "check": "checks",
+RESUME_TABLES = {"workflow": "workflows", "golden_pin": "golden_pins",
+                 "step": "steps", "measurement": "measurements", "check": "checks",
                  "candidate": "candidates", "candidate_run": "candidate_runs", "candidate_event": "candidate_events",
                  "golden": "goldens", "log_sample": "log_samples", "option": "options",
                  "candidate_target": "candidate_targets",
@@ -3136,6 +3163,9 @@ def resume(a) -> int:
         else "quality"
     for c in st.cands().values():
         c["kind"] = c.get("kind") or kind
+    # What the run pinned when it began: each golden's hash and who signs off, from its own rows.
+    if kind == "quality":
+        restore_pins(st, R["golden_pin"], wfrow, improving="improve-quality" in started.values())
     confirm_runs = {r["run_id"] for r in R["candidate_run"] if r.get("role") == "confirm"}
     meas = {r["run_id"]: r for r in R["measurement"]}
     def params_of(run: str) -> dict:
@@ -6245,32 +6275,124 @@ def search_moves_words(a, c) -> str:
     return f"{said('gained')}, {said('lost')}"
 
 
-def first_pin(a, st: State) -> pathlib.Path:
-    """The run's first pin of each golden (qid -> golden_sha, boxes/pin.workload), kept in the state when
-    the run begins and written for the keep rule (`eval.py accept --first-pin`). A question whose golden's
-    fixed part changed since is set aside for the rest of the run, awaiting sign-off (CO2)."""
+# ---------------------------------------------------------------- what a run pins when it begins
+# Each golden's hash (boxes/pin.workload's golden_sha) when the run's improve-quality step begins, and who
+# signs off (the set's [signoff]) when the run begins. Both are written to the record then and never again
+# (`golden_pin` rows; the workflow row's signoff_by and signoff_turned_on_by), and a resume or a take-over
+# reads them back from those rows (restore_pins). Neither is ever taken from the set as it is now once the
+# run has begun: that would hide the very change the pin is there to catch. A run whose record holds none
+# (it began before they were stored) says so: its questions are "first pin unknown", and its sign-off
+# setting is read as the strictest, a person signs.
+STRICTEST_SIGNOFF = {"by": golden_rules.DEFAULT_SIGNER, "turnedOnBy": ""}
+FIRST_PIN_UNKNOWN = "first pin unknown"
+
+
+def pins_known(st: State) -> bool:
+    return bool(st.get("first_pin")) and not st.get("first_pin_unknown")
+
+
+def pins_unknown(st: State, why: str) -> None:
+    """This run has no first pin of its goldens, and gets none: say so, once."""
+    if st.get("first_pin_unknown"):
+        return
+    st["first_pin"], st["first_pin_unknown"] = {}, True
+    print(f"# {FIRST_PIN_UNKNOWN}: {why}. It is not taken from the set as it is now, so a golden changed "
+          f"since the run began cannot be shown or ruled out: no question is set aside for it, and R show "
+          f"names the questions. A new run pins them when it begins.", file=sys.stderr)
+
+
+def pin_goldens(a, st: State) -> None:
+    """Pin each golden as the run's improve-quality step begins: in the state, and as `golden_pin` rows,
+    written once (pin 1). A run that already holds its pins keeps them."""
     from boxes import pin
-    if not st.get("first_pin"):
-        try:
-            st["first_pin"] = {x["qid"]: x["golden_sha"] for x in pin.workload(a.set_dir).shas}
-        except (pin.PinRefused, OSError, ValueError):
-            st["first_pin"] = {}
+    if pins_known(st) or st.get("first_pin_unknown"):
+        return
+    try:
+        shas = {x["qid"]: x["golden_sha"] or "" for x in pin.workload(a.set_dir).shas}
+    except (pin.PinRefused, OSError, ValueError) as exc:
+        shas = {}
+        why = f"the set could not be pinned when this step began ({str(exc).splitlines()[0][:200]})"
+    else:
+        why = "the set held no question when this step began"
+    if not shas:
+        pins_unknown(st, why)
+        return
+    st["first_pin"] = shas
+    at = now()
+    write(a.out, "golden_pin", st.wf, [{**base_row(st), "qid": q, "pin": 1, "golden_sha": sha, "why": "begin",
+                                        "at": at} for q, sha in sorted(shas.items())])
+    first_pin(a, st)  # the file the keep rule reads
+
+
+def restore_pins(st: State, pins: list[dict], wfrow: dict, improving: bool) -> None:
+    """Put back what the run pinned when it began, from its own rows (R begin --resume, --take-over): each
+    question's highest `golden_pin` row, and the sign-off setting on its workflow row. Where the record
+    holds none and the state has none of its own from the begin, the run says so (pins_unknown) and reads
+    the sign-off setting as the strictest. Nothing here reads the set."""
+    best: dict[str, tuple[int, str]] = {}
+    for r in pins:
+        n = int(r.get("pin") or 0)
+        if r.get("qid") and n > best.get(r["qid"], (0, ""))[0]:
+            best[r["qid"]] = (n, r.get("golden_sha") or "")
+    if best:
+        st["first_pin"] = {q: sha for q, (_, sha) in sorted(best.items())}
+        st["pin_n"] = {q: n for q, (n, _) in sorted(best.items()) if n > 1}
+        st.pop("first_pin_unknown", None)
+    elif improving and not pins_known(st):
+        pins_unknown(st, f"the record of workflow run {st.wf} holds no first pin of its goldens (it began "
+                         f"before they were stored)")
+    by = (wfrow or {}).get("signoff_by") or ""
+    if by:
+        st["signoff"] = {"by": by, "turnedOnBy": wfrow.get("signoff_turned_on_by") or ""}
+        st.pop("signoff_unknown", None)
+    elif not st.get("signoff"):
+        signoff_unknown(st)
+
+
+def signoff_unknown(st: State) -> None:
+    """This run's record does not say who signed off when it began: read it as the strictest, and say so."""
+    st["signoff"], st["signoff_unknown"] = dict(STRICTEST_SIGNOFF), True
+    print(f"# the record of workflow run {st.wf} does not hold the sign-off setting it began with (it began "
+          f"before that was stored), so it is read as the strictest for the rest of the run: a person signs "
+          f"every change to a golden off, whatever the set's [signoff] says now.", file=sys.stderr)
+
+
+def first_pin(a, st: State) -> pathlib.Path:
+    """The run's pin of each golden (qid -> golden_sha), as the run holds it (pin_goldens, restore_pins),
+    written for the keep rule (`eval.py accept --first-pin`). A question whose golden's fixed part changed
+    since is set aside for the rest of the run, awaiting sign-off (CO2). A run with no pin gets none here:
+    the file is empty, and the run says its first pin is unknown."""
+    if not pins_known(st):
+        pins_unknown(st, f"workflow run {st.wf} holds no first pin of its goldens")
+        st.save()
     f = a.out / "accept" / f"{st.wf}_first_pin.json"
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(st["first_pin"], sort_keys=True))
+    f.write_text(json.dumps(st.get("first_pin") or {}, sort_keys=True))
     return f
 
 
 def awaiting_signoff(a, st: State) -> dict[str, str]:
     """{qid: why} for each question whose golden changed since the run's first pin (compare_rules)."""
     from boxes import pin
-    if not st.get("first_pin"):
+    if not pins_known(st):
         return {}
     try:
         now = {x["qid"]: x["golden_sha"] for x in pin.workload(a.set_dir).shas}
     except (pin.PinRefused, OSError, ValueError):
         return {}
     return compare_rules.changed_since_first_pin(st["first_pin"], now)
+
+
+def first_pin_unknown(a, st: State) -> list[str]:
+    """The questions whose golden cannot be shown unchanged since the run began: every question with a
+    golden, when the run holds no first pin (pins_unknown). Empty when it holds one."""
+    from boxes import pin
+    if not st.get("first_pin_unknown"):
+        return []
+    try:
+        return sorted(x["qid"] for x in pin.workload(a.set_dir).shas if x.get("golden_sha"))
+    except (pin.PinRefused, OSError, ValueError):
+        return []
 
 
 def routes_before_answers(a, st: State, cand: int | None) -> None:
@@ -8031,12 +8153,19 @@ def standing_report(a, st: State, labels: list[str], n: int) -> dict:
     aside = awaiting_signoff(a, st)
     readings = {q: compare_rules.series_reading(o) for q, o in tries.items() if q not in aside}
     own = (st.get("checks") or {}).get(str(n)) or {}
+    unknown = first_pin_unknown(a, st)
     line = compare_rules.series_line(readings) + (
         f"; {len(aside)} set aside, awaiting sign-off (its golden changed during the run): {', '.join(sorted(aside))}"
-        if aside else "")
+        if aside else "") + (
+        f"; {FIRST_PIN_UNKNOWN} for {len(unknown)} question(s): this run's record holds no first pin of their "
+        f"goldens, so a golden changed during the run is not caught" if unknown else "")
     return {"check": n, "reruns": max(len(labels) - len((own.get("a") or []) + (own.get("b") or [])), 0),
             "tries": max((len([x for x in o if x is not None]) for o in tries.values()), default=0),
-            "line": line, "awaiting_signoff": aside, "all_right": loop_rules.all_right(
+            "line": line, "awaiting_signoff": aside,
+            # Counted whole; only the working questions are named (a held-out one never is).
+            "first_pin_unknown": {"questions": len(unknown),
+                                  "working": [q for q in unknown if splits.get(q, "") in WORKING_SPLITS]},
+            "all_right": loop_rules.all_right(
                 {q: x for q, x in readings.items() if splits.get(q, "") in WORKING_SPLITS}),
             "questions": {q: {"reading": readings.get(q), "right": sum(x in score_rules.RIGHT_OUTCOMES for x in o),
                               "tries": len([x for x in o if x is not None]),
@@ -8741,15 +8870,33 @@ def signoff_now(a) -> dict | None:
         return None
 
 
+def signoff_in_force(a, st: State) -> dict | None:
+    """Who signs off now: while a run's step is open, the setting the run pinned when it began, or the
+    strictest when the run holds none (signoff_unknown) or the set's eval.toml no longer says the same;
+    otherwise what the set's eval.toml says now."""
+    now_ = signoff_now(a)
+    if st.get("workflow") and st.get("step"):
+        if not st.get("signoff"):
+            signoff_unknown(st)
+            st.save()
+        # A setting changed during the run turns nothing on: the strictest holds until the run ends.
+        if st.get("signoff_unknown") or propose_rules.signoff_changed(st["signoff"], now_):
+            return dict(STRICTEST_SIGNOFF)
+        return dict(st["signoff"])
+    return now_
+
+
 def signoff_guard(a, st: State) -> None:
     """Refuse when the set's sign-off setting is not what the run pinned when
     it began (propose_rules.signoff_changed): only a person changes who signs
-    off, and never during a run. A run begun before the pin was kept pins it
-    now."""
-    now_ = signoff_now(a)
-    if st.get("signoff") is None:
-        st["signoff"] = now_
+    off, and never during a run. The pin is never taken from the setting as it
+    is now: a run that holds none cannot show a change, so it reads the
+    strictest setting instead (signoff_in_force), and nothing is refused here."""
+    if not st.get("signoff"):
+        signoff_unknown(st)
+    if st.get("signoff_unknown"):
         return
+    now_ = signoff_now(a)
     said = propose_rules.signoff_changed(st.get("signoff"), now_)
     if said:
         r = propose_rules.edit_refusals(None, signoff=said)[0]
@@ -11146,9 +11293,12 @@ def cmd_review(a) -> int:
                       "--signer person")
     if signer != golden_rules.DEFAULT_SIGNER and (accept or reject):
         # The review agent signs only when a person turned it on for this set (eval.toml [signoff]).
-        setting = signoff_now(a) or {}
+        setting = signoff_in_force(a, st) or {}
         if setting.get("by") != signer:
-            raise Refused("the set's [signoff] does not turn the review agent on, so a person signs off.",
+            raise Refused("the set's [signoff] does not turn the review agent on, so a person signs off."
+                          if not st.get("signoff_unknown") or not st.get("step") else
+                          "this run's record does not hold the sign-off setting it began with, so it is read as "
+                          "the strictest: a person signs off.",
                           "a person runs R review --accept <qids> --reviewer <name>; or a person sets [signoff] "
                           'by = "review_agent" and turned_on_by = "<their name>" in the set\'s eval.toml')
     target = st["target"]
@@ -11872,7 +12022,7 @@ def cmd_repair(a) -> int:
                       "A field the model only renamed is applied without a person once the model serves the "
                       "new name")
     rename = act in golden_rules.SIGNED_BY_NOBODY
-    signer = golden_rules.signs(act, signoff_now(a)) if act else None
+    signer = golden_rules.signs(act, signoff_in_force(a, st)) if act else None
     rubric_moved = bool(a.golden) and new.get("rubric") != g0.get("rubric")
     if rubric_moved and not (a.reading or "").strip():
         raise Refused("a rubric only widens to accept a labelled reading, and this one names none.",
@@ -12029,19 +12179,26 @@ def renames_only(a, old: dict) -> bool:
 
 
 def repin(a, st: State, qid: str) -> None:
-    """Move the run's first pin of one question to its golden as it is now: a
+    """Move the run's pin of one question to its golden as it is now: a
     change nobody needs to sign (a rename the model made) does not set the
-    question aside for the rest of the run (CO2)."""
+    question aside for the rest of the run (CO2). The move is a `golden_pin`
+    row of its own, the question's next pin; its first stays as written."""
     from boxes import pin
-    if not st.get("first_pin"):
+    if not pins_known(st):
         return
     try:
         now_ = {x["qid"]: x["golden_sha"] for x in pin.workload(a.set_dir).shas}
     except (pin.PinRefused, OSError, ValueError):
         return
-    if qid in now_:
+    if qid in now_ and now_[qid] != st["first_pin"].get(qid):
+        n = int((st.get("pin_n") or {}).get(qid) or 1) + 1
+        k = int(st.get("repin_n") or 0) + 1
         st["first_pin"][qid] = now_[qid]
+        st.setdefault("pin_n", {})[qid] = n
+        st["repin_n"] = k
         st.save()
+        write(a.out, "golden_pin", f"{st.wf}_p{k}{resumed_tag(st)}",
+              [{**base_row(st), "qid": qid, "pin": n, "golden_sha": now_[qid] or "", "why": "rename", "at": now()}])
         first_pin(a, st)
 
 
@@ -12062,7 +12219,7 @@ def awaiting_lines(a, st: State, aside: dict[str, str]) -> list[str]:
         goldens = {c.get("qid"): c.get("golden") or {} for c in set_store.read_cases(a.set_dir)}
     except (OSError, ValueError):
         goldens = {}
-    setting = signoff_now(a)
+    setting = signoff_in_force(a, st)
     out = []
     for q, why in sorted(aside.items()):
         g = goldens.get(q) or {}

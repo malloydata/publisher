@@ -251,6 +251,24 @@ class Convert(unittest.TestCase):
         self.assertEqual([r["harness_dirty"] for r in rows(store, "workflow")], ["true"])
 
 
+class ConvertPins(unittest.TestCase):
+    def test_an_old_run_gets_no_pin_made_for_it(self):
+        """What a run pinned when it began was never stored by an old record, and is not made up here."""
+        need_duckdb(self)
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "workflow").mkdir()
+        old = [c for c in record.columns("workflow") if not c.startswith("signoff_")]
+        record.write_csv(root / "workflow" / "1__w.csv", old, [
+            {"key": "w1", "workflow_run_id": "w1", "target": "t", "origin": "local",
+             "started_at": "2026-12-01T00:00:00+00:00"}])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(convert_record.main([str(root)]), 0)
+        (got,) = rows(root, "workflow")
+        self.assertEqual((got["workflow_run_id"], got["signoff_by"], got["signoff_turned_on_by"]), ("w1", "", ""))
+        self.assertEqual(rows(root, "golden_pin"), [])
+
+
 class ConvertConfirm(unittest.TestCase):
     def test_an_old_confirm_becomes_its_comparison_and_its_recorded_decision(self):
         """A confirm replay recorded before its Comparison was stored: compared

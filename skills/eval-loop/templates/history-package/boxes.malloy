@@ -9,6 +9,11 @@ source: measurement_voids is measurement_void extend {
   primary_key: run_id
 }
 
+#(doc) Each golden's hash as a workflow run pinned it when its improve-quality step began (pin 1), and each pin a rename the model made moved since (a higher pin). A hash, never a golden. R begin --resume reads them back.
+source: golden_pins is golden_pin extend {
+  primary_key: `key`
+}
+
 #(doc) The questions each candidate aimed at (R candidate --targets).
 source: candidate_targets is candidate_target extend {
   primary_key: `key`

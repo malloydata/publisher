@@ -5987,6 +5987,143 @@ class ResumeTest(Base):
         self.assertIn("R check --abandon", self.refused("check"))
 
 
+class FirstPinSurvivesResumeTest(Base):
+    """P1-4: what a run pinned when it began (each golden's hash, who signs off) is in its record, so a
+    resume reads it back and never takes it from the set as it is now."""
+
+    def repair(self, n: int = 1) -> str:
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines() if x.strip()]
+        cases[n]["golden"] = {**cases[n]["golden"], "rubric": "a repaired rubric"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        return cases[n]["qid"]
+
+    def resume(self) -> str:
+        wf = self.state()["workflow"]
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        return wf
+
+    def test_a_golden_repaired_before_a_resume_is_still_caught_and_set_aside(self):
+        """Begin with golden A, repair to B, resume: the first pin is still A."""
+        self.baseline()
+        first = dict(self.state()["first_pin"])
+        q = self.repair()
+        self.resume()
+        self.assertEqual(self.state()["first_pin"], first)
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual(list(rep["standing"]["awaiting_signoff"]), [q])
+        self.assertIsNone(rep["standing"]["questions"][q]["reading"])
+        # The keep rule is handed the same first pin.
+        a = argparse.Namespace(out=self.out, set_dir=self.set)
+        self.assertEqual(json.loads(record.first_pin(a, record.State.load(self.out)).read_text()), first)
+
+    def test_a_signoff_setting_changed_before_a_resume_is_refused(self):
+        setting = {"by": "person", "turnedOnBy": ""}
+        with mock.patch.object(record, "signoff_now", lambda a: dict(setting)):
+            self.baseline()
+            self.judged()
+            setting.update(by="review_agent", turnedOnBy="the conductor")
+            self.resume()
+            self.assertEqual(self.state()["signoff"], {"by": "person", "turnedOnBy": ""})
+            said = self.refused("candidate", "--targets", "q1", "--title", "t")
+        self.assertIn("the set's [signoff] setting changed during this run (it was person; it is now "
+                      "review_agent, turned on by the conductor)", said)
+
+
+    def test_begin_writes_the_pins_once_and_nothing_writes_them_again(self):
+        self.baseline()
+        st = self.state()
+        pins = self.rows("opt_golden_pin__")
+        self.assertEqual({r["qid"]: r["golden_sha"] for r in pins}, st["first_pin"])
+        self.assertEqual({(r["pin"], r["why"]) for r in pins}, {("1", "begin")})
+        (wf,) = self.rows("opt_workflow__")
+        self.assertEqual((wf["signoff_by"], wf["signoff_turned_on_by"]), ("person", ""))
+        before = {f.name: f.read_bytes() for f in self.out.glob("opt_golden_pin__*.csv")}
+        # A caveat writes the workflow row again: who signs off is copied, never read again.
+        with mock.patch.object(record, "signoff_now", lambda a: {"by": "review_agent", "turnedOnBy": "x"}):
+            self.R("caveat", "--text", "a planted flaw")
+            self.repair()
+            self.R("show")
+        self.assertEqual({r["signoff_by"] for r in self.rows("opt_workflow__")}, {"person"})
+        self.assertEqual({f.name: f.read_bytes() for f in self.out.glob("opt_golden_pin__*.csv")}, before)
+
+    def test_a_pin_a_rename_moved_is_a_row_of_its_own_and_a_resume_takes_it(self):
+        self.baseline()
+        a = argparse.Namespace(out=self.out, set_dir=self.set)
+        q = self.repair()
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.repin(a, record.State.load(self.out), q)  # what R repair does for a rename the model made
+        moved = self.state()["first_pin"]
+        rows = sorted((r["pin"], r["why"]) for r in self.rows("opt_golden_pin__") if r["qid"] == q)
+        self.assertEqual(rows, [("1", "begin"), ("2", "rename")])
+        self.resume()
+        self.assertEqual(self.state()["first_pin"], moved)
+        self.assertEqual(self.state()["pin_n"], {q: 2})
+        self.assertEqual(json.loads(self.R("show", "--json")[1])["standing"]["awaiting_signoff"], {})
+
+    def older_record(self) -> str:
+        """A run recorded before the pins were stored: no golden_pin row, no sign-off setting on its row."""
+        self.baseline()
+        for f in self.out.glob("opt_golden_pin__*.csv"):
+            f.unlink()
+        (f,) = self.out.glob("opt_workflow__*.csv")
+        with f.open(newline="") as h:
+            rows = [{**r, "signoff_by": "", "signoff_turned_on_by": ""} for r in csv.DictReader(h)]
+        record.write_csv(f, record.columns("workflow"), rows)
+        return self.repair()
+
+    def test_a_record_with_no_pin_says_so_and_takes_none_from_the_set_as_it_is_now(self):
+        q = self.older_record()
+        with mock.patch.object(record, "signoff_now", lambda a: {"by": "review_agent", "turnedOnBy": "ana"}):
+            self.resume()
+            said = self.err
+            st = self.state()
+            self.assertEqual((st["first_pin"], st["first_pin_unknown"]), ({}, True))
+            self.assertEqual((st["signoff"], st["signoff_unknown"]), ({"by": "person", "turnedOnBy": ""}, True))
+            self.assertIn("first pin unknown: the record of workflow run", said)
+            self.assertIn("It is not taken from the set as it is now", said)
+            self.assertIn("does not hold the sign-off setting it began with", said)
+            self.assertIn("read as the strictest", said)
+            rep = json.loads(self.R("show", "--json")[1])
+            # Nothing shows a change, so nothing is set aside; every question is named as unknown instead.
+            self.assertEqual(rep["standing"]["awaiting_signoff"], {})
+            self.assertEqual(rep["standing"]["first_pin_unknown"], {"questions": len(QIDS), "working": QIDS})
+            self.assertIn(f"first pin unknown for {len(QIDS)} question(s)", rep["standing"]["line"])
+            self.assertIn(q, rep["standing"]["first_pin_unknown"]["working"])
+            # A decision later does not pin the set as it is then, either.
+            a = argparse.Namespace(out=self.out, set_dir=self.set)
+            self.assertEqual(json.loads(record.first_pin(a, record.State.load(self.out)).read_text()), {})
+            self.assertEqual(self.rows("opt_golden_pin__"), [])
+            # The strictest setting: the review agent the set now names signs nothing in this run, and
+            # a candidate is not refused for a change nothing can show.
+            self.assertEqual(record.signoff_in_force(a, record.State.load(self.out)),
+                             {"by": "person", "turnedOnBy": ""})
+            self.judged()
+            self.R("candidate", "--targets", "q1", "--title", "t")
+
+    def test_a_take_over_restores_the_pins_from_the_rows(self):
+        from boxes import pin
+        self.baseline()
+        first = dict(self.state()["first_pin"])
+        self.R("end")
+        st = self.state()
+        st["first_pin"], st["signoff"] = {q: "not what it began with" for q in first}, None
+        (self.out / "state.json").write_text(json.dumps(st))
+        with mock.patch.multiple(pin, served_hash=lambda server: "c0ffee",
+                                 server_of=lambda set_dir: argparse.Namespace()):
+            self.R("begin", "--take-over")
+        self.assertEqual(self.state()["first_pin"], first)
+        self.assertEqual(self.state()["signoff"], {"by": "person", "turnedOnBy": ""})
+
+    def test_a_run_that_leads_into_improve_quality_pins_when_that_step_begins(self):
+        self.R("begin", "--task", "sample-logs", "--target", TARGET)
+        self.assertNotIn("first_pin", self.state())
+        self.assertEqual(self.rows("opt_golden_pin__"), [])
+        self.R("begin", "--task", "improve-quality")
+        self.assertEqual(sorted(self.state()["first_pin"]), sorted(QIDS))
+        self.assertEqual(len(self.rows("opt_golden_pin__")), len(QIDS))
+
+
 class AbandonTest(Base):
     def test_an_open_check_can_be_abandoned(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
@@ -6432,6 +6569,8 @@ class RepairTest(Base):
         self.assertEqual(self.cases()["a"]["golden"]["authority"], "data")
         self.assertIn("set aside for the rest of this run; a person signs it off (R review --accept a", self.err)
         with mock.patch.object(record, "signoff_now", lambda a: {"by": "review_agent", "turnedOnBy": "ana"}):
+            # The setting is the one the run began with: a run begun once the owner turned the review agent on.
+            self.R("begin", "--task", "improve-quality", "--target", TARGET, "--new")
             self.R(*self.repair("b", {"kind": "scalar", "value": {"n": 1}, "rubric": "prose, as a repair may write"}))
         self.assertEqual(self.cases()["b"]["golden"]["repair"]["signs"], "review_agent")
         self.assertIn("the review agent signs it off, as the set's [signoff] allows", self.err)
@@ -6930,6 +7069,10 @@ class ReviewTest(Base):
         self.assertIn("does not turn the review agent on, so a person signs off",
                       self.refused("review", "--accept", "c", *said))
         with mock.patch.object(record, "signoff_now", lambda a: {"by": "review_agent", "turnedOnBy": "ana"}):
+            # Turned on during the run, it turns nothing on: who signs is what the run began with.
+            self.assertIn("does not turn the review agent on, so a person signs off",
+                          self.refused("review", "--accept", "c", *said))
+            self.R("begin", "--task", "review-set", "--target", TARGET, "--new")
             # `a` waits with no repair behind it: accepting it would attest its value.
             msg = self.refused("review", "--accept", "a,c", *said)
             self.assertIn("a waits for a person: accepting it is a new value where a person or a document is the "
@@ -7376,6 +7519,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name("candidate_target", cid), record.table_name("answer_override", f"{wf}_ov99_r0a1b")]
         names += [record.table_name("model_edit", cid), record.table_name("model_edit", "x" * 40)]
         names.append(record.table_name("set_audit", wf))
+        names += [record.table_name("golden_pin", wf), record.table_name("golden_pin", f"{wf}_p99_r0a1b")]
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
         names.append(record.table_name("target", record.target_batch("e" * 128, "p" * 128, 9_999_999_999)))
         # The boxes name each batch by its value's id (boxes/store.py).

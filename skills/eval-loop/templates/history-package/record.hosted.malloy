@@ -169,6 +169,11 @@ source: set_audit is eval_data.table('opt.set_audit') extend {
   primary_key: `key`
 }
 
+#(doc) Every stored golden_pin row: one per workflow_run_id, qid and pin.
+source: golden_pin is eval_data.table('opt.golden_pin') extend {
+  primary_key: `key`
+}
+
 #(doc) Every stored case row: one per target, qid, content_sha and revision, every revision kept.
 source: case_row is eval_data.table('opt.case') extend {
   dimension: row_key is concat(`key`, '|', revision::string)

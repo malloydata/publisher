@@ -153,6 +153,14 @@ simulation's why_not
 columns are renamed, and option_query.missed_code is read off the reason's
 prefix; an old reason with no prefix has no code.
 
+What a run pinned when it began. An old workflow row never said who signed
+off (`signoff_by`, `signoff_turned_on_by` stay empty), and an old record holds
+no `golden_pin` row: each golden's hash as the run began was kept only in R's
+state. Neither is made here from the set as it is now, which would hide a
+golden changed during the run. A resume of a converted run says its first
+pin is unknown, and reads its sign-off setting as the strictest (record.py
+restore_pins).
+
 Other columns. A measurement with no status is complete, as the old reader
 read it; one box.py made, named by its id, gets that id as its measurement_id. A decision question or pooled Comparison item with no fail counts
 gets every try that did not pass as a fail: old rows cannot tell a near
