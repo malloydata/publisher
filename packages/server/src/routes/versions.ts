@@ -3,9 +3,10 @@
 
 import type express from "express";
 import type { VersionController } from "../controller/version.controller";
+import { BadRequestError, PackageVersionError } from "../errors";
 import { isLegacyManifestPatch } from "../legacy_package_name";
 import { assertSafePackageName } from "../path_safety";
-import { apiRoute } from "./json_route";
+import { apiRoute, logRefusal, sendRouteError } from "./json_route";
 
 /**
  * The versions routes, registered on the app's route table like every other
@@ -95,20 +96,49 @@ export function registerVersionRoutes(
          ),
       ),
    );
+   // A host reads this route's answer to decide whether to resend: every 400 the
+   // request itself earns says so with `INVALID_REQUEST`, as the not-found 404s
+   // name what is missing. A version id and a manifest that cannot be read keep
+   // their own reasons.
+   const manifestPath = `${pkg}/versions/:version/manifest`;
+   const refuseBadBody: express.ErrorRequestHandler = (err, req, res, next) => {
+      const status = (err as { status?: unknown } | null)?.status;
+      if (status !== 400) return next(err);
+      // A body the parser refused never reaches the route.
+      const refused = new PackageVersionError(
+         "INVALID_REQUEST",
+         (err as Error).message,
+      );
+      return sendRouteError(res, refused, logRefusal(req, refused));
+   };
+   app.use(manifestPath, refuseBadBody);
    app.put(
-      `${pkg}/versions/:version/manifest`,
-      route((req) =>
-         controller.setManifest(
-            req.params.environmentName,
-            req.params.packageName,
-            req.params.version,
-            req.body,
-            {
-               legacyPatch: isLegacyManifestPatch(req),
-               json: Boolean(req.is("application/json")),
-            },
-         ),
-      ),
+      manifestPath,
+      apiRoute(async (req) => {
+         try {
+            assertSafePackageName(req.params.packageName);
+            return await controller.setManifest(
+               req.params.environmentName,
+               req.params.packageName,
+               req.params.version,
+               req.body,
+               {
+                  legacyPatch: isLegacyManifestPatch(req),
+                  json: Boolean(req.is("application/json")),
+               },
+            );
+         } catch (error) {
+            // Only a plain refusal of the request: a subclass (an unreadable
+            // contract, an extract declaration refusal) names its own reason.
+            if (
+               error instanceof BadRequestError &&
+               error.constructor === BadRequestError
+            ) {
+               throw new PackageVersionError("INVALID_REQUEST", error.message);
+            }
+            throw error;
+         }
+      }),
    );
    app.put(
       `${pkg}/latest`,

@@ -371,6 +371,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -437,6 +439,8 @@ paths:
                   $ref: "#/components/schemas/Connection"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -1910,6 +1914,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -2045,6 +2051,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "410":
@@ -2823,13 +2831,34 @@ paths:
               schema:
                 $ref: "#/components/schemas/Package"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: >-
+            The request is refused, and `reason` says which kind. `INVALID_REQUEST`:
+            the body is malformed (not JSON, not an object, an unknown field),
+            a `manifestLocation` is no location a manifest can be at, or a
+            `contractLocation` is malformed or outside `contractLocationRoots`;
+            resending it unchanged fails the same way. `CONTRACT_UNREADABLE`:
+            a `contractLocation` inside the allowed roots holds nothing this
+            server can read. `VERSION_ID_INVALID`: the version in the path is not a
+            semantic version. `MANIFEST_UNAVAILABLE`: nothing is at the
+            location (see above), which a host may resend with a fresh URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          description: >-
+            What is missing, as `reason`: `ENVIRONMENT_NOT_FOUND` (the
+            environment is not served), `PACKAGE_NOT_FOUND` (the package is
+            held nowhere), or `VERSION_NOT_FOUND` (the package has no such
+            version). Never a 404 without one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
           $ref: "#/components/responses/SimulationActive"
         "410":
@@ -13326,9 +13355,21 @@ components:
 
             TABLE_NOT_FOUND distinguishes a table that is not in the database
             from the other conditions that also answer 404 on these routes --
-            an environment or connection this server does not host. The former
-            says nothing about whether the caller reached the right server; the
-            latter is a routing problem worth retrying elsewhere.
+            an environment this server does not host (ENVIRONMENT_NOT_FOUND) or
+            a connection it does not host. The former says nothing about
+            whether the caller reached the right server; the latter is a
+            routing problem worth retrying elsewhere.
+
+            ENVIRONMENT_NOT_FOUND and PACKAGE_NOT_FOUND, on a 404, tell a
+            missing environment or package from any other 404, on every route
+            that names one. ENVIRONMENT_NOT_FOUND means the environment the
+            request names is not served; watch mode also answers it for an
+            environment that has no packages. PACKAGE_NOT_FOUND means the
+            package the request names is not served by the environment, or
+            that the location it is published from cannot be read (nothing is
+            there, it has no `publisher.json`, its path is invalid, or its
+            download failed). A package that exists without the version asked
+            for is VERSION_NOT_FOUND.
 
             CONNECTION_FAILED, on a 502, means the database could not be
             reached (the connection was refused, reset or timed out, or the
@@ -13696,6 +13737,9 @@ components:
                 `latest`, in a package whose versions share their tables. A
                 package with no `latest` yet refuses none.
               * VERSION_NOT_FOUND (404): the package has no such version.
+              * INVALID_REQUEST (400): a manifest bind's body, or the
+                `manifestLocation` or `contractLocation` it names, is malformed:
+                resending it unchanged fails the same way.
               * VERSION_REGISTRY_UNBOUND (409): the environment's version
                 registry is not bound yet, so it cannot publish a version;
                 retry once the environment is added.
@@ -13747,8 +13791,8 @@ components:
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
-            VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
-            VERSION_REGISTRY_UNBOUND,
+            VERSION_NOT_LATEST, VERSION_NOT_FOUND, ENVIRONMENT_NOT_FOUND,
+            PACKAGE_NOT_FOUND, INVALID_REQUEST, VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.

@@ -10,10 +10,9 @@ import type {
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource, jsonToolError } from "../tool_response";
-import { getNotFoundError } from "../error_messages";
 import {
    inPackageScope,
-   packageNotFoundContext,
+   packageNotFoundDetails,
    type PackageUrlScope,
 } from "../package_scope";
 
@@ -96,7 +95,10 @@ export function registerGetStatusTool(
          if (scope && !scopedPackageKnown(status, scope)) {
             return jsonToolError(
                uri,
-               getNotFoundError(packageNotFoundContext(scope)),
+               packageNotFoundDetails(
+                  scope,
+                  scopedEnvironmentServed(status, scope),
+               ),
             );
          }
          const loadErrors = status.loadErrors?.filter((e) =>
@@ -156,6 +158,19 @@ export function registerGetStatusTool(
          return jsonResource(uri, payload);
       },
    });
+}
+
+/** Whether `scope`'s environment is served, or failed to load: a package URL naming one that is neither is no environment's. */
+export function scopedEnvironmentServed(
+   status: ServerStatusBody,
+   scope: PackageUrlScope,
+): boolean {
+   return (
+      status.environments.some(
+         (environment) => environment.name === scope.environment,
+      ) ||
+      (status.loadErrors ?? []).some((e) => e.environment === scope.environment)
+   );
 }
 
 /**

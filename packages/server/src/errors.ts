@@ -108,6 +108,9 @@ export type ErrorReason =
    // 404: no table holds the name a table route was given (a resource that is
    // absent, not a server that does not host it).
    | "TABLE_NOT_FOUND"
+   // 404: the environment, or the package, the request names is not served.
+   | "ENVIRONMENT_NOT_FOUND"
+   | "PACKAGE_NOT_FOUND"
    // 502: the database could not be reached; the query and model are fine.
    | "CONNECTION_FAILED"
    // 424: the database rejected the connection's credentials.
@@ -317,7 +320,10 @@ export type PackageVersionErrorReason =
    | "VERSION_IS_LAST_ACTIVE"
    | "VERSION_BUILDING"
    | "VERSION_NOT_LATEST"
-   | "VERSION_ARCHIVED";
+   | "VERSION_ARCHIVED"
+   // 400: the manifest bind's request is malformed (a body or a location no
+   // manifest can be at); resending it unchanged fails the same way.
+   | "INVALID_REQUEST";
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
    {
@@ -333,6 +339,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       VERSION_BUILDING: 409,
       VERSION_NOT_LATEST: 409,
       VERSION_ARCHIVED: 410,
+      INVALID_REQUEST: 400,
    };
 
 /** A package-version request refused for `reason`, which decides its status. */
@@ -4268,10 +4275,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    environment_not_found: {
       status: 404,
+      reason: "ENVIRONMENT_NOT_FOUND",
       mcp: { advice: "environment_not_found" },
       mcpSetup: "environment",
    },
-   package_not_found: { ...NOT_FOUND, mcpSetup: "package" },
+   package_not_found: {
+      ...NOT_FOUND,
+      reason: "PACKAGE_NOT_FOUND",
+      mcpSetup: "package",
+   },
    model_not_found: { ...NOT_FOUND, mcpSetup: "model" },
    report_not_found: { status: 404, mcp: { advice: "internal" } },
    skill_not_found: { status: 404, mcp: { advice: "internal" } },

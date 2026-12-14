@@ -6,6 +6,8 @@ import type { S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { internalErrorToHttpError, PackageNotFoundError } from "../../errors";
+import { PackageSources } from "./index";
 import { S3PackageSource } from "./s3_source";
 
 /**
@@ -132,6 +134,27 @@ describe("S3PackageSource", () => {
       ).rejects.toThrow("connection reset mid-stream");
       await settle();
       expect(unhandled).toEqual([]);
+   });
+
+   it("answers a prefix that holds nothing as the package not found, 404 PACKAGE_NOT_FOUND, on a publish", async () => {
+      const empty = (() => ({
+         listObjectsV2: async () => ({ Contents: [] }),
+      })) as unknown as () => S3;
+      const sources = new PackageSources(
+         { s3Client: empty() },
+         (location) => location,
+      );
+      const error = await sources
+         .fetchForPublish("env", "pkg", "s3://bucket/pkg", path.join(root, "p"))
+         .then(
+            () => undefined,
+            (e: Error) => e,
+         );
+      expect(error).toBeInstanceOf(PackageNotFoundError);
+      const answer = internalErrorToHttpError(error!, { log: false });
+      expect(answer.status).toBe(404);
+      expect(answer.json).toMatchObject({ reason: "PACKAGE_NOT_FOUND" });
+      expect(error!.message).toContain("s3://bucket/pkg");
    });
 
    it("rejects a zip download whose body errors mid-stream", async () => {

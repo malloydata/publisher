@@ -1114,7 +1114,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: No such environment, or one with no packages
+          description: No such environment, or one with no packages (`ENVIRONMENT_NOT_FOUND`)
           content:
             application/json:
               schema:
@@ -1817,7 +1817,8 @@ components:
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
             LOAD_REPLACE_LIMIT_EXCEEDED, LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
             IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE,
-            TABLE_OWNED_ELSEWHERE, HOST_NOT_ALLOWED, CROSS_ORIGIN_REFUSED.
+            TABLE_OWNED_ELSEWHERE, HOST_NOT_ALLOWED, CROSS_ORIGIN_REFUSED,
+            ENVIRONMENT_NOT_FOUND.
             `HOST_NOT_ALLOWED` (403): the `Host` header is empty (or absent
             on HTTP/1.0) or names a host that is not loopback and not in
             `PUBLISHER_ADMIN_ALLOWED_HOSTS`; the message is fixed text and
@@ -1827,6 +1828,8 @@ components:
             `CROSS_ORIGIN_REFUSED` (403): the request carries an `Origin` that
             is not the listener's own, or a `Sec-Fetch-Site` other than
             `same-origin` or `none`, as a browser sends from another page.
+            `ENVIRONMENT_NOT_FOUND` (404): `PUT /watch-mode` names an
+            environment that is not configured or has no packages.
             `SIMULATION_ACTIVE` (409): the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), which makes no
             materialization write, so every catalog write and every watch-mode
