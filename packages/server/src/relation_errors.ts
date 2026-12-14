@@ -57,11 +57,34 @@ export function isDuckDBRelationMissing(err: unknown): boolean {
 export function isTableAbsent(message: string): boolean {
    if (isConnectionLevelFailure(message)) return false;
    if (NOT_ONE_TABLE.some((re) => re.test(message))) return false;
+   // The words below are read only outside the relation's own name, so a
+   // table named `user_credentials` or `downloads` still refuses.
+   const outside = withoutRelationNames(message);
+   if (NOT_ONE_TABLE_WORDS.some((re) => re.test(outside))) return false;
    return (
       isDuckDBRelationMissing(message) ||
       isPostgresSchemaUnread(message) ||
       TABLE_ABSENT.some((re) => re.test(message))
    );
+}
+
+/**
+ * `message` with every relation name it quotes or qualifies taken out:
+ * quoted text ('…', "…", `…`), a qualified name (`a.b`, BigQuery's
+ * `p:d.t`), and the bare name after DuckDB's "with name", BigQuery's
+ * "Table", SQLite's "no such table:" and a schema read's "Error fetching
+ * schema for". A URL is not a name: {@link NOT_ONE_TABLE} reads its scheme
+ * in the whole message first.
+ */
+function withoutRelationNames(message: string): string {
+   return message
+      .replace(/'[^']*'|"[^"]*"|`[^`]*`/g, " ")
+      .replace(/\bwith name\s+\S+/gi, " ")
+      .replace(
+         /\b(Table|no such table:|Error fetching schema for)\s+\S+/gi,
+         " ",
+      )
+      .replace(/[\w$-]+(?:[.:][\w$-]+)+/g, " ");
 }
 
 /** Failures that say nothing of one table, whatever else they say. */
@@ -70,7 +93,7 @@ const NOT_ONE_TABLE: readonly RegExp[] = [
    // table, schema and database level.
    /not authori[sz]ed/i,
    // A permission denied, at any level (a shared role's revoke).
-   /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|does not have (\w+ )?permission|unauthori[sz]ed|forbidden/i,
+   /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|does not have (\w+ )?permission/i,
    // A container of tables gone, not the table: BigQuery's dataset or
    // project, DuckDB's schema or catalog, Postgres's schema, Trino's schema
    // or catalog, MySQL's and SQL Server's database, Databricks's schema or
@@ -82,14 +105,26 @@ const NOT_ONE_TABLE: readonly RegExp[] = [
    /\b(Schema|Catalog|Database) '[^']*' (does not exist|not found|cannot be found)/i,
    /\bUnknown database\b/i,
    /\b(SCHEMA_NOT_FOUND|CATALOG_NOT_FOUND|NO_SUCH_CATALOG_EXCEPTION|NO_SUCH_SCHEMA)\b/,
-   // A credential, an extension, a download, an attach (a DuckLake catalog)
-   // or a remote file's HTTP answer.
+   // Not a table at all: a column, or a function a `.sql()` calls.
+   /\bcolumn "[^"]*" does not exist/i,
+   /\bfunction .+ does not exist/i,
+   /\b(Scalar |Table |Aggregate |Pragma )?Function with name\b/i,
+   // A remote file's URL, whose scheme no relation name holds.
+   /\b(s3a?|gs|gcs|az|azure|abfss?|r2|hf|https?):\/\//i,
+];
+
+/**
+ * Words that say the failure is not one table's: a credential, an
+ * extension, a download, an attach (a DuckLake catalog), an HTTP answer, a
+ * refusal. Read outside the relation's name ({@link withoutRelationNames}).
+ */
+const NOT_ONE_TABLE_WORDS: readonly RegExp[] = [
    /credential/i,
    /\bextension\b/i,
    /\bdownload/i,
    /\b(attach|DuckLake)\b/i,
    /\bHTTP\b/i,
-   /\b(s3a?|gs|gcs|az|azure|abfss?|r2|hf|https?):\/\//i,
+   /\b(unauthori[sz]ed|forbidden)\b/i,
 ];
 
 /** Each dialect's own form of one table not being there. */

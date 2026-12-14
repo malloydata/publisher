@@ -102,6 +102,45 @@ describe("isTableAbsent: what the binding check refuses as load-table-missing", 
       expect(isTableAbsent(message)).toBe(true);
    });
 
+   // A missing table whose name holds a word that, outside a name, says the
+   // failure is not one table's: still refused, bare and with the schema
+   // read's prefix.
+   it.each([
+      'relation "public.user_credentials" does not exist',
+      'relation "analytics.downloads" does not exist',
+      'relation "public.forbidden_words" does not exist',
+      'relation "public.attach" does not exist',
+      "Not found: Table download-stats:ds.orders",
+      'relation "public.unauthorized_logins" does not exist',
+      "Catalog Error: Table with name ducklake_runs does not exist!",
+      "Catalog Error: Table with name extension does not exist!",
+      "Table 'shop.http_requests' doesn't exist",
+      "Invalid object name 'dbo.extension'.",
+      "[TABLE_OR_VIEW_NOT_FOUND] The table or view `main.s.http_unauthorized` cannot be found.",
+      'IO Error: No files found that match the pattern "/data/downloads.csv"',
+   ])("a table named with a trigger word: %s", (message) => {
+      expect(isTableAbsent(message)).toBe(true);
+      const name =
+         /"([^"]+)"|'([^']+)'|`([^`]+)`|Table (\S+)|with name (\S+)/.exec(
+            message,
+         );
+      const table = name?.slice(1).find((g) => g !== undefined) ?? "t";
+      expect(
+         isTableAbsent(`Error fetching schema for ${table}: ${message}`),
+      ).toBe(true);
+   });
+
+   // Not a table: a column, or a function a `.sql()` calls.
+   it.each([
+      'column "amount" does not exist',
+      "function nope_fn() does not exist",
+      "function public.f(text, integer) does not exist",
+      "Catalog Error: Scalar Function with name nope_fn does not exist!",
+      "Catalog Error: Table Function with name read_nope does not exist!",
+   ])("not a table: %s", (message) => {
+      expect(isTableAbsent(message)).toBe(false);
+   });
+
    // A failure that names a container, a grant, a credential, an extension,
    // a download or the connection says nothing of one table: never refused.
    it.each([
