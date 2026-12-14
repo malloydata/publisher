@@ -32,8 +32,13 @@ stores it in its Comparison's base totals, and Decide's speed test reads it
 (decide_rules.noise_allowance).
 
 It refuses a pair whose instrument, search mode or status order differ:
-their items were not measured the same way. A pair pinned before items and
-keys had hashes is refused when its workload versions differ, as before.
+their items were not measured the same way (`same_way`). A pair pinned before
+items and keys had hashes is refused when its workload versions differ, as
+before. It also refuses a baseline and candidate whose goldens are a
+Measurement's rows (the replay) unless the candidate was checked against the
+baseline's rows and the baseline against its own (`refusal`,
+compare_rules.goldens_refusal), and two forecasts read off different base
+replays (compare_rules.forecast_refusal).
 """
 from __future__ import annotations
 
@@ -55,8 +60,33 @@ class CompareRefused(ValueError):
     pass
 
 
+# The total a Scorecard names the Measurement its goldens came from in, when
+# its goldens are a Measurement's rows (score_replay.totals).
+GOLDENS_FROM = "goldens_from"
+
+
 def refusal(base: values.Scorecard, cand: values.Scorecard) -> str | None:
-    """The refusal message for a pair that cannot be compared, else None."""
+    """The refusal message for a baseline and a candidate that cannot be
+    compared, else None: they were not measured the same way (`same_way`), or
+    their goldens are a Measurement's rows and the candidate was not checked
+    against the baseline's (compare_rules.goldens_refusal)."""
+    why = same_way(base, cand)
+    if why:
+        return why
+    from boxes import instruments
+    if base.instrument in instruments.NAMES and instruments.get(base.instrument).measure is None:
+        # No Measure of its own (the simulation): both sides are forecasts off one Measurement.
+        return compare_rules.forecast_refusal(base.measurement_id, cand.measurement_id)
+    if GOLDENS_FROM not in base.totals and GOLDENS_FROM not in cand.totals:
+        return None
+    return compare_rules.goldens_refusal(base.measurement_id, base.totals.get(GOLDENS_FROM),
+                                         cand.measurement_id, cand.totals.get(GOLDENS_FROM))
+
+
+def same_way(base: values.Scorecard, cand: values.Scorecard) -> str | None:
+    """The refusal message for two scorecards that were not measured the same
+    way, else None. Two measurements of one model (the noise) are held to
+    this alone: neither is the other's baseline."""
     # With each item hashed, a changed item is set aside rather than the pair refused.
     hashed = bool(base.items_version and cand.items_version)
     diffs = [f"{words} (base {getattr(base, f)!r}, candidate {getattr(cand, f)!r})"
@@ -170,7 +200,7 @@ def noise(base: values.Scorecard, others: list[values.Scorecard],
     among `others`."""
     from boxes import decide_rules
     for o in others:
-        why = refusal(base, o)
+        why = same_way(base, o)
         if why or base.subject_id != o.subject_id:
             raise CompareRefused(why or f"Refused: noise is measured between measurements of one model, and "
                                  f"these are of {base.subject_id} and {o.subject_id}. Fix: pair replays "

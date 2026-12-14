@@ -137,7 +137,7 @@ def replay_comparison(st: box_store.Store, run_dir: pathlib.Path, base: str | No
     for label in noise or []:
         nsc = own(label)
         why = f"its replay {label} is neither recorded here nor beside it" if nsc is None else \
-            compare.refusal(bsc, nsc) or (None if nsc.subject_id == bsc.subject_id else
+            compare.same_way(bsc, nsc) or (None if nsc.subject_id == bsc.subject_id else
                                           f"its replay {label} measured another model")
         if why:
             refused[label] = why.removeprefix("Refused: ")

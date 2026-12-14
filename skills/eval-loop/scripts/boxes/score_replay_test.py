@@ -302,5 +302,97 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(st.rows("measurement", run_id=m.id)[0]["kind"], "latency")
 
 
+class GoldensProvenance(unittest.TestCase):
+    """The outside review of 2026-12-14, P1-2: a candidate replay whose rows changed was dropped when it
+    was scored against the baseline's rows, and kept when it was scored against its own. Compare now
+    refuses a baseline and candidate pair unless the candidate's goldens are the baseline measurement's
+    rows (compare_rules.goldens_refusal)."""
+
+    NEW = [row("a", 50, "s2", by=T), row("b", 200), row("c", 300, source="users")]  # a's rows changed
+
+    def setUp(self):
+        # A query file, so `box.py score` can check the workload has not moved since it was pinned.
+        from boxes import pin_replay
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        f = pathlib.Path(self.dir.name) / "workload.jsonl"
+        f.write_text("the query file\n")
+        self.w = values.Workload(set_name="t", version=pin_replay.workload_sha(f), items=items_of(BASE),
+                                 set_dir=str(f))
+        self.subjects = [values.Subject(content_hash=h, environment="e", package="p", model_path="m.malloy",
+                                        mcp_url="", publisher="http://localhost:1", search_mode="")
+                         for h in ("base", "cand")]
+        self.base = measure_replay.measurement_of(self.w.items, BASE, {}, self.subjects[0].id, self.w.id, "t0", "t1")
+        self.cand = measure_replay.measurement_of(items_of(self.NEW), self.NEW, {}, self.subjects[1].id, self.w.id,
+                                                  "t2", "t3")
+        self.bsc = score_replay.score(self.base, score_replay.goldens(self.base, self.w.id), self.w)
+
+    def test_scored_against_the_baseline_the_changed_rows_drop_it(self):
+        csc = score_replay.score(self.cand, score_replay.goldens(self.base, self.w.id), self.w)
+        d = decide.decide(compare.compare(self.bsc, csc), decide.replay_rule(BAND, FLOOR), [], "cd-1")
+        self.assertEqual((d.result, decision_reason(d)), ("dropped", "rows_changed"))
+
+    def test_a_candidate_scored_against_itself_is_refused(self):
+        own = score_replay.score(self.cand, score_replay.goldens(self.cand, self.w.id), self.w)
+        with self.assertRaises(compare.CompareRefused) as e:
+            compare.compare(self.bsc, own)
+        self.assertEqual(str(e.exception),
+                         f"Refused: the candidate's answers were checked against the rows of measurement "
+                         f"{self.cand.id}, not the baseline's ({self.base.id}), so a changed answer would not "
+                         f"show. Fix: score the candidate against the baseline's rows (box.py score "
+                         f"--measurement {self.cand.id} --goldens-from {self.base.id}), then compare.")
+
+    def test_a_baseline_scored_against_another_measurement_is_refused(self):
+        other = score_replay.score(self.base, score_replay.goldens(self.cand, self.w.id), self.w)
+        csc = score_replay.score(self.cand, score_replay.goldens(self.base, self.w.id), self.w)
+        with self.assertRaisesRegex(compare.CompareRefused,
+                                    "the baseline's answers were checked against the rows of measurement "
+                                    f"{self.cand.id}, not its own"):
+            compare.compare(other, csc)
+
+    def test_a_pair_with_no_goldens_is_compared_and_decides_nothing(self):
+        # A baseline that could not be read: nothing was checked on either side, and the rule says so.
+        none = score_replay.goldens(None, self.w.id)
+        c = compare.compare(score_replay.score(self.base, none, self.w), score_replay.score(self.cand, none, self.w))
+        d = decide.decide(c, decide.replay_rule(BAND, FLOOR), [], "cd-1")
+        self.assertEqual((d.result, decision_reason(d)), ("undecided", "compare_unreadable"))
+
+    def test_the_noise_replays_of_the_baseline_s_model_are_not_a_pair(self):
+        # Each is a replay of the unchanged model scored against its own rows: no baseline and candidate.
+        other = measure_replay.measurement_of(self.w.items, BASE, {}, self.subjects[0].id, self.w.id, "t4", "t5")
+        osc = score_replay.score(other, score_replay.goldens(other, self.w.id), self.w)
+        self.assertIsNone(compare.same_way(self.bsc, osc))
+        self.assertEqual(set(compare.noise(self.bsc, [osc])), {"across", "base_calls", "confirm_calls", "moves"})
+
+    def test_the_standalone_box_command_refuses_the_reviewers_case(self):
+        import contextlib
+        import io
+        import box as box_cli
+        with tempfile.TemporaryDirectory() as t:
+            st = Store(pathlib.Path(t), "p")
+            st.write_workload(self.w)
+            for s, m in zip(self.subjects, (self.base, self.cand)):
+                st.write_subject(s)
+                st.write_measurement(m, s, self.w)
+
+            def box(*args):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = box_cli.main([args[0], "--record", t, *args[1:]])
+                return code, out.getvalue()
+            ids = {}
+            for name, m, frm in (("base", self.base, self.base), ("own", self.cand, self.cand),
+                                 ("paired", self.cand, self.base)):
+                code, said = box("score", "--measurement", m.id, "--goldens-from", frm.id)
+                self.assertEqual(code, 0, said)
+                ids[name] = said.split()[1].rstrip(":")
+            code, said = box("compare", "--base", ids["base"], "--candidate", ids["own"])
+            self.assertEqual(code, 1, said)
+            self.assertIn("not the baseline's", said)
+            self.assertEqual(st.rows("comparison"), [])
+            code, said = box("compare", "--base", ids["base"], "--candidate", ids["paired"])
+            self.assertEqual(code, 0, said)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -82,6 +82,17 @@ class KeepRule(unittest.TestCase):
         _, d = run({**OBJ, "max_build_ms_per_day": 100.0}, ["by_category"])
         self.assertEqual(d.reason, "dropped: build within budget fell (True -> False)")
 
+    def test_two_forecasts_read_off_different_base_replays_are_not_compared(self):
+        # The same class as a replay scored against the wrong baseline: the baseline forecast and the
+        # candidate's must stand on one base replay, or their difference is the two replays' too.
+        w, m = base_measurement()
+        other = measure_replay.measurement_of(w.items, [{**it["event"], "median_ms": 999.0} for it in m.items], {},
+                                              "sb-base", w.id, "t8", "t9")
+        self.assertNotEqual(other.id, m.id)
+        cand = score_simulation.candidate_of({"option": "candidate", "tables": [TABLE]}, "sb-base", [])
+        with self.assertRaisesRegex(compare.CompareRefused, "the two forecasts read different base replays"):
+            compare.compare(score_simulation.score(m, w, OBJ), score_simulation.score(other, w, OBJ, cand))
+
     def test_a_scorecard_reads_back_equal(self):
         sc, d = run(OBJ, ["by_category"])
         self.assertEqual((sc.golden_id, sc.candidate_id), ("", d.candidate_id))

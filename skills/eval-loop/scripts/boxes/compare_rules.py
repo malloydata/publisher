@@ -124,6 +124,53 @@ def set_aside(sources: dict[str, str | None], moved_sources: Iterable[str]) -> l
     return sorted(q for q, s in sources.items() if s in moved_)
 
 
+# ------------------------------------------------------------ goldens that are another measurement's rows
+def goldens_refusal(base_measurement: str, base_from: object, cand_measurement: str, cand_from: object) -> str | None:
+    """Why a baseline and a candidate Scorecard cannot be paired, when their
+    goldens are a Measurement's rows; None when they can.
+
+    A replay has no golden of its own: each answer is checked against the
+    rows another Measurement recorded, and the Scorecard names that
+    Measurement in its totals (`goldens_from`). A changed answer shows only
+    when the candidate was checked against the BASELINE's rows. So the
+    candidate's goldens must be the baseline's measurement, and the
+    baseline's must be its own rows. A candidate checked against its own rows
+    agrees with itself, and its changed answers would read as unchanged.
+
+    A side with no goldens (the base could not be read: `goldens_from` empty)
+    checked nothing, so there is nothing to mislead: the pair is compared and
+    the keep rule says no answer was compared."""
+    def ids(x: object) -> list[str]:
+        return [str(i) for i in (x if isinstance(x, (list, tuple)) else [x]) if i]
+    b, c = ids(base_from), ids(cand_from)
+    if b and b != [base_measurement]:
+        return (f"Refused: the baseline's answers were checked against the rows of measurement {', '.join(b)}, "
+                f"not its own ({base_measurement}), so it is no baseline to compare with. Fix: score the "
+                f"baseline against its own rows (box.py score --measurement {base_measurement} --goldens-from "
+                f"{base_measurement}), then compare.")
+    if c and c != [base_measurement]:
+        return (f"Refused: the candidate's answers were checked against the rows of measurement {', '.join(c)}, "
+                f"not the baseline's ({base_measurement}), so a changed answer would not show. Fix: score the "
+                f"candidate against the baseline's rows (box.py score --measurement {cand_measurement} "
+                f"--goldens-from {base_measurement}), then compare.")
+    return None
+
+
+def forecast_refusal(base_measurement: str, cand_measurement: str) -> str | None:
+    """Why a baseline and a candidate Scorecard of an instrument with no
+    Measure of its own (the simulation) cannot be paired; None when they can.
+    Both are forecasts read off one Measurement, the base replay's: the
+    baseline is the forecast with no table, the candidate the forecast with
+    its tables. Read off two replays, the difference between them would be
+    the two replays' as much as the tables'."""
+    if base_measurement == cand_measurement:
+        return None
+    return (f"Refused: the two forecasts read different base replays (baseline {base_measurement}, candidate "
+            f"{cand_measurement}), so their difference is not the candidate's tables alone. Fix: score both "
+            f"from one base replay's measurement (box.py score --instrument simulation --measurement <base>, "
+            f"once with --candidate and once without).")
+
+
 # ------------------------------------------------------------ a golden that changed during the run
 # A question whose golden's fixed part changed since the run's first pin is set
 # aside for the rest of the run, whichever way the change went, and waits for

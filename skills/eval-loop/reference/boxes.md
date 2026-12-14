@@ -360,6 +360,11 @@ items only; a Scorecard on both. So:
 - Compare still refuses a pair whose instrument, search mode or status
   order differ, and a pair pinned before the hashes existed whose workload
   versions differ.
+- Compare refuses a replay pair unless the candidate was scored against the baseline's rows
+  (`--goldens-from <base measurement>`) and the baseline against its own. A candidate scored against
+  its own rows agrees with itself, so a changed answer would not show
+  (`compare_rules.goldens_refusal`). It refuses two simulation forecasts read off different base
+  replays (`compare_rules.forecast_refusal`).
 
 ## Agreement
 
