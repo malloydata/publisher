@@ -91,7 +91,7 @@ afterEach(async () => {
 });
 
 describe("federateSourceForPassthrough", () => {
-   it("bigquery: creates a project-scoped SECRET and returns the project id as handle", async () => {
+   it("bigquery: creates a project-scoped SECRET, attaches the project approved for the lockdown, and returns the alias as handle", async () => {
       const { conn, sql } = stubbedConnection();
       const result = await federateSourceForPassthrough(conn, "bigquery", {
          name: "src_bq",
@@ -100,14 +100,23 @@ describe("federateSourceForPassthrough", () => {
             serviceAccountKeyJson: SERVICE_ACCOUNT,
          } as components["schemas"]["BigqueryConnection"],
       });
-      expect(result).toEqual({ handle: "sa-project", sourceType: "bigquery" });
+      expect(result.sourceType).toBe("bigquery");
+      expect(result.handle).toMatch(FEDERATED_ALIAS);
+      // The alias is internal: a message that echoes it names the connection.
+      expect(result.privateAlias).toBe(result.handle);
       const secret = sql.find((s) => s.includes("CREATE OR REPLACE SECRET"));
       expect(secret).toBeDefined();
       expect(secret).toContain("TYPE BIGQUERY");
       expect(secret).toContain("SCOPE 'bq://sa-project'");
       expect(secret).toContain("SERVICE_ACCOUNT_JSON");
-      // Never ATTACH for a bigquery passthrough.
-      expect(sql.some((s) => s.includes("ATTACH"))).toBe(false);
+      // The source attached under the alias, with its secret, approved for
+      // enable_external_access=false, and read-write (the labelled read runs
+      // bigquery_execute, refused on a read-only attachment).
+      const attach = sql.find((s) => s.startsWith("ATTACH"));
+      expect(attach).toBe(
+         `ATTACH 'project=sa-project' AS "${result.handle}" (TYPE bigquery, ` +
+            `SECRET secret_bigquery_src_bq, ALLOW_WITH_EXTERNAL_ACCESS_DISABLED true);`,
+      );
    });
 
    it("snowflake: creates a SECRET and returns the secret name as handle (no ATTACH)", async () => {
