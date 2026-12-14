@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { InputVerdict } from "./inputs/refusal";
+import { coverVerdict, ownRefusalOf } from "./inputs/verdict";
 import { type BindingRecord, recordVerdicts } from "./inputs/binding_record";
 import { recordInputCheckDuration } from "./inputs/inputs_metrics";
 import { settings } from "../settings";
@@ -4509,8 +4510,8 @@ export class Environment {
       for (const target of targets) {
          if (target.applyRecordedVerdicts(verdicts, at)) appliedTo ??= target;
       }
-      // A refusal or heal the record set on the copy served starts or stops
-      // its timed re-check.
+      // A heal the record set on the copy served stops its timed re-check.
+      // A refusal it set starts none: the host owns it (holdsTableRefusal).
       if (served) this.reconcileRefusedRecheck(packageName, served);
       // Kept for the content they were set on: the version's, or the one
       // its last load reached them for.
@@ -4529,7 +4530,10 @@ export class Environment {
          const kept = new Map(
             prior && prior.contentHash === forContent ? prior.verdicts : [],
          );
-         for (const [k, v] of verdicts) kept.set(k, v);
+         // A host's refusal over the server's own keeps it beneath.
+         for (const [k, v] of verdicts) {
+            kept.set(k, coverVerdict(v, kept.get(k)));
+         }
          this.lastVerdicts.set(key, {
             contentHash: forContent,
             verdicts: kept,
@@ -9520,15 +9524,19 @@ class StaleRecheckError extends Error {
    }
 }
 
-/** Whether `loaded` holds a refusal a missing table made. */
+/**
+ * Whether `loaded` holds a refusal a missing table made that this server's
+ * own check found. Never one only a host's binding record set: the host owns
+ * that refusal, and every reload would keep it, so a timer would reload the
+ * version for nothing until the host heals it. A handle refused by both
+ * counts while the server's own finding stands.
+ */
 export function holdsTableRefusal(
    loaded: Pick<Package, "getInputVerdicts">,
 ): boolean {
    for (const verdict of loaded.getInputVerdicts()?.values() ?? []) {
-      if (
-         verdict.verdict === "refused" &&
-         verdict.findings.some((f) => TABLE_REFUSAL_CODES.has(f.code))
-      ) {
+      const own = ownRefusalOf(verdict);
+      if (own?.findings.some((f) => TABLE_REFUSAL_CODES.has(f.code))) {
          return true;
       }
    }
