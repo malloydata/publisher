@@ -97,19 +97,27 @@ async function rowsInDestination(
    environmentPath: string,
    physicalTableName: string,
 ): Promise<number> {
+   // An alias of this build's own, detached after: db-duckdb shares one
+   // instance among `:memory:` connections, which outlives this close while
+   // another spec holds one open (as in a full run), so a fixed alias would
+   // still be attached from the previous check and this ATTACH would collide.
+   const alias = `verify_${physicalTableName}`;
    const session = new DuckDBConnection("verify", ":memory:");
    try {
       await session.runSQL(
-         `ATTACH '${path.join(storageDestinationRoot(environmentPath), "lake.duckdb")}' AS lake (READ_ONLY)`,
+         `ATTACH '${path.join(storageDestinationRoot(environmentPath), "lake.duckdb")}' AS ${alias} (READ_ONLY)`,
       );
       const raw = await session.runSQL(
-         `SELECT count(*) AS n FROM lake."${physicalTableName}"`,
+         `SELECT count(*) AS n FROM ${alias}."${physicalTableName}"`,
       );
       const rows = (
          Array.isArray(raw) ? raw : ((raw as { rows?: unknown[] }).rows ?? [])
       ) as Record<string, unknown>[];
       return Number(rows[0]?.n);
    } finally {
+      await session
+         .runSQL(`DETACH DATABASE IF EXISTS ${alias}`)
+         .catch(() => {});
       await session.close();
    }
 }
