@@ -1235,8 +1235,7 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
   address, or in `auto` mode the fallback below), or any build of an extract that is not
   incremental.
 - An **incremental generation** is the base generation's table plus one DuckLake snapshot holding
-  the delta (a range replace, or for `merge_key=` a delete and insert by key, with a rolling
-  window's trim) in one transaction. Its instruction carries `extract.mode: incremental` and
+  the delta (a range replace, or for `merge_key=` a `MERGE` by key) in one transaction. Its instruction carries `extract.mode: incremental` and
   `extract.base.generation`; `base` is the generation it extends. Its table is the table of
   `base.entry`, `<address>__g<k>`, where k is the full generation that began the chain, never
   `__g<base.generation>` when the base is itself incremental. It takes the next number of the
@@ -1251,8 +1250,11 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
 - An incremental build always extends the table's head. DuckLake commits land on a table's current
   head, so inside the commit's transaction the build checks that the base table's latest snapshot
   equals `base.entry.extract.snapshot`. A head that is not that snapshot, a base snapshot that does
-  not exist on the table, or a failed merge-key check (below) ends the incremental build. In
-  orchestrated mode the build fails in `failures`, and the host reseeds with a full generation. In `auto` mode Publisher reseeds: the run builds a full generation in the same run instead of failing. That reseed takes the same generation number N the incremental never committed; its entry is a full one, with no `base`, and the run logs a line saying the incremental build fell back to a full one, and why (a head mismatch, a missing base snapshot or a failed merge-key check). No finding code is reported for it. So the next build after a rollback is a full reseed. Two builds of one address never
+  not exist on the table, a high-water mark that moved while the delta was read, a delta column
+  whose type now differs from the table's (an origin column widened, say, which an insert would
+  cast to the table's narrower type), or a failed merge-key check (below) ends the incremental
+  build. In
+  orchestrated mode the build fails in `failures`, and the host reseeds with a full generation. In `auto` mode Publisher reseeds: the run builds a full generation in the same run instead of failing. That reseed takes the same generation number N the incremental never committed; its entry is a full one, with no `base`, and the run logs a line saying the incremental build fell back to a full one, and why (a head mismatch, a missing base snapshot, a moved mark, a changed column type or a failed merge-key check). No finding code is reported for it. So the next build after a rollback is a full reseed. Two builds of one address never
   both commit ([Building a generation](#building-a-generation)).
 - The delta is the rows at or past a mark, less `lookback=`, on every origin: the boundary the
   base generation recorded in its snapshot's tag. Every generation of an incremental extract,
@@ -1299,8 +1301,8 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
 
   Any other type, a `lookback=` that does not fit the watermark's type, a naive `timestamp` on a dialect whose zone cannot be pinned, a string on a dialect whose comparison cannot be made bytewise, and a string on a Postgres server whose `server_encoding` is not UTF8 each refuse the extract at load
   (`extract-watermark-unsupported`, a message variant each).
-- **The merge-key check.** With `merge_key=`, the build checks the staged delta before applying
-  it: every key is non-null and unique within the delta. On failure, `auto` mode builds a full
+- **The merge-key check.** With `merge_key=`, the `MERGE` itself checks the staged delta, and
+  fails before it writes a row: every key is non-null and unique within the delta. On failure, `auto` mode builds a full
   generation (above); an orchestrated build fails, reported in `failures`, never retryable (`extractFinding.code`
   `extract-merge-key-not-unique` or `extract-merge-key-null`, v0 `retryable: false`),
   and the host reseeds.
