@@ -33,7 +33,7 @@ one word on every wire field and metric label (`domain/vocabulary.ts`).
 | The declaration reader (every route, `#(extract)` included) | `service/annotation_reader.ts` (`declaresRoute`, `sigilLineOpens`, over Malloy's route reader), with `plan/declaration.ts` reading what a declaration says; the ratchet counts every other tag parse or route regex, in materialization and `service/extracts` alike. A misspelled `#(extract)` is a materialization near miss, which fails the load |
 | Ownership: whether a source stores a table | `plan/declaration.ts` (`tableOwnerOf`) |
 | Query shape | the compiler's answer (`domain/query_shaped.ts`) |
-| Placement (`name=`, the nested form winning) | `plan/declaration.ts` |
+| Placement (`name=` beside the route's key; any `storage=` refuses) | `plan/declaration.ts` (`placementOf`) |
 | The plan | one accessor, `getBuildPlan()`: stored entries and extracts in one plan (an extract's entry carries `extract`), joined by `plan/extract_plan.ts`. Code that must not see extracts says so, with `getBuildPlan({ mechanism: "stored" })`. `PlanLifecycle` still holds the `PackagePlan` (stored tables) and the planned extracts side by side, since `PackagePlan` crosses the load worker before extracts are planned (that planning needs origin I/O), and `getExtractPlan` still serves an extract's planning detail |
 | Connection identity | not unified: a stored address folds the connection's digest, an extract address the connection's identity (`service/extracts/extract_connection_identity.ts`). One function for both would move every stored address or every extract address |
 | The binding store and its pin | `Snapshot` (`domain/binding.ts`) is the one binding store: a handle per table, each stored table under `stored:<address>` and each extract under its address, with the refusing tables among them. A query pins it once (`pin`), and the pin resolves each handle once (`PinnedStore`: bound fresh or stale, live, or refused) and builds the internal relation map (`source:` and `table:<connection>:<address>` keys, never a build hash). The extract half (the generation an extract reads, the last-served fallback, its expiry at the pin) is `domain/extract_resolution.ts`. A build run's half (which stored upstream tables one build reads, bound or refused with a code, decided once at the build's pin) is `domain/build_resolution.ts`. The stale set a path report names and the refusal of a declined covering table are the pin's too (`PinnedStore.stale`, `refusalAt`). Delivery is still two: the filed build manifest and the served copy's re-root for stored tables, `ExtractBoundConnection` for extracts, all read from the store; a refused stored table is enforced by read admission, a refused extract by its connection |
@@ -93,7 +93,7 @@ directory, code imports only `index.ts` and `domain/`. That includes
 with one exception R10 names: `service/extracts` also imports the
 declaration reader, `plan/declaration.ts` (the extract scan and the
 `storage=` rewrite read a declaration with it, and R10 admits only these
-names: `readRoute`, `declares`, `storageOf` and `placedNameOf`). Through `index.ts` it would be an import
+names: `readRoute`, `declares` and `storageOf`). Through `index.ts` it would be an import
 cycle: `index.ts` loads modules that load `service/extracts`, which would
 then read `index.ts` before it has initialized. In the other direction,
 this module reaches `service/extracts` only through an allowlisted set of

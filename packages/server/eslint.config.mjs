@@ -195,7 +195,6 @@ const EXTRACTS_DECLARATION_NAMES = new Set([
    "readRoute",
    "declares",
    "storageOf",
-   "placedNameOf",
 ]);
 const EXTRACTS = /^service\/extracts(\/|$)/;
 // The extract modules materialization reads: the described column types and
@@ -360,7 +359,7 @@ const IMPORT_DIRECTION_RULES = [
          ),
       allowTypeImports: false,
       message:
-         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares, storageOf and placedNameOf from the declaration reader plan/declaration.ts)",
+         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares and storageOf from the declaration reader plan/declaration.ts)",
    },
    {
       id: "R12",
