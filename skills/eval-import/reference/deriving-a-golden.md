@@ -139,7 +139,9 @@ When every route of a question runs and none gives the golden's value, `golden_r
 golden to `needs_review` because `disagreed`, and keeps both values on it (`disagreement`). It is not
 scored until someone says which is right and why: `golden_routes.py resolve --side raw|model --by <who>
 --why "<sentence>"`. Raw data does not win by default; a model bug and a raw query that misses what the
-model gets right both happen. Who may settle it is the set's `[signoff]`.
+model gets right both happen. Who may settle it is the set's `[signoff]`. While
+a workflow run is open, it is what that run began with: turned on during a
+run, the review agent settles nothing until the next one.
 
 ## After a model change
 

@@ -6709,7 +6709,7 @@ def search_moves_words(a, c) -> str:
 # run has begun: that would hide the very change the pin is there to catch. A run whose record holds none
 # (it began before they were stored) says so: its questions are "first pin unknown", and its sign-off
 # setting is read as the strictest, a person signs.
-STRICTEST_SIGNOFF = {"by": golden_rules.DEFAULT_SIGNER, "turnedOnBy": ""}
+STRICTEST_SIGNOFF = golden_rules.STRICTEST_SIGNOFF
 FIRST_PIN_UNKNOWN = "first pin unknown"
 
 
@@ -9346,9 +9346,7 @@ def signoff_in_force(a, st: State) -> dict | None:
             signoff_unknown(st)
             st.save()
         # A setting changed during the run turns nothing on: the strictest holds until the run ends.
-        if st.get("signoff_unknown") or propose_rules.signoff_changed(st["signoff"], now_):
-            return dict(STRICTEST_SIGNOFF)
-        return dict(st["signoff"])
+        return golden_rules.signoff_in_force(now_, st["signoff"], unknown=bool(st.get("signoff_unknown")))
     return now_
 
 
@@ -14055,6 +14053,9 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
 
 def main(argv: list[str]) -> int:
     a = parser().parse_args(argv)
+    # What R starts reads the open run's pins from R's out folder (boxes/pin.run_signoff): the answer run
+    # that writes who signs off into its run.json, and any script the conductor runs beside it.
+    os.environ["R_OUT"] = str(pathlib.Path(a.out).resolve())
     if a.command not in LOCK_FREE and a.command != "begin":
         check_lock(a)
     if a.command in AUDIT_FIRST:

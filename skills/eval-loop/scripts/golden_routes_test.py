@@ -3,6 +3,7 @@ kept per model version (GO6), re-run after a model change (GO7), and a
 disagreement settled with a reason (GO2). The server is faked; what it
 returns is the path report a real Publisher sends (`path.query`)."""
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -619,6 +620,43 @@ class Resolve(Base):
         with open(self.set / "eval.toml", "a") as f:
             f.write('\n[signoff]\nby = "review_agent"\nturned_on_by = "Ana"\n')
         g = gr.resolve(self.set, "rev", "raw", "review_agent", "the model sums a column the data lacks")
+        self.assertEqual(g["value"], {"revenue": 10.0})
+
+    def test_the_review_agent_turned_on_during_a_run_settles_nothing_until_the_run_ends(self):
+        """Who signs is what the open run began with (R keeps it), not what the set says now."""
+        out = self.root / "opt"
+        out.mkdir()
+        with open(self.set / "eval.toml", "a") as f:
+            f.write('\n[signoff]\nby = "review_agent"\nturned_on_by = "Ana"\n')
+        state = {"workflow": "w1", "step": {"seq": 1, "task": "improve-quality"},
+                 "signoff": {"by": "person", "turnedOnBy": ""}}
+        (out / "state.json").write_text(json.dumps(state))
+        why = "the model sums a column the data lacks"
+        for kw, env in (({"out": out}, {}), ({}, {"R_OUT": str(out)})):  # named, or R's own out folder
+            with mock.patch.dict(os.environ, env), self.assertRaises(SystemExit) as e:
+                gr.resolve(self.set, "rev", "raw", "review_agent", why, **kw)
+            self.assertIn("does not turn the review agent on", str(e.exception))
+            self.assertIn("the run that is open began with a person signing", str(e.exception))
+        # A run that pinned nothing reads the strictest too; a person still settles it.
+        (out / "state.json").write_text(json.dumps({**state, "signoff": None}))
+        with self.assertRaises(SystemExit):
+            gr.resolve(self.set, "rev", "raw", "review_agent", why, out=out)
+        # Once the run has ended, the set's setting is the one in force.
+        (out / "state.json").write_text(json.dumps({**state, "step": None}))
+        self.assertEqual(gr.resolve(self.set, "rev", "raw", "review_agent", why, out=out)["value"], {"revenue": 10.0})
+
+    def test_a_run_that_began_with_the_review_agent_on_lets_it_settle(self):
+        out = self.root / "opt"
+        out.mkdir()
+        on = {"by": "review_agent", "turnedOnBy": "Ana"}
+        with open(self.set / "eval.toml", "a") as f:
+            f.write('\n[signoff]\nby = "review_agent"\nturned_on_by = "Ana"\n')
+        (out / "state.json").write_text(json.dumps({"workflow": "w1", "step": {"seq": 1, "task": "t"}, "signoff": on}))
+        from boxes import pin
+        self.assertEqual(pin.run_signoff({"by": "review_agent", "turned_on_by": "Ana"}, out)[0], on)
+        # Turned off during the run: off at once, since only turning it on waits for the next run.
+        self.assertEqual(pin.run_signoff({}, out)[0], {"by": "person", "turnedOnBy": ""})
+        g = gr.resolve(self.set, "rev", "raw", "review_agent", "the model sums a column the data lacks", out=out)
         self.assertEqual(g["value"], {"revenue": 10.0})
 
 

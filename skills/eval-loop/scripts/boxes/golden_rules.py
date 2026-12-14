@@ -1100,6 +1100,27 @@ def signoff(section: Any) -> tuple[dict[str, str], str | None]:
     return {"by": said, "turnedOnBy": who}, None
 
 
+# The strictest setting: a person signs.
+STRICTEST_SIGNOFF = {"by": DEFAULT_SIGNER, "turnedOnBy": ""}
+
+
+def signoff_in_force(now: dict[str, Any] | None, pinned: dict[str, Any] | None,
+                     unknown: bool = False) -> dict[str, str]:
+    """Who signs off while a workflow run is open: the setting the run began
+    with (`pinned`, kept by R on the run's workflow row). The strictest, a
+    person, when the run holds none (`unknown`) or the set's setting (`now`,
+    `signoff`'s reading) no longer says the same. Only a person changes who
+    signs off, and never during a run: turned on during one, the review agent
+    signs nothing until the next; turned off, it stops at once. `now` None is
+    a setting that cannot be read, which changes nothing."""
+    if unknown or not pinned:
+        return dict(STRICTEST_SIGNOFF)
+    same = now is None or ((pinned.get("by") or DEFAULT_SIGNER, pinned.get("turnedOnBy") or "")
+                           == (now.get("by") or DEFAULT_SIGNER, now.get("turnedOnBy") or ""))
+    return {"by": pinned.get("by") or DEFAULT_SIGNER, "turnedOnBy": pinned.get("turnedOnBy") or ""} if same \
+        else dict(STRICTEST_SIGNOFF)
+
+
 # ---------------------------------------------------------------- what a change to a golden is, and who signs it
 # A change to a golden's fixed part is one act, the one that needs the most
 # authority (GO8, FQ4). A rename the model made is applied without a person.

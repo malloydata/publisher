@@ -317,3 +317,29 @@ def rebuild_steps(s: values.Subject, candidate: values.Candidate | None = None, 
     else:
         out.append("Pin it (box.py pin): its content hash is the new Subject's")
     return [f"{n}. {x}" for n, x in enumerate(out, 1)]
+
+
+# ---------------------------------------------------------------- who signs off, for a script that is not R
+def run_signoff(section: Any, out: pathlib.Path | str | None = None) -> tuple[dict[str, str], str | None]:
+    """(who signs off now, a note or None), for a script R did not hand the
+    answer to: golden_routes.py resolve, and the run.json of an answer run.
+    It is eval.toml's [signoff] (`section`, golden_rules.signoff), unless a
+    workflow run is open in R's out folder: then it is what that run began
+    with (golden_rules.signoff_in_force), so a setting changed during a run
+    turns nothing on. The out folder is `out`, else $R_OUT, which R sets for
+    everything it starts and the conductor's shell holds."""
+    import os
+    now, note = golden_rules.signoff(section)
+    where = out or os.environ.get("R_OUT")
+    try:
+        st = json.loads((pathlib.Path(where) / "state.json").read_text()) if where else {}
+    except (OSError, ValueError):
+        st = {}
+    if not (isinstance(st, dict) and st.get("workflow") and st.get("step")):
+        return now, note
+    pinned = st.get("signoff") if isinstance(st.get("signoff"), dict) else None
+    got = golden_rules.signoff_in_force(now, pinned, unknown=bool(st.get("signoff_unknown")))
+    if got == now:
+        return got, note
+    return got, (f"the run that is open began with a person signing (workflow run {st.get('workflow')}): what the "
+                 f"set's [signoff] says now takes effect at the next run.")

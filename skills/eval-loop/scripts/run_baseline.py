@@ -2779,10 +2779,11 @@ def main(argv: list[str] | None = None) -> int:
         judgeSkills=a.judge_skills or [],
         mcpUrl=ledger.public_url(a.mcp_url), publisher=ledger.public_url(a.publisher),
         evalConfig=cfg.summary(),
-        # Who signs off a change to a golden's fixed part during this run
-        # (eval.toml [signoff], golden_rules.signoff): a person unless one
-        # turned the review agent on.
-        signoff=golden_rules.signoff(cfg.data.get("signoff"))[0],
+        # Who signs off a change to a golden's fixed part during this run:
+        # eval.toml's [signoff] (a person unless one turned the review agent
+        # on), or, when R conducts, what its workflow run began with
+        # (pin.run_signoff), which a setting changed during the run does not move.
+        signoff=pin.run_signoff(cfg.data.get("signoff"))[0],
         predictionsReExecuted=reexec,
         goldenCheck=golden_check,
         # The cases this run did not answer because their golden cannot be

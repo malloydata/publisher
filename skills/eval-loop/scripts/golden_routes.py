@@ -769,13 +769,17 @@ def ask(set_dir: pathlib.Path, server: Server, qids: list[str] | None, work: pat
 
 # ---------------------------------------------------------------- resolve (GO2)
 
-def resolve(set_dir: pathlib.Path, qid: str, side: str, by: str, why: str) -> dict[str, Any]:
+def resolve(set_dir: pathlib.Path, qid: str, side: str, by: str, why: str,
+            out: pathlib.Path | None = None) -> dict[str, Any]:
     """Settle a disagreement: who is right, and why. A review agent may settle
-    one only where the set's [signoff] turned it on (golden_rules.may_sign)."""
+    one only where the set's [signoff] turned it on (golden_rules.may_sign),
+    and, while a workflow run is open in R's out folder (`out`, else $R_OUT),
+    only where that run began with it on (pin.run_signoff)."""
+    from boxes import pin
     cases = cases_by_qid(set_dir)
     if qid not in cases:
         raise SystemExit(f"Refused: no question {qid!r} in {set_dir}.")
-    signer, note = golden_rules.signoff(config.load(set_dir).data.get("signoff"))
+    signer, note = pin.run_signoff(config.load(set_dir).data.get("signoff"), out)
     who = "review_agent" if by == "review_agent" else "person"
     if who == "review_agent" and signer["by"] != "review_agent":
         raise SystemExit("Refused: the set's [signoff] does not turn the review agent on, so a person settles "
@@ -838,6 +842,9 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--side", required=True, choices=tuple(golden_rules.DISAGREEMENT_SIDES))
             p.add_argument("--by", required=True, help="who settles it: a person's name, or review_agent")
             p.add_argument("--why", required=True)
+            p.add_argument("--out", type=pathlib.Path, default=None,
+                           help="R's out folder, when a workflow run is open: who may settle is what that run "
+                                "began with. Default $R_OUT")
     a = ap.parse_args(argv)
     server = Server(a.set_dir, a.publisher)
     if a.cmd == "request":
@@ -863,7 +870,7 @@ def main(argv: list[str] | None = None) -> int:
             print("  no route was run on a copy: no published source is built on a route's source, or every "
                   "route already has its copies")
         return 1 if res["differs"] or res["unchecked"] else 0
-    g = resolve(a.set_dir, a.qid, a.side, a.by, a.why)
+    g = resolve(a.set_dir, a.qid, a.side, a.by, a.why, a.out)
     print(f"{a.qid}: {g['verifiedBy']}")
     return 0
 

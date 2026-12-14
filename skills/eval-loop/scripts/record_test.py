@@ -6255,6 +6255,20 @@ class FirstPinSurvivesResumeTest(Base):
                       "review_agent, turned on by the conductor)", said)
 
 
+    def test_what_r_starts_is_told_where_the_runs_pin_is(self):
+        """An answer run R starts writes who signs off into its run.json, and golden_routes.py resolve asks
+        who may settle a value: both read the open run's pin, from the out folder R names for them."""
+        from boxes import pin
+        setting = {"by": "person", "turnedOnBy": ""}
+        with mock.patch.object(record, "signoff_now", lambda a: dict(setting)), \
+                mock.patch.dict(os.environ, {"R_OUT": "somewhere-else"}):
+            self.baseline()
+            self.assertEqual(os.environ["R_OUT"], str(self.out.resolve()))
+            on = {"by": "review_agent", "turned_on_by": "the conductor"}
+            self.assertEqual(pin.run_signoff(on)[0], {"by": "person", "turnedOnBy": ""})
+            self.R("end")
+            self.assertEqual(pin.run_signoff(on)[0], {"by": "review_agent", "turnedOnBy": "the conductor"})
+
     def test_begin_writes_the_pins_once_and_nothing_writes_them_again(self):
         self.baseline()
         st = self.state()
