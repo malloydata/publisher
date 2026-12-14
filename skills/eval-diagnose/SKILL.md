@@ -93,7 +93,7 @@ view.
 **A term the model leaves undefined is `model` first.** When the question
 uses a word the model does not define ("best customers"), a doc that states
 the default, or says the term is not defined, is a perfect doc (the
-malloy-model skill's `reference/same-answer-every-time.md`). Do not answer
+malloy-modeling skill's `reference/same-answer-every-time.md`). Do not answer
 the test as if it were absent. Assign `agent-skill` only when such a doc would
 not have changed what the agent did.
 

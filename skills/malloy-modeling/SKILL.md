@@ -184,7 +184,7 @@ A reload that fails to compile is safe: your files are left alone and the previo
 
 ## A model that gives the same answer every time
 
-People and agents ask one question in many words. A good model makes each way of asking land on the same answer: state the default among similar terms; say which source answers which population (a join is a left join, and a source with a `where:` changes what a field means); hide what is always wrong to query; put a rule every query needs into the source; make the values people search for searchable; prefer reusable measures and dimensions to a view per question; say when a term is not defined; keep descriptions short and free of conflict. Each habit, with a Malloy example: `skill:malloy-model` `reference/same-answer-every-time.md`.
+People and agents ask one question in many words. A good model makes each way of asking land on the same answer: state the default among similar terms; say which source answers which population (a join is a left join, and a source with a `where:` changes what a field means); hide what is always wrong to query; put a rule every query needs into the source; make the values people search for searchable; prefer reusable measures and dimensions to a view per question; say when a term is not defined; keep descriptions short and free of conflict. Each habit, with a Malloy example: `reference/same-answer-every-time.md`.
 
 ## SQL-to-Malloy Quick Reference
 

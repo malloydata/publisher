@@ -59,7 +59,7 @@ that is flaky (eval-diagnose, "A question unstable across tries"):
 
 - `UNSTABLE-ANSWER`: the tries gave different answers. Make one answer the
   model's: state the default, say which source answers, or say the term is
-  not defined (the malloy-model skill's
+  not defined (the malloy-modeling skill's
   `reference/same-answer-every-time.md`).
 - `UNSTABLE-JUDGE`: the same answer was not judged alike on every try (a
   verdict differs, or the judges were not sure). No model edit: the golden is
@@ -228,7 +228,7 @@ sentence may be needed in the same edit for the search rule to keep it.
    "there is no default, ask" note sat on the source. Put the caveat beside the
    claim, and say what the claim does **not** settle.
 2. **Two docs disagreeing about a default.** Whichever the agent reads first
-   wins (habit 8 of the malloy-model skill's
+   wins (habit 8 of the malloy-modeling skill's
    `reference/same-answer-every-time.md`). Search for the old
    claim in what `get_context` returns, not only the file.
 3. **An expression copied into its own documentation.** It goes stale silently.
@@ -236,7 +236,7 @@ sentence may be needed in the same edit for the search rule to keep it.
 4. **A first-of-its-kind construct for a handful of cases** (a parameterized view
    in a package where no source takes a parameter). Generalize what exists.
 
-What a good model does is in the malloy-model skill's
+What a good model does is in the malloy-modeling skill's
 `reference/same-answer-every-time.md`; this step adds only what the loop measured.
 A caveat ("pair with X") is retrieved, read and declined; a measure or a
 `where:` that is already the safe scope is not. Doc

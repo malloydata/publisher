@@ -133,7 +133,7 @@ ROLE_FILES: dict[str, tuple[str, ...]] = {
     "model_reader": ("malloy-review", "eval-loop/reference/framework.md", "malloy-queries"),
     "conductor-edit": ("eval-loop/workflows/improve-quality.md", "eval-loop/workflows/concepts.md",
                        "eval-improve/SKILL.md", "eval-loop/reference/latency-concepts.md",
-                       "malloy-model/reference/same-answer-every-time.md",
+                       "malloy-modeling/reference/same-answer-every-time.md",
                        "malloy-gotchas-modeling", "malloy-queries"),
     "conductor-explain": ("eval-loop/reference/keep-rule.md", "eval-loop/workflows/concepts.md"),
     "repair": ("eval-loop/reference/repair-agent.md", "eval-loop/workflows/concepts.md",

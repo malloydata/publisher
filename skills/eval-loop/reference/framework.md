@@ -265,7 +265,7 @@ The codes in no group, and why:
 
 When an agent goes around a definition, prefer hiding the wrong route, then saying when it is right. Never
 rely on the agent remembering. What makes a model good in general (state the default, hide what is always
-wrong, put a rule in the source, make values searchable) is in the malloy-model skill's
+wrong, put a rule in the source, make values searchable) is in the malloy-modeling skill's
 `reference/same-answer-every-time.md`; this table only says what each kind of edit must pass.
 
 <!-- table: kinds -->
