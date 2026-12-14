@@ -19,7 +19,7 @@ import {
 } from "./versions/version_service";
 import type { Version } from "../storage/DatabaseInterface";
 import { StatusSnapshot, type StatusVersionRecords } from "./status_snapshot";
-import { ownedDuckDBCallsInFlight } from "./duckdb_hard_close";
+import { pendingDuckDBReleases } from "./duckdb_hard_close";
 
 /**
  * The correctness proof for the `/status` snapshot (ms2data/service#7795).
@@ -165,31 +165,20 @@ async function settleLoads(): Promise<void> {
 }
 
 /**
- * Wait out the DuckDB statements the loaded copies still have running in
- * the background: a load reads its models' string capabilities without
- * waiting (recordStringCapabilitiesAtLoad), and a copy released while one
- * runs keeps its instance open until it returns. `duckdbMemoryOvercommit`
- * counts the open instances when it is read, so an instance closing between
- * the snapshot's read and the listing's would differ though neither is
- * wrong (a macOS release gate saw 24 against 23).
+ * Wait until no DuckDB release is still under way. A load reads its models'
+ * string capabilities without waiting (recordStringCapabilitiesAtLoad), and
+ * a copy released while that statement runs (an unload, a delete, an
+ * environment's delete) keeps its instance open until the statement
+ * returns. `duckdbMemoryOvercommit` counts the open instances when it is
+ * read, so an instance closing between the snapshot's read and the
+ * listing's differs though neither is wrong (a macOS release gate saw 24
+ * against 23 after the environment's delete).
  */
-async function settleDuckDBCalls(): Promise<void> {
-   const copies = store!
-      .getLoadedEnvironments()
-      .flatMap((environment) => [
-         ...(
-            environment as unknown as { packages: Map<string, Package> }
-         ).packages.values(),
-         ...(environment.getVersionService()?.cache.entries() ?? []).map(
-            ([, , copy]) => copy as Package,
-         ),
-      ]);
+async function settleDuckDBReleases(): Promise<void> {
    const deadline = Date.now() + 30_000;
-   while (
-      copies.some((copy) => ownedDuckDBCallsInFlight(copy.getMalloyConfig()))
-   ) {
+   while (pendingDuckDBReleases() > 0) {
       if (Date.now() > deadline) {
-         throw new Error("DuckDB statements still running after 30 s");
+         throw new Error("DuckDB releases still under way after 30 s");
       }
       await new Promise((r) => setTimeout(r, 5));
    }
@@ -204,7 +193,7 @@ async function expectSnapshotEqualsFresh(
    inFlight = false,
 ): Promise<void> {
    if (!inFlight) await settleLoads();
-   await settleDuckDBCalls();
+   await settleDuckDBReleases();
    for (const includeLoading of [false, true]) {
       const before = misses();
       const snapshot = await store!.getStatus({ includeLoading });
