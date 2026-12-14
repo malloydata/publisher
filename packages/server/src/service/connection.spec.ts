@@ -5299,9 +5299,35 @@ describe("attached database ATTACH and SECRET SQL quotes the name", () => {
    ];
 
    it("keeps a valid name's BigQuery ATTACH as it was, but quoted", () => {
-      expect(bigQueryAttachSQL("sales_bq", "my-project")).toBe(
-         `ATTACH 'project=my-project' AS "sales_bq" (TYPE bigquery, READ_ONLY);`,
+      expect(
+         bigQueryAttachSQL(
+            "sales_bq",
+            "my-project",
+            "secret_bigquery_sales_bq",
+         ),
+      ).toBe(
+         `ATTACH 'project=my-project' AS "sales_bq" (TYPE bigquery, READ_ONLY, ` +
+            `SECRET secret_bigquery_sales_bq, ALLOW_WITH_EXTERNAL_ACCESS_DISABLED true);`,
       );
+   });
+
+   // hafenkran/duckdb-bigquery#240: under the lockdown's
+   // enable_external_access=false, the DuckDB 2.0 extension answers only
+   // through an attachment approved with an explicit SECRET before the lock.
+   it("approves the BigQuery attachment for the lockdown, naming its secret", () => {
+      const sql = bigQueryAttachSQL("sales_bq", "my-project", "secret_x");
+      expect(sql).toContain("SECRET secret_x");
+      expect(sql).toContain("ALLOW_WITH_EXTERNAL_ACCESS_DISABLED true");
+      expect(sql).toContain("READ_ONLY");
+      // A build's federation runs bigquery_execute, refused on a read-only one.
+      expect(
+         bigQueryAttachSQL("sales_bq", "my-project", "secret_x", {
+            readOnly: false,
+         }),
+      ).not.toContain("READ_ONLY");
+      expect(() =>
+         bigQueryAttachSQL("sales_bq", "my-project", "secret x; DROP"),
+      ).toThrow("Not a BigQuery secret name");
    });
 
    it("keeps a valid name's Snowflake statements as they were, but quoted", () => {
@@ -5321,7 +5347,7 @@ describe("attached database ATTACH and SECRET SQL quotes the name", () => {
 
    for (const name of hostileNames) {
       it(`quotes and escapes a hostile name (${JSON.stringify(name)})`, async () => {
-         const bigquery = bigQueryAttachSQL(name, "p'roj");
+         const bigquery = bigQueryAttachSQL(name, "p'roj", "secret_x");
          expect(bigquery).toContain(`AS "${name.replace(/"/g, '""')}"`);
          expect(bigquery).toContain(`'project=p''roj'`);
          expect(await countStatements(bigquery)).toBe(1);
@@ -5356,7 +5382,7 @@ describe("attached database ATTACH and SECRET SQL quotes the name", () => {
          databasePath: ":memory:",
       });
       try {
-         const alias = bigQueryAttachSQL("Sales_Db", "x").match(
+         const alias = bigQueryAttachSQL("Sales_Db", "x", "secret_x").match(
             / AS ("[^"]+") /,
          )?.[1];
          expect(alias).toBe(`"Sales_Db"`);

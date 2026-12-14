@@ -48,6 +48,7 @@ import {
 } from "../build_read_cost";
 import { BIGQUERY_COST_COLUMNS } from "../warehouse_sql";
 import { runSQLBounded } from "../../../bounded_sql";
+import { bigQueryReadProject } from "../../../dialects/bigquery";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -567,9 +568,9 @@ function firstColumn(result: unknown, column: string): string | null {
 
 /**
  * Track the BigQuery jobs a build session starts reading `connection` through
- * `handle` (the project the read runs in), and cancel them when `signal`
- * aborts, under the connection's own key; `listerFactory` replaces BigQuery's
- * jobs API in a test.
+ * `handle` (the attachment the federation made), and cancel them when
+ * `signal` aborts, under the connection's own key, in the project the reads
+ * run in; `listerFactory` replaces BigQuery's jobs API in a test.
  */
 export function trackBigQueryBuildJobs(
    session: DuckDBConnection,
@@ -578,9 +579,11 @@ export function trackBigQueryBuildJobs(
    connection: ApiConnection,
    listerFactory: BigQueryJobListerFactory = bigQueryJobLister,
 ): () => Promise<void> {
+   // The handle is an attachment alias, which BigQuery's API does not know.
+   const project = bigQueryReadProject(connection.bigqueryConnection) ?? handle;
    return trackBigQueryJobs(session, signal, () =>
       listerFactory(
-         handle,
+         project,
          connection.bigqueryConnection?.serviceAccountKeyJson,
       ),
    );
