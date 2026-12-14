@@ -3524,7 +3524,7 @@ export class Reclaimer {
    /**
     * Reclaim what an archived or deleted version alone owns: the tables its
     * auto-runs built under `scope: version` (named for it, see
-    * versionTableSuffix). Started by the archive or the delete, off the
+    * readableTableName). Started by the archive or the delete, off the
     * request path, after it committed; best-effort throughout, and tried
     * once.
     *

@@ -9,8 +9,6 @@ import {
    ownedVersionOf,
    runStoreBindingResolverFor,
    SUPERSEDED_TABLES_KEY,
-   versionedTableName,
-   versionTableSuffix,
 } from "./materialization_scope";
 
 function run(
@@ -45,56 +43,6 @@ function run(
 
 const tablesOf = (entries: Record<string, { physicalTableName: string }>) =>
    Object.values(entries).map((e) => e.physicalTableName);
-
-describe("versionTableSuffix", () => {
-   const suffix = (
-      version: string,
-      packageName = "sales",
-      environmentName = "env",
-   ) => versionTableSuffix({ environmentName, packageName, version });
-
-   it("names a release by its numbers, and the same owner the same way every time", () => {
-      expect(suffix("1.2.3")).toMatch(/^__v1_2_3_[0-9a-f]{8}$/);
-      expect(suffix("1.2.3")).toBe(suffix("1.2.3"));
-   });
-
-   it("keeps two packages, or two environments, at one version apart", () => {
-      // They may build on one shared connection: one table between them, and
-      // archiving one version would drop the table the other serves.
-      expect(suffix("0.1.0", "a")).not.toBe(suffix("0.1.0", "b"));
-      expect(suffix("0.1.0", "a", "dev")).not.toBe(
-         suffix("0.1.0", "a", "prod"),
-      );
-      // A name and an environment that join the same way stay apart.
-      expect(suffix("1.0.0", "b", "a/")).not.toBe(suffix("1.0.0", "/b", "a"));
-   });
-
-   it("keeps versions apart that differ only in punctuation", () => {
-      const a = suffix("1.0.0-rc.1");
-      const b = suffix("1.0.0-rc-1");
-      expect(a).toMatch(/^__v1_0_0_[0-9a-f]{8}$/);
-      expect(a).not.toBe(b);
-      expect(suffix("1.0.0+build.5")).not.toBe(suffix("1.0.0"));
-   });
-});
-
-describe("versionedTableName", () => {
-   it("suffixes the table segment of a qualified name", () => {
-      expect(versionedTableName("analytics.summary", "__v1_0_0")).toBe(
-         "analytics.summary__v1_0_0",
-      );
-      expect(versionedTableName("summary", "__v1_0_0")).toBe("summary__v1_0_0");
-   });
-
-   it("keeps a long segment within 50 characters, and distinct names distinct", () => {
-      const long = "x".repeat(60);
-      const a = versionedTableName(`s.${long}a`, "__v1_0_0");
-      const b = versionedTableName(`s.${long}b`, "__v1_0_0");
-      expect(a.split(".")[1].length).toBeLessThanOrEqual(50);
-      expect(a.endsWith("__v1_0_0")).toBe(true);
-      expect(a).not.toBe(b);
-   });
-});
 
 describe("ownedVersionOf", () => {
    const pkg = (versionId: string | undefined, scope?: string) => ({
