@@ -192,6 +192,7 @@ import { ContractSchemas } from "../service/inputs/contract_schemas";
 /** The `contractLargeColumns` default, for a job that names none. */
 const DEFAULT_CONTRACT_LARGE_COLUMNS = 5000;
 import {
+   affirmativeUnreadCode,
    checkIncomplete,
    checkReadInput,
    inputTypeUnchecked,
@@ -2524,7 +2525,22 @@ async function checkInputs(
          if (checked.declared) declared.push(input);
       }
       findings.push(
-         ...(await checkDeclared(job, declared, sourcesOf, softDeadline)),
+         ...(await checkDeclared(
+            job,
+            declared,
+            sourcesOf,
+            softDeadline,
+            (input) => {
+               const relation = live.get(
+                  readKey(input.connectionName, input.kind, input.handle),
+               );
+               return (
+                  relation?.schema === undefined &&
+                  affirmativeUnreadCode(relation?.error) ===
+                     "load-table-missing"
+               );
+            },
+         )),
       );
       const large = contractLarge(
          contract,
@@ -2578,6 +2594,7 @@ async function checkDeclared(
    declared: readonly InputContract[],
    sourcesOf: (input: InputContract) => string[],
    softDeadline: number,
+   confirmedMissing: (input: InputContract) => boolean,
 ): Promise<FindingDraft[]> {
    const checkFile = job.inputs?.checkFile;
    if (declared.length === 0 || !checkFile) return [];
@@ -2669,7 +2686,7 @@ async function checkDeclared(
       }
    }
    return [...byInput].flatMap(([input, list]) =>
-      declaredFindings(input, list, sourcesOf(input)),
+      declaredFindings(input, list, sourcesOf(input), confirmedMissing(input)),
    );
 }
 

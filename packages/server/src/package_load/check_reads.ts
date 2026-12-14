@@ -187,8 +187,9 @@ function turnedAwayForNow(message: string | undefined): boolean {
 
 /**
  * A declared input's problems from its check file as findings. A type
- * check's own problem (a `user-type-*` code), or a read the database says
- * found no table, refuses. The check file's compile
+ * check's own problem (a `user-type-*` code) refuses, and so does a read the
+ * database says found no table when `confirmedMissing` (the check's own
+ * reads, confirmed, found it missing too). The check file's compile
  * reads the table again, so any other problem is a read that said nothing
  * of the table: the input is incomplete, like the first read's (decided
  * item 24), never a refusal of a table that may be fine.
@@ -197,12 +198,17 @@ export function declaredFindings(
    input: InputContract,
    problems: readonly { code?: string; message: string }[],
    sources: readonly string[],
+   confirmedMissing = false,
 ): FindingDraft[] {
+   // A missing table refuses only when the check's own reads, confirmed by
+   // a second ({@link confirmMissing}), found it missing too: one they read
+   // that the check file's compile then found gone was mid-swap.
    const affirmative = problems.filter(
       (p) =>
          !turnedAwayForNow(p.message) &&
          (p.code?.startsWith("user-type-") === true ||
-            affirmativeUnreadCode(p.message) !== undefined),
+            (confirmedMissing &&
+               affirmativeUnreadCode(p.message) !== undefined)),
    );
    if (affirmative.length === 0) {
       return problems.length > 0

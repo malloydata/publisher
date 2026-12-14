@@ -214,11 +214,10 @@ describe("a check read the database turned away", () => {
          origin: "declared" as const,
          columns: [],
       };
-      const codes = (message: string) =>
-         declaredFindings(input, [{ message }], ["s"]).map((f) => [
-            f.code,
-            f.severity,
-         ]);
+      const codes = (message: string, confirmedMissing = true) =>
+         declaredFindings(input, [{ message }], ["s"], confirmedMissing).map(
+            (f) => [f.code, f.severity],
+         );
       expect(
          codes(
             "Error fetching schema for public.t: canceling statement due to statement timeout",
@@ -226,6 +225,11 @@ describe("a check read the database turned away", () => {
       ).toEqual([["load-check-incomplete", "warn"]]);
       expect(codes('relation "public.t" does not exist')).toEqual([
          ["load-table-missing", "error"],
+      ]);
+      // The check's own reads found the table: one the check file's compile
+      // then found gone was mid-swap, never refused unconfirmed.
+      expect(codes('relation "public.t" does not exist', false)).toEqual([
+         ["load-check-incomplete", "warn"],
       ]);
       // An unreachable connection says nothing of the table.
       expect(
