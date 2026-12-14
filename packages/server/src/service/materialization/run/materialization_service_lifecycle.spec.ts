@@ -411,6 +411,67 @@ describe("MaterializationService", () => {
          expect(ctx.repository.createMaterialization.called).toBe(false);
       });
 
+      it("builds a managed connection's stored table in the connection, warning once per lineage and recording the ignored destination", async () => {
+         setPackage(ctx.environmentStore, {
+            getBuildPlan: () => makeBuildPlan(),
+         });
+         const getEnvironment = ctx.environmentStore
+            .getEnvironment as sinon.SinonStub;
+         const environment = await getEnvironment();
+         getEnvironment.resolves({
+            ...environment,
+            getApiConnection: () => ({
+               name: "duckdb",
+               type: "ducklake",
+               managed: true,
+            }),
+         });
+         ctx.repository.getActiveMaterialization.resolves(null);
+         ctx.repository.createMaterialization.resolves(
+            makeMaterialization({ status: "PENDING" }),
+         );
+         const runBuild = sinon.stub().resolves();
+         const service = serviceWith(ctx, { runBuild });
+         resetDeprecatedUsageMetricsForTest();
+         const warn = sinon.spy(logger, "warn");
+         try {
+            const instruction = makeInstruction({ destination: "lake" });
+            for (let i = 0; i < 2; i++) {
+               await service.createMaterialization("my-env", "pkg", {
+                  buildInstructions: [instruction],
+               });
+            }
+            // Built as before, with no destination.
+            expect(
+               (runBuild.firstCall.args[3] as RunBuildOptions)
+                  .buildInstructions?.[0],
+            ).not.toHaveProperty("destination");
+            const code = "deprecated-build-instruction-destination";
+            const warned = warn
+               .getCalls()
+               .filter(
+                  (c) =>
+                     ((c.args as unknown[])[1] as { code?: string } | undefined)
+                        ?.code === code,
+               );
+            expect(warned).toHaveLength(1);
+            expect(String((warned[0].args as unknown[])[0])).toContain(
+               "Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
+            );
+            for (const call of [0, 1]) {
+               const metadata = ctx.repository.createMaterialization.getCall(
+                  call,
+               ).args[3] as { deprecations?: { code: string }[] };
+               expect(metadata.deprecations?.map((d) => d.code)).toEqual([
+                  code,
+               ]);
+            }
+         } finally {
+            warn.restore();
+            resetDeprecatedUsageMetricsForTest();
+         }
+      });
+
       it("rejects SNAPSHOT realization", async () => {
          setPackage(ctx.environmentStore, {
             getBuildPlan: () => makeBuildPlan(),
@@ -584,7 +645,7 @@ describe("MaterializationService", () => {
             expect(ctx.repository.createMaterialization.called).toBe(false);
          });
 
-         it("warns and counts an extract's instruction that names its generation only as the deprecated extract.generation", async () => {
+         it("accepts, warns once per lineage, counts and records an extract's instruction that names its generation only as the deprecated extract.generation", async () => {
             const address = "orders__x0123456789abcdef";
             setPackage(ctx.environmentStore, {
                getBuildPlan: () => null,
@@ -617,8 +678,7 @@ describe("MaterializationService", () => {
             resetDeprecatedUsageMetricsForTest();
             const warn = sinon.spy(logger, "warn");
             const args = (c: sinon.SinonSpyCall) => c.args as unknown[];
-            const deprecation =
-               "An extract's build instruction named its generation as extract.generation. Deprecated: send BuildInstruction.generation";
+            const deprecation = `An extract's build instruction for '${address}' names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation`;
             try {
                const create = (generation: Partial<BuildInstruction>) =>
                   serviceWith(ctx, {
@@ -634,32 +694,53 @@ describe("MaterializationService", () => {
                         } as BuildInstruction,
                      ],
                   });
+               const metadataOf = (call: number) =>
+                  ctx.repository.createMaterialization.getCall(call)
+                     .args[3] as Record<string, unknown>;
                // The top-level field, alone or beside an equal alias: no warning.
                await create({ generation: 1 });
                await create({ generation: 1, extract: { generation: 1 } });
                expect(
                   warn.getCalls().filter((c) => args(c)[0] === deprecation),
                ).toHaveLength(0);
+               expect(metadataOf(1)).not.toHaveProperty("deprecations");
                expect(
                   await harness.collectCounter(
                      "publisher_deprecated_usage_total",
                      { feature: "extract_generation" },
                   ),
                ).toBe(0);
-               // The alias alone: one warning, counted.
+               // The alias alone, twice: built as before, warned once for
+               // the lineage, counted twice, and recorded on each run.
+               await create({ extract: { generation: 1 } });
                await create({ extract: { generation: 1 } });
                expect(
                   warn
                      .getCalls()
                      .filter((c) => args(c)[0] === deprecation)
                      .map((c) => args(c)[1]),
-               ).toEqual([{ packageName: "pkg", count: 1 }]);
+               ).toEqual([
+                  {
+                     code: "deprecated-extract-generation-alias",
+                     packageName: "pkg",
+                     sourceEntityId: address,
+                  },
+               ]);
                expect(
                   await harness.collectCounter(
                      "publisher_deprecated_usage_total",
                      { feature: "extract_generation" },
                   ),
-               ).toBe(1);
+               ).toBe(2);
+               for (const call of [2, 3]) {
+                  expect(metadataOf(call).deprecations).toEqual([
+                     {
+                        code: "deprecated-extract-generation-alias",
+                        sourceEntityId: address,
+                        message: deprecation,
+                     },
+                  ]);
+               }
             } finally {
                warn.restore();
                resetDeprecatedUsageMetricsForTest();

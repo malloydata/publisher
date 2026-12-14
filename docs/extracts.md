@@ -1192,9 +1192,11 @@ resolves to `refuse`, and so does every stored entry, planned or refused, whose 
 
 The host chooses each build's generation. An extract's `BuildInstruction` carries
 `generation` (an integer of 1 or more): required on an extract's instruction, refused (400) on any
-other. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read for one release
-when `generation` is absent (counted as `publisher_deprecated_usage_total{feature="extract_generation"}`);
-when both are sent they must be equal, or the request answers 400. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
+other. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read when
+`generation` is absent: each use counts as `publisher_deprecated_usage_total{feature="extract_generation"}`,
+the server logs a warning once per extract (code `deprecated-extract-generation-alias`), and the run
+records it in its `metadata.deprecations`. When both are sent they must be equal, or the request
+answers 400. Deprecated in 0.26.0, refused (400) in 0.27.0: send `generation`. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
 `destinationSchema`, as every storage build's table is), and its destination the storage
 destination over the target connection's catalog; otherwise the request answers 400.
 

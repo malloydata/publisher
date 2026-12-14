@@ -15812,8 +15812,11 @@ components:
             sequence for an incremental one. Required on an extract's
             instruction, here or as the deprecated `extract.generation`, and
             refused (400) on any other. When both are sent they must be equal,
-            or the request answers 400. `extract.generation` is read as an
-            alias of this field for one release.
+            or the request answers 400. `extract.generation` is read as a
+            deprecated alias of this field: deprecated in 0.26.0, refused
+            (400) in 0.27.0. A run that read it records a
+            `deprecated-extract-generation-alias` entry in its
+            `metadata.deprecations`.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -17117,7 +17120,7 @@ components:
           deprecated: true
           description: >-
             DEPRECATED: send `BuildInstruction.generation`. Read as its alias
-            for one release; when both are sent they must be equal.
+            (refused, 400, from 0.27.0); when both are sent they must be equal.
         mode:
           type: string
           enum: [full, incremental]

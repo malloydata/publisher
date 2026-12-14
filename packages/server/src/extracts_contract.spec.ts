@@ -317,7 +317,7 @@ describe("the extracts contract", () => {
          if (name === "v0") {
             expect(instruction.properties?.generation?.deprecated).toBe(true);
             expect(flat(top?.description)).toContain(
-               "`extract.generation` is read as an alias of this field for one release",
+               "`extract.generation` is read as a deprecated alias of this field: deprecated in 0.26.0, refused (400) in 0.27.0.",
             );
          } else {
             expect(instruction.properties?.generation).toBeUndefined();
