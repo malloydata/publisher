@@ -13,8 +13,10 @@ import {
 import {
    applyNativeReadings,
    beforeDeadline,
+   confirmMissing,
    declaredFindings,
    LATE,
+   MISSING_CONFIRM_DELAY_MS,
    thrownCheckProblems,
    unreadForNow,
 } from "./check_reads";
@@ -95,66 +97,58 @@ describe("a check read the database turned away", () => {
       }
    });
 
-   it("stays a failed read when the table is gone or the read was refused", () => {
+   it("stays a failed read when the table is gone", () => {
       for (const error of [
          'relation "public.t" does not exist',
-         "permission denied for table t",
-         "Access Denied: Table p:d.t: User does not have permission",
-         "SQL access control error: Insufficient privileges to operate on table 'T'",
-         "SELECT command denied to user 'u'@'h' for table 't'",
-         "The SELECT permission was denied on the object 't'",
-         "[INSUFFICIENT_PERMISSIONS] User does not have permission SELECT on table",
-         "PERMISSION_DENIED: User does not have SELECT on table",
+         "Catalog Error: Table with name t does not exist!",
       ]) {
          expect(unreadForNow({ error })).toEqual({ error });
       }
    });
 
    it("refuses each dialect's missing table, in the driver's own words", () => {
-      for (const [error, code] of [
+      for (const error of [
          // db-postgres: postgres_connection.js:291 throws it when
          // information_schema has no rows, and :336 prefixes it.
-         [
-            "Error fetching schema for public.t: Unable to read schema.",
-            "load-table-missing",
-         ],
+         "Error fetching schema for public.t: Unable to read schema.",
          // Databricks: as database_swap.spec.ts:374 records it.
-         [
-            "Error fetching schema for main.s.orders: [TABLE_OR_VIEW_NOT_FOUND] The table or view `orders` cannot be found.",
-            "load-table-missing",
-         ],
+         "Error fetching schema for main.s.orders: [TABLE_OR_VIEW_NOT_FOUND] The table or view `orders` cannot be found.",
          // SQL Server: as sqlserver_describe.spec.ts:155 records it.
-         ["Invalid object name 'dbo.missing'.", "load-table-missing"],
+         "Invalid object name 'dbo.missing'.",
          // BigQuery: as errors.spec.ts:1197 records it.
-         [
-            "Not found: Table proj:dataset.table was not found in location US",
-            "load-table-missing",
-         ],
-         // Snowflake: as errors.spec.ts:1076 records it.
-         [
-            "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
-            "load-table-missing",
-         ],
-         // Snowflake, a table's own: never read as the connection's.
-         [
-            "SQL compilation error:\nTable 'SALES_DB.FINANCE.ORDERS' does not exist or not authorized.",
-            "load-table-missing",
-         ],
-         // SQL Server: as connection.controller.spec.ts:2825 records it.
-         [
-            "Error fetching schema for table dbo.t: 229: The SELECT permission was denied",
-            "load-table-unreadable",
-         ],
-         // BigQuery: as bigquery_describe.spec.ts:45 records it.
-         ["Access Denied: Table p:d.t", "load-table-unreadable"],
-         // Snowflake: as upstream_unread_plan.spec.ts:67 records it.
-         [
-            "SQL access control error: Insufficient privileges to operate on schema 'ANALYTICS'",
-            "load-table-unreadable",
-         ],
-      ] as const) {
+         "Not found: Table proj:dataset.table was not found in location US",
+      ]) {
          expect(unreadForNow({ error })).toEqual({ error });
-         expect(affirmativeUnreadCode(error)).toBe(code);
+         expect(affirmativeUnreadCode(error)).toBe("load-table-missing");
+      }
+   });
+
+   // A shared role's revoke, a container gone, or a credential, extension
+   // or download failure says nothing of one table: incomplete, keeping the
+   // verdict the input had, never a refusal that sticks after it recovers.
+   it("is incomplete when the read was refused or names no one table", () => {
+      for (const error of [
+         "permission denied for table t",
+         "permission denied for schema analytics",
+         "Access Denied: Table p:d.t: User does not have permission",
+         "SQL access control error: Insufficient privileges to operate on table 'T'",
+         "SELECT command denied to user 'u'@'h' for table 't'",
+         "The SELECT permission was denied on the object 't'",
+         "[INSUFFICIENT_PERMISSIONS] User does not have permission SELECT on table",
+         "PERMISSION_DENIED: User does not have SELECT on table",
+         // Snowflake: as errors.spec.ts:1076 records it.
+         "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
+         "SQL compilation error:\nTable 'SALES_DB.FINANCE.ORDERS' does not exist or not authorized.",
+         "Not found: Dataset proj:analytics was not found in location US",
+         "IO Error: Credentials not found for s3://bucket/x.parquet",
+         'IO Error: Extension "x" not found.',
+         "HTTP Error: HTTP GET error on 'https://x/y.parquet' (HTTP 404 Not Found)",
+      ]) {
+         expect(unreadForNow({ error })).toEqual({
+            incomplete: ["structure"],
+            error,
+         });
+         expect(affirmativeUnreadCode(error)).toBeUndefined();
       }
    });
 
@@ -220,11 +214,10 @@ describe("a check read the database turned away", () => {
          origin: "declared" as const,
          columns: [],
       };
-      const codes = (message: string) =>
-         declaredFindings(input, [{ message }], ["s"]).map((f) => [
-            f.code,
-            f.severity,
-         ]);
+      const codes = (message: string, confirmedMissing = true) =>
+         declaredFindings(input, [{ message }], ["s"], confirmedMissing).map(
+            (f) => [f.code, f.severity],
+         );
       expect(
          codes(
             "Error fetching schema for public.t: canceling statement due to statement timeout",
@@ -232,6 +225,11 @@ describe("a check read the database turned away", () => {
       ).toEqual([["load-check-incomplete", "warn"]]);
       expect(codes('relation "public.t" does not exist')).toEqual([
          ["load-table-missing", "error"],
+      ]);
+      // The check's own reads found the table: one the check file's compile
+      // then found gone was mid-swap, never refused unconfirmed.
+      expect(codes('relation "public.t" does not exist', false)).toEqual([
+         ["load-check-incomplete", "warn"],
       ]);
       // An unreachable connection says nothing of the table.
       expect(
@@ -272,5 +270,91 @@ describe("a declared check file's compile that throws", () => {
             ],
          }),
       ).toEqual([{ code: "user-type-field-missing", message: "m", line: 3 }]);
+   });
+});
+
+describe("a table read as missing is confirmed by a second read", () => {
+   const MISSING = 'relation "public.t" does not exist';
+   const far = () => performance.now() + 60_000;
+
+   it("waits, reads it again, and refuses only when it is still missing", async () => {
+      const live = new Map<string, LiveRelation>([
+         ["gone", { error: MISSING }],
+         ["swapped", { error: MISSING }],
+         ["flaky", { error: MISSING }],
+         ["fine", { schema: { fields: [] } }],
+      ]);
+      const asked: string[][] = [];
+      const started = performance.now();
+      let readAt = 0;
+      await confirmMissing(
+         live,
+         async (keys) => {
+            readAt = performance.now();
+            asked.push([...keys].sort());
+            return new Map<string, LiveRelation>([
+               ["gone", { error: MISSING }],
+               // A dbt create-or-replace: back by the second read.
+               ["swapped", { schema: { fields: [{ name: "id" }] } }],
+               ["flaky", { error: "getaddrinfo ENOTFOUND db.example.com" }],
+            ]);
+         },
+         far(),
+         50,
+      );
+      expect(asked).toEqual([["flaky", "gone", "swapped"]]);
+      expect(readAt - started).toBeGreaterThanOrEqual(45);
+      expect(affirmativeUnreadCode(live.get("gone")?.error)).toBe(
+         "load-table-missing",
+      );
+      expect(live.get("gone")?.incomplete).toBeUndefined();
+      expect(live.get("swapped")).toEqual({
+         schema: { fields: [{ name: "id" }] },
+      });
+      expect(live.get("flaky")).toEqual({
+         incomplete: ["structure"],
+         error: MISSING,
+      });
+      expect(live.get("fine")).toEqual({ schema: { fields: [] } });
+   });
+
+   it("reads nothing again when nothing read as missing", async () => {
+      let reads = 0;
+      await confirmMissing(
+         new Map<string, LiveRelation>([
+            ["t", { error: "permission denied for table t" }],
+         ]),
+         async () => {
+            reads++;
+            return new Map();
+         },
+         far(),
+         50,
+      );
+      expect(reads).toBe(0);
+   });
+
+   it("is incomplete, never refused, when the load's deadline leaves no time to confirm", async () => {
+      const live = new Map<string, LiveRelation>([["t", { error: MISSING }]]);
+      let reads = 0;
+      await confirmMissing(
+         live,
+         async () => {
+            reads++;
+            return new Map();
+         },
+         performance.now() + 10,
+         50,
+      );
+      expect(reads).toBe(0);
+      expect(live.get("t")).toEqual({
+         incomplete: ["structure"],
+         error: MISSING,
+      });
+   });
+
+   it("waits a few seconds by default, not a setting", () => {
+      expect(MISSING_CONFIRM_DELAY_MS).toBeGreaterThanOrEqual(1_000);
+      expect(MISSING_CONFIRM_DELAY_MS).toBeLessThanOrEqual(10_000);
    });
 });

@@ -18,6 +18,7 @@
  */
 
 import { assertTestSeam } from "../test_seam";
+import { outsideAnyLoad } from "./package_load_deadline";
 export interface TransientRetryPolicy {
    firstDelayMs: number;
    maxDelayMs: number;
@@ -119,11 +120,15 @@ export class TransientRetries {
          exhausted,
       };
       if (!exhausted && !this.closed) {
-         const timer = setTimeout(() => {
-            if (this.entries.get(key) !== entry) return;
-            entry.timer = undefined;
-            retry();
-         }, transientRetryDelayMs(attempts));
+         // Outside the failed attempt's load: the retry is a load of its
+         // own, with a fresh deadline, never the expired or aborted one.
+         const timer = outsideAnyLoad(() =>
+            setTimeout(() => {
+               if (this.entries.get(key) !== entry) return;
+               entry.timer = undefined;
+               retry();
+            }, transientRetryDelayMs(attempts)),
+         );
          timer.unref?.();
          entry.timer = timer;
       }
