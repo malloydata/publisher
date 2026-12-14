@@ -552,6 +552,38 @@ describe("a version's manifestLocation is its registry row's", () => {
       expect(await total(pkg)).toBe(1);
    });
 
+   it("forgets a host's mark with its package: the same id published again binds the local store", async () => {
+      const id = await publishLive("1.0.0");
+      const host = writeManifest("host.json", id, "summary_host");
+      await versions().setManifest(PKG, "1.0.0", host);
+      const owned = await loadedVersion("1.0.0");
+      expect(env.isHostOwned(owned)).toBe(true);
+      // A re-check backoff a timed re-check carried for the version.
+      const carried = (
+         env as unknown as { refusedRecheckCarried: Map<string, number> }
+      ).refusedRecheckCarried;
+      carried.set(JSON.stringify([PKG, "1.0.0"]), 3);
+
+      await env.deletePackage(PKG, {
+         removeRecords: async () => {
+            const e = await repo.getEnvironmentByName(ENV);
+            const p = await repo.getPackageByName(e!.id, PKG);
+            return repo.deletePackage(p!.id);
+         },
+      });
+      expect(carried.size).toBe(0);
+
+      // Published again under the same id: standalone, not the host's.
+      const again = await publishLive("1.0.0");
+      expect((await versions().getVersion(PKG, "1.0.0")).hostOwned).toBe(false);
+      localStore = { [again]: entryFor(again, "summary_local") };
+      const pkg = await loadAfresh("1.0.0");
+      expect(env.isHostOwned(pkg)).toBe(false);
+      await storeTables(pkg);
+      expect(tableOf(pkg, again)).toBe('"summary_local"');
+      expect(await total(pkg)).toBe(7);
+   });
+
    it("binds the local store on a clear when no host bound it", async () => {
       const id = await publishLive("1.0.0");
       localStore = { [id]: entryFor(id, "summary_local") };

@@ -3880,11 +3880,7 @@ export class Environment {
                }
             },
             packageRemoved: (packageName, purgeAttempted) => {
-               for (const key of this.hostOwnedVersionKeys) {
-                  if (key.startsWith(`${packageName}@`)) {
-                     this.hostOwnedVersionKeys.delete(key);
-                  }
-               }
+               this.forgetPackageHostMarks(packageName);
                this.clearPackageLoadFailure(packageName);
                this.transition(packageName, { type: "unregister" });
                hooks.packageRemoved?.(packageName, purgeAttempted);
@@ -3968,12 +3964,13 @@ export class Environment {
          ? last.verdicts
          : undefined;
    }
-   /** Forget every version of `packageName`'s retained verdicts and re-check cooldown. */
+   /** Forget every version of `packageName`'s retained verdicts, re-check cooldown and carried re-check backoff. */
    private forgetInputState(packageName: string): void {
       for (const map of [
          this.lastVerdicts,
          this.queryRecheckAt,
          this.queryRecheckInterval,
+         this.refusedRecheckCarried,
       ]) {
          for (const key of [...map.keys()]) {
             if ((JSON.parse(key) as string[])[0] === packageName) {
@@ -5831,6 +5828,18 @@ export class Environment {
    /** Forget that a host owns `versionId`: a version published again starts unmarked. */
    private forgetHostMark(packageName: string, versionId: string): void {
       this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
+   }
+
+   /**
+    * Forget that a host owns any version of `packageName`: the package went,
+    * so a version published again under one of its ids starts unmarked.
+    */
+   private forgetPackageHostMarks(packageName: string): void {
+      for (const key of this.hostOwnedVersionKeys) {
+         if (key.startsWith(`${packageName}@`)) {
+            this.hostOwnedVersionKeys.delete(key);
+         }
+      }
    }
 
    /**
@@ -8916,9 +8925,13 @@ export class Environment {
                // A version published again under one of these ids starts with
                // no binding record applied, as after a version's own delete.
                this.forgetPackageBindingRecords(packageName);
-               // As a version delete does: its versions' retained verdicts
-               // and query re-check cooldowns go too.
+               // As a version delete does: its versions' retained verdicts,
+               // query re-check cooldowns, carried re-check backoff and host
+               // marks go too, so a version published again under one of
+               // these ids binds this server's run store and starts its
+               // backoff afresh.
                this.forgetInputState(packageName);
+               this.forgetPackageHostMarks(packageName);
                // Its rows went with removeRecords (or before this was called).
                // Until this read lands, /status still lists the versions, as
                // not loaded: the window between a row's write and its read
