@@ -151,12 +151,12 @@ export interface CompiledBuildPlan<Finding = unknown> {
     */
    missingContainers?: Readonly<Record<string, TargetContainer>>;
    /**
-    * Each source served through another's `#@ persist` table rather than
+    * Each source served through another's stored table rather than
     * planned (an extension or rename that only inherits `#@ persist`), by
-    * its sourceID: the source whose table it reads, and its own effective
-    * freshness short of the package layer. The table takes the narrowest of
-    * its sources' declarations, as when every one was planned at its
-    * address. Absent: none.
+    * its sourceID: the source whose table it reads, and the freshness keys
+    * it writes of its own. It follows that table's freshness, so its own
+    * keys are never folded into the table (docs/freshness.md, §3.5); the
+    * plan reports them (`freshness-key-on-follower`). Absent: none.
     */
    servedThroughFreshness?: Readonly<Record<string, ServedThroughFreshness>>;
 }
@@ -165,11 +165,12 @@ export interface CompiledBuildPlan<Finding = unknown> {
 export interface ServedThroughFreshness {
    /** The sourceID of the `#@ persist` or `#(materialize)` source whose table it reads. */
    owner: string;
-   /**
-    * Its own effective freshness, source and model-file layers only (over a
-    * `#(materialize)` table, its base's declaration between the two).
-    */
+   /** The freshness keys its own `#@` notes write, or null when none. */
    freshness: DeclaredFreshness | null;
+   /** Its name, as the plan's finding names it. */
+   name?: string;
+   /** The package-relative model path that declares it. */
+   modelPath?: string;
 }
 
 /**

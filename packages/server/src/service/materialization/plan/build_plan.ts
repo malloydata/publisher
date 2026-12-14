@@ -45,7 +45,7 @@ import type {
    Runtime,
    SourceDef,
 } from "@malloydata/malloy";
-import { Annotations, Manifest } from "@malloydata/malloy";
+import { Manifest } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -74,12 +74,7 @@ import {
    routeDeletesKey,
    routeGroup,
 } from "../../annotation_reader";
-import {
-   materializeNotes,
-   readNotesIfAny,
-   readRouteIfAny,
-   tableOwnerOf,
-} from "./declaration";
+import { readNotesIfAny, tableOwnerOf } from "./declaration";
 import type { AnnotationFields } from "../domain/types";
 import { ownLevelNotes, ownModelNoteObjects } from "../../annotations";
 import { persistNameProblems } from "./persist_annotation_validation";
@@ -175,6 +170,8 @@ import {
 } from "./downstream_upstreams";
 import { pairLeafCheckFailure } from "../domain/column_contract";
 import { SourceMap } from "../text/source_map";
+import { freshnessFactsOf } from "./freshness_facts";
+import { FRESHNESS_KEY_UNKNOWN_CODE } from "./freshness_checks";
 import { overlayKey } from "../../overlay_key";
 import { deletingWindowsOf } from "./rolling_window";
 import {
@@ -256,12 +253,8 @@ import {
    FRESHNESS_STALE_OK_RETIRED_CODE,
    FRESHNESS_STALE_OK_RETIRED_MESSAGE,
    freshnessValueProblem,
-   isFreshnessFallback,
    freshnessWindowSeconds,
-   narrowestFreshness,
    RETIRED_STALE_OK,
-   sharedFreshnessMax,
-   type DeclaredFreshness,
 } from "../domain/freshness";
 import {
    databaseRefusalsByAddress,
@@ -290,7 +283,6 @@ import {
    type TablePlanData,
 } from "../domain/package_plan";
 import {
-   modelFreshnessLayer,
    declaredFreshnessMaxSeconds,
    resolveFreshness,
    resolveQueryMetadata,
@@ -1504,10 +1496,11 @@ type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
 
 /**
  * The model file's own `## freshness` group (or
- * `## materialization.freshness`) with a value the grammar refuses (a
- * window that is not a positive duration, or a fallback other than `live`
- * or `stale_ok`, the retired `fail` included), as a `materialize-invalid`
- * finding: it fails the publish and the load, as on every source route.
+ * `## materialization.freshness`), which is no longer read: a table's
+ * freshness is its own declaration, else the package default
+ * (docs/freshness.md, §3.1). Reported as `freshness-key-unknown`, a
+ * warning, so a file that still writes one is told rather than silently
+ * ignored.
  */
 function addModelFreshnessFindings(
    parts: BuildPlanParts,
@@ -1517,15 +1510,18 @@ function addModelFreshnessFindings(
    const tag = readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "");
    if (!tag) return;
    for (const path of [["freshness"], ["materialization", "freshness"]]) {
-      const group = routeGroup(tag, ...path);
-      if (!group) continue;
-      const problem = freshnessValueProblem(group);
-      if (problem === undefined) continue;
+      if (!tag.has(...path)) continue;
       addAnnotationFinding(parts, {
          route: "materialize",
-         outcome: "malformed",
-         code: MATERIALIZE_INVALID_CODE,
-         message: `## ${path.join(".")}: ${problem}`,
+         outcome: "unservable",
+         code: FRESHNESS_KEY_UNKNOWN_CODE,
+         message:
+            `## ${path.join(".")} is no longer read: a table's freshness is ` +
+            `its own declaration, else materialization.freshness in ` +
+            `publisher.json`,
+         rewrite:
+            "move it to each table's own #(materialize) (or #(rollup), " +
+            "#(extract)) line, or to materialization.freshness in publisher.json",
          model: modelPath,
       });
    }
@@ -1720,9 +1716,9 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
  * Record each source the model file at `href` declares that is served
  * through another's table rather than planned: it owns no table
  * (`tableOwnerOf` is `none`), and a source the materialize leg owns is
- * reached along its chain (an own `#@ -persist` opts out). Its effective
- * freshness, short of the package layer, is folded into that table's at
- * projection ({@link foldServedThroughFreshness}).
+ * reached along its chain (an own `#@ -persist` opts out). It follows that
+ * table's freshness; the keys it writes of its own are recorded for the
+ * freshness checks, never folded into the table.
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
@@ -1759,29 +1755,27 @@ function recordServedThroughFreshness(
          name,
          args.modelPath,
       );
-      // Its own retired `stale_ok`, which the fold into its owner's table
-      // turns to `refuse` there: warned here, as a planned source's is.
-      if (
-         tagFreshnessLayer(ownAtTag(def.annotations) as ReadableTag | undefined)
-            .fallback === RETIRED_STALE_OK
-      ) {
-         addAnnotationFinding(parts, {
-            route: "materialize",
-            outcome: "deprecated",
-            code: FRESHNESS_STALE_OK_RETIRED_CODE,
-            message: `${name}: ${FRESHNESS_STALE_OK_RETIRED_MESSAGE}`,
-            rewrite: 'freshness.fallback="refuse"',
-            subject: name,
-            model: args.modelPath,
-         });
-      }
+      // Its own keys, which the table it follows does not read: reported
+      // by the freshness checks (`freshness-key-on-follower`). An
+      // extension's annotations carry its base's notes too, which are the
+      // base's declaration, not its own.
+      const ownerDef = SourceMap.of(authorDef).node(owner)?.def as
+         | { annotations?: unknown }
+         | undefined;
+      const inherited = new Set(ownNotes(ownerDef?.annotations).map(noteKey));
+      const mine = ownNotes(def.annotations).filter(
+         (note) => !inherited.has(noteKey(note)),
+      );
+      const own = tagFreshnessLayer(
+         (mine.length > 0 ? readNotesIfAny(mine, "@") : undefined) as
+            | ReadableTag
+            | undefined,
+      );
       parts.servedThroughFreshness[sourceID] = {
          owner,
-         freshness: servedThroughMaterializeFreshness(
-            def.annotations,
-            ownerMaterializeTag(authorDef, owner),
-            args.malloyModel,
-         ),
+         freshness: Object.keys(own).length > 0 ? own : null,
+         name,
+         modelPath: args.modelPath,
       };
    }
 }
@@ -1817,65 +1811,6 @@ function addOwnFreshnessFindings(
    }
 }
 
-/**
- * The effective freshness, short of the package layer, of a source served
- * through a `#(materialize)` table, by {@link resolveFreshness}'s layers
- * with its base's declaration where a `#@` chain would carry it: its `#@`
- * chain, then the `#(materialize)` declaration of the source it is a chain
- * over (which no `#@` chain inherits), then its model file's `##` layer.
- */
-function servedThroughMaterializeFreshness(
-   annotations: unknown,
-   base: ReturnType<typeof readNotesIfAny>,
-   model: MalloyModel,
-): DeclaredFreshness | null {
-   const chain = readRouteIfAny(
-      new Annotations(
-         (annotations ?? {}) as ConstructorParameters<typeof Annotations>[0],
-      ),
-      "@",
-   );
-   const layers = [
-      tagFreshnessLayer(chain as ReadableTag | undefined),
-      tagFreshnessLayer(base as ReadableTag | undefined),
-      modelFreshnessLayer(
-         readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "") as
-            | ReadableTag
-            | undefined,
-      ),
-   ];
-   const window = layers.map((l) => l.window).find((v) => v !== undefined);
-   const fallback = layers.map((l) => l.fallback).find((v) => v !== undefined);
-   // `freshness.max=` is read from the source's own declaration only, never
-   // its model's or package's (plan_layers.ts).
-   const max = tagFreshnessLayer(
-      ownAtTag(annotations) as ReadableTag | undefined,
-   ).max;
-   if (window === undefined && fallback === undefined && max === undefined) {
-      return null;
-   }
-   return {
-      ...(window !== undefined ? { window } : {}),
-      ...(fallback !== undefined ? { fallback } : {}),
-      ...(max !== undefined ? { max } : {}),
-   };
-}
-
-/** The `#(materialize)` tag `owner`'s own notes write, in the compile of `modelDef`. */
-function ownerMaterializeTag(
-   modelDef: unknown,
-   owner: string,
-): ReturnType<typeof readNotesIfAny> {
-   const def = SourceMap.of(modelDef).node(owner)?.def as
-      | { annotations?: unknown }
-      | undefined;
-   const own = materializeNotes(
-      def ?? {},
-      ownNotes(def?.annotations) as { text: string }[],
-   );
-   return own.length > 0 ? readNotesIfAny(own, "materialize") : undefined;
-}
-
 /** The `#@` tag a source's own notes write, or undefined when they write none. */
 function ownAtTag(annotations: unknown): ReturnType<typeof readNotesIfAny> {
    const own = ownNotes(annotations);
@@ -1894,6 +1829,19 @@ function ownNotesOptOut(annotations: unknown): boolean {
    );
 }
 
+/** A note by its text and where it is written, to tell one note from another. */
+function noteKey(note: unknown): string {
+   const n = note as {
+      text?: unknown;
+      at?: { url?: unknown; range?: { start?: { line?: unknown } } };
+   };
+   return [
+      typeof n?.text === "string" ? n.text : "",
+      String(n?.at?.url ?? ""),
+      String(n?.at?.range?.start?.line ?? ""),
+   ].join("\u0000");
+}
+
 /** A source's own notes: its block notes and its line notes. */
 function ownNotes(annotations: unknown): readonly unknown[] {
    const { notes = [], blockNotes = [] } = (annotations ?? {}) as {
@@ -1904,109 +1852,48 @@ function ownNotes(annotations: unknown): readonly unknown[] {
 }
 
 /**
- * Fold into each planned `#@ persist` table's freshness the declarations of
- * the sources served through it ({@link recordServedThroughFreshness}), each
- * completed by the package layer: the narrowest window and the fallback the
- * stamping rule picks ({@link narrowestFreshness}), so a run stamping the
- * table, a host stamping it from the plan, and the serve reading what was
- * stamped all hold it to the narrowest of every source it serves.
+ * A rollup over a stored base follows that base's table (docs/freshness.md,
+ * §3.5): each freshness field it does not write itself, and its bound, are
+ * the base entry's resolved ones. Its own keys are still read this release,
+ * and reported (`freshness-key-on-follower`). A rollup whose base the plan
+ * does not hold (refused or omitted) resolves as over a live source.
  */
-function foldServedThroughFreshness(
+function followStoredBases(
    wireSources: Record<string, WirePersistSourcePlan>,
-   served: Readonly<Record<string, ServedThroughFreshness>> | undefined,
-   packageMaterialization: WirePackageMaterialization | null | undefined,
+   tables: Readonly<Record<string, TablePlan>>,
 ): void {
-   const byOwner = new Map<string, DeclaredFreshness[]>();
-   const boundOfServed = new Map<
-      string,
-      { freshnessMaxSeconds?: number; freshness: { window?: string } }[]
-   >();
-   for (const { owner, freshness } of Object.values(served ?? {})) {
-      if (!wireSources[owner]) continue;
+   for (const [id, entry] of Object.entries(wireSources)) {
+      const base = storedBaseOf(tables[id], wireSources);
+      if (!base) continue;
+      const own = tables[id].rollup?.freshness ?? {};
+      const window = own.window ?? base.freshness?.window ?? undefined;
+      const fallback = own.fallback ?? base.freshness?.fallback ?? undefined;
       const max =
-         freshness?.max === undefined
-            ? undefined
-            : freshnessWindowSeconds(freshness.max);
-      const pkg = packageMaterialization?.freshness;
-      const window = freshness?.window ?? pkg?.window ?? undefined;
-      const fallback =
-         freshness?.fallback ??
-         (isFreshnessFallback(pkg?.fallback) ? pkg?.fallback : undefined);
-      boundOfServed.set(owner, [
-         ...(boundOfServed.get(owner) ?? []),
-         {
-            ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
-            freshness: window !== undefined ? { window } : {},
-         },
-      ]);
-      // A source with no freshness still votes: as no fallback means, stale
-      // answers live, so it can tighten the table's fallback, never loosen it.
-      byOwner.set(owner, [
-         ...(byOwner.get(owner) ?? []),
-         {
-            ...(window !== undefined ? { window } : {}),
-            ...(fallback !== undefined ? { fallback } : {}),
-         },
-      ]);
-   }
-   for (const [owner, declared] of byOwner) {
-      const source = wireSources[owner];
-      const folded = narrowestFreshness([
-         source.freshness as DeclaredFreshness | null | undefined,
-         ...declared,
-      ]);
-      // The bound folds as the window does: the narrowest max of every
-      // source the table serves, each its own declaration's.
-      const max = narrowestMax([source, ...(boundOfServed.get(owner) ?? [])]);
-      const { max: _max, ...wire } = folded ?? {};
-      wireSources[owner] = {
-         ...source,
-         freshness: folded ? wire : null,
+         own.max !== undefined
+            ? freshnessWindowSeconds(own.max)
+            : base.freshnessMaxSeconds;
+      const { freshnessMaxSeconds: _max, ...rest } = entry;
+      wireSources[id] = {
+         ...rest,
+         freshness:
+            window === undefined && fallback === undefined
+               ? null
+               : {
+                    ...(window !== undefined ? { window } : {}),
+                    ...(fallback !== undefined ? { fallback } : {}),
+                 },
          ...maxField(max),
       };
    }
 }
 
-/**
- * Give every planned source at one content address the one freshness its
- * table is stamped with: the narrowest of theirs, and the fallback the
- * stamping rule picks ({@link narrowestFreshness}, the rule a standalone
- * run's `declaredFreshnessIndex` applies). Two sources can share a table
- * (the same SQL in two files, or two names on it), and a host stamps from
- * the plan, so the plan carries the combination rather than each source's
- * own declaration, and the host and a standalone run stamp alike.
- */
-function foldSharedAddressFreshness(
-   wireSources: Record<string, WirePersistSourcePlan>,
-): void {
-   const byAddress = new Map<string, string[]>();
-   for (const [id, source] of Object.entries(wireSources)) {
-      byAddress.set(source.sourceEntityId, [
-         ...(byAddress.get(source.sourceEntityId) ?? []),
-         id,
-      ]);
-   }
-   for (const ids of byAddress.values()) {
-      if (ids.length < 2) continue;
-      const folded = narrowestFreshness(
-         ids.map(
-            (id) =>
-               wireSources[id].freshness as
-                  | DeclaredFreshness
-                  | null
-                  | undefined,
-         ),
-      );
-      const max = narrowestMax(ids.map((id) => wireSources[id]));
-      const { max: _max, ...wire } = folded ?? {};
-      for (const id of ids) {
-         wireSources[id] = {
-            ...wireSources[id],
-            freshness: folded ? wire : null,
-            ...maxField(max),
-         };
-      }
-   }
+/** The planned entry of a rollup's stored base, or undefined. */
+function storedBaseOf(
+   table: TablePlan | undefined,
+   wireSources: Readonly<Record<string, WirePersistSourcePlan>>,
+): WirePersistSourcePlan | undefined {
+   const baseID = table?.rollup?.baseSourceID;
+   return baseID === undefined ? undefined : wireSources[baseID];
 }
 
 /**
@@ -2026,33 +1913,6 @@ function markNeverLive(
       const { neverLive: _was, ...rest } = source;
       refusedSources[id] = { ...rest, ...neverLiveOf(source.freshness) };
    }
-}
-
-/**
- * The `freshnessMaxSeconds` of a table `sources` share
- * ({@link sharedFreshnessMax}): the smallest of each one's bound, its own
- * max, else twice its own window. Undefined when none declares a max.
- */
-function narrowestMax(
-   sources: readonly {
-      freshnessMaxSeconds?: number;
-      freshness?: { window?: string | null } | null;
-   }[],
-): number | undefined {
-   return sharedFreshnessMax(
-      sources.map((s) => {
-         const windowSeconds =
-            typeof s.freshness?.window === "string"
-               ? freshnessWindowSeconds(s.freshness.window)
-               : undefined;
-         return {
-            ...(windowSeconds !== undefined ? { windowSeconds } : {}),
-            ...(s.freshnessMaxSeconds !== undefined
-               ? { maxSeconds: s.freshnessMaxSeconds }
-               : {}),
-         };
-      }),
-   );
 }
 
 /** A plan entry's `freshnessMaxSeconds`, present only when declared. */
@@ -2581,18 +2441,13 @@ export function deriveBuildPlan(
       }
    }
 
-   foldServedThroughFreshness(
-      wireSources,
-      compiled.servedThroughFreshness,
-      packageMaterialization,
-   );
    refuseDatabaseTablesSharedWithARefusal(
       compiled,
       verdicts,
       wireSources,
       refusedSources,
    );
-   foldSharedAddressFreshness(wireSources);
+   followStoredBases(wireSources, compiled.tables);
    markNeverLive(wireSources, refusedSources);
 
    return {
@@ -3464,6 +3319,17 @@ export function derivePackagePlan(
       Object.keys(compiled.missingContainers).length > 0
          ? { missingContainers: { ...compiled.missingContainers } }
          : {}),
+      freshnessFacts: freshnessFactsOf(
+         compiled.tables,
+         compiled.builds,
+         compiled.servedThroughFreshness,
+         Object.fromEntries(
+            Object.entries(plan?.sources ?? {}).map(([id, e]) => [
+               id,
+               e.authorName ?? e.name,
+            ]),
+         ),
+      ),
       eligibilityRefused: { ...counts },
    };
 }

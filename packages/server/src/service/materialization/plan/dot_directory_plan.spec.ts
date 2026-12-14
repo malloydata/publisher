@@ -363,10 +363,11 @@ source: a is raw -> { select: a }
 });
 
 // `a` is stored in a model's own file; `e`, in a dot-directory file, is
-// served through `a`'s table and writes a tighter window.
+// served through `a`'s table and writes a tighter window, which it does
+// not fold into that table (freshness v1).
 describe("a dot-directory reader served through a stored table", () => {
    for (const mode of MODES) {
-      it(`votes its freshness into that table's (${mode})`, async () => {
+      it(`follows that table, its own keys recorded and not folded in (${mode})`, async () => {
          const parts = await planPackage(
             {
                "a.malloy": `##! experimental { persistence }
@@ -387,7 +388,7 @@ query: qe is e -> { aggregate: n is count() }
             ["a.malloy", "m.malloy"],
             mode,
          );
-         const plan = derivePackagePlan(
+         const derived = derivePackagePlan(
             finishBuildPlan(parts, {
                connectionDigests: { duckdb: "digest" },
                connections: new Map(),
@@ -395,13 +396,21 @@ query: qe is e -> { aggregate: n is count() }
                keepIncrementalUnbuildable: true,
             }),
             null,
-         ).plan;
+         );
          expect(
-            Object.values(plan?.sources ?? {}).map((s) => [
+            Object.values(derived.plan?.sources ?? {}).map((s) => [
                s.name,
                s.freshness,
             ]),
-         ).toEqual([["a", { window: "1h" }]]);
+         ).toEqual([["a", { window: "24h" }]]);
+         // Reported by the freshness checks (freshness-key-on-follower).
+         expect(derived.freshnessFacts?.extensions).toEqual([
+            expect.objectContaining({
+               name: "e",
+               table: "a",
+               keys: ['freshness.window="1h"'],
+            }),
+         ]);
       });
    }
 });

@@ -59,11 +59,14 @@ import type { PackageModelPolicy } from "../model_policy";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import {
    collisionGateLines,
+   freshnessGateFindings,
    invalidFindingLines,
    loadGateText,
    nearMissGateLines,
    planCollisions,
 } from "./plan/load_gate_text";
+import { indexFreshnessFactsOf } from "../annotation_facts";
+import type { FreshnessCheckFinding } from "./plan/freshness_checks";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
 import type { PlannedExtract } from "./domain/extract_generation";
@@ -1496,6 +1499,34 @@ export class PackageMaterialization {
    /** Legal-but-probably-unintended incremental declarations, as warnings. */
    incrementalPolicyAdvisories(): ApiPackageWarning[] {
       return incrementalPolicyAdvisories(this.plan.incrementalPolicySources);
+   }
+
+   /**
+    * The freshness checks' findings (plan/freshness_checks.ts) over the
+    * plan in force, its facts, the package's `materialization` and its
+    * models' `#(index)` dimensions, as package warnings: each warns for one
+    * release before it fails the load.
+    */
+   freshnessCheckWarnings(): ApiPackageWarning[] {
+      return warnings.freshnessCheckWarnings(this.freshnessCheckFindings());
+   }
+
+   /**
+    * The findings behind {@link freshnessCheckWarnings}, each with whether
+    * it fails the load once the checks are enforced (a structural chain
+    * link never does). None while the plan is failed: a package whose plan
+    * fails is not checked.
+    */
+   freshnessCheckFindings(): FreshnessCheckFinding[] {
+      if (this.plan.failed) return [];
+      const plan = this.plan.buildPlan;
+      const facts = this.plan.freshnessFacts;
+      return freshnessGateFindings(
+         { plan, freshnessFacts: facts },
+         this.owner.metadata().materialization,
+         indexFreshnessFactsOf(this.owner.models(), plan, facts),
+         warnings.scheduleGapSeconds,
+      );
    }
 
    /** See `persistencePolicyWarnings` in package_warnings.ts. */

@@ -757,7 +757,7 @@ query: b_extract is pg.table('public.t') -> { select: * }
       ]);
    });
 
-   it("resolves an extract's window from the tag, the model file, then the package, and checks freshness.max against it", async () => {
+   it("resolves an extract's window from the tag, then the package, never the model file, and checks freshness.max against it", async () => {
       const files = (model: string) => ({
          "publisher.json": JSON.stringify({
             name: "p",
@@ -786,16 +786,17 @@ query: c_extract is pg.table('public.t') -> { select: * }
             "#(extract) on c_extract: freshness.max= is shorter than its freshness window (6h): an extract would fail before it is ever stale",
          ],
       ]);
+      // The model file's ## freshness is no longer a layer (freshness v1):
+      // the package's 6h still applies, and still refuses c's 3h max.
       const fromFile = await scanExtracts({
          packagePath: pkg(files(`## freshness.window="2h"`)),
       });
-      expect(fromFile.findings).toEqual([]);
+      expect(fromFile.findings.map((f) => f.code)).toEqual(["extract-invalid"]);
       expect(
          fromFile.declarations.map((d) => [d.queryName, d.freshnessWindow]),
       ).toEqual([
          ["a_extract", "1h"],
-         ["b_extract", "2h"],
-         ["c_extract", "2h"],
+         ["b_extract", "6h"],
       ]);
       // With no layer setting one, an extract has no window: never late.
       const none = await scanExtracts({

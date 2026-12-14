@@ -238,66 +238,31 @@ describe("freshnessWindowSeconds", () => {
 });
 
 describe("declaredFreshnessFacts", () => {
-   it("holds a shared table to the tighter of one source's max and twice another's window", () => {
+   // One table, one declaration (docs/freshness.md, §3.4): nothing folds
+   // the declarations of several sources on one table any more.
+   it("stamps one declaration's window, max and fallback", () => {
       expect(
-         declaredFreshnessFacts([{ window: "1h" }, { window: "1h", max: "6h" }])
-            ?.freshnessMaxSeconds,
-      ).toBe(7200);
+         declaredFreshnessFacts({ window: "1h", max: "6h", fallback: "live" }),
+      ).toEqual({
+         freshnessWindowSeconds: 3600,
+         freshnessMaxSeconds: 6 * 3600,
+         freshnessFallback: "live",
+      });
+      // No max: the default bound, twice the window, is the reader's.
       expect(
-         declaredFreshnessFacts([{ window: "4h" }, { window: "1h", max: "6h" }])
-            ?.freshnessMaxSeconds,
-      ).toBe(6 * 3600);
-      // None declares a max: the default bound, twice the narrowest window.
-      expect(
-         declaredFreshnessFacts([{ window: "1h" }, { window: "2h" }])
-            ?.freshnessMaxSeconds,
+         declaredFreshnessFacts({ window: "1h" })?.freshnessMaxSeconds,
       ).toBeUndefined();
    });
 
    it("is undefined when nothing is declared", () => {
-      expect(declaredFreshnessFacts([])).toBeUndefined();
-      expect(declaredFreshnessFacts([null, undefined, {}])).toBeUndefined();
+      expect(declaredFreshnessFacts(null)).toBeUndefined();
+      expect(declaredFreshnessFacts(undefined)).toBeUndefined();
+      expect(declaredFreshnessFacts({})).toBeUndefined();
    });
 
    it("stamps the retired stale_ok as refuse", () => {
       expect(
-         declaredFreshnessFacts([{ window: "a while", fallback: "stale_ok" }]),
+         declaredFreshnessFacts({ window: "a while", fallback: "stale_ok" }),
       ).toEqual({ freshnessFallback: "refuse" });
-   });
-
-   it("lets the strictest win across sharers: one refuse refuses for every source on the table", () => {
-      expect(
-         declaredFreshnessFacts([{ fallback: "refuse" }, { fallback: "live" }]),
-      ).toEqual({ freshnessFallback: "refuse" });
-      expect(
-         declaredFreshnessFacts([{ fallback: "live" }, { fallback: "live" }]),
-      ).toEqual({ freshnessFallback: "live" });
-   });
-
-   it("refuses beside a sharer with no fallback, or none at all", () => {
-      expect(
-         declaredFreshnessFacts([{ window: "5s" }, { fallback: "refuse" }]),
-      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "refuse" });
-      expect(
-         declaredFreshnessFacts([null, { window: "5s", fallback: "refuse" }]),
-      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "refuse" });
-      expect(
-         declaredFreshnessFacts([
-            { window: "5s", fallback: "refuse" },
-            { fallback: "stale_ok" },
-         ]),
-      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "refuse" });
-   });
-
-   it("stamps the narrowest declared max", () => {
-      expect(
-         declaredFreshnessFacts([
-            { window: "1h", max: "6h" },
-            { window: "2h", max: "3h" },
-         ]),
-      ).toEqual({
-         freshnessWindowSeconds: 3600,
-         freshnessMaxSeconds: 10_800,
-      });
    });
 });

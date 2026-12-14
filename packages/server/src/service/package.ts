@@ -3728,6 +3728,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             : []),
          // Legal but probably unintended, e.g. a typo'd merge_key=.
          ...this.mz.incrementalPolicyAdvisories(),
+         // Freshness settings that contradict each other (freshness v1):
+         // each warns for one release, then fails the load.
+         ...this.mz.freshnessCheckWarnings(),
          ...materializationConfigWarnings({
             declarations: this.queryMetadataDeclarations(),
             effectiveMerges: this.queryMetadataEffectiveMerges(),

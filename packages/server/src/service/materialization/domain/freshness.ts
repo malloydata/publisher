@@ -386,135 +386,46 @@ export interface DeclaredFreshness {
 export interface DeclaredFreshnessFacts {
    freshnessWindowSeconds?: number;
    freshnessFallback?: FreshnessFallback;
-   /** The narrowest declared `freshness.max`, in seconds. */
+   /** The declared `freshness.max`, in seconds. */
    freshnessMaxSeconds?: number;
 }
 
 /**
- * The manifest facts the declarations of one table's sources stamp, or
- * undefined when none declares a window or a fallback. Several sources can
- * share one table (one content address): the narrowest window wins, so no
- * source's table is served past its own window or bound, and the strictest
- * fallback wins: `refuse` when any source on the table refuses past the
- * bound, `live` otherwise when any declares one. The
- * retired `stale_ok` votes as `refuse`, and is stamped as `refuse`. A window
- * that does not read as a duration stamps none.
+ * The manifest facts one table's declaration stamps, or undefined when it
+ * declares no window, fallback or max. One stored table has one freshness
+ * (docs/freshness.md, §3.4): nothing folds the declarations of several
+ * sources on one table together. The retired `stale_ok` is stamped as
+ * `refuse`. A window or max that does not read as a duration stamps none.
  */
 export function declaredFreshnessFacts(
-   declarations: readonly (DeclaredFreshness | null | undefined)[],
+   declaration: DeclaredFreshness | null | undefined,
 ): DeclaredFreshnessFacts | undefined {
-   let window: number | undefined;
-   const bounds: { windowSeconds?: number; maxSeconds?: number }[] = [];
-   let declared = false;
-   let live = false;
-   let refuse = false;
-   for (const d of declarations) {
-      const maxSeconds =
-         d?.max === undefined ? undefined : freshnessWindowSeconds(d.max);
-      if (maxSeconds !== undefined) declared = true;
-      const windowSeconds =
-         d?.window === undefined ? undefined : freshnessWindowSeconds(d.window);
-      bounds.push({
-         ...(windowSeconds !== undefined ? { windowSeconds } : {}),
-         ...(maxSeconds !== undefined ? { maxSeconds } : {}),
-      });
-      // A source with no fallback of its own answers live past the bound.
-      if (d?.fallback === undefined) live = true;
-      if (!d) continue;
-      if (d.window !== undefined) {
-         declared = true;
-         const seconds = freshnessWindowSeconds(d.window);
-         if (seconds !== undefined) {
-            window = window === undefined ? seconds : Math.min(window, seconds);
-         }
-      }
-      if (d.fallback !== undefined) {
-         declared = true;
-         if (refusesPastBound(d.fallback)) refuse = true;
-         else live = true;
-      }
+   if (!declaration) return undefined;
+   const window =
+      declaration.window === undefined
+         ? undefined
+         : freshnessWindowSeconds(declaration.window);
+   const max =
+      declaration.max === undefined
+         ? undefined
+         : freshnessWindowSeconds(declaration.max);
+   const fallback: FreshnessFallback | undefined =
+      declaration.fallback === undefined
+         ? undefined
+         : refusesPastBound(declaration.fallback)
+           ? "refuse"
+           : "live";
+   if (
+      declaration.window === undefined &&
+      declaration.max === undefined &&
+      fallback === undefined
+   ) {
+      return undefined;
    }
-   if (!declared) return undefined;
-   const max = sharedFreshnessMax(bounds);
-   // The strictest wins: one source that refuses a
-   // live answer refuses for every source on the table.
-   const fallback: FreshnessFallback | undefined = refuse
-      ? "refuse"
-      : live && declarations.some((d) => d?.fallback !== undefined)
-        ? "live"
-        : undefined;
    return {
       ...(window !== undefined ? { freshnessWindowSeconds: window } : {}),
       ...(fallback !== undefined ? { freshnessFallback: fallback } : {}),
       ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
-   };
-}
-
-/**
- * The `freshness.max`, in seconds, of a table several sources share: the
- * smallest of each source's own bound, its declared max, else twice its
- * window, so no source's table serves past the bound it alone would have.
- * Undefined when none declares a max: the default bound, twice the
- * narrowest window, is then already the smallest.
- */
-export function sharedFreshnessMax(
-   sources: readonly { windowSeconds?: number; maxSeconds?: number }[],
-): number | undefined {
-   if (!sources.some((s) => s.maxSeconds !== undefined)) return undefined;
-   return Math.min(
-      ...sources.flatMap((s) =>
-         s.maxSeconds !== undefined
-            ? [s.maxSeconds]
-            : s.windowSeconds !== undefined
-              ? [s.windowSeconds * 2]
-              : [],
-      ),
-   );
-}
-
-/**
- * The one declaration that stamps what `declarations` stamp together
- * ({@link declaredFreshnessFacts}): the narrowest window that reads as a
- * duration (else the first window written), and the fallback that rule
- * picks. Null when none declares anything. A table's sources fold into it,
- * so a reader of one declaration per table stamps what the rule stamps for
- * all of them.
- */
-export function narrowestFreshness(
-   declarations: readonly (DeclaredFreshness | null | undefined)[],
-): DeclaredFreshness | null {
-   let window: { text: string; seconds?: number } | undefined;
-   for (const d of declarations) {
-      if (d?.window === undefined) continue;
-      const seconds = freshnessWindowSeconds(d.window);
-      if (
-         window === undefined ||
-         (seconds !== undefined &&
-            (window.seconds === undefined || seconds < window.seconds))
-      ) {
-         window = {
-            text: d.window,
-            ...(seconds !== undefined ? { seconds } : {}),
-         };
-      }
-   }
-   const facts = declaredFreshnessFacts(declarations);
-   const fallback = facts?.freshnessFallback;
-   // The narrowest max, as written.
-   const max = declarations
-      .map((d) => d?.max)
-      .filter(
-         (m): m is string =>
-            m !== undefined &&
-            freshnessWindowSeconds(m) === facts?.freshnessMaxSeconds,
-      )[0];
-   if (window === undefined && fallback === undefined && max === undefined) {
-      return null;
-   }
-   return {
-      ...(window !== undefined ? { window: window.text } : {}),
-      ...(fallback !== undefined ? { fallback } : {}),
-      ...(max !== undefined ? { max } : {}),
    };
 }
 

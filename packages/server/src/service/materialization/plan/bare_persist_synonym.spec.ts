@@ -1127,9 +1127,9 @@ source: s is p extend { dimension: x is id + 1 }
 });
 
 /**
- * A source served through a `#@ persist` base's table votes its own
- * freshness into that table's, unless a source between them opts out with
- * `#@ -persist`: then it reads no stored table, and casts no vote.
+ * A source served through a `#@ persist` base's table follows that table's
+ * freshness: its own keys never fold into it (freshness v1), with or
+ * without a source between them that opts out with `#@ -persist`.
  */
 describe("freshness served through a #@ persist base, past an opt-out", () => {
    const packages = planPackages();
@@ -1143,7 +1143,7 @@ source: leaf is mid extend { dimension: a3 is a + 2 }
 `;
    for (const [label, optOut, window] of [
       ["keeps the base's own window past the opt-out", "#@ -persist\n", "24h"],
-      ["takes the reader's tighter window without it", "", "1h"],
+      ["keeps the base's own window without it too", "", "24h"],
    ] as const) {
       it(label, async () => {
          const { c } = await packages.plan({ "m.malloy": model(optOut) });

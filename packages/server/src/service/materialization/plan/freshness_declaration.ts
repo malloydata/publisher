@@ -113,26 +113,3 @@ export function mergeRollupFreshness(
    }
    return Object.keys(merged).length > 0 ? { freshness: merged } : {};
 }
-
-/**
- * A rollup's source layer: `own`, field by field over `base`, its base's own
- * source-level declaration. Undefined when neither declares anything.
- */
-export function rollupSourceFreshness(
-   own: DeclaredFreshness | undefined,
-   base: DeclaredFreshness | undefined,
-): DeclaredFreshness | undefined {
-   const window = own?.window ?? base?.window;
-   const fallback = own?.fallback ?? base?.fallback;
-   // The bound is the rollup's own declaration's, else its base's: a
-   // rollup goes stale and expires with its base unless it says otherwise.
-   const max = own?.max ?? base?.max;
-   if (window === undefined && fallback === undefined && max === undefined) {
-      return undefined;
-   }
-   return {
-      ...(window !== undefined ? { window } : {}),
-      ...(fallback !== undefined ? { fallback } : {}),
-      ...(max !== undefined ? { max } : {}),
-   };
-}

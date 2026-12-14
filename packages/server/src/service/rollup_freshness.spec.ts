@@ -3,9 +3,11 @@
 
 /**
  * Freshness declarations: a rollup's `freshness.window=` and
- * `freshness.fallback=` on `#(rollup)`, read as `#@ persist` reads them, over what its base declares, then the model file
- * and the package; and one grammar on every mechanism, where a malformed
- * group fails the load with the route's own codes.
+ * `freshness.fallback=` on `#(rollup)`, read as `#@ persist` reads them; a
+ * rollup over a stored base follows that base's table for anything it does
+ * not write, and one over a live source takes the package default
+ * (docs/freshness.md, §3.5); and one grammar on every mechanism, where a
+ * malformed group fails the load with the route's own codes.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -74,7 +76,7 @@ const HEAD = `##! experimental { persistence composite_sources }`;
 const ROWS = `duckdb.sql("SELECT 1 AS amount, 'A' AS category")`;
 
 describe("a rollup's resolved freshness", () => {
-   it("reads its own declaration on either spelling, field by field over its base's", async () => {
+   it("reads its own declaration, field by field over the stored base it follows", async () => {
       const pkg = await load(`${HEAD}
 #(materialize) freshness.window="1h" freshness.fallback="stale_ok"
 source: persisted is ${ROWS} -> { select: * } extend {
@@ -90,20 +92,24 @@ source: inherits is ${ROWS} -> { select: * } extend {
   measure: total is amount.sum()
 }
 `);
-      // `persisted` reads 15m over its base's stale_ok, and `inherits` reads
-      // nothing. But the two bases build the same SQL, so their `category`
-      // rollups share one table (one address), and every wire entry of a
-      // shared table carries its combined freshness: the narrowest window,
-      // and the strictest fallback, refuse (the base's retired stale_ok),
-      // though `inherits` declares none.
+      // `persisted` reads 15m over its stored base's stale_ok; `plain` (a
+      // live base) its own live; `inherits` (a live base, no keys) nothing.
+      // The two query-shaped bases build the same SQL, so their rollups
+      // share one table, and nothing folds their freshness together any
+      // more: each entry keeps its own, and the package is warned.
       expect(rollupFreshness(pkg)).toEqual({
-         persisted: { window: "15m", fallback: "refuse" },
+         persisted: { window: "15m", fallback: "stale_ok" },
          plain: { fallback: "live" },
-         inherits: { window: "15m", fallback: "refuse" },
+         inherits: null,
       });
+      expect(
+         (pkg.getPackageMetadata().warnings ?? []).some(
+            (w) => w.code === "freshness-shared-table-mismatch",
+         ),
+      ).toBe(true);
    });
 
-   it("falls back to the model file and the package under the rollup and its base", async () => {
+   it("takes the package default under a live base, never the model file", async () => {
       const pkg = await load(
          `${HEAD}
 ## freshness.window="48h"
@@ -115,7 +121,7 @@ source: plain is ${ROWS} extend {
          { freshness: { fallback: "stale_ok" } },
       );
       expect(rollupFreshness(pkg)).toEqual({
-         plain: { window: "48h", fallback: "stale_ok" },
+         plain: { fallback: "stale_ok" },
       });
    });
 
@@ -174,16 +180,21 @@ source: plain is ${ROWS} extend {
       });
    }
 
-   it("a rollup max shorter than the window its base or another measure gives it", async () => {
-      await expect(
-         load(`${HEAD}
+   it("a rollup max shorter than the window another measure gives it; under its base's window only a warning", async () => {
+      // The base's window is the table it follows, not its own
+      // declaration: freshness-max-below-window warns (freshness v1).
+      const followed = await load(`${HEAD}
 #(materialize) freshness.window="24h"
 source: persisted is ${ROWS} -> { select: * } extend {
   #(rollup) grain=["category"] freshness.max="1h"
   measure: total is amount.sum()
 }
-`),
-      ).rejects.toThrow("shorter than its freshness.window=");
+`);
+      expect(
+         (followed.getPackageMetadata().warnings ?? []).some(
+            (w) => w.code === "freshness-max-below-window",
+         ),
+      ).toBe(true);
       await expect(
          load(`${HEAD}
 source: plain is ${ROWS} extend {
@@ -194,7 +205,7 @@ source: plain is ${ROWS} extend {
 }
 `),
       ).rejects.toThrow("shorter than its freshness.window=");
-      // A max at or past the inherited window loads.
+      // A max at or past the followed window loads.
       await load(`${HEAD}
 #(materialize) freshness.window="30m"
 source: persisted is ${ROWS} -> { select: * } extend {
@@ -370,24 +381,6 @@ source: ext is daily extend { dimension: z is 1 }
 `,
          "persist-invalid",
       ],
-      [
-         "the model file's ## freshness.fallback",
-         `${HEAD}
-## freshness.fallback="fail"
-#(materialize)
-source: m is ${ROWS} extend { dimension: big is amount > 0 }
-`,
-         "materialize-invalid",
-      ],
-      [
-         "the model file's ## materialization.freshness.fallback",
-         `${HEAD}
-## materialization.freshness.fallback="fail"
-#@ persist
-source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
-`,
-         "materialize-invalid",
-      ],
    ];
    for (const [where, model, code] of cases) {
       it(`on ${where}, with [${code}]`, async () => {
@@ -438,24 +431,6 @@ describe("any other freshness.fallback value fails the load in the places that o
    const BOGUS = "has a freshness.fallback= that is not one of live, refuse";
    const cases: [string, string, string][] = [
       [
-         "the model file's ## freshness.fallback",
-         `${HEAD}
-## freshness.fallback="bogus"
-#(materialize)
-source: m is ${ROWS} extend { dimension: big is amount > 0 }
-`,
-         "materialize-invalid",
-      ],
-      [
-         "the model file's ## materialization.freshness.fallback",
-         `${HEAD}
-## materialization.freshness.fallback="bogus"
-#@ persist
-source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
-`,
-         "materialize-invalid",
-      ],
-      [
          "a source served through its persisted base, as #@ freshness",
          `${HEAD}
 #@ persist freshness.window="1h"
@@ -486,45 +461,29 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       ).rejects.toThrow(BOGUS);
    });
 
-   it("folds a served-through source's own live or stale_ok under the base's refuse: the strictest wins", async () => {
-      for (const fallback of ["live", "stale_ok"] as const) {
-         const pkg = await load(`${HEAD}
-#@ persist freshness.window="1h" freshness.fallback="stale_ok"
+   it("no longer folds a served-through source's own fallback into its base's table", async () => {
+      const pkg = await load(`${HEAD}
+#@ persist freshness.window="1h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
-#@ freshness.fallback="${fallback}"
+#@ freshness.fallback="refuse"
 source: ext is daily extend { dimension: z is 1 }
 `);
-         const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
-            (s) => s.name === "daily",
-         );
-         // The base's retired stale_ok reads as refuse, and the strictest
-         // fallback on the table wins, whatever the extension declares.
-         expect(daily?.freshness?.fallback).toBe("refuse");
-      }
+      const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
+         (s) => s.name === "daily",
+      );
+      // The extension follows the table; its own refuse is reported, not read.
+      expect(daily?.freshness).toEqual({ window: "1h" });
+      expect(
+         (pkg.getPackageMetadata().warnings ?? []).some(
+            (w) => w.code === "freshness-key-on-follower",
+         ),
+      ).toBe(true);
    });
 });
 
 describe("an invalid freshness.window fails the load in the places that once dropped it", () => {
    const WINDOW = "has a freshness.window= that is not a positive duration";
    const cases: [string, string, string][] = [
-      [
-         "the model file's ## freshness.window",
-         `${HEAD}
-## freshness.window="a day"
-#(materialize)
-source: m is ${ROWS} extend { dimension: big is amount > 0 }
-`,
-         "materialize-invalid",
-      ],
-      [
-         "the model file's ## materialization.freshness.window",
-         `${HEAD}
-## materialization.freshness.window="0h"
-#@ persist
-source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
-`,
-         "materialize-invalid",
-      ],
       [
          "a source served through its persisted base, as #@ freshness",
          `${HEAD}
@@ -570,7 +529,21 @@ source: ext is daily extend { dimension: z is 1 }
       const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
          (s) => s.name === "daily",
       );
-      expect(daily?.freshness?.window).toBe("30m");
+      // The extension's 30m and the model file's 12h are not read.
+      expect(daily?.freshness?.window).toBe("1h");
+   });
+
+   it("reports, but no longer fails on, an invalid model-file ## freshness", async () => {
+      const pkg = await load(`${HEAD}
+## freshness.window="a day"
+#(materialize)
+source: m is ${ROWS} extend { dimension: big is amount > 0 }
+`);
+      expect(
+         (pkg.getPackageMetadata().warnings ?? []).some(
+            (w) => w.code === "freshness-key-unknown",
+         ),
+      ).toBe(true);
    });
 });
 

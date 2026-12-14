@@ -1049,6 +1049,7 @@ function loadVerdictProblems(
          versionScoped:
             ctx.pkg.getPackageMetadata().scope === "version" &&
             ctx.pkg.getVersionId() !== undefined,
+         materialization: ctx.pkg.getPackageMetadata().materialization,
       },
    );
    return [

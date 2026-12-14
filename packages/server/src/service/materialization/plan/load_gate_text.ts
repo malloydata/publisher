@@ -40,6 +40,14 @@ import {
    persistTableTarget,
 } from "./eligibility_collect";
 import type { IncrementalDeclaration } from "../domain/incremental";
+import type { FreshnessFacts } from "../domain/freshness_facts";
+import {
+   freshnessCheckFindings,
+   type CheckedMaterialization,
+   type FreshnessCheckFinding,
+   type IndexFreshnessFact,
+   type ScheduleGap,
+} from "./freshness_checks";
 import type {
    ModelGateLines,
    PersistedQueryName,
@@ -69,6 +77,8 @@ interface GatedPlan {
    persistedQueries?: Readonly<Record<string, PersistedQueryName>>;
    /** The models' own lines, as the plan collected them from the files. */
    modelGateLines?: Partial<ModelGateLines>;
+   /** What the freshness checks read beside the plan. */
+   freshnessFacts?: FreshnessFacts;
 }
 
 /** How this deployment judges the plan. */
@@ -339,6 +349,28 @@ export function collisionGateLines(
    return collisions.map((c) =>
       codedLine(c.enforced, MATERIALIZATION_TABLE_COLLISION_CODE),
    );
+}
+
+/**
+ * The freshness checks over a derived plan (plan/freshness_checks.ts): each
+ * a package warning for one release, beside {@link planCollisions}. When
+ * they fail the load, {@link loadGateText} takes the `enforceable` ones as
+ * lines, as it takes the collisions; a structural chain link stays a
+ * warning.
+ */
+export function freshnessGateFindings(
+   gated: Pick<GatedPlan, "plan" | "freshnessFacts">,
+   materialization: CheckedMaterialization | null | undefined,
+   indexes: readonly IndexFreshnessFact[] = [],
+   scheduleGap?: ScheduleGap,
+): FreshnessCheckFinding[] {
+   return freshnessCheckFindings({
+      ...(scheduleGap ? { scheduleGap } : {}),
+      plan: gated.plan,
+      ...(gated.freshnessFacts ? { facts: gated.freshnessFacts } : {}),
+      indexes,
+      materialization: materialization ?? null,
+   });
 }
 
 /**

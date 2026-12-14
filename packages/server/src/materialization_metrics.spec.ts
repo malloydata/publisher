@@ -730,9 +730,21 @@ describe("labels filled from runtime values", () => {
          .filter(([, why]) => why === PLAN_WARNING)
          .map(([c]) => c);
       expect(planWarnings).toEqual([GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE]);
+      // The freshness checks are planner package warnings too, written in
+      // plan/freshness_checks.ts and listed through the package's
+      // warnings, never annotationFindingWarnings.
+      const freshnessChecks = Object.entries(OTHER_WARNING_CODES)
+         .filter(([, why]) => why === FRESHNESS_CHECK)
+         .map(([c]) => c);
+      expect(freshnessChecks).toHaveLength(7);
       const { literals } = codeSites();
       for (const [code, why] of Object.entries(OTHER_WARNING_CODES)) {
-         if (why === SET_ASIDE || why === PLAN_WARNING) continue;
+         if (
+            why === SET_ASIDE ||
+            why === PLAN_WARNING ||
+            why === FRESHNESS_CHECK
+         )
+            continue;
          for (const file of literals.get(code) ?? []) {
             expect([code, COUNTED_PRODUCER.test(file)]).toEqual([code, false]);
          }
@@ -1007,6 +1019,8 @@ const RUN_CHECK = "an incremental build's check, found by a run";
 const BOUND = "a warning on what is bound, found by a build or a bind";
 const PLAN_WARNING =
    "a planner's package warning, listed beside the findings, not one of them";
+const FRESHNESS_CHECK =
+   "a freshness check's package warning (plan/freshness_checks.ts), about how settings fit together";
 
 /**
  * The codes a producer writes that the annotation-findings metric never
@@ -1029,6 +1043,17 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "materialize-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
+   // The freshness checks (plan/freshness_checks.ts): package warnings
+   // about how a package's freshness settings fit together.
+   "freshness-schedule-with-window": FRESHNESS_CHECK,
+   "freshness-reader-fresher-than-input": FRESHNESS_CHECK,
+   "freshness-key-on-follower": FRESHNESS_CHECK,
+   "freshness-shared-table-mismatch": FRESHNESS_CHECK,
+   "freshness-max-below-window": FRESHNESS_CHECK,
+   "freshness-fallback-not-allowed": FRESHNESS_CHECK,
+   "freshness-max-below-schedule-gap": FRESHNESS_CHECK,
+   "materialization-key-unknown":
+      "a publisher.json check on the package's warnings, not an annotation",
    "materialization-plan-rederive-failed":
       "a re-derivation of the build plan a run asked for that failed",
 };
