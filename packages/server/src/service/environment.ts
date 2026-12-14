@@ -3928,6 +3928,21 @@ export class Environment {
     */
    private readonly appliedGenerations = new Map<string, number>();
    /**
+    * The refusals each version's applied binding records set, by
+    * `<package>@<version>` and then by handle key: a host's refusal stands
+    * until a newer record heals it, so every load and re-check of the
+    * version applies them again over its own check (docs/inputs.md, §3).
+    * Beside {@link appliedGenerations}, and forgotten with it.
+    */
+   private readonly hostRefusals = new Map<
+      string,
+      {
+         /** The content they were set on: never another content's. */
+         contentHash: string | undefined;
+         verdicts: Map<string, InputVerdict>;
+      }
+   >();
+   /**
     * Each version's copy a load compiled and accepted, by
     * `<package>@<version>`, until a later load replaces it: a record applied
     * after the load's generation check, while the copy is not yet in the
@@ -4507,6 +4522,24 @@ export class Environment {
       // its last load reached them for.
       const prior = this.lastVerdicts.get(key);
       const forContent = contentHash ?? prior?.contentHash;
+      // A refusal stands until a newer record heals it: every later load of
+      // the version applies it again over its own check.
+      const held = this.hostRefusals.get(key);
+      const refusals = new Map(
+         held && held.contentHash === forContent ? held.verdicts : [],
+      );
+      for (const [k, v] of verdicts) {
+         if (v.verdict === "refused") refusals.set(k, v);
+         else refusals.delete(k);
+      }
+      if (refusals.size > 0) {
+         this.hostRefusals.set(key, {
+            contentHash: forContent,
+            verdicts: refusals,
+         });
+      } else {
+         this.hostRefusals.delete(key);
+      }
       if (appliedTo) {
          const now = appliedTo.getInputVerdicts();
          if (now) {
@@ -4560,6 +4593,31 @@ export class Environment {
    }
 
    /**
+    * Apply the refusals `version`'s binding records set to `loaded` again,
+    * after a load's or a re-check's own check: that check reads each input
+    * fresh and would heal a handle the host refused, while the version still
+    * reports the generation that refused it. A host's heal is not applied
+    * again: a handle this server's own check refuses stays refused.
+    */
+   private reapplyHostRefusals(
+      packageName: string,
+      version: { versionId: string; contentHash?: string },
+      loaded: Package,
+   ): void {
+      const held = this.hostRefusals.get(
+         versionInputsKey(packageName, version.versionId),
+      );
+      if (
+         !held ||
+         (held.contentHash !== undefined &&
+            held.contentHash !== version.contentHash)
+      ) {
+         return;
+      }
+      loaded.applyRecordedVerdicts(held.verdicts, new Date());
+   }
+
+   /**
     * Forget what this server holds of a version's binding record: its
     * applied generation, the verdicts a later load keeps, and its compiled
     * copy. For a version whose row is gone, or a publish refused before its
@@ -4568,6 +4626,7 @@ export class Environment {
    private forgetBindingRecord(packageName: string, versionId: string): void {
       const key = versionInputsKey(packageName, versionId);
       this.appliedGenerations.delete(key);
+      this.hostRefusals.delete(key);
       this.lastVerdicts.delete(key);
       this.compiledCopies.delete(key);
    }
@@ -4580,6 +4639,7 @@ export class Environment {
       );
       for (const map of [
          this.appliedGenerations,
+         this.hostRefusals,
          this.lastVerdicts,
          this.compiledCopies,
          this.queryRecheckAt,
@@ -5343,6 +5403,9 @@ export class Environment {
             );
          }
          loaded.setLoadedContractLocation(inputs.location);
+         // A host's refusal stands over this load's own check until a newer
+         // record heals it (an eviction's reload never heals it).
+         this.reapplyHostRefusals(packageName, version, loaded);
          // Kept past an eviction, for the next load's check that does not
          // finish.
          const keepVerdicts = (
@@ -5360,14 +5423,16 @@ export class Environment {
          keepVerdicts(loaded.getInputVerdicts());
          // A manifest bind checks the copy's inputs again: what it reached is
          // kept too, while this copy is the one served.
-         loaded.setInputVerdictsListener((verdicts) => {
+         loaded.setInputVerdictsListener(() => {
+            // A host's refusal stands over the bind's check too.
+            this.reapplyHostRefusals(packageName, version, loaded);
             if (
                this.versionService?.cache.peek(
                   packageName,
                   version.versionId,
                ) === loaded
             ) {
-               keepVerdicts(verdicts);
+               keepVerdicts(loaded.getInputVerdicts());
                // A refusal or heal in place starts or stops its timer.
                this.reconcileRefusedRecheck(packageName, loaded);
             }

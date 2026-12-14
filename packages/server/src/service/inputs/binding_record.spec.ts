@@ -29,6 +29,8 @@ import {
 } from "./binding_record";
 import type { LoadFinding } from "./binding_check";
 import * as refusal from "./refusal";
+import { unrecordedAudit } from "../access_record";
+import { QueryPrivileges } from "../model_query_request";
 
 const ENV_ID = "env-1";
 const ENV_NAME = "testEnv";
@@ -394,6 +396,62 @@ describe("a host's push of a version's binding record", () => {
          verdicts.mockRestore();
       }
    });
+
+   it("keeps a host's refusal across an eviction whose reload's check finishes, until a newer record heals it", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const controller = controllerFor(env);
+      const timers = refusedRechecksOf(env);
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      await controller.putInputs(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         record(1, connectionName, handle, "refused"),
+      );
+      expect(loaded.refusedInputCount()).toBe(1);
+      /** Memory pressure takes the copy, and the next request loads it again. */
+      const evictAndReload = async (): Promise<Package> => {
+         env.getVersionService()!.cache.evict(PKG, "1.0.0");
+         (
+            env as unknown as { compiledCopies: Map<string, unknown> }
+         ).compiledCopies.delete(key);
+         return version(env, "1.0.0");
+      };
+      const reloaded = await evictAndReload();
+      expect(reloaded).not.toBe(loaded);
+      // Its own check read the table and passed it; the host's refusal
+      // stands, under the generation the replica still reports.
+      const inputs = await controller.getInputs(ENV_NAME, PKG, "1.0.0");
+      expect(inputs.appliedGeneration).toBe(1);
+      expect(inputs.inputs[0]).toMatchObject({
+         verdict: "refused",
+         reason: "refused",
+      });
+      expect(reloaded.refusedInputCount()).toBe(1);
+      await expect(
+         reloaded
+            .getModel("model.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query: "run: t -> { aggregate: n is count() }" },
+               QueryPrivileges.of({ bypassFilters: true }),
+            ),
+      ).rejects.toThrow();
+      // The host owns it: no timer re-checks it (0.25.1).
+      expect(timers.has(key)).toBe(false);
+      // A route re-check keeps it too.
+      const rechecked = await env.recheckVersion(PKG, "1.0.0", "route");
+      expect(rechecked.refusedInputCount()).toBe(1);
+      // A newer record heals it, and a later reload keeps it healed.
+      await controller.putInputs(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         record(2, connectionName, handle, "bound"),
+      );
+      expect(rechecked.refusedInputCount()).toBe(0);
+      expect((await evictAndReload()).refusedInputCount()).toBe(0);
+   }, 60_000);
 
    it("keeps the timed re-check of a missing table its own check refused when a push refuses it too", async () => {
       const { env, loaded, connectionName, handle } = await refusedHere();

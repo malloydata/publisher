@@ -346,7 +346,11 @@ or refused.
   reads, the refusal walk and the binding check ([Appendix B](#appendix-b-where-bindings-and-contracts-must-reach)).
 - **A local refuse or heal is reported with the applied generation.** A later load or re-check
   reads each input fresh: it decides each handle it can read, and a handle it cannot fully read
-  keeps the verdict the record set. `GET …/inputs` and `POST …/checks` answer `appliedGeneration`
+  keeps the verdict the record set. **A refusal the record set stands** over that check, on every
+  later load (an eviction's reload among them) and re-check, until a newer record heals it
+  (0.25.2; before, a load whose check passed healed it while the replica still reported the
+  generation that refused it). A heal the record set is not applied again: a handle the load's own
+  check refuses stays refused. `GET …/inputs` and `POST …/checks` answer `appliedGeneration`
   beside the rows, and `/status` carries it on each version's entry and each `degraded` entry,
   so the host records the replica's report and routes to a replica once it reports the generation
   it sent ([§9](#9-decided-and-open), item 30).
