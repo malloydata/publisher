@@ -27,7 +27,10 @@ import type { components } from "../api";
 import { BadRequestError } from "../errors";
 import { managedSchemas, normalizeReadableSchemas } from "./connection_type";
 import { connectionDialectOf } from "./dialects";
-import { destinationSchemaOf } from "./materialization/domain/storage_table_path";
+import {
+   DEFAULT_DESTINATION_SCHEMA,
+   destinationSchemaOf,
+} from "./materialization/domain/storage_table_path";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -92,14 +95,34 @@ export function destinationOverlaps(
    return out;
 }
 
-/** Refuses a connection whose `readableSchemas` lists a schema a destination on its catalog builds into: a destination's schema is never listed there (a managed connection over the catalog reads it without the entry, `withExtractSchemas`). */
+/**
+ * Refuses a destination whose build schema a managed connection on its catalog
+ * also reads as the database's own: a `readableSchemas` entry naming it, or
+ * `main`, which a destination with no `destinationSchema` builds into and
+ * every managed connection reads (docs/ducklake.md). Such a schema would hold
+ * Publisher's tables and the database's own at once, so neither a listing nor
+ * model text's read scope (`withExtractSchemas`, K-5) could tell them apart.
+ */
 export function refuseListedDestinationSchema(
    connections: readonly ApiConnection[],
    destinations: readonly ApiConnection[],
 ): void {
-   const listed = destinationOverlaps(connections, destinations).find(
-      (overlap) => overlap.listsDestinationSchema,
+   const overlaps = destinationOverlaps(connections, destinations);
+   const managed = new Set(
+      connections.filter((c) => c.managed === true).map((c) => c.name ?? ""),
    );
+   const inMain = overlaps.find(
+      (overlap) =>
+         overlap.sameCatalog &&
+         managed.has(overlap.connection) &&
+         overlap.schema.toLowerCase() === DEFAULT_DESTINATION_SCHEMA,
+   );
+   if (inMain) {
+      throw new BadRequestError(
+         `Storage destination "${inMain.destination}" builds into schema "${inMain.schema}" of the catalog managed connection "${inMain.connection}" reads as the database's own: a destination that shares its catalog with a managed connection sets ducklakeConnection.destinationSchema to a schema of its own, not main. Set destinationSchema (create the schema first with PUT /catalogs/{catalog}/schemas/{schema}).`,
+      );
+   }
+   const listed = overlaps.find((overlap) => overlap.listsDestinationSchema);
    if (listed) {
       throw new BadRequestError(
          `Connection "${listed.connection}" lists schema "${listed.listsDestinationSchema}" in readableSchemas, which storage destination "${listed.destination}" builds into: a destination's schema is never listed in readableSchemas (a managed connection over its catalog reads it without the entry). Remove it from readableSchemas.`,
