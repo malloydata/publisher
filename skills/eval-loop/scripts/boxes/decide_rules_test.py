@@ -242,6 +242,63 @@ class DecideQuality(unittest.TestCase):
         self.assertEqual(d(self.KEPT, flips={"q1": "gained by c1"})["explain"], {"flip": ["q1"]})
         self.assertEqual(d(self.KEPT, flips={"q1": "gained by c1"})["reason"], "needs_reason")
 
+    def reviewers_case(self, base_h=(2, 0, 2), cand_h=(0, 2, 2), **kw):
+        """Working 0 of 2 -> 2 of 2, and a held-out question h, read as a confirm check reads it (final)."""
+        from boxes import keep_answer
+        return keep_answer.keep({"w": "dev", "h": "holdout"}, {"w": (0, 2, 2), "h": base_h},
+                                {"w": (2, 0, 2), "h": cand_h}, ["w", "h"], ["w"], candidates=2, final=True, **kw)
+
+    def test_an_unresolved_held_out_question_is_undecided_at_confirm_never_kept(self):
+        # The outside review of 2026-12-14, P1-1: held-out 2 of 2 before and 0 of 2 with the edits. The
+        # holdout rule could not say (a stable pass needs three base tries) and the confirm said KEPT, for
+        # edits kept at search and for any other: an unread condition read as passed.
+        from boxes import keep_answer
+        r = self.reviewers_case()
+        self.assertIsNone(r["rules"][keep_answer.HOLDOUT_RULE]["ok"])
+        self.assertEqual(r["heldOutShort"], {"h": 1})
+        for search_kept in (True, False):
+            d = dr.confirm_quality(r, search_kept=search_kept)
+            self.assertEqual((d["result"], d["reason"], d["rerun"]),
+                             ("undecided", "held_out_short", {"baseline": {"h": 1}}), search_kept)
+            self.assertEqual(d["detail"], "1 held-out question passed every try before and failed with the edits, "
+                                          "and had too few tries before to say it always passed: 1 more try of it "
+                                          "on the model before the edits would settle it (h)")
+        self.assertEqual(dr.REASONS["held_out_short"][0], "undecided")
+
+    def test_the_missing_tries_settle_it_either_way(self):
+        # One more base try: a third pass makes it a stable pass that broke; a fail shows it was never stable.
+        broke = dr.confirm_quality(self.reviewers_case(base_h=(3, 0, 3)), search_kept=False)
+        self.assertEqual((broke["result"], broke["reason"]), ("dropped", "no_held_out_question_broke"))
+        fine = dr.confirm_quality(self.reviewers_case(base_h=(2, 1, 3)), search_kept=False)
+        self.assertEqual((fine["result"], fine["reason"], fine.get("rerun")), ("kept", "confirm_held", None))
+
+    def test_every_condition_the_confirm_reads_is_three_valued(self):
+        ok, no = {"ok": True, "detail": ""}, {"ok": None, "detail": "could not be read"}
+        full = {"score rises": ok, "no held-out question broke": ok, "regressions": ok}
+        cq = lambda rules_, score=None, **kw: dr.confirm_quality(  # noqa: E731
+            {"rules": rules_, "score": score or {"lost": [], "net": 1}, **kw.pop("more", {})}, **kw)
+        # An unread score: kept neither for a gain it did not show nor for no harm.
+        d = cq({**full, "score rises": no}, search_kept=False)
+        self.assertEqual((d["result"], d["reason"], d.get("rerun")), ("undecided", "score_unread", None))
+        self.assertIn("could not be read", d["detail"])
+        # Edits kept at search are kept when no question was lost: a question that passed before and got no
+        # verdict with them (the regressions rule, unread) may have been lost.
+        self.assertEqual(cq({**full, "regressions": no}, search_kept=True)["reason"], "regressions")
+        self.assertEqual(cq({**full, "regressions": no}, search_kept=False)["result"], "kept")
+        # A doubted golden the holdout or the score hinges on: a person repairs it first.
+        for rule in ("no held-out question broke", "score rises"):
+            d = cq({**full, rule: no}, search_kept=False, more={"doubtedGoldens": ["h"], "haltWhy": "hinges"})
+            self.assertEqual((d["result"], d["reason"]), ("undecided", "doubted_golden"), rule)
+        # A rule the result does not hold was not read either.
+        d = cq({"score rises": ok}, search_kept=False)
+        self.assertEqual((d["result"], d["reason"]), ("undecided", "held_out_short"))
+        # A failed condition still drops it, whatever else is unread.
+        d = cq({**full, "score rises": {"ok": False, "detail": "net +0"}, "no held-out question broke": no},
+               search_kept=False)
+        self.assertEqual((d["result"], d["reason"]), ("dropped", "score_rises"))
+        for code in ("held_out_short", "score_unread"):
+            self.assertEqual(dr.REASONS[code][0], "undecided")
+
     def test_rerun_plan_is_one_for_both_paths(self):
         self.assertEqual(dr.rerun_plan({"a": 4, "b": 1}), [["a", "b"], ["a"], ["a"]])
         self.assertEqual(dr.rerun_plan({}), [])
@@ -250,14 +307,16 @@ class DecideQuality(unittest.TestCase):
         # The paid run's confirm check: net 0, nothing lost, no holdout.
         rules = {"score rises": {"ok": False, "detail": "net +0"}, "no held-out question broke": {"ok": True}}
         flat = {"gained": [], "lost": [], "net": 0}
-        kept = dr.confirm_quality(rules, flat, search_kept=True)
+        cq = lambda rules_, score, **kw: dr.confirm_quality({"rules": rules_, "score": score}, **kw)  # noqa: E731
+        kept = cq(rules, flat, search_kept=True)
         self.assertEqual((kept["result"], kept["reason"]), ("kept", "search_gain_held"))
-        self.assertEqual(dr.confirm_quality(rules, flat, search_kept=False)["reason"], "score_rises")
-        lost = dr.confirm_quality(rules, {**flat, "lost": ["q3"]}, search_kept=True)
+        self.assertEqual(cq(rules, flat, search_kept=False)["reason"], "score_rises")
+        lost = cq(rules, {**flat, "lost": ["q3"]}, search_kept=True)
         self.assertEqual((lost["result"], lost["reason"], lost["detail"]), ("dropped", "lost_at_confirm", "lost q3"))
         held = {**rules, "no held-out question broke": {"ok": False, "detail": "h1"}}
-        self.assertEqual(dr.confirm_quality(held, flat, search_kept=True)["reason"], "no_held_out_question_broke")
-        self.assertEqual(dr.confirm_quality({"score rises": {"ok": True}}, {"net": 2}, search_kept=False),
+        self.assertEqual(cq(held, flat, search_kept=True)["reason"], "no_held_out_question_broke")
+        self.assertEqual(cq({"score rises": {"ok": True}, "no held-out question broke": {"ok": True}}, {"net": 2},
+                            search_kept=False),
                          {"result": "kept", "reason": "confirm_held",
                           "detail": "the score rises and no held-out question broke"})
         # Every decision ends with a reason, a kept one too, and each kept code is a kept reason with words.

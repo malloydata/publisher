@@ -3878,6 +3878,25 @@ class SearchFirstTest(Base):
         self.assertEqual(st["base_candidate"], f"{wf}_c2")
         self.assertEqual(record.base_check(record.State.load(self.out))[0], 1)
 
+    def test_an_answer_check_that_could_not_read_the_holdout_neither_keeps_nor_drops_the_search_edits(self):
+        # The same class at R decide of an answer edit: its check also decides the edits kept at search
+        # beneath it, and an unread holdout rule read as "lost no question: kept".
+        wf = self.kept_at_search()
+        self.R("candidate", "--targets", "q4", "--title", "a definition")
+        self.served = "c3"
+        self.fake.accept_rc = 5
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"},
+                                  "no held-out question broke": {"ok": None, "detail": "hinges on a doubted golden: q7"}}
+        self.fake.accept_extra = {"doubtedGoldens": ["q7"], "haltWhy": "the holdout drops only on the doubted question(s)"}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q4"], "lost": [], "net": 1}
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        st = self.state()
+        self.assertEqual([st["candidates"][n]["last"] for n in "123"], ["kept", "kept", "undecided"])
+        self.assertEqual(st.get("confirmed") or [], [])
+        self.assertIn(f"the edits kept at search ({wf}_c1, {wf}_c2) are not confirmed by {wf}_c3's answer check: "
+                      f"undecided", self.err)
+        self.assertEqual(record.confirm_due(record.State.load(self.out)), [f"{wf}_c1", f"{wf}_c2"])
+
     def test_a_combined_check_that_loses_a_question_drops_every_edit_it_measured_and_says_how_to_split(self):
         wf = self.kept_at_search()
         st = self.answer_edit_checked(wf, lost=["q5"])
@@ -4257,6 +4276,129 @@ class SelectionTest(SelectionBase):
         self.assertEqual(events[(f"{wf}_c1", "dropped")]["reason"], "no_held_out_question_broke")
         self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
         self.assertIn("no candidate is kept", self.refused("pr", "--url", "https://x/pull/9"))
+
+    # The outside review of 2026-12-14, P1-1: a held-out question that passed 2 of 2 before and failed 2 of 2
+    # with the edits left the holdout rule unread (a stable pass needs three base tries), and the confirm
+    # check said kept. It is undecided now, and R reruns the question on the base to settle it.
+    UNREAD = {"score rises": {"ok": True, "detail": "net +1"},
+              "no held-out question broke": {"ok": None, "detail": "undecided: too few base tries: s07"}}
+
+    def confirm_measured(self, short=None):
+        wf = self.kept_on_focus()
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rules = dict(self.UNREAD)
+        self.fake.accept_extra = {"heldOutShort": {"s07": 1} if short is None else short}
+        return wf
+
+    def serving(self):
+        """R can serve each model itself: every serve is recorded, and the checks of the served model pass."""
+        from unittest import mock
+        served = []
+        patches = [mock.patch.object(record, "serve_as", lambda a, st, side, who, tree: served.append(side) or True),
+                   mock.patch.object(record, "served_guards", lambda a, st, role: None),
+                   mock.patch.object(record, "wait_for_index", lambda a, st: None)]
+        for x in patches:
+            x.start()
+            self.addCleanup(x.stop)
+        return served
+
+    def test_an_unread_holdout_at_the_confirm_check_reruns_it_on_the_base_and_then_decides(self):
+        wf = self.confirm_measured()
+        served = self.serving()
+        # The third base try passes: a stable pass that broke. Accept says so once it reads the rerun.
+        def third_try_passed():
+            self.fake.accept_rc = 1
+            self.fake.accept_rules = {**self.UNREAD, "no held-out question broke": {"ok": False, "detail": "s07"}}
+            self.fake.accept_extra = {}
+        self.fake.after_run = third_try_passed
+        self.R("decide")
+        rerun = self.runs()[-1]
+        self.assertEqual((rerun[rerun.index("--label") + 1], self.only(rerun)), (f"q-{wf}-k3r1b1", ["s07"]))
+        # The base is served for the rerun, then the kept edits again.
+        self.assertEqual(served, ["baseline", "candidate"])
+        row = self.measurement(f"q-{wf}-k3r1b1")
+        self.assertEqual((row["role"], row["candidate_id"], row["selection"], row["rerun"], row["full"]),
+                         ("baseline", "", "rerun", "1", "false"))
+        self.assertEqual(json.loads(row["selection_params"])["confirm_check"], 3)
+        accept = [c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]][-1]
+        bases = [pathlib.Path(accept[i + 1]).name for i, w in enumerate(accept) if w == "--baseline"]
+        self.assertEqual(bases, [f"q-{wf}-1a", f"q-{wf}-1b", f"q-{wf}-k3r1b1"])
+        self.assertEqual((self.state()["confirm"]["decided"], self.state()["candidates"]["1"]["last"]),
+                         ("dropped", "dropped"))
+        # Held-out questions are counted, never shown: the line names no answer.
+        self.assertIn("rerunning 1 held-out question(s) on the model before the edits, round 1 of 2", self.err)
+
+    def test_a_base_try_that_fails_shows_it_never_always_passed_and_the_edits_are_kept(self):
+        self.confirm_measured()
+        self.serving()
+        def third_try_failed():
+            self.fake.accept_rules = {**self.UNREAD, "no held-out question broke": {"ok": True}}
+            self.fake.accept_extra = {}
+        self.fake.after_run = third_try_failed
+        self.R("decide")
+        self.assertEqual(self.state()["confirm"]["decided"], "kept")
+        self.assertNotIn("undecided", self.state()["confirm"])
+
+    def test_still_unread_after_the_rerun_rounds_it_is_undecided_and_no_pull_request_carries_it(self):
+        wf = self.confirm_measured()
+        self.serving()
+        before = len(self.runs())
+        self.assertEqual(self.R("decide")[0], 0)
+        # Two rounds of reruns, the existing limit (decide_rules.MAX_RERUN_ROUNDS), and no third.
+        labels = [c[c.index("--label") + 1] for c in self.runs()[before:]]
+        self.assertEqual(labels, [f"q-{wf}-k3r1b1", f"q-{wf}-k3r2b1"])
+        cf = self.state()["confirm"]
+        self.assertEqual((cf["decided"], cf["undecided"]["reason"], cf["rounds"], cf["reruns"]),
+                         (None, "held_out_short", 2, labels))
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        self.assertIn("confirm check 3: undecided: a held-out question that passed every try before failed with "
+                      "the edits and had too few tries before to say it always passed", self.err)
+        self.assertIn("are neither confirmed nor dropped, and nothing goes in a pull request on this check. Next: "
+                      "the 2 rounds of reruns are used", self.err)
+        events = [(r["candidate_id"], r["event"]) for r in self.rows("opt_candidate_event__")]
+        self.assertNotIn((f"{wf}_c1", "dropped"), events)
+        self.assertIn("confirm check", self.refused("pr", "--url", "https://x/pull/9"))
+        # Deciding again runs nothing more and says the same.
+        self.R("decide")
+        self.assertEqual(len(self.runs()), before + 2)
+        # R show and R end say the kept edits are not confirmed, where they said "open a pull request".
+        waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertTrue(waits[0].startswith(f"The kept edits ({wf}_c1) are not confirmed: confirm check 3 is "
+                                            f"undecided"), waits)
+        self.R("end")
+        self.assertIn("No pull request carries them until a confirm check keeps them: report them as not "
+                      "confirmed.", self.err)
+        self.assertNotIn("open one and run R pr", self.err)
+
+    def test_when_r_cannot_serve_the_base_nothing_is_rerun_and_it_is_undecided(self):
+        self.confirm_measured()
+        before = len(self.runs())
+        self.R("decide")
+        self.assertEqual(len(self.runs()), before)
+        self.assertEqual((self.state()["confirm"]["decided"], self.state()["confirm"]["undecided"]["reason"]),
+                         (None, "held_out_short"))
+        self.assertIn("R could not serve each model itself here, so the reruns that would settle it were not run",
+                      self.err)
+
+    def test_no_auto_names_the_reruns_and_runs_none(self):
+        self.confirm_measured()
+        self.serving()
+        before = len(self.runs())
+        self.R("decide", "--no-auto")
+        self.assertEqual(len(self.runs()), before)
+        self.assertIn("R decide again without --no-auto runs the reruns that would settle it", self.err)
+
+    def test_an_unread_score_or_a_doubted_golden_is_undecided_with_no_rerun(self):
+        self.confirm_measured(short={})
+        self.serving()
+        self.fake.accept_rules = {"score rises": {"ok": None, "detail": "hinges on a doubted golden"},
+                                  "no held-out question broke": {"ok": True}}
+        self.fake.accept_extra = {"doubtedGoldens": ["s03"], "haltWhy": "net would be above 0 without s03"}
+        before = len(self.runs())
+        self.R("decide")
+        self.assertEqual(len(self.runs()), before)
+        self.assertEqual(self.state()["confirm"]["undecided"]["reason"], "doubted_golden")
+        self.assertIn("a person repairs the doubted golden (R repair), then R decide again", self.err)
 
     def test_an_invalid_confirm_check_decides_nothing_and_is_measured_again(self):
         wf = self.kept_on_focus()

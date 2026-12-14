@@ -200,6 +200,9 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     suspect_cand: list[str] = []
     unmeasured: list[str] = []
     short_holdout: list[str] = []
+    # Each held-out question short of base tries, and how many more would make it a stable pass or show
+    # it never was one: the tries a confirm check reruns (decide_rules.confirm_quality).
+    short_tries: dict[str, int] = {}
     went_neither: list[str] = []
     regressed: set[str] = set()
     for q in answered:
@@ -241,6 +244,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
             # --final, and too few base tries to call it a stable pass.
             if split.get(q) == "holdout":
                 short_holdout.append(f"{q} (passed {bp} of {bn} before, failed {cf} of {cn} with it)")
+                short_tries[q] = max(1, nb_.get("stable_base_tries", cr.STABLE_BASE_TRIES) - bn)
         elif cf == 1:
             noise.append(f"{q} (1 of {cn})")
         if stable(q) and q not in regressed and cr.neither((cp, cf, cn)) >= regression_fails:
@@ -443,6 +447,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     return {"openTargets": [q.split(" (")[0] for q in still_open], "namedTargets": named,
             "noise": noise, "regressions": regressions, "unstableOnBoth": unstable_both,
             "heldOutBroke": [x.split(" (")[0] for x in holdout_regressions],
+            "heldOutShort": short_tries,
             "unstableAtBase": unstable_words,
             "targetsFixed": solved, "testCasesLeftOut": len(held_out), "targets": targets,
             "notDevTargets": not_dev,

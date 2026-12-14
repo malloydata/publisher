@@ -365,6 +365,10 @@
    "result": "undecided",
    "words": "not measured: the golden audit found a call that names a place a held-out golden is kept"
   },
+  "held_out_short": {
+   "result": "undecided",
+   "words": "a held-out question that passed every try before failed with the edits and had too few tries before to say it always passed"
+  },
   "keep_rule_held": {
    "result": "kept",
    "words": "its targets passed and the working questions passed more often with it and no rule failed"
@@ -444,6 +448,10 @@
   "score_rises": {
    "result": "dropped",
    "words": "the working questions did not pass more often with it: net was 0 or less"
+  },
+  "score_unread": {
+   "result": "undecided",
+   "words": "the confirm check could not read whether the score rose"
   },
   "search_gain_held": {
    "result": "kept",

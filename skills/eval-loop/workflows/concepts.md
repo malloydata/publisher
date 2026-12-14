@@ -270,7 +270,9 @@ request: `R measure`, `R measure`, `R check`, `R decide`. Against the
 baseline check, no holdout question that passed both baseline runs may fail
 both runs. Edits kept at search showed their gain there, so here they must
 lose no question. Any other edit needs net above 0. The rule is
-`confirm_quality` in `scripts/boxes/decide_rules.py`. A loss drops every edit
+`confirm_quality` in `scripts/boxes/decide_rules.py`. A condition it could
+not read leaves the check undecided, never kept
+(`../reference/keep-rule.md`, "When it cannot decide yet"). A loss drops every edit
 the check measured: their edits stack, and nothing tells which one lost. To
 find it, reopen them and confirm them again in parts
 (`../reference/keep-rule.md`, "Reopening a decided candidate"). A candidate

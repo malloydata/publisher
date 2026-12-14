@@ -22,7 +22,9 @@ result undecided, never kept.
 
 THE CONFIRM CHECK (`confirm_quality`): the kept edits together, on every
 question. Edits kept at search are kept when it loses no question; any
-other edit when the score rises.
+other edit when the score rises. Each condition it reads holds, fails or
+could not be read, and one that could not be read is never read as held:
+the result is then undecided, with what evidence is missing.
 
 THE LATENCY KEEP RULE (the replay) is `latency_keep`: kept only when its
 aimed queries were answered by a stored table, every answer was checked, no
@@ -305,6 +307,10 @@ REASONS: dict[str, tuple[str, str]] = {
     "search_gain_held": ("kept", "kept at search for what search gained and its answer check lost no question"),
     "lost_with_search_edits": ("dropped", "its answer check also measured edits kept at search and lost a question "
                                           "that passed before: nothing tells which edit lost it"),
+    # the confirm check, undecided: a condition it reads could not be read (confirm_quality)
+    "held_out_short": ("undecided", "a held-out question that passed every try before failed with the edits and "
+                                    "had too few tries before to say it always passed"),
+    "score_unread": ("undecided", "the confirm check could not read whether the score rose"),
     # quality, undecided
     "more_runs": ("undecided", "more tries are needed before the keep rule can say"),
     "targets_tried": ("undecided", "its targets had too few tries"),
@@ -468,33 +474,82 @@ DEFAULT_DETAIL = {"dropped": "a rule failed", "undecided": "more runs needed"}
 
 # The reasons confirm_quality drops the edits a confirm check measured.
 CONFIRM_DROPS = ("no_held_out_question_broke", "lost_at_confirm", "lost_with_search_edits", "score_rises")
+# The keep rule's rules a confirm check reads, by the name the rule gives each.
+CONFIRM_HOLDOUT, CONFIRM_SCORE, CONFIRM_REGRESSIONS = "no held-out question broke", "score rises", "regressions"
 
 
-def confirm_quality(rules: dict[str, dict[str, Any]], score: dict[str, Any], *,
-                    search_kept: bool) -> dict[str, Any]:
+def confirm_quality(r: dict[str, Any], *, search_kept: bool) -> dict[str, Any]:
     """The confirm check of the kept edits, decided, attended or not.
 
-    `rules` and `score` are the keep rule's result (keep_answer.keep, run with
-    --final) on every question against the baseline check. `search_kept` is
-    True when every edit it confirms was kept at its search check.
+    `r` is the keep rule's result (keep_answer.keep, run with --final) on
+    every question against the baseline check. `search_kept` is True when
+    every edit it confirms was kept at its search check.
 
     An edit kept at search already showed its gain there: search found more
     and lost nothing. Its answer check shows no harm, so it is kept when no
     question was lost (score lost) and no held-out question broke. Every
     other edit shows its gain here: the score rises (net above 0) and no
     held-out question broke.
-    Returns {"result", "reason", "detail"}; the result is kept or dropped."""
+
+    THREE VALUES. Each rule it reads holds (`ok` True), fails (False) or
+    could not be read (None, or the rule is not in the result). A rule that
+    failed drops the edits. One that could not be read never counts as held:
+    with none failed, the result is undecided, and the reason says what
+    evidence is missing:
+
+      held_out_short  a held-out question passed every try before and failed
+                      with the edits, with too few tries before to call it a
+                      stable pass. `rerun` names those questions and how many
+                      more tries of each on the model before the edits would
+                      settle it (the keep rule's `heldOutShort`): R decide
+                      runs them, inside the limit on rerun rounds.
+      doubted_golden  the holdout or the score hinges on a golden the judge
+                      doubted with the edits: a person repairs it first.
+      regressions     (edits kept at search) a question that passed every try
+                      before got no verdict with the edits, so whether it was
+                      lost is unknown.
+      score_unread    (any other edit) whether the score rose could not be
+                      read.
+
+    Returns {"result", "reason", "detail"}, and `rerun` when more tries would
+    settle it: {"baseline": {qid: tries}}."""
+    rules, score = r.get("rules") or {}, r.get("score") or {}
     lost = list(score.get("lost") or [])
-    held_out = rules.get("no held-out question broke") or {}
-    if held_out.get("ok") is False:
-        return {"result": "dropped", "reason": "no_held_out_question_broke", "detail": held_out.get("detail", "")}
+
+    def read(name: str) -> tuple[bool | None, str]:
+        rule = rules.get(name)
+        if not isinstance(rule, dict):
+            return None, f"the keep rule's result holds no \"{name}\" rule"
+        return rule.get("ok"), str(rule.get("detail") or "")
+    (held, held_why), (rises, rises_why) = read(CONFIRM_HOLDOUT), read(CONFIRM_SCORE)
+    # A failed condition first: nothing unread can undo it.
+    if held is False:
+        return {"result": "dropped", "reason": "no_held_out_question_broke", "detail": held_why}
+    if search_kept and lost:
+        return {"result": "dropped", "reason": "lost_at_confirm", "detail": f"lost {', '.join(lost)}"}
+    if not search_kept and rises is False:
+        return {"result": "dropped", "reason": "score_rises", "detail": f"score rises: {rises_why}"}
+    # Then a condition that could not be read: undecided, with what is missing.
+    doubted = bool(r.get("doubtedGoldens"))
+    if held is not True:
+        short = {q: int(n) for q, n in (r.get("heldOutShort") or {}).items()}
+        if doubted and not short:
+            return {"result": "undecided", "reason": "doubted_golden", "detail": r.get("haltWhy") or held_why}
+        n, tries = len(short), sum(short.values())
+        said = (f"{n} held-out question{'' if n == 1 else 's'} passed every try before and failed with the edits, "
+                f"and had too few tries before to say {'it' if n == 1 else 'they'} always passed: {tries} more "
+                f"{'try' if tries == 1 else 'tries'} of {'it' if n == 1 else 'them'} on the model before the edits "
+                f"would settle it ({', '.join(sorted(short))})" if short else held_why)
+        return {"result": "undecided", "reason": "held_out_short", "detail": said,
+                **({"rerun": {"baseline": short}} if short else {})}
     if search_kept:
-        if lost:
-            return {"result": "dropped", "reason": "lost_at_confirm", "detail": f"lost {', '.join(lost)}"}
+        gone, gone_why = read(CONFIRM_REGRESSIONS)
+        if gone is None and CONFIRM_REGRESSIONS in rules:
+            return {"result": "undecided", "reason": "regressions", "detail": gone_why}
         return {"result": "kept", "reason": "search_gain_held", "detail": "lost no question"}
-    if (rules.get("score rises") or {}).get("ok") is False:
-        return {"result": "dropped", "reason": "score_rises",
-                "detail": f"score rises: {rules['score rises'].get('detail', '')}"}
+    if rises is not True:
+        return {"result": "undecided", "reason": "doubted_golden" if doubted else "score_unread",
+                "detail": (r.get("haltWhy") if doubted else "") or rises_why}
     return {"result": "kept", "reason": KEPT_REASON["confirm"],
             "detail": "the score rises and no held-out question broke"}
 

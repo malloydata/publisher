@@ -168,6 +168,29 @@ Under `eval.py optimize` nobody can do that, so the candidate is undecided
 Rerunning is measurement, never the fix (`../workflows/improve-quality.md`,
 2.1).
 
+**The confirm check cannot always decide either.** Its rule
+(`decide_rules.confirm_quality`) reads each condition as held, failed or not
+read. A condition it could not read is never read as held: the check is then
+**undecided**, neither kept nor dropped, and its reason says what evidence is
+missing.
+
+- A held-out question passed every try before and failed with the edits, and
+  had too few tries before to say it always passed (`held_out_short`). The
+  baseline check runs twice and a stable pass needs 3 tries. `R decide` reruns
+  those questions on the model before the edits, inside the same 2 rounds,
+  when it can serve each model, and decides again. A third pass means the
+  question broke and the edits are dropped. A fail means it never always
+  passed. Still short after 2 rounds, it stays undecided. You see the ids and
+  the counts, never the answers.
+- The holdout or the score hinges on a doubted golden (`doubted_golden`): a
+  person repairs it first.
+- Whether the score rose could not be read (`score_unread`), or, for edits
+  kept at search, a question that passed before got no verdict with them
+  (`regressions`).
+
+An undecided confirm check confirms nothing. The kept edits stay kept and not
+confirmed, `R pr` refuses them, and `R show` and `R end` say so.
+
 ## Reopening a decided candidate
 
 A dropped or undecided candidate can be decided again on the runs it already

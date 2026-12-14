@@ -219,7 +219,7 @@ def unstable(cards: list[Any]) -> list[str]:
 
 # The order of check()'s result, as it was before the rules moved.
 RESULT_KEYS = ("baseline", "baselines", "candidates", "aa", "unstable", "openTargets", "namedTargets",
-               "noise", "regressions", "heldOutBroke", "unstableOnBoth", "unstableAtBase", "targetsFixed", "testCasesLeftOut", "replay",
+               "noise", "regressions", "heldOutBroke", "heldOutShort", "unstableOnBoth", "unstableAtBase", "targetsFixed", "testCasesLeftOut", "replay",
                "targets", "notDevTargets", "setAside", "setAsideTargets", "doubtedGoldens", "haltWhy",
                "doubtedWithEdit", "heldForRepair", "heldWhy", "heldTargets", "doubtedButMatched",
                "evidence", "rerun", "rerunTries", "score", "explain", "rules", "result", "reason", "questions",
@@ -455,7 +455,10 @@ def main(argv: list[str] | None = None) -> int:
             baseline=r["baseline"], aa=r["aa"], candidates=r["candidates"],
             targets=r["targets"] + r["setAsideTargets"] + r["heldTargets"] + r["notDevTargets"],
             issue_ids=a.issue,
-            failed={k: v["detail"] for k, v in r["rules"].items() if not v["ok"]}
+            # Why it was not kept: the rules that failed when it was dropped, the ones that could not be
+            # read when it is undecided. A rule that could not be read is never listed as failed.
+            failed={k: v["detail"] for k, v in r["rules"].items()
+                    if v["ok"] is (None if r["result"] == "undecided" else False)}
             | ({"doubted goldens": ", ".join(r["doubtedGoldens"])} if r["doubtedGoldens"] else {}),
             effect={"targets": len(r["targets"]), "targetsFixed": len(r["targetsFixed"]),
                     "regressions": r["regressions"], "unstable": len(r["unstable"])},

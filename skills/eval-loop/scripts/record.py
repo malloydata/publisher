@@ -3644,6 +3644,18 @@ def edit_words(c: dict) -> str:
             + (f", {propose_rules.UNATTESTED_WORDS.lower()}" if propose_rules.unattested(kind, src) else ""))
 
 
+def confirm_undecided_words(st: State) -> str:
+    """One sentence when the confirm check of the kept edits is undecided (confirm_undecided): the kept
+    edits are not confirmed, why, and that no pull request carries them. "" otherwise."""
+    cf = st.get("confirm") or {}
+    u = cf.get("undecided")
+    if not u or cf.get("decided"):
+        return ""
+    return (f"The kept edits ({', '.join(cf.get('cids') or [])}) are not confirmed: confirm check {cf.get('check')} "
+            f"is undecided ({decide_rules.REASON_WORDS.get(u.get('reason') or '', u.get('reason') or '')}: "
+            f"{u.get('detail') or ''}). No pull request carries them until a confirm check keeps them")
+
+
 def end_words(st: State, task: str, status: str, reason: str, standing: str = "",
               after: str = "R push, then R publish-recording, then your reply") -> str:
     """What `R end` says: how the step ended, where the model stands (standing_words),
@@ -3653,7 +3665,8 @@ def end_words(st: State, task: str, status: str, reason: str, standing: str = ""
         by.setdefault(c.get("last") or "open", []).append(c["id"] + (f": {edit_words(c)}" if edit_words(c) else ""))
     came = "; ".join(f"{k} {len(v)} ({'; '.join(v)})" for k, v in by.items()) or "no candidate"
     kept_pr = [c for c in st.cands().values() if c.get("last") == "kept" and c.get("pr_url")]
-    pr = "" if not by.get("kept") or kept_pr else (
+    pr = "" if not by.get("kept") or kept_pr else f" {confirm_undecided_words(st)}: report them as not confirmed." \
+        if confirm_undecided_words(st) else (
         " A kept edit has no pull request recorded: open one and run R pr --url <url>, or report where the edits are.")
     flagged = flagged_edits(st)
     return (f"# {task} ended {status}" + (f" ({STEP_REASON_LABEL.get(reason, reason.replace('_', ' '))})" if reason else "")
@@ -5818,6 +5831,11 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
     if not st.get("baseline_check"):
         return baseline_steps(a, st)
     out = repair_steps(a, st)
+    if confirm_undecided_words(st):
+        # An undecided confirm check first: nothing else says the kept edits are not confirmed.
+        out = [f"{confirm_undecided_words(st)}: R decide again once what it lacks is there (it reruns the held-out "
+               f"questions it is short of itself), or measure the confirm check again (R measure, R measure, "
+               f"R check, R decide), or R end and report the kept edits as not confirmed", *out]
     if not st.cands() and judge_check_refusal(a, st):
         gate, said, fix = judge_check_refusal(a, st)
         if gate == "no_judge_check":
@@ -9385,7 +9403,7 @@ def cmd_decide(a) -> int:
     covered = [x for _, x in kept_quality(st) if x["id"] in (c.get("covers") or [])]
     sd = None
     if covered and d["reason"] != "more_runs":
-        sd = decide_rules.confirm_quality(r.get("rules") or {}, r.get("score") or {}, search_kept=True)
+        sd = decide_rules.confirm_quality(r, search_kept=True)
         if sd["result"] == "dropped" and d["result"] != "dropped":
             d = {**d, "result": "dropped", "reason": "lost_with_search_edits", "detail": sd["detail"]}
     # The keep rule's lines, when they are this decision's: set aside by the
@@ -9485,7 +9503,8 @@ def cmd_decide(a) -> int:
     if c.get("served_by_r"):
         # The next candidate starts from the base: the kept edit, the edits kept at search it stood on, or the
         # base again.
-        if c["last"] != "kept" and sd is not None and sd["result"] == "kept":
+        if c["last"] != "kept" and sd is not None and sd["result"] != "dropped":
+            # The edits kept at search stand (kept, or not yet confirmed): the base is still them.
             serve_tree(a, st, c, c.get("base_tree"), covered[-1]["id"])
         else:
             serve_model(a, st, c, "candidate" if c["last"] == "kept" else "baseline")
@@ -9525,6 +9544,16 @@ def decide_covered(a, st: State, c: dict, covered: list[dict], sd: dict, r: dict
     ids = [x["id"] for x in covered]
     lost = list((r.get("score") or {}).get("lost") or [])
     why = decide_rules.REASON_WORDS.get(sd["reason"] or "", "")
+    if sd["result"] == "undecided":
+        # A condition of their answer check could not be read: neither kept nor dropped here. They stay
+        # kept at search and not confirmed, so their answer check is still due (confirm_due).
+        for x in covered:
+            notes(a, x["id"], f"Not confirmed by {c['id']}'s answer check (check {c['check']}), which measured it "
+                              f"beneath that edit: {why} ({sd['detail']}).")
+        print(f"# the edits kept at search ({', '.join(ids)}) are not confirmed by {c['id']}'s answer check: "
+              f"undecided: {why} ({sd['detail']}). They stay kept at search, and their answer check is still due.",
+              file=sys.stderr)
+        return
     if sd["result"] == "kept":
         for x in covered:
             event(a, st, x["id"], "kept", reason=sd["reason"])
@@ -9755,23 +9784,116 @@ def serve_model(a, st: State, c: dict, side: str) -> bool:
     else:  # the model before any edit of this workflow run: where its first candidate started
         first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, {}))[1]
         tree = first.get("base_tree") or c.get("base_tree")
-    cmd = serve_command(a)
-    if cmd:
-        as_side, who = ("candidate", under["id"]) if under else (side, c["id"])
-        rc, _ = call(["sh", "-c", cmd.format(side=as_side, candidate=who, tree=tree or "")], a.env_file)
-        ok = rc == 0
-    elif tree:
-        ok = write_tree(a, tree)
-        if ok:
-            reload_target(a, st)
-    else:
-        return False
+    as_side, who = ("candidate", under["id"]) if under else (side, c["id"])
+    ok = serve_as(a, st, as_side, who, tree)
     if ok:
         c["served_by_r"] = True
         c["serving"] = side
         st.save()
         print(f"# serving {'the candidate' if side == 'candidate' else 'its base'} of {c['id']}", file=sys.stderr)
     return ok
+
+
+def serve_as(a, st: State, side: str, who: str, tree: str | None) -> bool:
+    """Serve one model: the serve command is asked for `side` of candidate `who` (with its recorded
+    `tree`); with no command, the tree is written back to the model's files and the target reloaded.
+    False when neither can."""
+    cmd = serve_command(a)
+    if cmd:
+        rc, _ = call(["sh", "-c", cmd.format(side=side, candidate=who, tree=tree or "")], a.env_file)
+        return rc == 0
+    if tree and write_tree(a, tree):
+        reload_target(a, st)
+        return True
+    return False
+
+
+def serve_for_confirm(a, st: State, side: str, top: dict) -> bool:
+    """Serve a model a confirm check's reruns need. `baseline`: the model its baseline check measured, which
+    is the model before any edit of this workflow run, or the newest edit an earlier confirm check kept
+    (origin_candidate). `candidate`: the kept edits it measured, back again (`top`, the newest of them)."""
+    if side == "candidate":
+        return serve_as(a, st, "candidate", top["id"], top.get("cand_tree"))
+    under = origin_candidate(st)
+    if under:
+        return serve_as(a, st, "candidate", under["id"], under.get("cand_tree"))
+    first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, {}))[1]
+    return serve_as(a, st, "baseline", first.get("id") or "", first.get("base_tree"))
+
+
+def confirm_rerun_label(wf: str, check: int, round_: int, i: int, taken: set[str] = frozenset()) -> str:
+    """A rerun a confirm check asked for, on its base: `k` for the confirm check (LABEL_MARK), its number,
+    the round and which of the round's runs. A label taken already gets the next free suffix, as
+    rerun_label gives."""
+    label = f"q-{wf}-k{check}r{round_}b{i}"
+    k = 1
+    while (label if k == 1 else f"{label}-{k}") in taken:
+        k += 1
+    return label if k == 1 else f"{label}-{k}"
+
+
+def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int]) -> bool:
+    """One round of the reruns a confirm check needs before it can be decided (the owner's choice of
+    2026-12-14): the held-out questions that passed every try before, failed with the edits, and had too
+    few tries before to call them stable passes (decide_rules.confirm_quality's `rerun`). Each is tried
+    again on the base, the model the confirm check's baseline check measured, as R decide reruns a
+    candidate's unsure questions (decide_rules.rerun_plan), inside the run's budget. R serves the base,
+    runs them and serves the kept edits again. Their runs are added to `cf["reruns"]`, which the next
+    decide reads with the baseline check's. False when R cannot serve a model itself here; nothing is run.
+
+    Only ids and counts are printed: the questions are held out, and their answers stay in the run
+    folders the conductor may not open."""
+    plan = decide_rules.rerun_plan(want)
+    if not plan or not kept:
+        return False
+    round_ = int(cf.get("rounds") or 0) + 1
+    top = kept[-1]
+    budget_refusal(a, st, sum(len(qs) for qs in plan) * answer_cost(a),
+                   f"the reruns confirm check {cf['check']} needs")
+    if not top.get("cand_tree"):
+        top["cand_tree"] = snapshot_tree(a)  # the kept edits as they are now, to serve again afterwards
+        st.save()
+    if not serve_for_confirm(a, st, "baseline", top):
+        return False
+    print(f"# confirm check {cf['check']}: rerunning {len(want)} held-out question(s) on the model before the "
+          f"edits, round {round_} of {MAX_RERUN_ROUNDS} ({len(plan)} run(s)); R serves each model.", file=sys.stderr)
+    task = st.task()
+    try:
+        for i, qs in enumerate(plan, 1):
+            served_guards(a, st, "rerun")
+            wait_for_index(a, st)
+            taken = {r["run_id"] for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)}
+            label = confirm_rerun_label(st.wf, int(cf["check"]), round_, i, taken)
+            run = run_dir(a, label)
+            words = with_cap(a, [*eval_run(a, label), "--skip-golden-check", "--no-coverage", "--parallel", "5",
+                                 "--recover", "--only", ",".join(qs)], len(qs))
+            set_aside_unfinished(a, run, len(qs))
+            seq = st.next_seq()
+            st.save()
+            said = (f"Rerun {i} of {len(plan)} for confirm check {cf['check']}, round {round_}, on the model "
+                    f"before the edits")
+            write_step(a, st, seq, "started", task, command=True, run_id=label, label=said)
+            rc, _ = call(words, a.env_file)
+            done = (run / "run.json").is_file()
+            write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 and done else "stopped",
+                       reason="" if rc == 0 and done else f"exit {rc}", run_id=label, label=said)
+            s = record_measurement(a, st, run, seq, "quality", "baseline", None, "", rerun=round_,
+                                   selection="rerun", params={"requested": "rerun", "members": len(qs),
+                                                              "confirm_check": int(cf["check"])}) if done else None
+            if not s or s["status"] != "complete":
+                raise Refused(f"a rerun for confirm check {cf['check']} stopped (exit {rc}"
+                              + (f", {s['status']!r}" if s else ", no run.json") + "); nothing decided.",
+                              "R decide again when the cause is cleared: it runs the round again")
+            cf.setdefault("reruns", []).append(label)
+            st.save()
+    finally:
+        # Whatever happened, the model the run goes on from is the kept edits.
+        if not serve_for_confirm(a, st, "candidate", top):
+            print(f"# R could not serve the kept edits again after the reruns: put {top['id']}'s edit back in the "
+                  f"model's files and reload before anything else is measured.", file=sys.stderr)
+    cf["rounds"] = round_
+    st.save()
+    return True
 
 
 def fill_reruns(a, st: State, n: int, c: dict) -> bool:
@@ -10136,9 +10258,13 @@ def decide_confirm(a, st: State, cf: dict) -> int:
     holdout rule on every question, against the baseline check (concepts.md,
     "Confirm check"), or for edits kept at search no lost question
     (decide_rules.confirm_quality). Accept runs with --final, so what it
-    cannot read is read as it stands. A drop drops every kept candidate:
-    their edits stack, so no one of them can be kept alone. `cf["decided"]` is the
-    result, kept or dropped."""
+    cannot read is read as it stands, and a condition it could not read is
+    never read as held: the check is then undecided (confirm_undecided),
+    after R reran the held-out questions short of tries on the base
+    (confirm_reruns), whose runs are read with the baseline check's. A drop
+    drops every kept candidate: their edits stack, so no one of them can be
+    kept alone. `cf["decided"]` is the result, kept or dropped; an undecided
+    check leaves it unset, so the kept edits stay not confirmed."""
     if cf.get("verdict") != "VALID":
         raise Refused(f"the confirm check (check {cf['check']}) is {cf.get('verdict')}, so it decides nothing.",
                       "measure it again (R measure, R measure, R check), or stop and report it")
@@ -10148,7 +10274,8 @@ def decide_confirm(a, st: State, cf: dict) -> int:
                       "compares with.", "R begin --resume <W> --rows <dir>")
     kept = [c for _, c in kept_quality(st) if c["id"] in cf["cids"]]
     targets = sorted({t for c in kept for t in c.get("targets") or []})
-    base_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in rejudged(st, origin["a"] + origin["b"])]
+    base_dirs = [str(need_dir(run_dir(a, lab), "Run"))
+                 for lab in rejudged(st, origin["a"] + origin["b"] + list(cf.get("reruns") or []))]
     run_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in cf["a"] + cf["b"]]
     result = a.out / "accept" / f"{st.wf}_confirm_{cf['check']}.json"
     words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in run_dirs for w in ("--run", d)),
@@ -10170,9 +10297,12 @@ def decide_confirm(a, st: State, cf: dict) -> int:
         print(f"# confirm check {cf['check']}: lost against the baseline check: {', '.join(sc['lost'])}",
               file=sys.stderr)
     # Edits kept at search showed their gain there; here they show no harm (decide_rules.confirm_quality).
-    d = decide_rules.confirm_quality(rules_, sc, search_kept=bool(kept) and all(
+    d = decide_rules.confirm_quality(got, search_kept=bool(kept) and all(
         (c.get("search") or {}).get("result") == "kept" for c in kept))
     why = decide_rules.REASON_WORDS.get(d["reason"] or "", "")
+    if d["result"] == "undecided":
+        return confirm_undecided(a, st, cf, kept, d)
+    cf.pop("undecided", None)
     if any(c.get("reconfirm") for c in kept):
         st["reconfirms"] = sorted({*(st.get("reconfirms") or []), cf["check"]})
     if d["result"] == "dropped":
@@ -10223,6 +10353,42 @@ def decide_confirm(a, st: State, cf: dict) -> int:
               f"diagnose again (R exec -- EVAL diagnose --set <set> --run {ck['a'][0]} --compare-run {ck['b'][0]} "
               f"--both-arms), then edits that need an answer run, each with its own answer check", file=sys.stderr)
     st.save()
+    return 0
+
+
+def confirm_undecided(a, st: State, cf: dict, kept: list[dict], d: dict) -> int:
+    """A confirm check a condition of which could not be read (decide_rules.confirm_quality): neither kept
+    nor dropped. When more tries would settle it, R runs them (confirm_reruns) and decides again, for at
+    most MAX_RERUN_ROUNDS rounds. Still unread after that, or unread for a reason more tries cannot clear,
+    it is undecided: nothing is recorded as decided, the kept edits stay kept and not confirmed, so no
+    pull request carries them (confirm_due), and the reason says what evidence is missing. Held-out
+    questions are named by id and counted, never shown."""
+    want = (d.get("rerun") or {}).get("baseline") or {}
+    rounds = int(cf.get("rounds") or 0)
+    cannot_serve = False
+    if want and rounds < MAX_RERUN_ROUNDS and not getattr(a, "no_auto", False):
+        if confirm_reruns(a, st, cf, kept, want):
+            return decide_confirm(a, st, cf)
+        cannot_serve = True
+    why = decide_rules.REASON_WORDS.get(d["reason"] or "", "")
+    ids = [c["id"] for c in kept]
+    cf["undecided"] = {"reason": d["reason"], "detail": d["detail"], "rounds": rounds}
+    nxt = ("R could not serve each model itself here, so the reruns that would settle it were not run "
+           f"({decide_rules.REASON_WORDS['reruns_not_served']}); then R decide again" if cannot_serve else
+           "R decide again without --no-auto runs the reruns that would settle it" if want and rounds < MAX_RERUN_ROUNDS
+           else f"the {MAX_RERUN_ROUNDS} rounds of reruns are used and it is still not settled: measure the "
+                f"confirm check again (R measure, R measure, R check, R decide), or R end and report the kept "
+                f"edits as not confirmed" if want else
+           "a person repairs the doubted golden (R repair), then R decide again" if d["reason"] == "doubted_golden"
+           else "measure the confirm check again (R measure, R measure, R check, R decide), or R end and report "
+                "the kept edits as not confirmed")
+    for c in kept:
+        notes(a, c["id"], f"Not confirmed at the confirm check (check {cf['check']}): undecided, not dropped: "
+                          f"{why} ({d['detail']}).")
+    st.save()
+    print(f"# confirm check {cf['check']}: undecided: {why} ({d['detail']}). The kept edits "
+          f"({', '.join(ids)}) are neither confirmed nor dropped, and nothing goes in a pull request on this "
+          f"check. Next: {nxt}.", file=sys.stderr)
     return 0
 
 

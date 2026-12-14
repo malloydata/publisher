@@ -331,7 +331,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    reason is stored with the kept edit. A drop drops every kept candidate
    and there is no pull request. When it dropped several, `R decide` says how
    to confirm them again in parts, each part its own confirm check. An INVALID
-   confirm check decides nothing: measure again or stop and report.
+   confirm check decides nothing: measure again or stop and report. An
+   undecided one confirms nothing either: `R decide` says what evidence is
+   missing and reruns the held-out questions it is short of itself. Report
+   edits it left undecided as not confirmed, with no pull request.
 
 4. **Pull request.** If an edit was kept (and confirmed) and your host's
    setup allows it, open one from the copy: the diff, the targeted
