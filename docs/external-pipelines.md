@@ -102,10 +102,10 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
 
   *Proposed (by the [ingest](ingest-design.md) design's authors), a hosted realization:* a host that runs the child
   in its own container, rather than switching users, keeps [§2](#2-the-child-contract) by a relay.
-  - **The relay:** Publisher runs it as the child, writes the request to its stdin, closes it, reads its stdout, and
-    sets each secret in its environment.
-  - **The supervisor:** the relay reaches a supervisor in the child's container over a socket the two containers
-    share, sending the named secrets in one frame ahead of the request. The supervisor accepts only the names the
+  - **The relay:** `dlt_relay.mjs`, which Publisher runs as the child through `sync.command`. Publisher writes the
+    request to its stdin, closes it, reads its stdout, and sets each secret in its environment.
+  - **The supervisor:** `publisher-dlt-supervisor`, the `-dlt` image's `CMD`. The relay reaches it over
+    `/run/dlt/child.sock`, a socket the two containers share, sending the named secrets in one frame ahead of the request. The supervisor accepts only the names the
     request lists, and starts the child with those secrets in its environment and the request on its stdin.
   - **Cancel:** the relay passes the signal on as a versioned cancel frame, after which the supervisor signals the
     child and its `finished` with `outcome: "cancelled"` comes back. EOF from the relay means only that the relay is

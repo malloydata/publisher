@@ -309,9 +309,10 @@ per node ([dbt §4](dbt.md#4-plan-run-and-manifest), relayed, to confirm with Ky
 whether both runners share every shape, as [external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)
 proposes.
 
-*Proposed (by the ingest design's authors; see [ingest §11](ingest-design.md#11-open-questions-and-proposals)):* an
+*Proposed (by the ingest design's authors; see [ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* an
 ingest is a plan entry of its own package's run, in the pipeline kind's shapes with `runner: dlt`, built by the run
-walk as one more builder, with no pass of its own.
+walk as one more builder, with no pass of its own. Its generation is a snapshot of one stable table per stream,
+committed through the load primitive.
 
 **Relayed, to confirm with Kyle: stored tables over dbt outputs.** A `#(materialize)` table, a
 rollup or a persisted query may read a dbt output. In place, it is an ordinary stored table over a

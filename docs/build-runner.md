@@ -135,28 +135,27 @@ instructions; (b) a server that accepts one run request and exits when it settle
 entry point.
 
 *Proposed (by the ingest design's authors; see [ingest
-§11](ingest-design.md#11-open-questions-and-proposals)):* a Publisher server the host starts for one build
-with a new setting, `role` (`serve` | `runner` | `admin`, default `serve`; env `PUBLISHER_ROLE`),
-which replaces `servingApiEnabled`: `false` is read as `role: admin` and `true` as `serve`, each with a
-deprecation warning, and a config that sets both and disagrees refuses startup, naming both. A runner also runs with `adminApiEnabled: false`,
-since the admin API's catalog credential reaches every catalog. The host drives it over today's API:
+§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* a Publisher server the host starts for one build
+with `role: runner`. `role` (`serve` | `runner` | `admin`) is the setting a separate Publisher PR adds, in place of
+`servingApiEnabled`. A runner also runs with `adminApiEnabled: false`, since the admin API's catalog credential
+reaches every catalog. The host drives it over today's API:
 it publishes the version from a location the host names and starts the run with `buildInstructions`
 in the run request body. With `role: runner`, an explicit allowlist keeps open every route a host
 drives a build through: the environment push, the package publish and read, the build plan a host
 reads before it builds, the run's start, read and cancel, a manifest bind, and the health, status
-and metrics reads. Every other route answers 403 `ROLE_NOT_SERVING`. This is closest to (b), except
+and metrics reads; every other route answers 403. This is closest to (b), except
 that the host ends the process rather than the process exiting when the run settles, which keeps
 Decision 2 on today's API. It departs from §1 in four places: it gets its version and instructions
 over the API rather than at start, the runner binds the main API listener (behind the role guard,
 with no MCP and no Console), it does not exit when its run settles, and it binds a manifest if the
-host sends one, while still serving no query. The role is a Publisher change.
+host sends one, while still serving no query.
 
 **Decision 2 (open, for the maintainers): where the manifest and run status go.** Options: (a) to a
 location the host names on the instructions, and the process exit code; (b) to the host by a
 callback; (c) to the store a serving replica reads.
 
 *Proposed (by the ingest design's authors; see [ingest
-§11](ingest-design.md#11-open-questions-and-proposals)):* nowhere new. The host reads the manifest and the
+§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* nowhere new. The host reads the manifest and the
 run status from the runner's run API (v0 `Materialization`, v1 `Run`), as it reads a serving
 Publisher's today, and ends the process only once it has stored the manifest and distributed it.
 §4's concern that a runner has no API to poll after it exits goes away: it does not exit until the
@@ -170,8 +169,8 @@ run wrote whose node succeeded (a `no-op` node excluded), `failed[]` names every
 (a failing error-severity test fails its tested model), and `asOf` is the run's start.
 
 *Proposed (by the ingest design's authors; see [ingest
-§11](ingest-design.md#11-open-questions-and-proposals)):* (a). An ingest is a plan entry of its package's
-run ([ingest §7](ingest-design.md#7-runs-readers-cadence)), so the runner emits the one batch [inputs
+§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* (a). An ingest is a plan entry of its package's
+run ([ingest §5](ingest-design.md#5-stopping-cadence-serving-retention)), so the runner emits the one batch [inputs
 §6](inputs.md#6-drift-and-recovery) defines at the end of its run, as a standalone run does.
 
 **Decision 4 (open, for the maintainers): isolation.** Which of a lake-only identity, network
@@ -183,7 +182,7 @@ holds a warehouse credential, not a lake-only identity, until dbt writes into th
 ([dbt, future work](dbt.md#future-work)).
 
 *Proposed (by the ingest design's authors; see
-[ingest §11](ingest-design.md#11-open-questions-and-proposals)):*
+[ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)):*
 
 - **Credentials.** The floor is the environment's connections, a lake credential no wider than the
   storage of the tenant the build belongs to (a host's narrowest unit may hold several
@@ -198,7 +197,7 @@ holds a warehouse credential, not a lake-only identity, until dbt writes into th
   `-dlt` variant, which adds Python and `uv`.
 - **The dlt child runs only in a runner** behind a host, in its own container, mount and PID
   namespace, behind a network boundary that allows public addresses only, and under the rules of
-  [ingest Appendix F](ingest-design.md#appendix-f-the-dlt-childs-contract). A host runs no dlt child until
+  [ingest Appendix F](ingest-design.md#appendix-f-the-dlt-childs-own-part). A host runs no dlt child until
   it provides this isolation.
 
 **Decision 5 (open, for the maintainers): cancellation and lease.** Options: (a) a process signal
@@ -206,7 +205,7 @@ only; (b) a lease the runner renews with the host, and abandons the build when i
 And who drops a killed runner's staging tables: the next runner, the host, or a reclaimer.
 
 *Proposed (by the ingest design's authors; see [ingest
-§11](ingest-design.md#11-open-questions-and-proposals)):* closest to (a), with no lease. A running build is
+§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* closest to (a), with no lease. A running build is
 cancelled by today's stop call, then the host ends the process (a signal, then a kill after a grace
 period); a runner whose run has not started is ended by the signal alone. The bound is the host's
 maximum run duration: a limit the host sets and enforces by ending the process. Publisher sets no
@@ -223,7 +222,7 @@ standalone Publisher runs its dbt child as a child of its own process
 (with internal parallelism, within its session broker's cap).
 
 *Proposed (by the ingest design's authors; see [ingest
-§11](ingest-design.md#11-open-questions-and-proposals)):* every kind moves, decided per deployment: a host
+§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* every kind moves, decided per deployment: a host
 with runners builds every kind on them, and a host without builds on a serving replica and refuses
 ingest. A standalone Publisher keeps building in process.
 

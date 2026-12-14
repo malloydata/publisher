@@ -235,7 +235,7 @@ sits on the query that produces it.
 | Provider | Declared | Handle | Scope | Who may set it |
 | --- | --- | --- | --- | --- |
 | **Test fixture** | a file, `tests/fixtures/<set>/<connection>.<handle>.<ext>` | the handle it is named for | one test run | the package author. Never on a request against a production environment |
-| **Package provider: ingest** | `#(pipeline) dlt=` on the injection point | `<sync>.<stream>`: one of the environment's syncs, and the stream it pulls into the root's connection | the package. An ingest's generations live at a per-package address, as an extract's do ([ingest](ingest-design.md#5-ingest-a-pipeline-built-in-generations)) | whoever publishes the package |
+| **Package provider: ingest** | `#(pipeline) dlt=` on the injection point | `<sync>.<stream>`, which is also the physical table in the sync's load schema | the package; the table is shared ([ownership](#ownership)) | whoever publishes the package |
 | **Package provider: dbt** | `#(pipeline) dbt="…"` on the injection point | by [§2](#2-contracts)'s one rule: in the `conn.table()` form, the table path; only in the literal `conn.virtual()` form, the dbt `unique_id` (`model.jaffle_shop.orders`), which is unique across the project, so those handles cannot collide. A dbt model's relation is an input with a contract, whether dbt ran in Publisher's [dbt child](dbt.md) or elsewhere. Under the dbt child, the provider resolves the handle to the relation the run actually wrote (`results[].relation_name` in `run_results.json`), in place and in generations mode alike; in generations mode that is the relation in the bound generation (a snapshot's handle excepted: a snapshot is never part of a generation, so its handle binds to the relation in its own stable schema, [dbt §6](dbt.md#6-snapshots)), and a node carried forward by `dbt clone`, which has no build result, takes its relation from the run's own parse under the generated target ([dbt §4](dbt.md#4-plan-run-and-manifest)) | the package; a relation shared by packages has one owner ([ownership](#ownership)) | whoever publishes the package |
 | **Package provider: extract** | `#(extract) into="<connection>.<target>"` on a query-shaped target | `<target>` on `<connection>` | the package. An extract's address includes its environment and package, so two packages may each own a target `orders` | whoever publishes the package |
 | **Environment binding** | the host's environment configuration: `{connection, handle} → table path` | any handle no package provides | the environment | environment admins, as an admin-only write. Never on a query, compile, load or MCP request; a host's placement, bind and reload relay the configured targets (I16), which creates none |
@@ -288,10 +288,8 @@ today. Until it can, a package reads its own extracts as it does now, through th
 
 Each provider keeps its own ownership rule, defined on its own page; this page summarizes them.
 
-- **Ingest:** none across packages, because the address is per package, as an extract's is. A
-  second package's ingest of the same stream is allowed: each package pulls, and package status warns
-  `ingest-pulled-twice`, live ([ingest](ingest-design.md#appendix-c-declaration-and-binding-rules)). Within a
-  package, one declaration per handle.
+- **Ingest:** one package per sync, decided by the ownership marks on its tables. A second
+  package's ingest of the same sync is refused alone at load.
 - **Extract:** none across packages, because the address is per package. Within a package, one
   declaration per target.
 - **dbt:** a relation shared by several packages has one owning package, the one whose
@@ -840,7 +838,7 @@ are pending the annotation pass on freshness and schedules ([freshness](freshnes
 binding record: the relation it resolved to, the provider's kind and scope, the reason and the step
 that resolved it, the contract and its origin, the verdict and its findings, `dataAsOf` and
 `dataVersion`. The `extracts[]` status rows are this row filtered by provider kind. Ingest proposes
-generations ([ingest](ingest-design.md)), with a `serveVerdicts` row of the pipeline kind; that is a proposal, not
+generations ([ingest](ingest-design.md)), with a `runner` on the extract status row; that is a proposal, not
 today's behaviour. The Console, an agent and lineage read it to answer "where does this source's data
 come from?".
 
@@ -1231,7 +1229,6 @@ in each.
 | 6 | `TableRead { kind: 'virtual', … }` in read sets | Publisher drops its own handle keying |
 | 7 | A stable schema for sampled semi-structured columns (Snowflake `VARIANT`) | such a column compared by shape; until then it is recorded as opaque |
 | 8 | Field usage as public API: read sets and column lineage | column reads without the internal model read; precise contracts for gates and opaque reads |
-| 9 | `modelDefToModelInfo` takes the runtime's `virtualMap` | model info compiles a named query over a `virtual()` root without Publisher reading the map for schema ([ingest](ingest-design.md), D19) |
 
 Compiling against a supplied schema needs no Malloy change. There is no ask for field-level
 refusal: refusal is whole-source.
