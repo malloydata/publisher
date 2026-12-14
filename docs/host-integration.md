@@ -25,7 +25,9 @@ The rules come down to four habits:
 reads nothing from the database and never starts a load. Packages that are still loading for the
 first time are listed only with `?includeLoading=true`.
 
-**Stable fields.** These fields are present on every `200` from 0.23 to 0.25:
+**Stable fields.** These fields are present on every `200` from 0.23 to 0.25, except on a
+first-time load listed under `?includeLoading=true`: that entry carries only `name` and `status`
+until the load finishes, so read every other entry field as possibly absent there:
 
 | Field                                                                    | Meaning                                                                                                                                                                          |
 | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -93,9 +95,12 @@ carry none. `MANIFEST_UNAVAILABLE` alone appears on 400, 422, 500 and 503. The r
    - a 503 whose `reason` you do not know or that is absent, with or without `Retry-After`: back off
      and retry the same target;
    - a 503 for a condition every replica shares, even one that carries `Retry-After`:
-     `CONNECTION_POOL_EXHAUSTED` and `DATABASE_BUSY` (the shared database), `MANIFEST_UNAVAILABLE`
-     (the host's manifest store) and `BUILD_PLAN_REFRESHING`. Another replica meets the same wall,
-     and moving the request spreads the load. Backing off and retrying the same target is fine;
+     `DATABASE_BUSY` and `CONNECTION_POOL_EXHAUSTED` with `pool.cause: breaker` (the shared
+     database refused a login), `MANIFEST_UNAVAILABLE` (the host's manifest store) and
+     `BUILD_PLAN_REFRESHING`. Another replica meets the same wall, and moving the request spreads
+     the load. Backing off and retrying the same target is fine. `CONNECTION_POOL_EXHAUSTED` with
+     any other `pool.cause` (`queue_full`, `cap`) is this worker's own session cap: one retry on
+     another replica, after its `Retry-After`, is fine, but do not re-place the package (below);
    - `QUERY_RESOURCES_EXHAUSTED` with `cause: spill_refused`, which fails the same way everywhere;
    - any 4xx (`SOURCE_REFUSED` has one exception, below).
 4. **Never retry a 504 on your own.** A 504 is a timeout. The work may have completed, and a raw
@@ -138,8 +143,10 @@ Nothing in Publisher needs the host to stay alive: there is no heartbeat, lease 
 worker serves what it has bound until a time-based expiry, and then several things happen at once:
 
 - **Tables expire at their bound on every replica at once.** A stored table or an extract
-  generation expires when its age passes `freshness.max`, or twice its window when no max is
-  declared. Age is measured from the `dataAsOf` the host bound, on the worker's own clock. A table
+  generation expires when its age passes its own bound: its `freshness.max`, or twice its window
+  when no max is declared. Tables of one age with different bounds expire at different instants, so
+  plan an outage against each table's bound, not one instant for all. A table with neither a window
+  nor a `freshness.max` never expires. Age is measured from the `dataAsOf` the host bound, on the worker's own clock. A table
   a run built from its source carries that run's `dataAsOf`, and one built over another stored
   table carries that table's age, so whole families of tables share one instant. A host that stops
   building for longer than the bound meets every affected package expiring on every replica at
@@ -176,5 +183,6 @@ bind_failed`, serving live. It is retried in the background only for a transient
   - Poll `/status` after every restart. For each loaded version on `bind_failed`, `PUT` the manifest
     again (`PUT …/versions/{v}/manifest` with its `manifestLocation`). Then confirm by `bound` and
     `boundManifestDigest`.
-- **A manifest entry for a `refuse` table needs a `dataAsOf`.** Without one, the table is expired at
-  once.
+- **A manifest entry for a `refuse` table with a window or a `freshness.max` needs a `dataAsOf`.**
+  Without one, the table is expired at once. A `refuse` table with neither has no bound, never
+  expires, and its `dataAsOf` decides nothing.

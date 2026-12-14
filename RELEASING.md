@@ -353,7 +353,8 @@ changing anything:
   `EXTRACT_EXPIRED`, `EXTRACT_AWAITING_BUILD` and `EXTRACT_REFUSED` into `409 SOURCE_REFUSED` was
   breaking, and so is answering a package-load timeout `504 PACKAGE_LOAD_TIMEOUT` where it answered
   `503 ADMISSION_REFUSED` (#2473, shipped in the 0.25.1 patch; see below). A new `reason` for a new condition, or a `reason` added to an
-  error that had none, is not breaking.
+  error that had none, is not breaking. Nor is a status corrected to the one the docs already
+  promised (a `500` that the docs said answers `400`): that is a fix, below.
 - A response field is removed, even one documented as optional, and even from an error or a
   `/status` problem entry: a client that read it gets nothing and no error. 0.25 removed
   `loadErrors[].sources` from `/status` this way.
