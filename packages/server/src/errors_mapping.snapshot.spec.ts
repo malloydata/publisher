@@ -63,6 +63,7 @@ import {
    SourceRefusedError,
    InputsRefusedError,
    InputsGenerationStaleError,
+   CompileSupersededError,
    ModelRefusedError,
    VersionLoadRefusedError,
    MaterializationEligibilityError,
@@ -742,6 +743,13 @@ const CASES: Array<[string, () => unknown]> = [
          ]),
    ],
    ["InputsGenerationStaleError", () => new InputsGenerationStaleError(7, 6)],
+   [
+      "CompileSupersededError",
+      () =>
+         new CompileSupersededError(
+            "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
+         ),
+   ],
    [
       "SourceRefusedError",
       () =>

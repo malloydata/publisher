@@ -8,7 +8,12 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { BadRequestError, InputsGenerationStaleError } from "../../errors";
+import {
+   BadRequestError,
+   CompileSupersededError,
+   InputsGenerationStaleError,
+   internalErrorToHttpError,
+} from "../../errors";
 import { VersionController } from "../../controller/version.controller";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type {
@@ -349,6 +354,35 @@ describe("a host's push of a version's binding record", () => {
       expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(5);
    });
 
+   it("answers a retry of the record applied, at its generation, with nothing applied again", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const controller = controllerFor(env);
+      const applied = record(5, connectionName, handle, "refused");
+      await controller.putInputs(ENV_NAME, PKG, "1.0.0", applied);
+      const apply = spyOn(loaded, "applyRecordedVerdicts");
+      try {
+         // The same record again, its keys in another order: a 200.
+         const again = await controller.putInputs(
+            ENV_NAME,
+            PKG,
+            "1.0.0",
+            JSON.parse(
+               JSON.stringify({
+                  handles: applied.handles,
+                  generation: applied.generation,
+               }),
+            ),
+         );
+         expect(again.appliedGeneration).toBe(5);
+         expect(again.inputs[0]).toMatchObject({ verdict: "refused" });
+         expect(apply).not.toHaveBeenCalled();
+      } finally {
+         apply.mockRestore();
+      }
+      expect(loaded.refusedInputCount()).toBe(1);
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(5);
+   });
+
    it("refuses a handle the version does not read, and a binding-target change, applying nothing", async () => {
       const { env, loaded, connectionName, handle } = await served();
       const controller = controllerFor(env);
@@ -426,6 +460,39 @@ describe("a host's push of a version's binding record", () => {
       } finally {
          release();
          await loading.catch(() => {});
+         creates.mockRestore();
+      }
+   });
+});
+
+describe("a load newer binding records keep superseding", () => {
+   it("gives up with 409 COMPILE_SUPERSEDED after its last compile again", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      const original = Package.create.bind(Package);
+      let generation = 0;
+      // Every compile is superseded by a push that lands while it runs.
+      const creates = spyOn(Package, "create").mockImplementation(
+         async (...args: Parameters<typeof Package.create>) => {
+            const pkg = await original(...args);
+            await env.pushBindingRecord(
+               PKG,
+               "1.0.0",
+               record(++generation, connectionName, handle, "refused"),
+               loaded,
+            );
+            return pkg;
+         },
+      );
+      try {
+         const error = await version(env, "1.0.0").catch((e: unknown) => e);
+         expect(error).toBeInstanceOf(CompileSupersededError);
+         const answer = internalErrorToHttpError(error as Error, {
+            log: false,
+         });
+         expect(answer.status).toBe(409);
+         expect(answer.json.reason).toBe("COMPILE_SUPERSEDED");
+      } finally {
          creates.mockRestore();
       }
    });

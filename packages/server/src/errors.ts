@@ -250,8 +250,13 @@ export type ErrorReason =
    // inputs.md, §4), with every finding.
    | "INPUTS_REFUSED"
    // 409: a host's binding-record push no newer than the generation the
-   // version has applied (docs/inputs.md, §3, I13); nothing was applied.
+   // version has applied (docs/inputs.md, §3, I13); nothing was applied. The
+   // same record again, at the generation applied, is answered 200.
    | "INPUTS_GENERATION_STALE"
+   // 409: a version's load was superseded by newer binding records while it
+   // compiled, MAX_SUPERSEDED_COMPILES times in a row; nothing changed.
+   // Transient: send the request again.
+   | "COMPILE_SUPERSEDED"
    // 409: a query read a model file of a published version refused at load
    // because it, or a file it imports, did not compile (docs/inputs.md, §5).
    | "MODEL_REFUSED"
@@ -2811,6 +2816,22 @@ export class InputsGenerationStaleError extends Error {
 }
 
 /**
+ * A version's load that newer binding records superseded while it compiled,
+ * as many times as a load compiles again (docs/inputs.md, §9, item 30): 409
+ * `COMPILE_SUPERSEDED`. Nothing was loaded; the request may be sent again.
+ */
+export class CompileSupersededError extends Error {
+   get kind(): "compile_superseded" {
+      return "compile_superseded";
+   }
+
+   constructor(message: string) {
+      super(message);
+      this.name = "CompileSupersededError";
+   }
+}
+
+/**
  * A query that reaches a model file a published version's load refused
  * (docs/inputs.md, §5): 409 `MODEL_REFUSED`, with the finding. A file is
  * refused only when it, or a file it imports (`load-import-refused`), did not
@@ -3647,6 +3668,7 @@ interface ErrorByKind {
    source_refused: SourceRefusedError;
    inputs_refused: InputsRefusedError;
    inputs_generation_stale: InputsGenerationStaleError;
+   compile_superseded: CompileSupersededError;
    model_refused: ModelRefusedError;
    version_load_refused: VersionLoadRefusedError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
@@ -3778,6 +3800,7 @@ const ERROR_CLASSES: {
    source_refused: SourceRefusedError,
    inputs_refused: InputsRefusedError,
    inputs_generation_stale: InputsGenerationStaleError,
+   compile_superseded: CompileSupersededError,
    model_refused: ModelRefusedError,
    version_load_refused: VersionLoadRefusedError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
@@ -4619,6 +4642,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation.",
+         ],
+      },
+   },
+   compile_superseded: {
+      status: 409,
+      reason: "COMPILE_SUPERSEDED",
+      // A query's lazy load of a version can meet it.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The version's host sent newer binding records while it compiled, several times in a row. Nothing is wrong with the request: send it again.",
          ],
       },
    },

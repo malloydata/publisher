@@ -74,6 +74,7 @@ import {
    type ExtractDeclarationFinding,
    ExtractDeclarationsRefusedError,
    InputsGenerationStaleError,
+   CompileSupersededError,
    InputsRefusedError,
    InvalidModelPathError,
    ManifestBindFailedError,
@@ -3823,6 +3824,13 @@ export class Environment {
     */
    private readonly appliedGenerations = new Map<string, number>();
    /**
+    * A digest of the binding record each version last applied, beside its
+    * generation ({@link appliedGenerations}): a push of the same record at
+    * that generation, a retry of one applied, is answered with nothing
+    * applied again, never 409.
+    */
+   private readonly appliedRecordDigests = new Map<string, string>();
+   /**
     * Each version's copy a load compiled and accepted, by
     * `<package>@<version>`, until a later load replaces it: a record applied
     * after the load's generation check, while the copy is not yet in the
@@ -4105,6 +4113,19 @@ export class Environment {
       const applied = this.appliedGenerations.get(key);
       if (applied !== undefined && record.generation <= applied) {
          if (mode === "push") {
+            // A retry of the push applied (the same record, at the generation
+            // applied): it is applied already, so nothing changes.
+            if (
+               record.generation === applied &&
+               this.appliedRecordDigests.get(key) ===
+                  bindingRecordDigest(record)
+            ) {
+               logger.info(
+                  "A binding record already applied was pushed again; nothing changes",
+                  { packageName, versionId, generation: record.generation },
+               );
+               return;
+            }
             throw new InputsGenerationStaleError(applied, record.generation);
          }
          logger.info(
@@ -4163,6 +4184,7 @@ export class Environment {
          });
       }
       this.appliedGenerations.set(key, record.generation);
+      this.appliedRecordDigests.set(key, bindingRecordDigest(record));
       logger.info("Applied a version's binding record", {
          packageName,
          versionId,
@@ -4201,6 +4223,7 @@ export class Environment {
    private forgetBindingRecord(packageName: string, versionId: string): void {
       const key = versionInputsKey(packageName, versionId);
       this.appliedGenerations.delete(key);
+      this.appliedRecordDigests.delete(key);
       this.lastVerdicts.delete(key);
       this.compiledCopies.delete(key);
    }
@@ -4213,6 +4236,7 @@ export class Environment {
       );
       for (const map of [
          this.appliedGenerations,
+         this.appliedRecordDigests,
          this.lastVerdicts,
          this.compiledCopies,
          this.queryRecheckAt,
@@ -4954,7 +4978,7 @@ export class Environment {
                () => compiled.releaseConnections(),
             );
             if (attempt >= MAX_SUPERSEDED_COMPILES - 1) {
-               throw new ConflictError(
+               throw new CompileSupersededError(
                   `Version ${version.versionId} of package ${packageName} was sent newer binding records while it compiled, ${MAX_SUPERSEDED_COMPILES} times; send the request again.`,
                );
             }
@@ -8950,6 +8974,28 @@ const QUERY_RECHECK_INTERVAL_MS = 60_000;
  * supersedes the one it started under, before it gives up with 409.
  */
 const MAX_SUPERSEDED_COMPILES = 3;
+
+/**
+ * A binding record's identity: `record` serialized with its object keys
+ * sorted, so a retry that orders a handle's fields another way is the same
+ * record. Handles keep their order.
+ */
+function bindingRecordDigest(record: BindingRecord): string {
+   const sorted = (value: unknown): unknown =>
+      Array.isArray(value)
+         ? value.map(sorted)
+         : value !== null && typeof value === "object"
+           ? Object.fromEntries(
+                Object.keys(value)
+                   .sort()
+                   .map((k) => [
+                      k,
+                      sorted((value as Record<string, unknown>)[k]),
+                   ]),
+             )
+           : value;
+   return JSON.stringify(sorted(record));
+}
 
 /**
  * Whether `stored` (a stored contract's JSON) is a contract, by the rule a

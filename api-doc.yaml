@@ -2587,7 +2587,9 @@ paths:
         nothing is refused.
 
         A push whose `generation` is not newer than the one applied answers 409
-        `INPUTS_GENERATION_STALE` with `appliedGeneration`, and applies nothing. A handle the
+        `INPUTS_GENERATION_STALE` with `appliedGeneration`, and applies nothing, except the
+        record already applied sent again at its generation (a retry), which answers 200 and
+        changes nothing; the same generation with another record is still a 409. A handle the
         version does not read is refused with 400, and so is a binding-target change: a
         `target` other than the relation the handle resolves to now (in this release a
         `table()` handle's own path; an `.sql()` read has none) is not available in this
@@ -2628,8 +2630,11 @@ paths:
         "409":
           description: >-
             `INPUTS_GENERATION_STALE`: the push's `generation` is not newer than
-            the applied one, which the body's `appliedGeneration` gives. Nothing
-            was applied.
+            the applied one, which the body's `appliedGeneration` gives, and it
+            is not the record applied sent again. Nothing was applied.
+            `COMPILE_SUPERSEDED`: the version was not loaded, and its load was
+            superseded by newer binding records while it compiled, three times
+            in a row. Nothing was applied; send the push again.
           content:
             application/json:
               schema:
@@ -13571,7 +13576,7 @@ components:
             STORED_DATA_MISSING, ADMISSION_REFUSED,
             CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
-            SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, MODEL_REFUSED,
+            SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, COMPILE_SUPERSEDED, MODEL_REFUSED,
             VERSION_LOAD_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,

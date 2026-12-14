@@ -4226,6 +4226,40 @@
       ]
     }
   },
+  "CompileSupersededError": {
+    "class": "CompileSupersededError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
+        "reason": "COMPILE_SUPERSEDED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
+      "suggestions": [
+        "The version's host sent newer binding records while it compiled, several times in a row. Nothing is wrong with the request: send it again."
+      ],
+      "reason": "COMPILE_SUPERSEDED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
+      "suggestions": [
+        "The version's host sent newer binding records while it compiled, several times in a row. Nothing is wrong with the request: send it again."
+      ],
+      "reason": "COMPILE_SUPERSEDED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "SourceRefusedError": {
     "class": "SourceRefusedError",
     "http": {

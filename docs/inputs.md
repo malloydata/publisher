@@ -327,7 +327,8 @@ or refused.
 
 - **`generation`** is the host's, a monotonic integer per version. A push whose generation is not
   newer than the one applied answers `409 INPUTS_GENERATION_STALE` with `appliedGeneration`, and
-  applies nothing.
+  applies nothing. The record already applied, sent again at its generation (a retry whose answer
+  was lost), answers 200 and changes nothing; another record at that generation is still a 409.
 - **A verdict is a flag** on the copy served: `refused` (with `reason: refused` and the
   `findings` that refused it, the first of which a refused query answers with) or `bound` again
   (`reason: healed` or `runtime-default`). Nothing reloads or recompiles. A handle the push does
@@ -346,7 +347,8 @@ or refused.
   it sent ([§9](#9-decided-and-open), item 30).
 - **A compile started under a superseded generation never becomes active.** A load compares the
   generation applied when it started with the one applied when it finishes, and compiles again
-  when a push landed in between.
+  when a push landed in between. A load superseded three times in a row gives up with
+  `409 COMPILE_SUPERSEDED`, and the request may be sent again.
 - **The applied generation is in memory,** per version, beside the verdicts a later load keeps:
   it outlasts an eviction, and a restart starts over at none.
 
