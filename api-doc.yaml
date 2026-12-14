@@ -2646,8 +2646,9 @@ paths:
         Runs the binding check (docs/inputs.md, §4) on every input the version reads, reading
         each fresh: a refused input whose check passes is bound again (`healed`) and its sources
         answer with no reload; an input whose check now fails is refused. An input the check
-        cannot fully read by its deadline keeps its verdict. Publisher has no timer of its own:
-        a host's sweep, or a cron job standalone, calls this. Answers the version's inputs as
+        cannot fully read by its deadline keeps its verdict. Publisher's own timer re-checks
+        only a missing table its own check refused, never a refusal a host's binding record
+        set; a host's sweep, or a cron job standalone, calls this for the rest. Answers the version's inputs as
         they now stand. `mode: gates` (read the collations gates compare) is refused with 400 in
         this release. Unauthenticated like every route: keep it behind the gateway.
       parameters:

@@ -4,6 +4,7 @@
 import { rawTableFacts } from "./raw_table_facts";
 import { recordInputCheckIncomplete } from "./inputs/inputs_metrics";
 import { inputKey } from "./governance/ir/column_reads";
+import { coverVerdict } from "./inputs/verdict";
 import { settings } from "../settings";
 import {
    contractUnreadable,
@@ -2768,7 +2769,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const next = new Map(
          this.inputVerdicts ?? verdictsOf(contract, [], undefined, at),
       );
-      for (const [key, verdict] of recorded) next.set(key, verdict);
+      for (const [key, verdict] of recorded) {
+         next.set(key, coverVerdict(verdict, next.get(key)));
+      }
       this.inputVerdicts = next;
       this.inputFindings = this.inputFindings.filter(
          (f) => f.code !== "load-nothing-servable",
