@@ -102,6 +102,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "packageLoad.jobTimeoutMs": "PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS",
    "packageLoad.timeoutMs": "PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS",
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
+   "modelRead.cacheBytes": "PUBLISHER_MODEL_READ_CACHE_BYTES",
    "sessions.perDatabase": "PUBLISHER_SESSIONS_PER_DATABASE",
    "sessions.total": "PUBLISHER_SESSIONS_TOTAL",
    "sessions.waitMs": "PUBLISHER_SESSIONS_WAIT_MS",

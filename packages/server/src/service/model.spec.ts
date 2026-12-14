@@ -7,7 +7,9 @@ import {
    EMPTY_BUILD_MANIFEST,
    MalloyError,
    Runtime,
+   type ModelDef,
 } from "@malloydata/malloy";
+import type * as Malloy from "@malloydata/malloy-interfaces";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import sinon from "sinon";
@@ -26,6 +28,13 @@ import {
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
 import { Model, ModelType } from "./model";
+import { modelReadCache } from "./model_read_cache";
+import { scrubPhysicalNames } from "./extracts/extract_name";
+import {
+   registerExtractRerooter,
+   type ExtractRerooter,
+} from "./extracts/extract_rerooter";
+import { ModelPolicy } from "./model_policy";
 import { ModelServing } from "./model_serving";
 import { logger } from "../logger";
 import { ServedCopyServe } from "./materialization/serve/served_copy_serve";
@@ -183,6 +192,131 @@ describe("service/model", () => {
             expect(compiled.path).toBe(mockModelPath);
 
             sinon.restore();
+         });
+
+         /** A model with a served `modelDef`, `modelInfo` and source infos to build. */
+         const builtModel = () =>
+            new Model({
+               packageName,
+               modelPath: mockModelPath,
+               dataStyles: { orders: { renderer: "table" } },
+               modelType: "model",
+               modelDef: {
+                  name: mockModelPath,
+                  exports: ["orders"],
+                  contents: {},
+                  queryList: [],
+                  dependencies: {},
+               } as unknown as ModelDef,
+               sourceInfos: [
+                  { name: "orders" } as unknown as Malloy.SourceInfo,
+               ],
+            });
+
+         it("answers a second read with the text the first built, as it was", async () => {
+            const model = builtModel();
+            const hits = modelReadCache.hits;
+            const first = await model.getModel();
+            const second = await model.getModel();
+            expect(second).toEqual(first);
+            expect(modelReadCache.hits).toBe(hits + 1);
+            // Each read gets its own list, so a caller cannot edit the kept one.
+            expect(second.sourceInfos).not.toBe(first.sourceInfos);
+         });
+
+         it("builds the text again once its package's extracts are bound otherwise", async () => {
+            const address = "orders__x0123456789abcdef";
+            const model = new Model({
+               packageName,
+               modelPath: mockModelPath,
+               dataStyles: {},
+               modelType: "model",
+               modelDef: {
+                  name: mockModelPath,
+                  exports: ["orders"],
+                  contents: {
+                     orders: {
+                        type: "table",
+                        name: "orders",
+                        tablePath: `credible.extracts.${address}__g3`,
+                        fields: [],
+                     },
+                  },
+                  queryList: [],
+                  dependencies: {},
+               } as unknown as ModelDef,
+            });
+            // A binder whose served scan binds `address` to `declared`.
+            let declared = "credible.orders";
+            const own = () => [{ address, declared }];
+            const binder = {
+               scrubbed: (text: string) => scrubPhysicalNames(text, own()),
+               viewTargets: () => [],
+               scrubKey: () => JSON.stringify(own()),
+            };
+            const config = {};
+            registerExtractRerooter(
+               config,
+               binder as unknown as ExtractRerooter,
+            );
+            // As the owning package sets it with its bindings.
+            (
+               model as unknown as { servedCopyContext: [string, object] }
+            ).servedCopyContext = [mockPackagePath, config];
+
+            // `modelDef` is served, though the API's type does not declare it.
+            const served = async () =>
+               ((await model.getModel()) as { modelDef?: string }).modelDef;
+            const first = await served();
+            expect(first).toContain('"credible.orders"');
+            expect(first).not.toContain("__x");
+
+            declared = "credible.orders_v2";
+            expect(await served()).toContain('"credible.orders_v2"');
+         });
+
+         it("builds the text again once its package curates what the file shows", async () => {
+            // Curation is decided after a model is built (the package's
+            // policy fills in as its surface becomes known).
+            let curated = false;
+            const policy = Object.create(ModelPolicy.standalone(), {
+               discoveryCurationEnabled: { value: () => curated },
+            }) as ModelPolicy;
+            const model = new Model({
+               packageName,
+               modelPath: mockModelPath,
+               dataStyles: {},
+               modelType: "model",
+               modelDef: {
+                  name: mockModelPath,
+                  exports: ["orders"],
+                  contents: {},
+                  queryList: [],
+                  dependencies: {},
+               } as unknown as ModelDef,
+               sourceInfos: [
+                  { name: "orders" },
+                  { name: "customers" },
+               ] as unknown as Malloy.SourceInfo[],
+               policy,
+            });
+            const names = async () =>
+               ((await model.getModel()).sourceInfos ?? []).map(
+                  (s) => (JSON.parse(s) as { name: string }).name,
+               );
+
+            expect(await names()).toEqual(["orders", "customers"]);
+            curated = true;
+            expect(await names()).toEqual(["orders"]);
+         });
+
+         it("builds the text on every read when `modelRead.cacheBytes` is 0", async () => {
+            setEnv({ PUBLISHER_MODEL_READ_CACHE_BYTES: "0" });
+            const model = builtModel();
+            const hits = modelReadCache.hits;
+            const first = await model.getModel();
+            expect(await model.getModel()).toEqual(first);
+            expect(modelReadCache.hits).toBe(hits);
          });
       });
 

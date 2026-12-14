@@ -5,6 +5,7 @@ import {
    DEFAULT_MAX_CONCURRENT_QUERIES,
    DEFAULT_MAX_QUERY_ROWS,
    DEFAULT_MAX_RESPONSE_BYTES,
+   DEFAULT_MODEL_READ_CACHE_BYTES,
    DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,
    DEFAULT_QUERY_ROW_LIMIT,
    DEFAULT_QUERY_TIMEOUT_MS,
@@ -207,5 +208,14 @@ export const query = [
       notes: "Serialized size of the table and SQL schemas each package-load worker keeps across loads, so a model's repeated and later requests for the same table skip the round trip to the main thread. Least recently used entries go first. Scoped per environment and per connection instance, so editing a connection drops its entries. An explicit refresh (a reload with `?reload=true` or `reload_package`, or a publish) fetches every table and SQL schema the package reads again, in the connection's own cache too, and every worker drops its old entry; a watch-mode recompile and a boot read the cached schemas. Heap use is a few times the serialized size. `0` disables it; empty takes the default, and a value that is not a byte count stops the server from starting.",
       defaultText: "`16777216` (16 MiB)",
       aliases: { env: ["PACKAGE_LOAD_SCHEMA_CACHE_BYTES"] },
+   }),
+   setting({
+      key: "modelRead.cacheBytes",
+      type: integer({ min: 0 }),
+      default: DEFAULT_MODEL_READ_CACHE_BYTES,
+      description:
+         "Text of built model reads the server keeps between reads, in characters; 0 turns it off.",
+      notes: "What a model read (`GET …/models/{path}`) builds before it looks at the caller: the served `modelDef` with this package's extract tables named by their targets, `modelInfo`, each `sourceInfo` and `dataStyles`, serialized. On a large package that build takes most of the read and runs on the main thread, so a read of the same loaded model builds it once and later reads reuse it. An entry is used only while what it was built from is unchanged (the names the file publishes, and the extracts its package's served scan bound, with their view targets); a rebind, a reload or a publish builds it again. Hiding what the caller may not see still runs on every read. Least recently read entries go first; one larger than the whole budget is not kept. Bounded by the summed length of the kept text; heap use is about that many bytes for ASCII text. `0` disables it; empty takes the default, and a value that is not a count stops the server from starting.",
+      defaultText: "`134217728` (128 MiB)",
    }),
 ];

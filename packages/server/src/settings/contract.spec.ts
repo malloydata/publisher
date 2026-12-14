@@ -1993,6 +1993,34 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PACKAGE_LOAD_SCHEMA_CACHE_BYTES"),
       },
    ],
+   "modelRead.cacheBytes": [
+      { name: "unset", expect: value(128 * 1024 * 1024) },
+      {
+         name: "0 turns the cache off",
+         env: { PUBLISHER_MODEL_READ_CACHE_BYTES: "0" },
+         expect: value(0),
+      },
+      {
+         name: "PUBLISHER_MODEL_READ_CACHE_BYTES",
+         env: { PUBLISHER_MODEL_READ_CACHE_BYTES: "1024" },
+         expect: value(1024),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_MODEL_READ_CACHE_BYTES: "" },
+         expect: value(128 * 1024 * 1024),
+      },
+      {
+         name: "a negative count fails",
+         env: { PUBLISHER_MODEL_READ_CACHE_BYTES: "-1" },
+         expect: fails("PUBLISHER_MODEL_READ_CACHE_BYTES"),
+      },
+      {
+         name: "a fraction",
+         env: { PUBLISHER_MODEL_READ_CACHE_BYTES: "1.5" },
+         expect: fails("PUBLISHER_MODEL_READ_CACHE_BYTES"),
+      },
+   ],
 
    // ── duckdb, ducklake, persist, materialization ────────────────────────
    "duckdb.extensionFetchPolicy": [

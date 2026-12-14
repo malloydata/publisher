@@ -3582,12 +3582,30 @@ export class ExtractBinder {
     * targets, and any other package's by no name.
     */
    scrubbed(text: string): string {
+      return scrubPhysicalNames(text, this.ownTargetNames());
+   }
+
+   /**
+    * What {@link scrubbed} and {@link viewTargets} depend on, as one string:
+    * equal strings scrub and re-root a text alike. A model read keeps its
+    * built text under it (model_read_cache.ts).
+    */
+   scrubKey(): string {
+      return JSON.stringify([
+         this.ownTargetNames().map((t) => [t.address, t.declared]),
+         this.viewTargets().map((v) => [
+            v.sourceName,
+            v.viewName,
+            v.generatedQuery,
+         ]),
+      ]);
+   }
+
+   /** This package's extracts as the served scan bound them: each address and its target. */
+   private ownTargetNames(): { address: string; declared: string }[] {
       const byName = this.adopted ? this.resolved.get(this.adopted) : undefined;
-      return scrubPhysicalNames(
-         text,
-         [...(byName?.values() ?? [])].flatMap(({ bound }) =>
-            bound instanceof ExtractBoundConnection ? bound.targetNames : [],
-         ),
+      return [...(byName?.values() ?? [])].flatMap(({ bound }) =>
+         bound instanceof ExtractBoundConnection ? bound.targetNames : [],
       );
    }
 

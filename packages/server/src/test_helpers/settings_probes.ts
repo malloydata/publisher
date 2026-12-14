@@ -6,6 +6,7 @@ import {
    strictPublishDefault,
 } from "../service/inputs/binding_check";
 import { reportAppOrigin } from "../mcp/tools/report_app_tools";
+import { getModelReadCacheBytes } from "../service/model_read_cache";
 import {
    BYPASS_AUTHORIZE_HEADER,
    readBypassAuthorize,
@@ -190,6 +191,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "packageLoad.jobTimeoutMs": () => settings.get("packageLoad.jobTimeoutMs"),
    "packageLoad.timeoutMs": () => settings.get("packageLoad.timeoutMs"),
    "packageLoad.schemaCacheBytes": () => getPackageLoadSchemaCacheBytes(),
+   "modelRead.cacheBytes": () => getModelReadCacheBytes(),
 
    "duckdb.extensionFetchPolicy": () => getExtensionFetchPolicy(),
    "duckdb.memoryLimit": () => {

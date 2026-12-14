@@ -66,6 +66,9 @@
     "timeoutMs": null,
     "schemaCacheBytes": 16777216
   },
+  "modelRead": {
+    "cacheBytes": 134217728
+  },
   "sessions": {
     "perDatabase": 5,
     "total": 64,

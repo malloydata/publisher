@@ -215,7 +215,11 @@ import {
    authorSqlInventory,
    type AuthorSqlInventory,
 } from "./author_sql_inventory";
-import { extractBinderOf } from "./extracts/extract_binding";
+import {
+   extractBinderOf,
+   type ExtractBinder,
+} from "./extracts/extract_binding";
+import { modelReadCache } from "./model_read_cache";
 import { scrubPhysicalNames } from "./extracts/extract_name";
 import {
    physicalTableReads,
@@ -681,6 +685,13 @@ export class Model {
       }
       return this.derivationBasesMemo.bases;
    }
+
+   /**
+    * This model's place in the model-read cache (model_read_cache.ts): an
+    * object only this model holds, so the cache never keeps the model alive.
+    */
+   private readonly modelReadSlot = {};
+
    constructor(state: ModelState) {
       this.packageName = state.packageName;
       this.modelPath = state.modelPath;
@@ -4124,16 +4135,20 @@ export class Model {
          published && items
             ? items.filter((item) => item.name && published.has(item.name))
             : items;
-      return {
-         type: "source",
-         packageName: this.packageName,
-         path: this.modelPath,
-         // Deprecated alias of `path`, not in the spec.
-         modelPath: this.modelPath,
-         malloyVersion: MALLOY_VERSION,
+      const binder = extractBinderOf(this.servedCopyContext?.[1]);
+      // The text is the same for every caller until the names this file
+      // publishes or the extracts its served scan bound change: kept between
+      // reads (model_read_cache.ts). Everything else it reads is this model's
+      // own state, fixed when the model was built.
+      const key = JSON.stringify([
+         published ? [...published].sort() : null,
+         binder ? binder.scrubKey() : null,
+      ]);
+      const text = modelReadCache.read(this.modelReadSlot, key, () => ({
          dataStyles: JSON.stringify(this.dataStyles),
          modelDef: this.withoutExtractInternals(
             JSON.stringify(this.publishedModelDef(published)),
+            binder,
          ),
          // Precomputed and export-curated by Malloy; `keep` adds a dashboard's
          // surface rule.
@@ -4149,6 +4164,19 @@ export class Model {
          sourceInfos: keep(this.getSourceInfos())?.map((sourceInfo) =>
             JSON.stringify(sourceInfo),
          ),
+      }));
+      return {
+         type: "source",
+         packageName: this.packageName,
+         path: this.modelPath,
+         // Deprecated alias of `path`, not in the spec.
+         modelPath: this.modelPath,
+         malloyVersion: MALLOY_VERSION,
+         dataStyles: text.dataStyles,
+         modelDef: text.modelDef,
+         modelInfo: text.modelInfo,
+         // A copy, so a caller that edits the list cannot edit the kept one.
+         sourceInfos: text.sourceInfos?.slice(),
          sources: keep(this.getSources()),
          queries: keep(this.getQueries()),
          givens: this.givens,
@@ -4199,7 +4227,10 @@ export class Model {
     * package's by no name ({@link ExtractBinder.scrubbed}), each generated
     * query as the view it re-roots, and no generated definition of its own.
     */
-   private withoutExtractInternals<T extends string | undefined>(json: T): T {
+   private withoutExtractInternals<T extends string | undefined>(
+      json: T,
+      binder: ExtractBinder | undefined,
+   ): T {
       if (
          json === undefined ||
          (!json.includes("__x") && !json.includes(GENERATED_PREFIX))
@@ -4220,7 +4251,6 @@ export class Model {
             (name) => !isGeneratedExtractName(name),
          );
       }
-      const binder = extractBinderOf(this.servedCopyContext?.[1]);
       let out = JSON.stringify(parsed);
       for (const t of binder?.viewTargets() ?? []) {
          out = out.replaceAll(
