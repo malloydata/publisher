@@ -201,7 +201,7 @@ function wording(
       case "load-type-field-remapped":
          return {
             message: `Source ${source} reads a column this release reads with another spelling of its type.`,
-            why: "A column in the version's inferred contract reads, on this release, as another spelling of the same type: a native-type synonym, another case, or another Malloy reading of one native type (a number kind, a zoned timestamp, or a type of its own for a column captured as `sql native`). The table did not change; the release that captured the contract read it differently. Nothing is refused: the column is checked as this release reads it. Republish the version to capture the contract on this release.",
+            why: "A column in the version's inferred contract reads, on this release, as another spelling of the same type: a native-type synonym, another case, or another Malloy reading of one native type (a number kind, a zoned timestamp, or `sql native` on one side and a type of its own on the other, a record's or an array's members included). The table did not change; the release that captured the contract read it differently. Nothing is refused: the column is checked as this release reads it. Republish the version to capture the contract on this release.",
          };
       case "load-type-field-precision":
          return {
@@ -371,13 +371,14 @@ function nestedShape(field: unknown, asRead?: { dialect?: string }): string {
          withNullAsInteger(x.rawType) === "INTEGER";
       // As this release reads it: a member's raw type spelled one way on
       // its dialect, and, where a raw type says what the member is, Malloy's
-      // reading of it within its type family left to that raw type.
+      // reading of it (its type, `sql native` or one of its own, and its
+      // number kind) left to that raw type. A member with a raw type on one
+      // side only has no native type to compare, so it still differs.
       const raw =
          !nullMember && typeof x?.rawType === "string" ? x.rawType : undefined;
       if (asRead && raw !== undefined) {
          return {
             ...(top ? {} : { name: x?.name }),
-            type: typeFamily(x?.type),
             rawType: releaseSpelling(withNullAsInteger(raw), asRead.dialect),
             ...(x?.type === "array"
                ? { element: shape(x.elementTypeDef) }
@@ -585,12 +586,14 @@ export function checkInferred(
       let release = native === "remapped";
       if (got.type !== want.type) {
          // Another Malloy type over one native type: within its family, or
-         // a `sql native` column this release reads as a type of its own
-         // (Malloy came to understand the native type).
+         // `sql native` on one side and a type of its own on the other (a
+         // Malloy release that came to understand the native type, or a
+         // rollback across one).
          if (
             oneNativeType &&
             (typeFamily(got.type) === typeFamily(want.type) ||
-               (want.type === "sql native" && got.type !== "sql native"))
+               want.type === "sql native" ||
+               got.type === "sql native")
          ) {
             remapped.push(want.name);
          } else {
@@ -603,9 +606,13 @@ export function checkInferred(
          const before = capturedField(input, want.name);
          const now = liveField(live, want.name);
          if (nestedShape(before) !== nestedShape(now)) {
+            // The column's own native type, one type on both sides, holds
+            // its members' native types: any other reading of them is the
+            // release's. Without it, each member's raw type must show it.
             if (
+               !oneNativeType &&
                nestedShape(before, { dialect }) !==
-               nestedShape(now, { dialect })
+                  nestedShape(now, { dialect })
             ) {
                mismatched.push(want.name);
                continue;

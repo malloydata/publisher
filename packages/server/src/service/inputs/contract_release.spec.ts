@@ -141,6 +141,124 @@ describe("a difference only a release's reading makes", () => {
       ).toEqual(MISMATCH);
    });
 
+   it("is reported as remapped: a typed column this release reads back as sql native", () => {
+      // A rollback across a Malloy release that came to understand HUGEINT.
+      expect(
+         check(
+            "duckdb",
+            { type: "number", numberKind: "bigint", nativeType: "HUGEINT" },
+            { type: "sql native", nativeType: "hugeint" },
+         ),
+      ).toEqual(REMAPPED);
+      expect(
+         check(
+            "duckdb",
+            { type: "number", numberKind: "bigint", nativeType: "HUGEINT" },
+            { type: "sql native", nativeType: "UHUGEINT" },
+         ),
+      ).toEqual(MISMATCH);
+      expect(
+         check(
+            "duckdb",
+            { type: "number", numberKind: "bigint" },
+            { type: "sql native", nativeType: "HUGEINT" },
+         ),
+      ).toEqual(MISMATCH);
+   });
+
+   describe("a record's or an array's member read as sql native or a type of its own", () => {
+      type Member = { type: string; numberType?: string; rawType?: string };
+      const column = (kind: "record" | "array", m: Member) =>
+         kind === "record"
+            ? {
+                 name: "payload",
+                 type: "record",
+                 join: "one",
+                 fields: [{ name: "h", ...m }],
+              }
+            : {
+                 name: "payload",
+                 type: "array",
+                 join: "many",
+                 elementTypeDef: { type: "record_element" },
+                 fields: [{ name: "h", ...m }],
+              };
+      const codes = (
+         kind: "record" | "array",
+         before: Member,
+         after: Member,
+         natives?: [string, string],
+      ) =>
+         checkInferred(
+            {
+               connectionName: "c",
+               handle: "t",
+               kind: "table",
+               origin: "inferred",
+               columns: [
+                  {
+                     name: "payload",
+                     type: kind,
+                     ...(natives ? { nativeType: natives[0] } : {}),
+                  },
+               ],
+               schema: {
+                  type: "table",
+                  dialect: "duckdb",
+                  fields: [column(kind, before)],
+               },
+            } as InputContract,
+            {
+               schema: { dialect: "duckdb", fields: [column(kind, after)] },
+               ...(natives
+                  ? { nativeTypes: new Map([["payload", natives[1]]]) }
+                  : {}),
+            },
+            ["s"],
+         ).map((f) => f.code);
+      const native: Member = { type: "sql native", rawType: "HUGEINT" };
+      const typed: Member = { type: "number", numberType: "bigint" };
+      const typedRaw: Member = { ...typed, rawType: "hugeint" };
+
+      for (const kind of ["record", "array"] as const) {
+         const wrap = (t: string) =>
+            kind === "record" ? `STRUCT(h ${t})` : `STRUCT(h ${t})[]`;
+         it(`remaps a ${kind} member in both directions over the column's one native type`, () => {
+            const same: [string, string] = [wrap("HUGEINT"), wrap("hugeint")];
+            expect(codes(kind, native, typed, same)).toEqual([
+               "load-type-field-remapped",
+            ]);
+            expect(codes(kind, typed, native, same)).toEqual([
+               "load-type-field-remapped",
+            ]);
+         });
+
+         it(`remaps a ${kind} member in both directions when its raw type shows one native type`, () => {
+            expect(codes(kind, native, typedRaw)).toEqual([
+               "load-type-field-remapped",
+            ]);
+            expect(codes(kind, typedRaw, native)).toEqual([
+               "load-type-field-remapped",
+            ]);
+         });
+
+         it(`still refuses a ${kind} member over another native type, or with none read`, () => {
+            expect(
+               codes(kind, native, typed, [wrap("HUGEINT"), wrap("BIGINT")]),
+            ).toEqual(["load-type-field-mismatch"]);
+            expect(
+               codes(kind, native, { ...typed, rawType: "BIGINT" }),
+            ).toEqual(["load-type-field-mismatch"]);
+            expect(codes(kind, native, typed)).toEqual([
+               "load-type-field-mismatch",
+            ]);
+            expect(codes(kind, typed, native)).toEqual([
+               "load-type-field-mismatch",
+            ]);
+         });
+      }
+   });
+
    it("is reported as remapped: a nested raw type in another case or synonym", () => {
       const record = (raw: string) => ({
          name: "payload",

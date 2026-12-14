@@ -719,11 +719,15 @@ compares such a column as this release reads both sides, and reports it, never r
   quotes). A synonym is listed only where both spellings hold exactly the same values on that
   dialect: Postgres's bare `NUMERIC` is unconstrained, so it is not BigQuery's.
 - **Another Malloy reading of one native type**: another number kind, `timestamp` and
-  `timestamptz`, or a column captured as `sql native` that this release reads as a type of its own
-  (a Malloy release that came to understand the native type, such as a `HUGEINT` now read as a
-  number), when the native type on both sides is the same type. With no native type on
+  `timestamptz`, or `sql native` on one side and a type of its own on the other, in either
+  direction: a Malloy release that came to understand the native type (a `HUGEINT` captured as
+  `sql native` and now read as a number), or a rollback across one (the number read back as
+  `sql native`). It holds when the native type on both sides is the same type. With no native type on
   either side to show the table did not change, it is a change, as before.
-- **A record's or an array's members** whose raw types differ only in the same ways.
+- **A record's or an array's members** read differently in the same ways, a member's
+  `sql native` and a type of its own included, in either direction. The column's own native type
+  (`STRUCT(h HUGEINT)` on both sides) holds its members' native types and shows it; without it,
+  each such member's raw type on both sides must.
 
 Each is the warning `load-type-field-remapped`, naming the columns in
 `detail.tableColumns`, the capturing release in `detail.capturedBy` when the contract recorded one,
@@ -733,8 +737,9 @@ this release's reading on every check, so a later real change from the contract 
 Republish the version to capture its contract on the current release and clear the warning.
 
 A real change still refuses: a column gone, another Malloy type family (a `number` that reads as
-a `string`, a `timestamp` as a `date`, a typed column read back as `sql native`), a narrowing, or a native type that is not a synonym on
-the dialect. A widening across a synonym (`int4` to `int8`) is still `load-type-field-widened`.
+a `string`, a `timestamp` as a `date`), a narrowing, or a native type that is not a synonym on
+the dialect, or a reading in another type with no native type read on one side to show the table
+did not change (a member's included). A widening across a synonym (`int4` to `int8`) is still `load-type-field-widened`.
 
 A test in the repository holds this release's reader to contracts captured by earlier releases
 (`packages/server/src/service/inputs/testdata/release_skew`): DuckDB's from a real load of
@@ -1097,7 +1102,7 @@ code upper-cased.
 | `load-type-field-missing` | error | a contract field is absent from the bound table | the sources on the handle, with dependents |
 | `load-type-field-mismatch` | error | a contract field is present with another Malloy type, or, for an inferred contract, a narrower native type or another kind; another kind or a zoned-timestamp reading over one native type is `load-type-field-remapped` | the same |
 | `load-type-field-widened` | warn | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
-| `load-type-field-remapped` | warn | under an inferred contract, a column reads, on this release, as another spelling of the same type than the release that captured the contract read (a native-type synonym on its dialect, another case, another number kind or zoned-timestamp reading over one native type, a `sql native` column now read as a type of its own over the same native type, a record member's raw type likewise); cause `contract`, `detail.capturedBy` the capturing release when recorded ([§6](#a-contract-captured-by-another-release)) | nothing |
+| `load-type-field-remapped` | warn | under an inferred contract, a column reads, on this release, as another spelling of the same type than the release that captured the contract read (a native-type synonym on its dialect, another case, another number kind or zoned-timestamp reading over one native type, `sql native` on one side and a type of its own on the other over the same native type, in either direction, a record's or an array's members likewise); cause `contract`, `detail.capturedBy` the capturing release when recorded ([§6](#a-contract-captured-by-another-release)) | nothing |
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist | the sources on the handle, with dependents |
 | `load-table-unreadable` | error | the database refuses to read the bound table: permission denied (a grant revoked, or the table no longer visible to the connection) | the same |
