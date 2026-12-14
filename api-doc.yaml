@@ -6772,7 +6772,10 @@ components:
           additionalProperties: true
           description: >-
             The machine form Publisher compiles and checks against: a
-            `formatVersion` (1), `capturedAt`, and `inputs`, each with its
+            `formatVersion` (1), `capturedAt`, `capturedBy` (the release that
+            captured it: `publisher`, and `malloy` when known; absent from a
+            contract captured before 0.26.0, which reads as before), and
+            `inputs`, each with its
             connection, handle, kind, origin, columns (Malloy type, number kind,
             native type) and the serialized schema Malloy compiled against when
             it was captured. Opaque to a host, which stores it as returned.
@@ -6883,12 +6886,19 @@ components:
             `origin`: a table or column the version reads is gone or changed.
             `connection`: a connection cannot be opened, or refuses to read
             what the version reads. `model_text`: the package's own text.
-            `contract`: the version's input contract could not be read.
+            `contract`: the version's input contract could not be read, or
+            was captured by a release that reads a column's type with another
+            spelling (`load-type-field-remapped`).
         code:
           type: string
           description: >-
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
-            `load-type-field-widened`, `load-type-field-precision`,
+            `load-type-field-widened`, `load-type-field-remapped` (warn: a
+            column of an inferred contract reads, on this release, as another
+            spelling of the same type, such as a native-type synonym or
+            another number kind over one native type; the table did not
+            change, and the column is checked as this release reads it),
+            `load-type-field-precision`,
             `load-table-missing`, `load-table-unreadable` (the read was
             denied),
             `load-table-expired` (a stored table or extract generation is
@@ -6928,6 +6938,7 @@ components:
             `strictPublish` setting) answers 424 `INPUTS_REFUSED` on any
             `error` finding, whatever `refuseOnDrift` says: the two settings
             are independent. `warn` refuses nothing (`load-type-field-widened`,
+            `load-type-field-remapped`,
             `load-type-field-precision`, `load-contract-large`); `info`
             refuses nothing and reports no fault
             (`load-input-columns-added`: the table or query gained columns
@@ -6965,8 +6976,9 @@ components:
             `compilerCode`, Malloy's code, for a declared contract. On
             `load-input-columns-added`, `columnsAdded`: the table's or query's columns
             its schema did not have when the contract was captured, in the names and order the
-            connection reports. On `load-contract-large`, `columns` and
-            `tables`.
+            connection reports. On `load-type-field-remapped`, `capturedBy`:
+            the release that captured the contract, when it recorded one. On
+            `load-contract-large`, `columns` and `tables`.
     InferredContract:
       type: object
       description: >-

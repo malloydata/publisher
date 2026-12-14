@@ -187,6 +187,7 @@ import {
 import { getDialect } from "@malloydata/malloy";
 import { errorCodeOf } from "../error_code";
 import { ContractSchemas } from "../service/inputs/contract_schemas";
+import { currentRelease } from "../service/inputs/release";
 
 /** The `contractLargeColumns` default, for a job that names none. */
 const DEFAULT_CONTRACT_LARGE_COLUMNS = 5000;
@@ -2463,6 +2464,7 @@ async function checkInputs(
             live.get(key) ?? {},
             sources,
             untypedSourcesOf(input),
+            contract.capturedBy,
          );
          findings.push(...checked.findings);
          if (checked.declared) declared.push(input);
@@ -2712,6 +2714,7 @@ async function captureContract(
                nativeTypeOf(nativeTypes.get(inputKey(c, p)), column),
          },
          new Date(),
+         currentRelease(),
       );
       // The main thread decodes the contract by these rules (a handle's
       // length, a field's depth): one it would refuse is no capture, never

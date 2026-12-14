@@ -685,6 +685,7 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 | A table or view is dropped | `load-table-missing`: the same, for every source on it |
 | A contract column changes Malloy type | `load-type-field-mismatch`, for declared and inferred contracts alike |
 | A column widens under an inferred contract (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | the warning `load-type-field-widened`; the input is accepted. A narrowing change, or a change of kind, is a mismatch |
+| A column reads, on a new release, as another spelling of the same type (a native-type synonym, another case, or another Malloy reading of one native type) | the warning `load-type-field-remapped`; the input is accepted ([below](#a-contract-captured-by-another-release)) |
 | A column outside the contract changes | nothing |
 | A column is added to a table or query an inferred contract reads | the information finding `load-input-columns-added`, naming each column in `detail.columnsAdded`. Nothing is refused: the version's contract, fixed at publish, does not hold the column. Publish a new version to serve it. Never for a declared contract (`virtual('h')::T` or `table('t')::T`), whose type names its columns on purpose |
 | A field is added inside a record the contract covers | refused, until Malloy compares records by subset |
@@ -695,6 +696,50 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 | The upstream of a plain source breaks | refused whole, with its dependents |
 | A managed database's tables are lost | the readers of what is lost are refused; recovery is a rebuild |
 | An environment admin rebinds a handle | the version recompiles against the new target, which is checked against the same contract |
+
+### A contract captured by another release
+
+A contract records what the release that captured it read: each column's Malloy type, number kind
+and native type, and a record's members. Since 0.26.0 it also records that release, as
+`capturedBy` (name pending: Kyle): `publisher`, the Publisher version, and `malloy`, the Malloy
+version whose connections read the schema. `formatVersion` stays 1. A contract captured before
+0.26.0 has no `capturedBy` and is read, checked and honoured exactly as one that has it; the field
+is informational and never a reason to refuse a contract.
+
+A later release, or a rollback to an earlier one, can read an unchanged table with another
+spelling: a catalog reader that reports `TIMESTAMP WITH TIME ZONE` where another reported
+`TIMESTAMPTZ`, BigQuery's `INT64` or its legacy `INTEGER`, Snowflake's `TEXT` or
+`VARCHAR(16777216)`, `int4` or `integer`, a Malloy release that reads a `BIGINT` as an `integer`
+number where another read it as `bigint`, or a nested raw type in another case. The binding check
+compares such a column as this release reads both sides, and reports it, never refuses it:
+
+- **A native-type synonym, spelling or case** on the column's dialect: one table per dialect says
+  which spellings name the same type (case and spacing, a synonym, a parameter list the dialect
+  defaults to such as BigQuery's `NUMERIC(38,9)`, a MySQL display width, a struct member's
+  quotes). A synonym is listed only where both spellings hold exactly the same values on that
+  dialect: Postgres's bare `NUMERIC` is unconstrained, so it is not BigQuery's.
+- **Another Malloy reading of one native type**: another number kind, or `timestamp` and
+  `timestamptz`, when the native type on both sides is the same type. With no native type on
+  either side to show the table did not change, it is a change, as before.
+- **A record's or an array's members** whose raw types differ only in the same ways.
+
+Each is the warning `load-type-field-remapped` (name pending: Kyle), naming the columns in
+`detail.tableColumns`, the capturing release in `detail.capturedBy` when the contract recorded one,
+and both releases in its `why`; its cause is `contract`. The contract itself is never rewritten: a
+host's copy stays as the host keeps it, and the stored one is unchanged. The comparison is made in
+this release's reading on every check, so a later real change from the contract still refuses.
+Republish the version to capture its contract on the current release and clear the warning.
+
+A real change still refuses: a column gone, another Malloy type family (a `number` that reads as
+a `string`, a `timestamp` as a `date`), a narrowing, or a native type that is not a synonym on
+the dialect. A widening across a synonym (`int4` to `int8`) is still `load-type-field-widened`.
+
+A test in the repository holds this release's reader to contracts captured by earlier releases
+(`packages/server/src/service/inputs/testdata/release_skew`): DuckDB's from a real load of
+v0.25.0, and one per other dialect from v0.25.0's capture over its type mapping. A release that
+would refuse any of their inputs fails it. If a release's reading still refuses on upgrade,
+observe mode (`refuseOnDrift` off) reports the findings without refusing while the version is
+republished.
 
 **Refusal spreads to every replica.** A replica that refuses a handle reports it in `/status`
 `degraded`. Behind a host, the host records the refusal and sends it to every replica, so all of
@@ -1048,8 +1093,9 @@ code upper-cased.
 | Code | Severity | When | Refuses |
 | --- | --- | --- | --- |
 | `load-type-field-missing` | error | a contract field is absent from the bound table | the sources on the handle, with dependents |
-| `load-type-field-mismatch` | error | a contract field is present with another Malloy type, or, for an inferred contract, a narrower native type or another kind | the same |
+| `load-type-field-mismatch` | error | a contract field is present with another Malloy type, or, for an inferred contract, a narrower native type or another kind; another kind or a zoned-timestamp reading over one native type is `load-type-field-remapped` | the same |
 | `load-type-field-widened` | warn | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
+| `load-type-field-remapped` (name pending: Kyle) | warn | under an inferred contract, a column reads, on this release, as another spelling of the same type than the release that captured the contract read (a native-type synonym on its dialect, another case, another number kind or zoned-timestamp reading over one native type, a record member's raw type likewise); cause `contract`, `detail.capturedBy` the capturing release when recorded ([§6](#a-contract-captured-by-another-release)) | nothing |
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist | the sources on the handle, with dependents |
 | `load-table-unreadable` | error | the database refuses to read the bound table: permission denied (a grant revoked, or the table no longer visible to the connection) | the same |

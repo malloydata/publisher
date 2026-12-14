@@ -36,8 +36,25 @@ import {
 } from "../governance/ir/column_reads";
 import type { InputVerdict } from "./verdict";
 
-/** The machine form's format; a stored contract in another is not read. */
+/**
+ * The machine form's format; a stored contract in another is not read. A
+ * field added beside the format's own (`capturedBy`) leaves it at 1: a
+ * contract without it is read as before, and a release that does not know
+ * it ignores it.
+ */
 export const CONTRACT_FORMAT_VERSION = 1;
+
+/**
+ * The release that captured a contract: what read its types. Absent from a
+ * contract captured before 0.26.0. Informational: a check never refuses on
+ * it, and reads a contract with none as it reads one with any.
+ */
+export interface ContractRelease {
+   /** The Publisher release (`0.26.0`). */
+   publisher: string;
+   /** The `@malloydata/malloy` release, whose connections read the schema. */
+   malloy?: string;
+}
 
 /** A Malloy number kind, as Malloy's schema carries it. */
 export type NumberKind = "integer" | "float" | "bigint";
@@ -80,6 +97,8 @@ export interface VersionContract {
    formatVersion: typeof CONTRACT_FORMAT_VERSION;
    /** When the load that captured it ran (ISO 8601). */
    capturedAt: string;
+   /** The release that captured it; absent before 0.26.0. */
+   capturedBy?: ContractRelease;
    inputs: InputContract[];
 }
 
@@ -196,6 +215,7 @@ export function buildContract(
    reads: Iterable<InputRead>,
    captured: CapturedSchemas,
    capturedAt: Date,
+   capturedBy?: ContractRelease,
 ): VersionContract {
    const inputs: InputContract[] = [];
    for (const read of reads) {
@@ -290,6 +310,7 @@ export function buildContract(
    return {
       formatVersion: CONTRACT_FORMAT_VERSION,
       capturedAt: capturedAt.toISOString(),
+      ...(capturedBy ? { capturedBy } : {}),
       inputs,
    };
 }
@@ -497,6 +518,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
    return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** The longest version string a contract's `capturedBy` may hold. */
+const MAX_VERSION_LENGTH = 64;
+
+function versionText(value: unknown): value is string {
+   return (
+      typeof value === "string" &&
+      value.length > 0 &&
+      value.length <= MAX_VERSION_LENGTH &&
+      /^[0-9A-Za-z.+-]+$/.test(value)
+   );
+}
+
+/** `value` as a {@link ContractRelease}, or undefined when it is not one. */
+export function releaseOf(value: unknown): ContractRelease | undefined {
+   if (!isRecord(value) || !versionText(value.publisher)) return undefined;
+   if (value.malloy !== undefined && !versionText(value.malloy)) {
+      return undefined;
+   }
+   return {
+      publisher: value.publisher,
+      ...(value.malloy !== undefined ? { malloy: value.malloy as string } : {}),
+   };
+}
+
 /** The longest handle a contract may name. */
 const MAX_HANDLE_LENGTH = 4096;
 
@@ -521,6 +566,13 @@ export function decodeContract(raw: unknown): VersionContract {
       fail("formatVersion is not a supported version");
    }
    if (typeof r.capturedAt !== "string") fail("capturedAt is not a string");
+   // Informational, and absent before 0.26.0: one that does not read as a
+   // release is dropped, never a reason to refuse the contract.
+   if (r.capturedBy !== undefined) {
+      const release = releaseOf(r.capturedBy);
+      if (release) r.capturedBy = release;
+      else delete r.capturedBy;
+   }
    if (!Array.isArray(r.inputs)) fail("inputs is not an array");
    // One entry per input: the check, the inputs answer and the contract's
    // schema answers must agree on its baseline.

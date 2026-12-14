@@ -28,12 +28,15 @@ import { createHash } from "crypto";
 import type { components } from "../../api";
 import type {
    ContractColumn,
+   ContractRelease,
    InputContract,
    VersionContract,
 } from "./contract";
 // The leaf modules, not the barrel: the barrel imports this module's callers.
 import { spelledType } from "../materialization/domain/column_contract";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
+import { releaseSpelling } from "../materialization/domain/native_synonyms";
+import { currentRelease, releaseText } from "./release";
 import { redactSecrets } from "../../redaction";
 import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
 import {
@@ -195,6 +198,11 @@ function wording(
             message: `Source ${source} reads a column its input widened.`,
             why: "A column in the version's inferred contract widened in the table it is bound to; every value it held is still one it holds. Nothing is refused; republish the version to adopt the wider type.",
          };
+      case "load-type-field-remapped":
+         return {
+            message: `Source ${source} reads a column this release reads with another spelling of its type.`,
+            why: "A column in the version's inferred contract reads, on this release, as another spelling of the same type: a native-type synonym, another case, or another Malloy reading of one native type (a number kind, or a zoned timestamp). The table did not change; the release that captured the contract read it differently. Nothing is refused: the column is checked as this release reads it. Republish the version to capture the contract on this release.",
+         };
       case "load-type-field-precision":
          return {
             message: `Source ${source} declares a number over a column wider than a number reads exactly.`,
@@ -306,11 +314,46 @@ function liveField(live: LiveRelation, name: string): unknown {
 }
 
 /**
+ * A Malloy type's family: the types a release may read one native type as.
+ * `timestamp` and `timestamptz` are one family (a release may read a zoned
+ * timestamp as either); every other type is its own.
+ */
+function typeFamily(type: unknown): unknown {
+   return type === "timestamptz" ? "timestamp" : type;
+}
+
+/** The dialect a serialized schema was read on, when it says. */
+function dialectOf(schema: unknown): string | undefined {
+   const d = (schema as { dialect?: unknown } | undefined)?.dialect;
+   return typeof d === "string" ? d : undefined;
+}
+
+/**
+ * How a live column's native type relates to a contract's, as this release
+ * reads both: `same` spelled alike, `remapped` when they are two spellings
+ * of one type on `dialect` (a release's reading, never the warehouse's),
+ * else `widened` or `changed` ({@link nativeChange}, on either spelling).
+ */
+function nativeRelation(
+   from: string,
+   to: string,
+   dialect: string | undefined,
+): "same" | "remapped" | "widened" | "changed" {
+   const raw = nativeChange(from, to);
+   if (raw === "same") return "same";
+   const a = releaseSpelling(withNullAsInteger(from), dialect);
+   const b = releaseSpelling(withNullAsInteger(to), dialect);
+   if (a === b) return "remapped";
+   if (raw === "widened") return "widened";
+   return losslessWidening(a, b) ? "widened" : "changed";
+}
+
+/**
  * A record's or array's nested fields, by name, type and kind, as text. The
  * field's own name is left out: the column was matched by name already (a
  * case-only rename matches), and only its members' names are its shape.
  */
-function nestedShape(field: unknown): string {
+function nestedShape(field: unknown, asRead?: { dialect?: string }): string {
    const shape = (f: unknown, top = false): unknown => {
       const x = f as {
          name?: unknown;
@@ -326,6 +369,24 @@ function nestedShape(field: unknown): string {
          typeof x.rawType === "string" &&
          /NULL/.test(x.rawType) &&
          withNullAsInteger(x.rawType) === "INTEGER";
+      // As this release reads it: a member's raw type spelled one way on
+      // its dialect, and, where a raw type says what the member is, Malloy's
+      // reading of it within its type family left to that raw type.
+      const raw =
+         !nullMember && typeof x?.rawType === "string" ? x.rawType : undefined;
+      if (asRead && raw !== undefined) {
+         return {
+            ...(top ? {} : { name: x?.name }),
+            type: typeFamily(x?.type),
+            rawType: releaseSpelling(withNullAsInteger(raw), asRead.dialect),
+            ...(x?.type === "array"
+               ? { element: shape(x.elementTypeDef) }
+               : {}),
+            ...(Array.isArray(x?.fields)
+               ? { fields: (x.fields as unknown[]).map((m) => shape(m)) }
+               : {}),
+         };
+      }
       return {
          ...(top ? {} : { name: x?.name }),
          type: nullMember ? "number" : x?.type,
@@ -393,6 +454,7 @@ function drafts(
       columnsAdded?: string[];
       why?: string;
       compilerCode?: string;
+      capturedBy?: ContractRelease;
    },
 ): FindingDraft[] {
    return sources.map((source) => {
@@ -400,11 +462,13 @@ function drafts(
       return {
          scope: "source",
          cause:
-            code.startsWith("load-type") ||
-            code === "load-table-missing" ||
-            code === "load-input-columns-added"
-               ? "origin"
-               : "connection",
+            code === "load-type-field-remapped"
+               ? "contract"
+               : code.startsWith("load-type") ||
+                   code === "load-table-missing" ||
+                   code === "load-input-columns-added"
+                 ? "origin"
+                 : "connection",
          code,
          severity,
          message: words.message,
@@ -419,6 +483,7 @@ function drafts(
             ...(extra.columns ? { tableColumns: extra.columns } : {}),
             ...(extra.columnsAdded ? { columnsAdded: extra.columnsAdded } : {}),
             ...(extra.compilerCode ? { compilerCode: extra.compilerCode } : {}),
+            ...(extra.capturedBy ? { capturedBy: extra.capturedBy } : {}),
          },
       } as FindingDraft;
    });
@@ -436,6 +501,8 @@ export function checkInferred(
    live: LiveRelation,
    sources: readonly string[],
    addedSources: readonly string[] = sources,
+   /** The release that captured the contract, when it recorded one. */
+   capturedBy?: ContractRelease,
 ): FindingDraft[] {
    if (live.schema === undefined) {
       const code = affirmativeUnreadCode(live.error);
@@ -485,6 +552,10 @@ export function checkInferred(
    const missing: string[] = [];
    const mismatched: string[] = [];
    const widened: string[] = [];
+   // Columns that differ only as a release reads them: checked as this
+   // release reads both sides, and reported, never refused.
+   const remapped: string[] = [];
+   const dialect = dialectOf(input.schema) ?? dialectOf(live.schema);
    for (const captured of input.columns) {
       const want = withNullColumnAsInteger(captured);
       // A live column another contract column names exactly is that
@@ -502,34 +573,59 @@ export function checkInferred(
          missing.push(want.name);
          continue;
       }
+      const gotNative = liveNative.get(got.name) ?? got.nativeType;
+      // The native type on both sides, and how they relate: the evidence
+      // that a difference in Malloy's reading is the release's, not the
+      // table's.
+      const native =
+         want.nativeType && gotNative
+            ? nativeRelation(want.nativeType, gotNative, dialect)
+            : undefined;
+      const oneNativeType = native === "same" || native === "remapped";
+      let release = native === "remapped";
       if (got.type !== want.type) {
-         mismatched.push(want.name);
+         // Another Malloy type over one native type, within its family.
+         if (oneNativeType && typeFamily(got.type) === typeFamily(want.type)) {
+            remapped.push(want.name);
+         } else {
+            mismatched.push(want.name);
+         }
          continue;
       }
       // A record's or an array's own fields, compared by name and type.
-      if (
-         (want.type === "record" || want.type === "array") &&
-         nestedShape(capturedField(input, want.name)) !==
-            nestedShape(liveField(live, want.name))
-      ) {
-         mismatched.push(want.name);
-         continue;
+      if (want.type === "record" || want.type === "array") {
+         const before = capturedField(input, want.name);
+         const now = liveField(live, want.name);
+         if (nestedShape(before) !== nestedShape(now)) {
+            if (
+               nestedShape(before, { dialect }) !==
+               nestedShape(now, { dialect })
+            ) {
+               mismatched.push(want.name);
+               continue;
+            }
+            release = true;
+         }
       }
       let change: "same" | "widened" | "changed" = "same";
       if (want.numberKind !== got.numberKind) {
-         change =
-            want.numberKind === "integer" && got.numberKind === "bigint"
-               ? "widened"
-               : "changed";
+         if (oneNativeType) {
+            // One native type read as another number kind: the release's.
+            release = true;
+         } else {
+            change =
+               want.numberKind === "integer" && got.numberKind === "bigint"
+                  ? "widened"
+                  : "changed";
+         }
       }
-      const gotNative = liveNative.get(got.name) ?? got.nativeType;
-      if (change !== "changed" && want.nativeType && gotNative) {
-         const native = nativeChange(want.nativeType, gotNative);
+      if (change !== "changed" && native !== undefined) {
          if (native === "changed") change = "changed";
          else if (native === "widened") change = "widened";
       }
       if (change === "changed") mismatched.push(want.name);
       else if (change === "widened") widened.push(want.name);
+      else if (release) remapped.push(want.name);
    }
    const added = columnsAdded(input, liveColumns);
    return [
@@ -546,6 +642,13 @@ export function checkInferred(
       ...(widened.length
          ? drafts(input, sources, "load-type-field-widened", "warn", {
               columns: widened,
+           })
+         : []),
+      ...(remapped.length
+         ? drafts(input, sources, "load-type-field-remapped", "warn", {
+              columns: remapped,
+              why: `${wording("load-type-field-remapped", "").why} Captured by ${releaseText(capturedBy)}; read by ${releaseText(currentRelease())}.`,
+              capturedBy,
            })
          : []),
       ...(added.length && addedSources.length
@@ -739,6 +842,8 @@ export function checkReadInput(
    relation: LiveRelation,
    sources: readonly string[],
    untypedSources: readonly string[],
+   /** The release that captured the contract, when it recorded one. */
+   capturedBy?: ContractRelease,
 ): { findings: FindingDraft[]; declared: boolean } {
    const incomplete = relation.incomplete?.length
       ? checkIncomplete(input, relation.incomplete, sources, relation.error)
@@ -757,7 +862,13 @@ export function checkReadInput(
    }
    if (incomplete.length) return { findings: incomplete, declared: false };
    return {
-      findings: checkInferred(input, relation, sources, untypedSources),
+      findings: checkInferred(
+         input,
+         relation,
+         sources,
+         untypedSources,
+         capturedBy,
+      ),
       declared: false,
    };
 }

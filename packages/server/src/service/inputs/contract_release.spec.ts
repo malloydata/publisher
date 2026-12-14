@@ -1,0 +1,356 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// A contract captured by another release (docs/inputs.md): the release is
+// recorded, an old contract without it still reads, and a difference only a
+// release's reading makes is reported, never refused, while a real change
+// still refuses.
+import { describe, expect, it } from "bun:test";
+import { checkInferred } from "./binding_check";
+import {
+   buildContract,
+   decodeContract,
+   type ContractColumn,
+   type InputContract,
+} from "./contract";
+import { currentRelease } from "./release";
+import { SERVER_VERSION } from "../../version";
+import {
+   releaseSpelling,
+   sameTypeOnDialect,
+} from "../materialization/domain/native_synonyms";
+
+type Side = { type: string; numberKind?: string; nativeType?: string };
+
+/** One column captured as `before` and read now as `after`, on `dialect`. */
+function check(
+   dialect: string | undefined,
+   before: Side,
+   after: Side | undefined,
+): string[] {
+   const schema = (s: Side | undefined) => ({
+      type: "table",
+      name: "t",
+      ...(dialect ? { dialect } : {}),
+      tablePath: "t",
+      connection: "c",
+      fields: s
+         ? [
+              {
+                 name: "x",
+                 type: s.type,
+                 ...(s.numberKind ? { numberType: s.numberKind } : {}),
+              },
+           ]
+         : [],
+   });
+   const input = {
+      connectionName: "c",
+      handle: "t",
+      kind: "table",
+      origin: "inferred",
+      columns: [{ name: "x", ...before } as ContractColumn],
+      schema: schema(before),
+   } as InputContract;
+   return checkInferred(
+      input,
+      {
+         schema: schema(after),
+         nativeTypes: new Map(
+            after?.nativeType ? [["x", after.nativeType]] : [],
+         ),
+      },
+      ["s"],
+   ).map((f) => `${f.code}:${f.severity}`);
+}
+
+const REMAPPED = ["load-type-field-remapped:warn"];
+const MISMATCH = ["load-type-field-mismatch:error"];
+
+describe("a difference only a release's reading makes", () => {
+   it("is reported as remapped, not refused: a native synonym on its dialect", () => {
+      expect(
+         check(
+            "postgres",
+            { type: "timestamptz", nativeType: "TIMESTAMPTZ" },
+            { type: "timestamptz", nativeType: "timestamp with time zone" },
+         ),
+      ).toEqual(REMAPPED);
+      expect(
+         check(
+            "standardsql",
+            { type: "number", numberKind: "bigint", nativeType: "INT64" },
+            { type: "number", numberKind: "bigint", nativeType: "INTEGER" },
+         ),
+      ).toEqual(REMAPPED);
+      expect(
+         check(
+            "standardsql",
+            { type: "number", numberKind: "float", nativeType: "NUMERIC" },
+            {
+               type: "number",
+               numberKind: "float",
+               nativeType: "NUMERIC(38,9)",
+            },
+         ),
+      ).toEqual(REMAPPED);
+   });
+
+   it("is reported as remapped: a number kind or zoned timestamp over one native type", () => {
+      // bigint -> integer over one BIGINT: the release's mapping, not a narrowing.
+      expect(
+         check(
+            "duckdb",
+            { type: "number", numberKind: "bigint", nativeType: "BIGINT" },
+            { type: "number", numberKind: "integer", nativeType: "int8" },
+         ),
+      ).toEqual(REMAPPED);
+      expect(
+         check(
+            "duckdb",
+            { type: "timestamp", nativeType: "TIMESTAMP WITH TIME ZONE" },
+            { type: "timestamptz", nativeType: "TIMESTAMPTZ" },
+         ),
+      ).toEqual(REMAPPED);
+   });
+
+   it("is reported as remapped: a nested raw type in another case or synonym", () => {
+      const record = (raw: string) => ({
+         name: "payload",
+         type: "record",
+         join: "one",
+         fields: [{ name: "h", type: "sql native", rawType: raw }],
+      });
+      const input = {
+         connectionName: "c",
+         handle: "t",
+         kind: "table",
+         origin: "inferred",
+         columns: [{ name: "payload", type: "record" }],
+         schema: {
+            type: "table",
+            dialect: "duckdb",
+            fields: [record("HUGEINT")],
+         },
+      } as InputContract;
+      const codes = (raw: string) =>
+         checkInferred(
+            input,
+            { schema: { dialect: "duckdb", fields: [record(raw)] } },
+            ["s"],
+         ).map((f) => f.code);
+      expect(codes("HUGEINT")).toEqual([]);
+      expect(codes("hugeint")).toEqual(["load-type-field-remapped"]);
+      expect(codes("INT128")).toEqual(["load-type-field-remapped"]);
+      expect(codes("UHUGEINT")).toEqual(["load-type-field-mismatch"]);
+   });
+
+   it("names the capturing release and this one, and refuses nothing", () => {
+      const findings = checkInferred(
+         {
+            connectionName: "c",
+            handle: "t",
+            kind: "table",
+            origin: "inferred",
+            columns: [{ name: "x", type: "boolean", nativeType: "BOOL" }],
+            schema: {
+               dialect: "standardsql",
+               fields: [{ name: "x", type: "boolean" }],
+            },
+         },
+         {
+            schema: { fields: [{ name: "x", type: "boolean" }] },
+            nativeTypes: new Map([["x", "BOOLEAN"]]),
+         },
+         ["s"],
+         ["s"],
+         { publisher: "0.25.0", malloy: "0.0.442" },
+      );
+      expect(findings).toHaveLength(1);
+      expect(findings[0].severity).toBe("warn");
+      expect(findings[0].cause).toBe("contract");
+      expect(findings[0].detail?.capturedBy).toEqual({
+         publisher: "0.25.0",
+         malloy: "0.0.442",
+      });
+      expect(findings[0].why).toContain("Captured by Publisher 0.25.0");
+      expect(findings[0].why).toContain(`read by Publisher ${SERVER_VERSION}`);
+   });
+});
+
+describe("a real change", () => {
+   it("still refuses: a column gone, another type family, a narrowing", () => {
+      expect(
+         check(
+            "postgres",
+            { type: "number", numberKind: "integer", nativeType: "integer" },
+            undefined,
+         ),
+      ).toEqual(["load-type-field-missing:error"]);
+      expect(
+         check(
+            "postgres",
+            { type: "number", numberKind: "integer", nativeType: "integer" },
+            { type: "string", nativeType: "integer" },
+         ),
+      ).toEqual(MISMATCH);
+      expect(
+         check(
+            "postgres",
+            { type: "number", numberKind: "bigint", nativeType: "bigint" },
+            { type: "number", numberKind: "integer", nativeType: "int4" },
+         ),
+      ).toEqual(MISMATCH);
+      // timestamp and date are two families, though one native type.
+      expect(
+         check(
+            "duckdb",
+            { type: "timestamp", nativeType: "TIMESTAMP" },
+            { type: "date", nativeType: "TIMESTAMP" },
+         ),
+      ).toEqual(MISMATCH);
+   });
+
+   it("still refuses a synonym of another dialect, or with no dialect", () => {
+      // Postgres's bare NUMERIC is unconstrained, not BigQuery's (38,9).
+      expect(
+         check(
+            "postgres",
+            { type: "number", numberKind: "float", nativeType: "NUMERIC" },
+            {
+               type: "number",
+               numberKind: "float",
+               nativeType: "NUMERIC(38,9)",
+            },
+         ),
+      ).toEqual(MISMATCH);
+      expect(
+         check(
+            undefined,
+            { type: "number", numberKind: "bigint", nativeType: "INT64" },
+            { type: "number", numberKind: "bigint", nativeType: "INTEGER" },
+         ),
+      ).toEqual(MISMATCH);
+   });
+
+   it("still refuses a number kind change with no native type to show it is the release's", () => {
+      expect(
+         check(
+            "duckdb",
+            { type: "number", numberKind: "float" },
+            { type: "number", numberKind: "integer" },
+         ),
+      ).toEqual(MISMATCH);
+      expect(
+         check("duckdb", { type: "timestamp" }, { type: "timestamptz" }),
+      ).toEqual(MISMATCH);
+   });
+
+   it("still widens: a widening across a synonym is a widening", () => {
+      expect(
+         check(
+            "postgres",
+            { type: "number", numberKind: "integer", nativeType: "int4" },
+            { type: "number", numberKind: "integer", nativeType: "int8" },
+         ),
+      ).toEqual(["load-type-field-widened:warn"]);
+   });
+});
+
+describe("the native synonym table", () => {
+   it("folds each dialect's own synonyms, defaults and spellings", () => {
+      for (const [dialect, a, b] of [
+         ["postgres", "timestamp(3) with time zone", "TIMESTAMPTZ(3)"],
+         ["postgres", "timestamp", "timestamp(6) without time zone"],
+         ["standardsql", "BIGNUMERIC", "BIGNUMERIC(76,38)"],
+         ["standardsql", "STRUCT<a INTEGER>", "STRUCT<a INT64>"],
+         ["snowflake", "TEXT", "VARCHAR(16777216)"],
+         ["snowflake", "TIMESTAMP", "TIMESTAMP_NTZ(9)"],
+         ["duckdb", 'STRUCT("a" INT)', "STRUCT(a INTEGER)"],
+         ["mysql", "int(10) unsigned", "int unsigned"],
+         ["mysql", "tinyint(1)", "bool"],
+         ["databricks", "struct<a:int>", "STRUCT<a: INTEGER>"],
+         ["trino", "timestamp(3) with time zone", "timestamp with time zone"],
+         ["sqlserver", "numeric(18,0)", "decimal"],
+      ]) {
+         expect(`${dialect} ${a} ${sameTypeOnDialect(a, b, dialect)}`).toBe(
+            `${dialect} ${a} true`,
+         );
+      }
+   });
+
+   it("never folds two types that hold different values", () => {
+      for (const [dialect, a, b] of [
+         ["postgres", "numeric", "numeric(38,9)"],
+         ["postgres", "varchar", "varchar(255)"],
+         ["mysql", "int unsigned", "int"],
+         ["mysql", "tinyint(2)", "boolean"],
+         ["sqlserver", "timestamp", "datetime2"],
+         ["snowflake", "TIMESTAMP_TZ", "TIMESTAMP_NTZ"],
+         ["duckdb", "STRUCT(a INTEGER)", "STRUCT(b INTEGER)"],
+         ["duckdb", "ENUM('INT')", "ENUM('INTEGER')"],
+      ]) {
+         expect(`${dialect} ${a} ${sameTypeOnDialect(a, b, dialect)}`).toBe(
+            `${dialect} ${a} false`,
+         );
+      }
+   });
+
+   it("folds only case and spacing on a dialect it does not know", () => {
+      expect(releaseSpelling("int8 [ ]", "unknown")).toBe("INT8[]");
+      expect(sameTypeOnDialect("INT8", "BIGINT", undefined)).toBe(false);
+   });
+});
+
+describe("the capturing release", () => {
+   it("is recorded in a contract a load captures", () => {
+      const contract = buildContract([], {} as never, new Date(0), {
+         publisher: "0.26.0",
+         malloy: "0.0.442",
+      });
+      expect(contract.formatVersion).toBe(1);
+      expect(contract.capturedBy).toEqual({
+         publisher: "0.26.0",
+         malloy: "0.0.442",
+      });
+      expect(decodeContract(JSON.parse(JSON.stringify(contract)))).toEqual(
+         contract,
+      );
+      expect(currentRelease().publisher).toBe(SERVER_VERSION);
+      expect(currentRelease().malloy).toMatch(/^\d+\.\d+\.\d+/);
+   });
+
+   it("is absent from an old contract, which still reads, at format 1", () => {
+      const old = {
+         formatVersion: 1 as const,
+         capturedAt: "2026-12-06T00:00:00.000Z",
+         inputs: [],
+      };
+      expect(decodeContract(old)).toEqual(old);
+   });
+
+   it("is dropped, never refused, when it does not read as a release", () => {
+      for (const capturedBy of [
+         "0.25.0",
+         { publisher: 7 },
+         { publisher: "0.26.0", malloy: "x y" },
+         { publisher: "a".repeat(65) },
+      ]) {
+         const decoded = decodeContract({
+            formatVersion: 1,
+            capturedAt: "2026-12-06T00:00:00.000Z",
+            capturedBy,
+            inputs: [],
+         });
+         expect(decoded.capturedBy).toBeUndefined();
+      }
+      expect(
+         decodeContract({
+            formatVersion: 1,
+            capturedAt: "2026-12-06T00:00:00.000Z",
+            capturedBy: { publisher: "0.26.0", extra: "x" },
+            inputs: [],
+         }).capturedBy,
+      ).toEqual({ publisher: "0.26.0" });
+   });
+});

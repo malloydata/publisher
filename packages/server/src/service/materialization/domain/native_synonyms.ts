@@ -1,0 +1,316 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Native type synonyms, per dialect: the one place that says when two
+ * spellings of a native type name the same type on one warehouse. A release
+ * of Publisher, Malloy or a driver can change which spelling a catalog read
+ * reports (`TIMESTAMP WITH TIME ZONE` or `TIMESTAMPTZ`, BigQuery's `INT64` or
+ * its legacy `INTEGER`, Snowflake's `TEXT` or `VARCHAR(16777216)`), so an
+ * input contract captured by one release is compared with another's read
+ * through this (docs/inputs.md, "A contract captured by another release").
+ *
+ * {@link releaseSpelling} folds a spelling to one per type on its dialect:
+ * case and spacing, a synonym, a parameter the dialect defaults to, and a
+ * struct member's quoting. A synonym is listed only where the two spellings
+ * hold exactly the same values on that dialect, so a fold never hides a
+ * narrowing: Postgres's bare `NUMERIC` (unconstrained) is not BigQuery's
+ * (`NUMERIC(38,9)`), and SQL Server's `TIMESTAMP` is not a timestamp at all.
+ * An unknown dialect folds only case and spacing. No I/O.
+ */
+
+import { spelledType } from "./column_contract";
+
+/** One dialect's synonyms: the canonical spelling of each alias. */
+interface DialectSynonyms {
+   /**
+    * Multi-word spellings, matched whole before anything else; `$1` keeps a
+    * parameter list written between their words (`TIMESTAMP(3) WITH TIME ZONE`).
+    */
+   phrases?: readonly (readonly [RegExp, string])[];
+   /** One-word aliases, by their canonical word. */
+   words?: Readonly<Record<string, string>>;
+   /** A parameter list the canonical word defaults to, dropped when written. */
+   defaults?: Readonly<Record<string, string>>;
+   /** Words whose parameter list never changes the type (a display width). */
+   ignoredParameters?: ReadonlySet<string>;
+}
+
+/** `TIMESTAMP[(p)] WITH TIME ZONE` and the like, by the word they fold to. */
+function zonePhrases(
+   withZone: string,
+   withoutZone: string,
+): (readonly [RegExp, string])[] {
+   return [
+      [/\bTIMESTAMP(\(\d+\))? ?WITH TIME ZONE\b/g, `${withZone}$1`],
+      [/\bTIMESTAMP(\(\d+\))? ?WITHOUT TIME ZONE\b/g, `${withoutZone}$1`],
+   ];
+}
+
+const POSTGRES: DialectSynonyms = {
+   phrases: [
+      ...zonePhrases("TIMESTAMPTZ", "TIMESTAMP"),
+      [/\bTIME(\(\d+\))? ?WITH TIME ZONE\b/g, "TIMETZ$1"],
+      [/\bTIME(\(\d+\))? ?WITHOUT TIME ZONE\b/g, "TIME$1"],
+      [/\bDOUBLE PRECISION\b/g, "FLOAT8"],
+      [/\bCHARACTER VARYING\b/g, "VARCHAR"],
+      [/\bBIT VARYING\b/g, "VARBIT"],
+   ],
+   words: {
+      INT: "INTEGER",
+      INT4: "INTEGER",
+      INT8: "BIGINT",
+      INT2: "SMALLINT",
+      REAL: "FLOAT4",
+      BOOL: "BOOLEAN",
+      DECIMAL: "NUMERIC",
+      CHARACTER: "BPCHAR",
+      CHAR: "BPCHAR",
+   },
+   defaults: {
+      TIMESTAMP: "(6)",
+      TIMESTAMPTZ: "(6)",
+      TIME: "(6)",
+      TIMETZ: "(6)",
+   },
+};
+
+const DUCKDB: DialectSynonyms = {
+   phrases: [
+      ...zonePhrases("TIMESTAMPTZ", "TIMESTAMP"),
+      [/\bTIME(\(\d+\))? ?WITH TIME ZONE\b/g, "TIMETZ$1"],
+      [/\bDOUBLE PRECISION\b/g, "DOUBLE"],
+      [/\bCHARACTER VARYING\b/g, "VARCHAR"],
+   ],
+   words: {
+      INT: "INTEGER",
+      INT4: "INTEGER",
+      SIGNED: "INTEGER",
+      INT8: "BIGINT",
+      LONG: "BIGINT",
+      INT2: "SMALLINT",
+      SHORT: "SMALLINT",
+      INT1: "TINYINT",
+      INT128: "HUGEINT",
+      FLOAT4: "FLOAT",
+      REAL: "FLOAT",
+      FLOAT8: "DOUBLE",
+      BOOL: "BOOLEAN",
+      LOGICAL: "BOOLEAN",
+      TEXT: "VARCHAR",
+      STRING: "VARCHAR",
+      CHAR: "VARCHAR",
+      BPCHAR: "VARCHAR",
+      NVARCHAR: "VARCHAR",
+      DATETIME: "TIMESTAMP",
+      TIMESTAMP_US: "TIMESTAMP",
+      BYTEA: "BLOB",
+      BINARY: "BLOB",
+      VARBINARY: "BLOB",
+      NUMERIC: "DECIMAL",
+   },
+   defaults: { DECIMAL: "(18,3)" },
+   // DuckDB keeps no length on its text types.
+   ignoredParameters: new Set(["VARCHAR"]),
+};
+
+const STANDARDSQL: DialectSynonyms = {
+   words: {
+      INTEGER: "INT64",
+      INT: "INT64",
+      SMALLINT: "INT64",
+      BIGINT: "INT64",
+      TINYINT: "INT64",
+      BYTEINT: "INT64",
+      FLOAT: "FLOAT64",
+      BOOLEAN: "BOOL",
+      DECIMAL: "NUMERIC",
+      BIGDECIMAL: "BIGNUMERIC",
+      RECORD: "STRUCT",
+   },
+   defaults: { NUMERIC: "(38,9)", BIGNUMERIC: "(76,38)" },
+};
+
+const SNOWFLAKE: DialectSynonyms = {
+   phrases: [
+      [/\bTIMESTAMP(\(\d+\))? ?WITH LOCAL TIME ZONE\b/g, "TIMESTAMP_LTZ$1"],
+      ...zonePhrases("TIMESTAMP_TZ", "TIMESTAMP_NTZ"),
+      [/\bDOUBLE PRECISION\b/g, "FLOAT"],
+      [/\bN?CHAR(?:ACTER)? VARYING\b/g, "VARCHAR"],
+   ],
+   words: {
+      DECIMAL: "NUMBER",
+      NUMERIC: "NUMBER",
+      INT: "NUMBER",
+      INTEGER: "NUMBER",
+      BIGINT: "NUMBER",
+      SMALLINT: "NUMBER",
+      TINYINT: "NUMBER",
+      BYTEINT: "NUMBER",
+      FLOAT4: "FLOAT",
+      FLOAT8: "FLOAT",
+      DOUBLE: "FLOAT",
+      REAL: "FLOAT",
+      TEXT: "VARCHAR",
+      STRING: "VARCHAR",
+      NVARCHAR: "VARCHAR",
+      NVARCHAR2: "VARCHAR",
+      TIMESTAMP: "TIMESTAMP_NTZ",
+      TIMESTAMPNTZ: "TIMESTAMP_NTZ",
+      DATETIME: "TIMESTAMP_NTZ",
+      TIMESTAMPLTZ: "TIMESTAMP_LTZ",
+      TIMESTAMPTZ: "TIMESTAMP_TZ",
+      VARBINARY: "BINARY",
+   },
+   defaults: {
+      NUMBER: "(38,0)",
+      VARCHAR: "(16777216)",
+      BINARY: "(8388608)",
+      TIMESTAMP_NTZ: "(9)",
+      TIMESTAMP_LTZ: "(9)",
+      TIMESTAMP_TZ: "(9)",
+      TIME: "(9)",
+   },
+};
+
+const TRINO: DialectSynonyms = {
+   phrases: [
+      [
+         /\bTIMESTAMP(\(\d+\))? ?WITH TIME ZONE\b/g,
+         "TIMESTAMP_WITH_TIME_ZONE$1",
+      ],
+      [/\bTIME(\(\d+\))? ?WITH TIME ZONE\b/g, "TIME_WITH_TIME_ZONE$1"],
+      [/\bDOUBLE PRECISION\b/g, "DOUBLE"],
+   ],
+   words: { INT: "INTEGER" },
+   defaults: {
+      TIMESTAMP: "(3)",
+      TIMESTAMP_WITH_TIME_ZONE: "(3)",
+      TIME: "(3)",
+      TIME_WITH_TIME_ZONE: "(3)",
+      DECIMAL: "(38,0)",
+   },
+};
+
+const MYSQL: DialectSynonyms = {
+   phrases: [
+      // `INT(11) UNSIGNED`: the display width is no part of the type.
+      [
+         /\b(TINYINT|SMALLINT|MEDIUMINT|INT|INTEGER|BIGINT)(?:\(\d+\))? ?(UNSIGNED|ZEROFILL)(?: ZEROFILL)?\b/g,
+         "$1_$2",
+      ],
+      [/\bDOUBLE PRECISION\b/g, "DOUBLE"],
+      [/\bTINYINT\(1\)/g, "BOOLEAN"],
+   ],
+   words: {
+      INTEGER: "INT",
+      INTEGER_UNSIGNED: "INT_UNSIGNED",
+      INTEGER_ZEROFILL: "INT_ZEROFILL",
+      BOOL: "BOOLEAN",
+      DEC: "DECIMAL",
+      NUMERIC: "DECIMAL",
+      FIXED: "DECIMAL",
+      REAL: "DOUBLE",
+   },
+   defaults: { DECIMAL: "(10,0)" },
+   ignoredParameters: new Set([
+      "TINYINT",
+      "SMALLINT",
+      "MEDIUMINT",
+      "INT",
+      "BIGINT",
+   ]),
+};
+
+const DATABRICKS: DialectSynonyms = {
+   words: {
+      INTEGER: "INT",
+      LONG: "BIGINT",
+      SHORT: "SMALLINT",
+      BYTE: "TINYINT",
+      REAL: "FLOAT",
+      DEC: "DECIMAL",
+      NUMERIC: "DECIMAL",
+      TIMESTAMP_LTZ: "TIMESTAMP",
+   },
+   defaults: { DECIMAL: "(10,0)" },
+};
+
+const SQLSERVER: DialectSynonyms = {
+   phrases: [
+      [/\bNATIONAL CHAR(?:ACTER)? VARYING\b/g, "NVARCHAR"],
+      [/\bCHAR(?:ACTER)? VARYING\b/g, "VARCHAR"],
+      [/\bDOUBLE PRECISION\b/g, "FLOAT"],
+      [/\bFLOAT\(53\)/g, "FLOAT"],
+      [/\bFLOAT\(24\)/g, "REAL"],
+   ],
+   words: { INTEGER: "INT", DEC: "DECIMAL", NUMERIC: "DECIMAL" },
+   defaults: { DECIMAL: "(18,0)" },
+};
+
+/** Each dialect's synonyms, by Malloy's dialect name. */
+const SYNONYMS: Readonly<Record<string, DialectSynonyms>> = {
+   postgres: POSTGRES,
+   duckdb: DUCKDB,
+   standardsql: STANDARDSQL,
+   snowflake: SNOWFLAKE,
+   trino: TRINO,
+   presto: TRINO,
+   mysql: MYSQL,
+   databricks: DATABRICKS,
+   sqlserver: SQLSERVER,
+};
+
+/**
+ * A word, with the parameter list written after it, or a quoted span; a word
+ * in a quoted span (an enum label, a quoted member name) is never folded.
+ */
+const TOKEN =
+   /'(?:[^']|'')*'|"[A-Z_][A-Z0-9_]*"|[A-Z_][A-Z0-9_]*(\([0-9,]*\))?/g;
+
+/**
+ * `nativeType` spelled one way per type on `dialect`: its case and spacing
+ * ({@link spelledType}), a simple struct member's quotes, each synonym (in a
+ * type's position, never a member's name), and a parameter list the dialect
+ * defaults to. Two spellings of one type on `dialect` fold alike; a fold
+ * never makes two types alike that hold different values.
+ */
+export function releaseSpelling(
+   nativeType: string,
+   dialect: string | undefined,
+): string {
+   let text = spelledType(nativeType, dialect)
+      // One spelling of a nested type's punctuation.
+      .replace(/\s*([<>:[\]])\s*/g, "$1");
+   const synonyms = dialect !== undefined ? SYNONYMS[dialect] : undefined;
+   if (!synonyms) return text.replace(/"([A-Z_][A-Z0-9_]*)"/g, "$1");
+   for (const [phrase, word] of synonyms.phrases ?? []) {
+      text = text.replace(phrase, word);
+   }
+   return text.replace(TOKEN, (token, params: string | undefined, at) => {
+      if (token.startsWith("'")) return token;
+      if (token.startsWith('"')) return token.slice(1, -1);
+      // A member's name is followed by its type (`STRUCT(id INT)`) or a
+      // colon (`struct<id:int>`); a type, by punctuation or the end.
+      const next = text.slice(at + token.length);
+      if (/^(?: [A-Z_"]|:)/.test(next)) return token;
+      const bare =
+         params === undefined ? token : token.slice(0, -params.length);
+      const word = synonyms.words?.[bare] ?? bare;
+      if (params === undefined) return word;
+      if (synonyms.ignoredParameters?.has(word)) return word;
+      return synonyms.defaults?.[word] === params ? word : word + params;
+   });
+}
+
+/**
+ * Whether `a` and `b` name one type on `dialect` though they are spelled
+ * apart: a difference a release's reading makes, never the warehouse's.
+ */
+export function sameTypeOnDialect(
+   a: string,
+   b: string,
+   dialect: string | undefined,
+): boolean {
+   return releaseSpelling(a, dialect) === releaseSpelling(b, dialect);
+}
