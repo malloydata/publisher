@@ -39,7 +39,8 @@ first time are listed only with `?includeLoading=true`.
 
 **Optional fields.** These are present only when non-empty, and absent means "none":
 `loadErrors`, `unrecoverable`, `databases`, `inputFindings`, `degraded`, `emptyReason`,
-`initError`, `duckdbMemoryOvercommit` and `appliedGeneration`.
+`initError` and `duckdbMemoryOvercommit` at the top level, and `appliedGeneration` on a version
+entry.
 
 **Parse leniently.** New fields appear in minor releases. `loadErrors[].sources` was removed in 0.25.
 The schema marks only `name` as required, so a generated client enforces nothing else. In practice:
@@ -72,7 +73,9 @@ tables or delete it, confirm with the per-package call:
 GET /api/v0/environments/{env}/packages/{pkg}/status?versionId={version}
 ```
 
-That call never loads anything. It answers `404` for a package this environment does not know.
+That call never loads anything. It answers `404` for a package this environment does not know. A
+5xx or a timeout from it means the version is still unknown: try again later, and never act on it
+as gone.
 
 ## Errors: decide by status, then by `reason`
 
@@ -81,15 +84,20 @@ carry none. `MANIFEST_UNAVAILABLE` alone appears on 400, 422, 500 and 503. The r
 
 1. **Decide by the HTTP status first.** An unknown or missing `reason` gets the generic handling for
    its status.
-2. **Retry on another replica only** for a 503 that carries `Retry-After`, or for a 503 whose
-   `reason` is known to be replica-local: `ADMISSION_REFUSED`, `CONNECTION_REPLACING`,
-   `CONNECTION_UNRECOVERABLE`, `STORE_UNRECOVERABLE`, `DUCKDB_STREAM_STALLED` or
-   `QUERY_RESOURCES_EXHAUSTED`. Honour `Retry-After` rather than a fixed wait.
+2. **Retry on another replica only** for a 503 whose `reason` names a condition of that replica
+   alone: `ADMISSION_REFUSED`, `CONNECTION_REPLACING`, `CONNECTION_UNRECOVERABLE`,
+   `STORE_UNRECOVERABLE`, `DUCKDB_STREAM_STALLED`, or `QUERY_RESOURCES_EXHAUSTED` with
+   `cause: memory`. Honour `Retry-After` when it is sent, rather than a fixed wait. `Retry-After`
+   alone is not a cue to move: it says when to try again, not where.
 3. **Do not retry on another replica:**
-   - a 503 with no `Retry-After` and no reason you know;
-   - any 4xx (`SOURCE_REFUSED` has one exception, below);
-   - `CONNECTION_POOL_EXHAUSTED` and `DATABASE_BUSY`. These describe the shared database, so
-     another replica meets the same wall. Backing off and retrying the same target is fine.
+   - a 503 whose `reason` you do not know or that is absent, with or without `Retry-After`: back off
+     and retry the same target;
+   - a 503 for a condition every replica shares, even one that carries `Retry-After`:
+     `CONNECTION_POOL_EXHAUSTED` and `DATABASE_BUSY` (the shared database), `MANIFEST_UNAVAILABLE`
+     (the host's manifest store) and `BUILD_PLAN_REFRESHING`. Another replica meets the same wall,
+     and moving the request spreads the load. Backing off and retrying the same target is fine;
+   - `QUERY_RESOURCES_EXHAUSTED` with `cause: spill_refused`, which fails the same way everywhere;
+   - any 4xx (`SOURCE_REFUSED` has one exception, below).
 4. **Never retry a 504 on your own.** A 504 is a timeout. The work may have completed, and a raw
    write that answered 504 may have been applied.
 5. **Never eject a worker because of a request's error status.** A worker's health comes only from
@@ -113,8 +121,8 @@ body is retried once on another replica, which may hold a newer generation
     for that reason opens the breaker on every worker, for every tenant of that database.
   - Size `sessions.perDatabase` × workers below the role's limit
     ([connections.md](connections.md#sizing-the-session-budget)).
-- **Do not auto-retry a `504 PACKAGE_LOAD_TIMEOUT`** once your release has it (it is in review for
-  0.26). It means a load waited out its deadline, often behind another package's slow load in the
+- **Do not auto-retry a `504 PACKAGE_LOAD_TIMEOUT`** (from 0.25.1, a patch that carries this
+  breaking change). It means a load waited out its deadline, often behind another package's slow load in the
   same queue. Back off, and if it repeats for one package, raise that package's timeout or isolate
   it. Do not read it as "this version is broken": do not re-publish the version or re-place it.
 - **Do not retry `load-table-expired` on another replica.** Every replica computes the same expiry
@@ -131,16 +139,20 @@ worker serves what it has bound until a time-based expiry, and then several thin
 
 - **Tables expire at their bound on every replica at once.** A stored table or an extract
   generation expires when its age passes `freshness.max`, or twice its window when no max is
-  declared. Age is measured from the `dataAsOf` the host bound, on the worker's own clock. Every
-  table one run built shares that run's `dataAsOf`, so a host that stops building for longer than
-  the bound meets every affected package expiring on every replica at the same instant.
+  declared. Age is measured from the `dataAsOf` the host bound, on the worker's own clock. A table
+  a run built from its source carries that run's `dataAsOf`, and one built over another stored
+  table carries that table's age, so whole families of tables share one instant. A host that stops
+  building for longer than the bound meets every affected package expiring on every replica at
+  once.
   - Extracts and `freshness.fallback="refuse"` sources then answer `409 SOURCE_REFUSED`
     (`load-table-expired`).
-  - `live` sources answer from the warehouse.
+  - `live` sources answer from the warehouse, provided their upstream is bound. One whose upstream
+    is refused is refused too.
 - **Live fallbacks then hit the warehouse together.** Live answers are slower and heavier. They
   hold the per-worker query slots (32 by default, refused without a queue) for longer.
-- **The per-database session pool is shared.** It is shared by every environment and tenant on a
-  worker, keyed by the database's host, port and name. One package's live fallback can leave a
+- **The per-database session pool is shared** for the databases the session broker manages
+  (Postgres and SQL Server). It is shared by every environment and tenant on a worker, keyed by
+  the database's host, port and name. One package's live fallback can leave a
   tenant whose own tables are fresh with `503 CONNECTION_POOL_EXHAUSTED`.
 - **Recovery needs the host.** It comes when a new build binds.
 - **Before you take the host down,** build within the bound, or declare a `freshness.max` that
@@ -148,8 +160,8 @@ worker serves what it has bound until a time-based expiry, and then several thin
 
 ## Bindings, generations and restarts
 
-- **`appliedGeneration` is kept in memory only.** It is the generation of the binding record a
-  worker has applied to a version. A restart loses it, so the field is absent until the host pushes
+- **`appliedGeneration` is kept in memory only.** It is set per version entry: the generation of
+  the binding record a worker has applied to that version. A restart loses it, so the field is absent until the host pushes
   again, and 0.24.x never reports it. A host that waits for a replica to report the generation it
   sent must re-send the record after the replica restarts, or it never routes to that replica.
 - **A manifest bind with body `{}` clears the binding.** So does a `null` `manifestLocation`. A

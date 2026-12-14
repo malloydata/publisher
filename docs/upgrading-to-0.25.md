@@ -213,8 +213,10 @@ manifest a 0.24.x run wrote, or rebuild under 0.24.x. Also, on 0.24.x:
   validator. The version reports `bind_failed`, and the bind is retried only after a transient
   database error. So check `/status` for `bind_failed` after the rollback and re-send each
   manifest.
-- **A model that declares `freshness.fallback="refuse"` or `freshness.max=` fails to load.**
-  0.24.x knows only `freshness.window=` and the fallbacks `live` and `stale_ok`. Every package that
+- **A model that declares `freshness.fallback="refuse"`, or `freshness.max=` on a stored table
+  (`#(materialize)`, `#@ persist`, `#(rollup)`, a persisted view or query), fails to load.** On
+  those routes 0.24.x knows only `freshness.window=` and the fallbacks `live` and `stale_ok`.
+  `freshness.max=` on `#(extract)` already loaded on 0.24.1. Every package that
   adopted the new keys is down on 0.24.x until they are removed.
 - **A manifest bind that carries `contractLocation` or `bindingRecord` answers 400**, and nothing is
   bound. A publish silently drops both fields. 0.24.x reports no `appliedGeneration`, so a host that
