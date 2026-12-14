@@ -105,7 +105,7 @@ export const DESTINATION_BUILDS_INTO_MAIN = "destination-builds-into-main";
  * Each storage destination that builds into `main` (no `destinationSchema`,
  * an empty one, or `main`) on the catalog of a managed connection, which
  * reads `main` as the database's own (docs/ducklake.md). Such a destination's
- * tables sit beside the database's own, so model text's read scope (K-5)
+ * tables (extracts and stored tables) sit beside the database's own, so model text's read scope (K-5)
  * cannot tell them apart: they are not protected from other packages' model
  * text, and `main` is never counted as a Publisher schema
  * ({@link withExtractSchemas}), so the package's own `main` reads keep

@@ -263,7 +263,7 @@ a connection away from packages.
 | A table of a storage destination's schema read on a managed connection the package declares no extract into | Read | **Stricter:** fails the load, `extract-read-out-of-scope` | As above |
 | A stored table (`#(materialize)`, `#@ persist`, `#(rollup)`) in a storage destination's schema, read by its physical name | Read, with a `physical-table-read-by-name` warning | **Stricter:** refused, `extract-read-out-of-scope` | Read it through the model that declares it |
 | Any table read at a version (`AT (VERSION => n)`) in model text, other than the snapshot a binding names, this package's own extract generations included | Read | **Stricter:** refused, `extract-read-out-of-scope` | Read the extract through its target, which reads its bound generation |
-| A storage destination with no `destinationSchema`, or `destinationSchema: "main"`, on the catalog of a managed connection (operators) | Loaded; its tables were built into `main`, beside the database's own, which docs/ducklake.md already said it must not do | **Warns in 0.25.1, fails from 0.26.0.** The environment loads, and the load and each connection or destination update that makes that pair log `destination-builds-into-main`, naming both: the destination's extract tables in `main` are not protected from other packages' model text until it sets `destinationSchema`. Qualified `main.<table>` reads keep loading. From 0.26.0 the load fails and the update answers 400 | Create a schema (`PUT /catalogs/{catalog}/schemas/{schema}`) and set it as the destination's `destinationSchema`; its next builds write there |
+| A storage destination with no `destinationSchema`, or `destinationSchema: "main"`, on the catalog of a managed connection (operators) | Loaded; its tables were built into `main`, beside the database's own, which docs/ducklake.md already said it must not do | **Warns in 0.25.1, fails from 0.26.0.** The environment loads, and the load and each connection or destination update that makes that pair log `destination-builds-into-main`, naming both: the destination's tables in `main` (extracts and stored tables) are not protected from other packages' model text until it sets `destinationSchema`. Qualified `main.<table>` reads keep loading. From 0.26.0 the load fails and the update answers 400 | Create a schema (`PUT /catalogs/{catalog}/schemas/{schema}`) and set it as the destination's `destinationSchema`; its next builds write there |
 
 ## 2. API clients and hosts
 
@@ -663,6 +663,6 @@ file); with it unset or `0` nothing here changes.
     through its target.
 24. **(0.25.1) Find storage destinations that share a catalog with a managed connection and set no
     `destinationSchema`, or set it to `main`** ([section 1](#model-text-reads-only-its-own-packages-extracts-0251)): 0.25.1 warns
-    `destination-builds-into-main` and leaves that destination's extract tables in `main` unprotected from other
+    `destination-builds-into-main` and leaves that destination's tables in `main` (extracts and stored tables) unprotected from other
     packages' model text; from 0.26.0 the environment fails to load. Create a schema of the
     destination's own and set it.

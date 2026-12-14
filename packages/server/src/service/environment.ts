@@ -1235,7 +1235,7 @@ export class Environment {
          this.destinations ?? [],
       )) {
          logger.warn(
-            `${DESTINATION_BUILDS_INTO_MAIN}: storage destination "${destination}" builds into main, the schema managed connection "${connection}" reads as the database's own. Its extract tables in main are not protected from other packages' model text until it sets ducklakeConnection.destinationSchema to a schema of its own (create it with PUT /catalogs/{catalog}/schemas/{schema}). From 0.26.0 this configuration fails the environment's load.`,
+            `${DESTINATION_BUILDS_INTO_MAIN}: storage destination "${destination}" builds into main, the schema managed connection "${connection}" reads as the database's own. Its tables in main (extracts and stored tables) are not protected from other packages' model text until it sets ducklakeConnection.destinationSchema to a schema of its own (create it with PUT /catalogs/{catalog}/schemas/{schema}). From 0.26.0 this configuration fails the environment's load.`,
             {
                environmentName: this.environmentName,
                code: DESTINATION_BUILDS_INTO_MAIN,

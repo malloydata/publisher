@@ -585,7 +585,7 @@ destination puts every table an extract's build writes in that schema (`material
 there); a load may not, so loads, and the tables a load will later merge into, go in a schema you create with
 `PUT /catalogs/{catalog}/schemas/{schema}`. A destination that shares its catalog with a managed
 connection must set `destinationSchema` to a schema other than `main`, since every managed connection reads
-`main`, and a build without one writes there. Such a destination's extract tables in `main` are not protected
+`main`, and a build without one writes there. Such a destination's tables in `main` (extracts and stored tables) are not protected
 from other packages' model text. In 0.25.1 the environment's load, and a destination or connection update that
 makes that pair, warn `destination-builds-into-main`, naming both; from 0.26.0 the load fails and the update answers 400. No build creates the schema: the catalog's owner does, and a build into a destination whose
 `destinationSchema` the catalog lacks is refused with a message naming both.

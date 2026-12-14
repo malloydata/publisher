@@ -412,7 +412,7 @@ describe("Environment: connections and storage destinations are disjoint", () =>
             );
             expect(warned.length).toBe(1);
             expect(warned[0]).toContain(
-               "not protected from other packages' model text",
+               "Its tables in main (extracts and stored tables) are not protected from other packages' model text",
             );
             expect(warned[0]).toContain("From 0.26.0");
             sinon.restore();
