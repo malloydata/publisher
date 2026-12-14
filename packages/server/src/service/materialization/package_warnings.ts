@@ -49,7 +49,7 @@ import type {
    LateRows,
    UnreadReason,
 } from "./domain/types";
-import { entryDestination } from "./domain/types";
+import { entryDestination, type ManifestEntry } from "./domain/types";
 import {
    SERVED_COPY_WARNING_CODE,
    type ServedCopyProblem,
@@ -763,6 +763,44 @@ export function extractRefusalWarnings(
                `${e.modelPath}:${e.line + 1}: [${EXTRACT_REFUSED_WARNING_CODE}] ` +
                `${e.label ?? e.queryName} (into="${e.target}") is refused at load: ` +
                `${refusal.code}: ${refusal.message}${why}`,
+         },
+      ];
+   });
+}
+
+/** The warning on a bound extract entry that names its generation only as `extract.generation` (name pending Kyle). */
+export const DEPRECATED_EXTRACT_GENERATION_ENTRY_CODE =
+   "deprecated-extract-generation-entry";
+
+/**
+ * One warning per bound extract entry a release before 0.25.0 wrote, which
+ * names its generation only as `extract.generation`: still read in 0.26.0,
+ * refused in 0.27.0, when its extract awaits a build until the host
+ * rebuilds it or sends the entry with `generation`.
+ */
+export function extractGenerationEntryWarnings(
+   entries: readonly ManifestEntry[],
+   extracts: readonly PlannedExtract[],
+): ApiPackageWarning[] {
+   const byAddress = new Map(extracts.map((e) => [e.address, e]));
+   return entries.flatMap((entry): ApiPackageWarning[] => {
+      const legacy = (entry.extract as { generation?: unknown } | undefined)
+         ?.generation;
+      if (entry.generation !== undefined || legacy === undefined) return [];
+      const planned = byAddress.get(entry.extract?.address ?? "");
+      const target = entry.extract?.target ?? entry.sourceEntityId;
+      return [
+         {
+            ...(planned ? { model: planned.modelPath } : {}),
+            subject: planned?.label ?? planned?.queryName ?? target,
+            code: DEPRECATED_EXTRACT_GENERATION_ENTRY_CODE,
+            severity: "warn",
+            message:
+               `The bound manifest entry for extract ${target} names its generation only as ` +
+               `extract.generation ${String(legacy)}, as a release before 0.25.0 wrote it. It is ` +
+               `read in 0.26.0 and refused in 0.27.0, when the extract waits for a build: ` +
+               `rebuild the extract, or add generation: ${String(legacy)} to the entry and send ` +
+               `the manifest again.`,
          },
       ];
    });

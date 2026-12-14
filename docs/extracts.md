@@ -1196,7 +1196,7 @@ other. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alia
 `generation` is absent: each use counts as `publisher_deprecated_usage_total{feature="extract_generation"}`,
 the server logs a warning once per extract (code `deprecated-extract-generation-alias`), and the run
 records it in its `metadata.deprecations`. When both are sent they must be equal, or the request
-answers 400. Deprecated in 0.26.0, refused (400) in 0.27.0: send `generation`. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
+answers 400. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send `generation`. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
 `destinationSchema`, as every storage build's table is), and its destination the storage
 destination over the target connection's catalog; otherwise the request answers 400.
 
@@ -1350,7 +1350,7 @@ version's included, as it does `ledger`.
 | `extract.target` | required | as `ExtractPlan.target` |
 | `extract.address` | required | as `ExtractPlan.address` |
 | `generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it |
-| `extract.generation` | v0 only, deprecated | the same generation, written beside `generation` for one release; read only when the entry has no `generation`, and an entry whose two differ is refused |
+| `extract.generation` | v0 only, deprecated | the same generation, written beside `generation`; read only when the entry has no `generation` (a host that sends only `extract.generation`), counted as `publisher_deprecated_usage_total{feature="extract_generation_entry"}` and logged once per extract (code `deprecated-extract-generation-entry`). An entry whose two differ is refused. Refusing an entry with it alone is planned for 0.27.0: a host sends the entry's generation as top-level `generation` |
 | `extract.snapshot` | required | the DuckLake snapshot readers read the generation at: for a full generation the snapshot that created its table, for an incremental one the snapshot holding its delta, either way the commit the build tagged with its address and generation ([Incremental extracts](#incremental-extracts)) |
 | `extract.base.generation` | exactly on an incremental generation | the generation it extends, whose table it shares |
 | `extract.watermark` | | the high-water mark an incremental extract reached, informational (the next delta starts from the boundary its generation recorded in its snapshot's tag): Publisher's own rendering, echoed unchanged and never parsed by a host |

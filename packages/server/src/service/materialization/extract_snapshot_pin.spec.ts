@@ -8,7 +8,10 @@
  * pinned generations (`withPinnedExtracts`) for every statement.
  */
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import { resetDeprecatedUsageMetricsForTest } from "../../deprecated_usage_metrics";
+import { logger } from "../../logger";
+import { startMetricsHarness } from "../../test_helpers/metrics_harness";
 import { ExtractBinder } from "../extracts/extract_binding";
 import {
    makeBuildPlan,
@@ -127,6 +130,55 @@ describe("extract generations in the snapshot", () => {
       expect(generationsOf(pinned.extracts)).toEqual([1]);
       expect(generationsOf(binding.servedSnapshot().extracts)).toEqual([2]);
       expect(generationsOf(binding.boundExtractEntries())).toEqual([2]);
+   });
+
+   it("reads an entry whose host sent only extract.generation, logging it once per lineage across binds and a reload, and counting each bind", async () => {
+      const harness = await startMetricsHarness();
+      resetDeprecatedUsageMetricsForTest();
+      const warn = spyOn(logger, "warn");
+      const code = "deprecated-extract-generation-entry";
+      const logged = () =>
+         warn.mock.calls.filter(
+            (call) =>
+               ((call as unknown[])[1] as { code?: string } | undefined)
+                  ?.code === code,
+         );
+      try {
+         const first = await lifecycle();
+         await first.bindCompiled({ extracts: generation(1) });
+         await first.bindCompiled({ extracts: generation(1) });
+         // A reload: a new lifecycle over the same package's files.
+         const reloaded = await lifecycle();
+         await reloaded.bindCompiled({ extracts: generation(1) });
+         expect(generationsOf(reloaded.boundExtractEntries())).toEqual([1]);
+         expect(logged()).toHaveLength(1);
+         expect(String((logged()[0] as unknown[])[0])).toContain(
+            "the host should send the entry's generation as top-level generation",
+         );
+         expect(
+            await harness.collectCounter("publisher_deprecated_usage_total", {
+               feature: "extract_generation_entry",
+            }),
+         ).toBe(3);
+         // An entry that names generation is neither logged nor counted.
+         const top = Object.fromEntries(
+            Object.entries(generation(2)).map(([k, e]) => [
+               k,
+               { ...e, generation: 2 },
+            ]),
+         );
+         await reloaded.bindCompiled({ extracts: top });
+         expect(logged()).toHaveLength(1);
+         expect(
+            await harness.collectCounter("publisher_deprecated_usage_total", {
+               feature: "extract_generation_entry",
+            }),
+         ).toBe(3);
+      } finally {
+         warn.mockRestore();
+         resetDeprecatedUsageMetricsForTest();
+         await harness.shutdown();
+      }
    });
 
    it("is the same snapshot while nothing changes", async () => {

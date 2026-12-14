@@ -14379,7 +14379,14 @@ components:
             the cancel raced, which `error` reports only as "Cancelled".
             `keptTables` (array) is set on an auto-run that lists the tables
             a rename or move left and Publisher keeps rather than drops (see
-            the `table-kept` warning).
+            the `table-kept` warning). `deprecations` (array) is set on a run
+            whose instructions used a deprecated input it still honours, one
+            `{code, sourceEntityId, message}` per use: `code`
+            `deprecated-build-instruction-destination` (a destination on a
+            managed connection's stored table, ignored) or
+            `deprecated-extract-generation-alias` (an extract's generation
+            sent only as `extract.generation`). Refusing both is planned for
+            0.27.0.
           additionalProperties: true
           properties:
             keptTables:
@@ -15813,8 +15820,8 @@ components:
             instruction, here or as the deprecated `extract.generation`, and
             refused (400) on any other. When both are sent they must be equal,
             or the request answers 400. `extract.generation` is read as a
-            deprecated alias of this field: deprecated in 0.26.0, refused
-            (400) in 0.27.0. A run that read it records a
+            deprecated alias of this field: deprecated in 0.26.0, refusal
+            (400) planned for 0.27.0. A run that read it records a
             `deprecated-extract-generation-alias` entry in its
             `metadata.deprecations`.
         extract:
@@ -16495,7 +16502,10 @@ components:
             here and, for one release, also as the deprecated
             `extract.generation`; it reads this field first, and an entry
             whose two values differ is refused. A host stores and echoes
-            whichever it was given.
+            whichever it was given. An entry whose host sends only
+            `extract.generation` is read in 0.26.0, counted and logged
+            (`deprecated-extract-generation-entry`); refusing it is planned
+            for 0.27.0, so a host sends `generation`.
         extract:
           $ref: "#/components/schemas/ExtractManifestFields"
           description: >-
@@ -17120,7 +17130,7 @@ components:
           deprecated: true
           description: >-
             DEPRECATED: send `BuildInstruction.generation`. Read as its alias
-            (refused, 400, from 0.27.0); when both are sent they must be equal.
+            (refusal, 400, planned for 0.27.0); when both are sent they must be equal.
         mode:
           type: string
           enum: [full, incremental]
@@ -17261,8 +17271,11 @@ components:
           deprecated: true
           description: >-
             DEPRECATED: read `ManifestEntry.generation`, which Publisher
-            writes beside it and reads first. Written for one release, and
-            read when the entry has no top-level `generation`. Publisher
+            writes beside it and reads first. Read when the entry has no
+            top-level `generation` (a host that sends only
+            `extract.generation`), counted and logged
+            (`deprecated-extract-generation-entry`); refusing such an entry is
+            planned for 0.27.0. Publisher
             orders nothing by the generation: a host may bind an older
             generation again (a rollback to the last good table) by echoing
             its entry.

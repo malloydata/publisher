@@ -1294,6 +1294,7 @@ export class PackageMaterialization {
          ...this.persistRefusalWarnings(),
          ...this.asOfBuildWarnings(),
          ...this.extractRefusalWarnings(),
+         ...this.extractGenerationEntryWarnings(),
          // One verdict pass: unreachable, and the deployment facts.
          ...this.verdictWarnings(),
       ];
@@ -1373,6 +1374,46 @@ export class PackageMaterialization {
    /** The extensions the newest run could not prove a parent build for. */
    setUnprovenGenerations(list: readonly UnprovenGeneration[]): void {
       this.unprovenGenerations = list;
+   }
+
+   /** The extract lineages (addresses) whose pre-0.25.0 entry was logged. */
+   private readonly legacyGenerationLogged = new Set<string>();
+
+   /**
+    * See package_warnings.ts, `extractGenerationEntryWarnings`; each extract
+    * whose bound entry carries its generation only as `extract.generation`
+    * is also logged, once per lineage.
+    */
+   private extractGenerationEntryWarnings(): ApiPackageWarning[] {
+      const found = warnings.extractGenerationEntryWarnings(
+         this.binding.boundExtractEntries(),
+         this.plannedExtracts(),
+      );
+      if (found.length === 0) return found;
+      for (const entry of this.binding.boundExtractEntries()) {
+         const address = entry.extract?.address;
+         const legacy = (entry.extract as { generation?: unknown } | undefined)
+            ?.generation;
+         if (
+            !address ||
+            entry.generation !== undefined ||
+            legacy === undefined ||
+            this.legacyGenerationLogged.has(address)
+         ) {
+            continue;
+         }
+         this.legacyGenerationLogged.add(address);
+         logger.warn(
+            "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refused in 0.27.0: rebuild the extract or send the entry with generation",
+            {
+               code: warnings.DEPRECATED_EXTRACT_GENERATION_ENTRY_CODE,
+               packageName: this.owner.packageName(),
+               address,
+               target: entry.extract?.target,
+            },
+         );
+      }
+      return found;
    }
 
    /** See package_warnings.ts, `unprovenGenerationWarnings`. */

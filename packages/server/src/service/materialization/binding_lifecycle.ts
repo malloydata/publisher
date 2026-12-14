@@ -55,6 +55,10 @@ import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
 import { logger } from "../../logger";
 import {
+   firstDeprecationLog,
+   recordDeprecatedUsage,
+} from "../../deprecated_usage_metrics";
+import {
    recordIncompatibleDetected,
    recordReadRetry,
    recordRebind,
@@ -1297,6 +1301,41 @@ export class BindingLifecycle implements BoundTables {
       return [...bySourceID.values()];
    }
 
+   /**
+    * Deprecated in 0.26.0, refusal planned for 0.27.0: a bound extract entry
+    * whose host sent its generation only as `extract.generation`. Still read;
+    * counted per bind (`extract_generation_entry`) and logged once per
+    * lineage (the package's files and the extract's address), so a reload
+    * or a host's next bind does not log it again.
+    */
+   private noteGenerationAliasEntries(): void {
+      for (const entry of Object.values(this.extractEntries)) {
+         const alias = (entry.extract as { generation?: unknown } | undefined)
+            ?.generation;
+         if (entry.generation !== undefined || alias === undefined) continue;
+         recordDeprecatedUsage("extract_generation_entry");
+         const address = entry.extract?.address ?? entry.sourceEntityId;
+         if (
+            !firstDeprecationLog([
+               "deprecated-extract-generation-entry",
+               this.owner.packagePath(),
+               address,
+            ])
+         ) {
+            continue;
+         }
+         logger.warn(
+            "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.27.0: the host should send the entry's generation as top-level generation",
+            {
+               code: "deprecated-extract-generation-entry",
+               packageName: this.owner.packageName(),
+               address,
+               target: entry.extract?.target,
+            },
+         );
+      }
+   }
+
    /** {@link bindCompiled}'s change of the bound state, before any publish. */
    private applyBind(update: BindUpdate) {
       this.stateGeneration++;
@@ -1310,6 +1349,7 @@ export class BindingLifecycle implements BoundTables {
       }
       if (update.extracts) {
          this.extractEntries = this.declineStorageTables(update.extracts);
+         this.noteGenerationAliasEntries();
          // An extract generation needs no served copy compiled over it: a
          // query pinned while this commit compiles reads the generations
          // bound now, beside the database tables from before the bind.
