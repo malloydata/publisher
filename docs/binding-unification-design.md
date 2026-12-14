@@ -122,7 +122,7 @@ What the translator cannot express on today's paths:
   - **A conflict:** two same-SQL sources bound to different tables, or one bound and one
     `refused`. **Decided: refuse.** The translator files the key for neither, and a routed run
     whose compile reads it, other than through its own answer's table, is refused with 409
-    `SOURCE_REFUSED` (`load-table-withdrawn`) before any statement runs. A run that never reads
+    `SOURCE_REFUSED` (`load-table-key-conflict`) before any statement runs. A run that never reads
     the key is answered. This changes behaviour for queries that read a twin's table today
     (#2540, in 0.26.0).
   - **At a key that is a table's own address:** when one source of the build keeps the build's

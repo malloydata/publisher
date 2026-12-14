@@ -5344,9 +5344,11 @@ components:
             past its freshness bound and it has no live answer
             (`load-table-expired`: an extract, a `freshness.fallback` of
             `refuse`, or a refused upstream), its `refuse` table has never
-            been built (`load-table-unbuilt`), or it was taken out for drift
-            or an incompatibility (`load-table-withdrawn`). `finding` says
-            which, and why.
+            been built (`load-table-unbuilt`), it was taken out for drift
+            or an incompatibility (`load-table-withdrawn`), or two manifest
+            entries claim the compiler key of the table a query reads
+            (`load-table-key-conflict`: the host must send one). `finding`
+            says which, and why.
             Checked after the gates and before anything runs. It answers
             again, with no reload, once the check passes or a build lands;
             the rest of the version serves meanwhile. An extract's reader the
@@ -7027,7 +7029,9 @@ components:
             `load-table-expired` (a stored table or extract generation is
             past its freshness bound, and its source has no live answer),
             `load-table-withdrawn` (a `refuse` stored table was taken out of
-            serving for drift or an incompatibility), `load-table-unbuilt` (a stored table
+            serving for drift or an incompatibility), `load-table-key-conflict`
+            (two manifest entries claim one compiler key of two stored sources
+            with the same SQL; the host must send one), `load-table-unbuilt` (a stored table
             whose `freshness.fallback` is `refuse` has never been built here:
             its source, and a rollup, persisted view or named query that
             covers the query, is refused rather than answered live),

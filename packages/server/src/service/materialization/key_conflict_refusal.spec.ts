@@ -10,7 +10,12 @@
 // answered.
 
 import { describe, expect, it } from "bun:test";
-import { BadRequestError, SourceRefusedError } from "../../errors";
+import {
+   BadRequestError,
+   internalErrorToHttpError,
+   SourceRefusedError,
+} from "../../errors";
+import { classifyToolError } from "../../mcp/handler_utils";
 import { ModelServing, type ModelServingHost } from "../model_serving";
 import { makeSnapshot, pin, type RefusingTable } from "./domain/binding";
 import type { BuildManifest, FreshnessManifest } from "./domain/types";
@@ -151,9 +156,25 @@ describe("same-SQL sources in conflict are refused", () => {
       // The filed manifest gave the key to neither table.
       expect(found).toEqual([undefined]);
       expect(outcome).toBeInstanceOf(SourceRefusedError);
-      expect((outcome as SourceRefusedError).finding.code).toBe(
-         "load-table-withdrawn",
+      const refused = outcome as SourceRefusedError;
+      expect(refused.finding.code).toBe("load-table-key-conflict");
+      expect(refused.finding.message).toContain(
+         "Two manifest entries claim the compiler key",
       );
+      expect(refused.finding.why).toContain("the host must send one");
+      // Still 409 SOURCE_REFUSED, with its own advice, not a build's.
+      const http = internalErrorToHttpError(refused, { log: false });
+      expect(http.status).toBe(409);
+      expect((http.json as { reason?: string }).reason).toBe("SOURCE_REFUSED");
+      const advice = classifyToolError(
+         "executeQuery",
+         "e/p",
+         refused,
+      ).suggestions.join(" ");
+      expect(advice).toContain(
+         "two manifest entries claim this table's compiler key; the host must send one",
+      );
+      expect(advice).not.toContain("once a build of the table is bound");
    });
 
    it("refuses a run that looks up the shared key of one source bound and one refused", async () => {
@@ -165,6 +186,9 @@ describe("same-SQL sources in conflict are refused", () => {
       );
       expect(outcome).toBeInstanceOf(SourceRefusedError);
       expect((outcome as SourceRefusedError).sourceName).toBe("twin");
+      expect((outcome as SourceRefusedError).finding.code).toBe(
+         "load-table-key-conflict",
+      );
    });
 
    it("answers a run whose own table claims the shared key", async () => {

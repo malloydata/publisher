@@ -1020,7 +1020,7 @@ export class ModelServing {
     * run whose compile reads a key in conflict that its manifest does not
     * hold (neither the answer's own table filed there, nor the table at
     * that address) is refused with 409 `SOURCE_REFUSED`
-    * (`load-table-withdrawn`) before any statement runs, rather than read
+    * (`load-table-key-conflict`) before any statement runs, rather than read
     * one source's table for the other. A run that never reads the key is
     * answered. A bound table beside a live one is no conflict, and is filed
     * as before.
@@ -1067,7 +1067,10 @@ export class ModelServing {
          // What the run would look up is not known: fail closed.
          this.throwUnserved(
             ctx,
-            { sourceName: guarded[0].sourceName, code: "load-table-withdrawn" },
+            {
+               sourceName: guarded[0].sourceName,
+               code: "load-table-key-conflict",
+            },
             pinned.asOf,
          );
       }
@@ -1075,7 +1078,7 @@ export class ModelServing {
       if (hit) {
          this.throwUnserved(
             ctx,
-            { sourceName: hit.sourceName, code: "load-table-withdrawn" },
+            { sourceName: hit.sourceName, code: "load-table-key-conflict" },
             pinned.asOf,
          );
       }
