@@ -263,7 +263,7 @@ flag, never config, REST or a push. Behind a host, a build runner is that Publis
 
 | Surface | Does |
 |---|---|
-| `syncs` | an environment field, in config and the environment push: `name`, `package`, `source`, `settings`, write-only `secrets`, held as a connection's credentials are, `withheldFields` included ([connections](connections.md#credentials-in-api-responses)); since write access to a sync is as good as read access to its secrets, a deployment gates both alike. No routes of its own. Removing a sync is accepted, and a declaration of it then fails the load, `pipeline-sync-invalid`, as a missing connection's does. Its secrets are deleted; its schema, tables and their snapshots stay, the cutoff exemption ends with it, and the tables are the operator's to drop |
+| `syncs` | an environment field, in config and the environment push: `name`, `package`, `source`, `settings`, write-only `secrets`, held as a connection's credentials are, `withheldFields` included ([connections](connections.md#credentials-in-api-responses)); since write access to a sync is as good as read access to its secrets, a deployment gates both alike. No routes of its own; its write refusals are in Appendix D. Removing a sync is accepted, and a declaration of it then fails the load, `pipeline-sync-invalid`, as a missing connection's does. Its secrets are deleted; its schema, tables and their snapshots stay, the cutoff exemption ends with it, and the tables are the operator's to drop |
 | `POST …/packages/{p}/materializations` | the run route's `reseed`, which a pipeline takes only when `sourceNames` or its instruction names it, since a full re-pull could quietly drop history; and a new `sources` field, `{<key>: {maxDroppedRows}}`, which never selects |
 | `GET /api/v0/status` | the ingest's `extracts[]` row (Appendix D) |
 | `GET …/packages/{p}/status` | its `serveVerdicts` row |
@@ -408,6 +408,15 @@ a sync names it; after the sync's removal, the table is the operator's to drop.
 adds 1; with none (an adopted skill table, or one whose records left after a sync's removal) it starts at 1. Since the counter can restart after a sync's removal, the `snapshot` is the identity; main orders nothing
 by generation. `ManifestEntry.generation`'s description widens past "as the build instruction chose it". The top-level `snapshot` is
 lifted as `generation` was, with v0's `extract.snapshot` kept as an extract's alias for one release.
+
+**The sync write** (every push and config load) answers 400, quoting no value, for:
+- a secret value under 8 characters, holding a NUL, or over 128 KiB less 64 bytes, since Linux caps one environment
+  string at 128 KiB, `DLT_SECRET_<n>=` included;
+- secrets over 1 MiB in all for one sync, counted on the merged record;
+- any `settings` value that is a URL with a query string or userinfo, or a `settings` key naming a credential, since
+  `settings` is returned on a read and `secrets` is not. A URL that needs a token goes in `secrets`.
+
+An empty `secrets` clears them, as connections' rule says.
 
 **The commit's load record** gains `pipeline {generation, run}`; the table's name gives its handle. **The run's status entry** for a stream carries `dlt.previousOwner: "<env>/<pkg>"` only on the build that took the mark.
 
