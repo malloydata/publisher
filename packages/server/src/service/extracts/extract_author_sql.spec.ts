@@ -20,7 +20,11 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import type { components } from "../../api";
 import type { BoundCatalogScope } from "../connection_type";
+import { withExtractSchemas } from "../destination_overlap";
+
+type ApiConnection = components["schemas"]["Connection"];
 import { authorSqlInventory } from "../author_sql_inventory";
 import { authorSqlRefusals } from "../duckdb_lockdown";
 import {
@@ -116,6 +120,60 @@ source: s is credible.table('main.customers') extend {
             "source: s is credible.table('main.customers')",
          ),
       ).toEqual([]);
+   });
+
+   it("keeps a qualified main read loading while a destination builds into main on the catalog (0.25.1)", async () => {
+      // The managed connection's extract schemas, as the environment derives
+      // them, with a destination that sets no destinationSchema.
+      const catalog = {
+         postgresConnection: { host: "pg", databaseName: "cat" },
+         metadataSchema: "lake",
+      };
+      const [managed] = withExtractSchemas(
+         [
+            {
+               name: "credible",
+               type: "ducklake",
+               managed: true,
+               ducklakeConnection: { catalog },
+            } as ApiConnection,
+         ],
+         [
+            {
+               name: "dest",
+               type: "ducklake",
+               ducklakeConnection: {
+                  catalog,
+                  storage: { bucketUrl: "s3://bucket/lake" },
+               },
+            } as ApiConnection,
+         ],
+      );
+      const publisher = new Set(
+         (managed as { extractSchemas?: string[] }).extractSchemas ?? [],
+      );
+      for (const text of [
+         "source: s is credible.table('main.customers')",
+         'source: s is credible.sql("SELECT * FROM main.customers")',
+      ]) {
+         const modelDef = (await runtime.loadModel(text).getModel())._modelDef;
+         expect([
+            text,
+            await authorSqlRefusals("m.malloy", authorSqlInventory(modelDef), {
+               managedSchemas: async () => new Set(["main"]),
+               publisherSchemas: async () => publisher,
+            }),
+         ]).toEqual([text, []]);
+      }
+      // Named with its catalog too, as the managed connection compiles it.
+      expect(
+         await modelTextOutOfScopeInParse(
+            (await serializeSQL("SELECT * FROM credible.main.customers"))
+               .statements,
+            "credible",
+            publisher,
+         ),
+      ).toBeUndefined();
    });
 
    it("refuses a destination's table, and any table at a version, in a statement's parse", async () => {

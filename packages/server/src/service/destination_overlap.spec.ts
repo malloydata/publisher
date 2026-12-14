@@ -8,6 +8,7 @@ import { managedReadSchemas } from "./connection_type";
 import {
    destinationOverlaps,
    extractSchemasCurrent,
+   destinationsInManagedMain,
    refuseListedDestinationSchema,
    withExtractSchemas,
 } from "./destination_overlap";
@@ -338,36 +339,44 @@ describe("refuseListedDestinationSchema", () => {
       }
    });
 
-   it("refuses a destination that builds into main on the catalog of a managed connection, which reads main as the database's own (M1)", () => {
+   it("lets a destination that builds into main on a managed connection's catalog through, and names it for the warning (0.25.1)", () => {
       const managedView = { ...lake("view", catalog), managed: true };
       for (const schema of [undefined, "", "main", "MAIN"]) {
-         let error: unknown;
-         try {
-            refuseListedDestinationSchema([managedView], [builds(schema)]);
-         } catch (e) {
-            error = e;
-         }
-         expect([schema, error instanceof BadRequestError]).toEqual([
+         refuseListedDestinationSchema([managedView], [builds(schema)]);
+         expect([
             schema,
-            true,
-         ]);
-         expect((error as Error).message).toContain('"dest"');
-         expect((error as Error).message).toContain('"view"');
-         expect((error as Error).message).toContain("destinationSchema");
+            destinationsInManagedMain([managedView], [builds(schema)]),
+         ]).toEqual([schema, [{ connection: "view", destination: "dest" }]]);
+         // main is never a Publisher schema, so the package's own main
+         // reads keep loading.
+         expect([
+            schema,
+            (
+               withExtractSchemas([managedView], [builds(schema)])[0] as {
+                  extractSchemas?: string[];
+               }
+            ).extractSchemas,
+         ]).toEqual([schema, undefined]);
       }
       // Its own schema, an unmanaged connection, or a managed one on another
-      // catalog, is let through.
-      refuseListedDestinationSchema([managedView], [builds("materialized")]);
-      refuseListedDestinationSchema([lake("view", catalog)], [builds()]);
-      refuseListedDestinationSchema(
-         [
-            {
-               ...lake("apart", { host: "pg", databaseName: "x" }),
-               managed: true,
-            },
-         ],
-         [builds()],
-      );
+      // catalog, is not named.
+      expect(
+         destinationsInManagedMain([managedView], [builds("materialized")]),
+      ).toEqual([]);
+      expect(
+         destinationsInManagedMain([lake("view", catalog)], [builds()]),
+      ).toEqual([]);
+      expect(
+         destinationsInManagedMain(
+            [
+               {
+                  ...lake("apart", { host: "pg", databaseName: "x" }),
+                  managed: true,
+               },
+            ],
+            [builds()],
+         ),
+      ).toEqual([]);
    });
 
    it("lets through a list that omits the schema, a connection on another catalog, and main", () => {
