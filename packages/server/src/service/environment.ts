@@ -4058,6 +4058,8 @@ export class Environment {
     * replaces.
     */
    private readonly refusedRecheckCarried = new Map<string, number>();
+   /** The timed re-checks running now: at most {@link REFUSED_RECHECK_CONCURRENCY}. */
+   private timedRechecksRunning = 0;
    /** The first re-check's delay, doubled each time one finds the table still refused. */
    private refusedRecheckBaseMs = REFUSED_RECHECK_BASE_MS;
    /** The most a re-check of refused tables waits. */
@@ -4070,7 +4072,11 @@ export class Environment {
     * re-check that finds it still refused doubles the wait, up to
     * {@link REFUSED_RECHECK_MAX_MS}. A copy with no such refusal stops it.
     */
-   private scheduleRefusedRecheck(packageName: string, loaded: Package): void {
+   private scheduleRefusedRecheck(
+      packageName: string,
+      loaded: Package,
+      backOff = true,
+   ): void {
       const versionId = loaded.getVersionId();
       if (versionId === undefined) return;
       const key = versionInputsKey(packageName, versionId);
@@ -4087,9 +4093,10 @@ export class Environment {
          return;
       }
       const last = prior?.attempt ?? carried;
-      const attempt = last === undefined ? 0 : last + 1;
-      const delay = Math.min(
-         this.refusedRecheckBaseMs * 2 ** Math.min(attempt, 30),
+      const attempt = last === undefined ? 0 : backOff ? last + 1 : last;
+      const delay = refusedRecheckDelay(
+         attempt,
+         this.refusedRecheckBaseMs,
          this.refusedRecheckMaxMs,
       );
       const copy = new WeakRef(loaded);
@@ -4106,27 +4113,37 @@ export class Environment {
             }
             return;
          }
+         // At most REFUSED_RECHECK_CONCURRENCY at once in the environment:
+         // one more waits its turn, at the same step of its backoff.
+         if (this.timedRechecksRunning >= REFUSED_RECHECK_CONCURRENCY) {
+            this.scheduleRefusedRecheck(packageName, served, false);
+            return;
+         }
          // The copy the re-check loads schedules the next one as it serves;
          // a re-check that failed leaves this copy serving, tried again later.
          this.refusedRecheckCarried.set(key, attempt);
-         void this.recheckVersion(packageName, versionId, "timer").catch(
-            (error) => {
-               logger.warn(
-                  "A timed re-check of a version's refused inputs failed",
-                  {
-                     packageName,
-                     versionId,
-                     code: errorCodeOf(error),
-                  },
-               );
-               if (
-                  this.versionService?.cache.peek(packageName, versionId) ===
-                  served
-               ) {
-                  this.scheduleRefusedRecheck(packageName, served);
-               }
-            },
+         this.timedRechecksRunning++;
+         const running = this.recheckVersion(packageName, versionId, "timer");
+         void running.then(
+            () => this.timedRechecksRunning--,
+            () => this.timedRechecksRunning--,
          );
+         void running.catch((error) => {
+            logger.warn(
+               "A timed re-check of a version's refused inputs failed",
+               {
+                  packageName,
+                  versionId,
+                  code: errorCodeOf(error),
+               },
+            );
+            if (
+               this.versionService?.cache.peek(packageName, versionId) ===
+               served
+            ) {
+               this.scheduleRefusedRecheck(packageName, served);
+            }
+         });
       }, delay);
       timer.unref?.();
       this.refusedRechecks.set(key, { copy, attempt, timer });
@@ -9137,6 +9154,29 @@ const QUERY_RECHECK_INTERVAL_MS = 60_000;
  */
 const REFUSED_RECHECK_BASE_MS = 2 * 60_000;
 const REFUSED_RECHECK_MAX_MS = 30 * 60_000;
+/** Each timed re-check's delay is spread by up to this fraction either way. */
+const REFUSED_RECHECK_JITTER = 0.2;
+/** The most timed re-checks that reload versions at once, per environment. */
+const REFUSED_RECHECK_CONCURRENCY = 2;
+
+/**
+ * The delay before the `attempt`th timed re-check of a version (0 the
+ * first): `baseMs` doubled per attempt, at most `maxMs`, spread by
+ * {@link REFUSED_RECHECK_JITTER} either way, so versions refused together
+ * (a connection-wide incident) do not re-check together.
+ */
+export function refusedRecheckDelay(
+   attempt: number,
+   baseMs: number,
+   maxMs: number,
+   random: () => number = Math.random,
+): number {
+   const plain = Math.min(baseMs * 2 ** Math.min(attempt, 30), maxMs);
+   return Math.round(
+      plain *
+         (1 - REFUSED_RECHECK_JITTER + 2 * REFUSED_RECHECK_JITTER * random()),
+   );
+}
 
 /** The finding codes of a table's refusal the timed re-check retries. */
 const TABLE_REFUSAL_CODES = new Set([

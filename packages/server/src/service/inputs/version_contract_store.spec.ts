@@ -25,7 +25,7 @@ import {
    openTempStorage,
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { Environment } from "../environment";
+import { Environment, refusedRecheckDelay } from "../environment";
 import * as locations from "./contract_location";
 import { parsePackageName, VersionRef } from "../identity";
 import { withSettings } from "../../test_helpers/settings_env";
@@ -1478,6 +1478,50 @@ describe("what a version's binding check reports", () => {
       const calls = recheck.mock.calls.length;
       await new Promise((resolve) => setTimeout(resolve, 600));
       expect(recheck.mock.calls.length).toBe(calls);
+   }, 60_000);
+
+   it("spreads a timed re-check's delay by a fifth either way, backed off and capped", () => {
+      expect(refusedRecheckDelay(0, 1000, 8000, () => 0)).toBe(800);
+      expect(refusedRecheckDelay(0, 1000, 8000, () => 1)).toBe(1200);
+      expect(refusedRecheckDelay(0, 1000, 8000, () => 0.5)).toBe(1000);
+      expect(refusedRecheckDelay(2, 1000, 8000, () => 0.5)).toBe(4000);
+      expect(refusedRecheckDelay(9, 1000, 8000, () => 1)).toBe(9600);
+   });
+
+   it("runs at most two timed re-checks at once in an environment", async () => {
+      for (const v of ["1.0.0", "2.0.0", "3.0.0"]) {
+         await publish(await newEnvironment(), csvSource(v));
+         fs.rmSync(path.join(envPath, PKG, v, "data", "t.csv"));
+      }
+      const env = await newEnvironment();
+      // Loaded with the timer far off, then all three due at once.
+      quickRefusedRechecks(env, 3_600_000);
+      let inFlight = 0;
+      let most = 0;
+      const recheck = spyOn(env, "recheckVersion").mockImplementation(
+         async () => {
+            most = Math.max(most, ++inFlight);
+            await new Promise((resolve) => setTimeout(resolve, 3_000));
+            inFlight--;
+            return undefined as never;
+         },
+      );
+      const loaded = await Promise.all(
+         ["1.0.0", "2.0.0", "3.0.0"].map((v) => version(env, v)),
+      );
+      expect(loaded.map((p) => p.refusedInputCount())).toEqual([1, 1, 1]);
+      quickRefusedRechecks(env, 50);
+      const schedule = (
+         env as unknown as {
+            scheduleRefusedRecheck(p: string, c: Package, b: boolean): void;
+         }
+      ).scheduleRefusedRecheck.bind(env);
+      for (const copy of loaded) schedule(PKG, copy, false);
+      expect(await until(() => recheck.mock.calls.length >= 3, 20_000)).toBe(
+         true,
+      );
+      expect(most).toBe(2);
+      await Promise.all(recheck.mock.results.map((r) => r.value));
    }, 60_000);
 
    it("stops re-checking a version on its timer once it unloads", async () => {
