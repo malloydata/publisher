@@ -47,6 +47,11 @@ The copy can also be read by its table name, `<connection>.table('<name>')`
 the rules below, but it is not the primary model: nothing checks the string against a declared
 `into=`, so a typo is not reported as one.
 
+Every model in the package reads the copy, not only the file that declares the extract. A load
+reads each `.malloy` file in the package for its declarations, so a model that reaches a target
+through an import of an import, or by its table name without importing it, is answered from the
+copy too. An entry model does not need to import a file for its extracts to serve.
+
 **Terms.** The *origin* is the connection the extract query reads. The *destination* is the
 DuckLake catalog the copy is written into: the storage destination over the managed connection
 `into=` names. The *target* is what `into=` names (`credible.orders`). The *address* is the
