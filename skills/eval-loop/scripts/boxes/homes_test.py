@@ -44,7 +44,7 @@ HOMES = {
                       "query_shape", "query_fields", "join_paths", "KEY_FIGURE_MIN", "answer_figures",
                       "lead_figure", "holds_figure", "FINAL_QUERY_SOURCES", "rests_on"],
     "score_rules": ["JUDGE_VERDICTS", "WRONG_KEY", "judge_doubt", "golden_doubted", "row_outcome", "pass_rate",
-                    "JUDGE_VOTES", "LOW_CONFIDENCE", "UNSURE_CONFIDENCE", "CODE_SCORE_MAX_VALUES", "states_value",
+                    "JUDGE_VOTES", "LOW_CONFIDENCE", "UNSURE_CONFIDENCE", "CODE_SCORE_MAX_VALUES", "states_value", "rows_paired",
                     "rejudge_reason", "MAX_UNSCORED_SHARE", "MAX_DOUBTED", "JUDGE_MIXED_MAX", "check_failures",
                     "delivered", "same_field", "ROUTE_SEARCH", "route_search", "found_by_answer", "COPY_FOUND_STATE", "on_copy", "SEARCH_SPLIT", "SEARCH_OUTCOME", "search_group",
                     "answer_search_group", "MEASURED_GAPS", "miss_cause", "ROWS_SHA_DIGITS",

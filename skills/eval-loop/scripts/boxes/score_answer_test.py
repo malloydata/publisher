@@ -736,6 +736,36 @@ class CodeScorer(unittest.TestCase):
             self.case({"orders": 4512}, rubric="the count", scorer="code"), att, rows, None)["verdict"],
             "match")
 
+    EAST_WEST = [{"region": "East", "revenue": 4512}, {"region": "West", "revenue": 7834}]
+
+    def test_the_reviewers_east_and_west_swapped_is_no_code_match(self):
+        # The outside review of 2026-12-14: East 4,512 and West 7,834 answered as East 7,834 and West 4,512
+        # was a code match, because every golden number appeared somewhere. A golden with more than one row
+        # pairs each figure with its row's label: the judge decides this one.
+        att = {"answer_text": "East 7,834 and West 4,512."}
+        swapped = [{"region": "East", "revenue": 7834}, {"region": "West", "revenue": 4512}]
+        self.assertIsNone(sa.code_score(self.case(self.EAST_WEST, kind="rows"), att, swapped, None))
+
+    def test_each_figure_in_a_row_with_its_label_is_a_match(self):
+        att = {"answer_text": "East 4,512 and West 7,834."}
+        # The answer may name its columns its own way and order its rows its own way.
+        rows = [{"sales_region": "West", "total": 7834, "orders": 12}, {"sales_region": "East", "total": 4512, "orders": 9}]
+        self.assertEqual(sa.code_score(self.case(self.EAST_WEST, kind="rows"), att, rows, None)["verdict"], "match")
+
+    def test_a_label_the_rows_do_not_hold_goes_to_the_judge(self):
+        # Not smarter than that: "Eastern" may be East, and the judge says.
+        att = {"answer_text": "East 4,512 and West 7,834."}
+        rows = [{"region": "Eastern", "revenue": 4512}, {"region": "West", "revenue": 7834}]
+        self.assertIsNone(sa.code_score(self.case(self.EAST_WEST, kind="rows"), att, rows, None))
+
+    def test_a_golden_row_s_figures_must_share_one_row(self):
+        # Two figures of one golden row found in two different rows are not that row.
+        key = [{"region": "East", "revenue": 4512, "cost": 3120}, {"region": "West", "revenue": 7834, "cost": 5610}]
+        att = {"answer_text": "East 4,512 and 3,120; West 7,834 and 5,610."}
+        mixed = [{"region": "East", "revenue": 4512, "cost": 5610}, {"region": "West", "revenue": 7834, "cost": 3120}]
+        self.assertIsNone(sa.code_score(self.case(key, kind="rows"), att, mixed, None))
+        self.assertEqual(sa.code_score(self.case(key, kind="rows"), att, key, None)["verdict"], "match")
+
     def test_criteria_and_no_rows_go_to_the_judge(self):
         att = {"answer_text": "4,512 orders"}
         self.assertIsNone(sa.code_score(self.case({"orders": 4512}, kind="criteria"), att,

@@ -954,7 +954,8 @@ def conversation_for_judge(case: dict[str, Any]) -> str:
 # The code scorer: a verdict no judge is paid for, on the cases where a script
 # can be sure. It only ever says `match`. A golden value missing from the rows may
 # be a different column layout, so anything short of every value found goes to
-# the judge, which is where disagreement belongs.
+# the judge, which is where disagreement belongs. So does a golden of several
+# rows whose figures are not each in a row with their label (score_rules.rows_paired).
 CODE_SCORE_MAX_ROWS = 500      # rows kept in prediction.json for it
 
 
@@ -984,7 +985,12 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
       reading that only a judge can check, and the run's headline failures
       have turned on exactly that;
     - the attempt's final query was re-executed and its rows hold every golden
-      value, and the answer's prose states every golden value.
+      value, and the answer's prose states every golden value;
+    - for a golden of more than one row, each golden row's figures sit in one
+      answer row that also holds that row's label, its dimension values
+      (score_rules.rows_paired). The same numbers under other labels (East
+      and West swapped) are no code match: the judge decides. The prose is
+      not paired by code, only the rows are.
 
     The golden's values never go into the reason, so the stored reason carries no
     more of the golden than a verdict does.
@@ -1003,6 +1009,8 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
         return None
     figures = [_figure_of(n) for n in numbers]
     if any(f is None for f in figures):
+        return None
+    if not score_rules.rows_paired(key, rows):
         return None
     cells = [x for r in rows if isinstance(r, dict) for x in r.values()]
     # The prose at the precision it states ("1.83M" holds 1,830,000 to within

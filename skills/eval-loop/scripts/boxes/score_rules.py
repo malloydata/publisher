@@ -16,6 +16,8 @@ What is here:
                         answer_search_group reads it from what the record stores.
   rows_close, same_sha  whether two replays of one query gave the same rows.
   the judging numbers   votes, the confidence floors, the code scorer's limit.
+  rows_paired           the code scorer's rule for a golden of several rows:
+                        each figure in a row with its label.
   the check's limits    unscored share, doubted goldens, mixed judge verdicts.
 
 This module imports nothing from the skill but Golden's rules (boxes/golden_rules.py,
@@ -379,6 +381,38 @@ def states_value(key_value: Any, got: Any) -> bool:
     comparison (the Golden box's `close_enough`), so the code scorer and the
     judge's rule 5 use the same tolerance."""
     return golden_rules.close_enough(key_value, got)
+
+
+def _number(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def rows_paired(key: Any, rows: Iterable[dict[str, Any]]) -> bool:
+    """The code scorer's pairing rule, for a golden with more than one row:
+    does each golden row have an answer row that holds every figure of it
+    AND every label of it?
+
+    A golden row's label is its cells that are not numbers (its dimension
+    values: East, West), compared as text, exactly. Its figures are its
+    numbers (`states_value`). Every golden number appearing somewhere in the
+    rows is not enough: East 4,512 and West 7,834 answered as East 7,834 and
+    West 4,512 holds both numbers and is wrong. The answer may name and order
+    its columns and rows its own way; nothing else is allowed for. A label
+    written another way ("Eastern") is no match here, and the judge decides:
+    the code scorer only ever says what a script can be sure of.
+
+    True for a golden that is not several rows (one value, or one row):
+    there is no second row to mix its figures with."""
+    if not (isinstance(key, list) and len(key) > 1 and all(isinstance(r, dict) for r in key)):
+        return True
+    got = [r for r in rows if isinstance(r, dict)]
+
+    def holds(want: dict[str, Any], row: dict[str, Any]) -> bool:
+        cells = list(row.values())
+        text = {str(x).strip() for x in cells if x is not None and not _number(x)}
+        return all((any(states_value(v, x) for x in cells) if _number(v) else str(v).strip() in text)
+                   for v in want.values() if v is not None)
+    return all(any(holds(want, row) for row in got) for want in key)
 
 
 def rejudge_reason(first: dict[str, Any], previous: str | None) -> str | None:
