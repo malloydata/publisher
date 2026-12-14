@@ -2,7 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 import { Mutex } from "async-mutex";
-import { Pool, type PoolClient, type QueryConfig, types } from "pg";
+import {
+   Client,
+   type ClientConfig,
+   Pool,
+   type PoolClient,
+   type QueryConfig,
+   types,
+} from "pg";
+import { logger } from "../../logger";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { StoreShape } from "../duckdb/schema_shape";
 import { CatalogReachability, isConnectionFailure } from "./catalog_health";
@@ -77,6 +85,10 @@ export interface PostgresCatalogOptions {
 export class PostgresCatalogDriver implements CatalogDriver {
    readonly dialect = "postgres";
    private readonly pool: Pool;
+   /** How every session of this catalog connects: the pool's and the lock's. */
+   private readonly sessionConfig: ClientConfig;
+   /** The session holding the store's lock, once taken. */
+   private storeLock: Client | null = null;
    private readonly mutex = new Mutex();
    /** Whether the server answers, from each query's outcome and the pings. */
    readonly reachability = new CatalogReachability();
@@ -86,9 +98,8 @@ export class PostgresCatalogDriver implements CatalogDriver {
       options: PostgresCatalogOptions = {},
    ) {
       const { connectionString, urlOptions } = splitOptions(url);
-      this.pool = new Pool({
+      this.sessionConfig = {
          connectionString,
-         max: options.maxConnections ?? 2,
          // Short enough that a boot attempt against an unreachable server ends
          // well inside a shutdown's budget.
          connectionTimeoutMillis: options.connectionTimeoutMillis ?? 5_000,
@@ -104,6 +115,10 @@ export class PostgresCatalogDriver implements CatalogDriver {
             .filter(Boolean)
             .join(" "),
          types: { getTypeParser: catalogTypeParser } as never,
+      };
+      this.pool = new Pool({
+         ...this.sessionConfig,
+         max: options.maxConnections ?? 2,
       });
       // An idle session the server dropped surfaces here, with no caller to
       // tell; the next query opens a new one.
@@ -267,7 +282,51 @@ export class PostgresCatalogDriver implements CatalogDriver {
       }
    }
 
+   /**
+    * Take the store's lock on a session of its own, held until close: what
+    * DuckDB's file lock is for `publisher.db`, the rule that one process
+    * opens a store (the open sweep counts on it: run_lease.ts). False, with
+    * nothing held, when another process holds it. Keyed on the schema, so
+    * two stores in one database do not share it.
+    */
+   async holdStoreLock(): Promise<boolean> {
+      if (this.storeLock) return true;
+      const session = new Client(this.sessionConfig);
+      session.on("error", (error) => {
+         if (this.storeLock !== session) return;
+         // The server dropped the session, and the lock with it.
+         this.storeLock = null;
+         logger.warn(
+            "Lost the Postgres store's lock: another process could open the store",
+            { code: "store_lock_lost", error: (error as Error).message },
+         );
+      });
+      // Through observed(), so a server that cannot be reached here is the
+      // outage readiness reports, as for any other statement.
+      return this.observed(async () => {
+         try {
+            await session.connect();
+            const { rows } = await session.query(
+               "SELECT pg_try_advisory_lock(hashtext('malloy-publisher:' || current_schema())) AS held",
+            );
+            if (rows[0]?.held === true) {
+               this.storeLock = session;
+               return true;
+            }
+         } catch (error) {
+            await session.end().catch(() => undefined);
+            throw error;
+         }
+         await session.end().catch(() => undefined);
+         return false;
+      });
+   }
+
    async close(): Promise<void> {
+      const lock = this.storeLock;
+      this.storeLock = null;
+      // Ending the session releases the lock.
+      await lock?.end().catch(() => undefined);
       await this.pool.end();
    }
 }
