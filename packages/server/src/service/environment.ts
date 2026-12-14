@@ -19,6 +19,7 @@ import {
    assertContractLocationAllowed,
    readContractLocation,
 } from "./inputs/contract_location";
+import { sameContractInputs } from "./inputs/contract";
 import {
    inputCheckMode,
    statusFinding,
@@ -3782,12 +3783,53 @@ export class Environment {
                this.checkBindingRecord(packageName, versionId, record, loaded),
             discardBindingRecord: (packageName, versionId) =>
                this.forgetBindingRecord(packageName, versionId),
-            recordContractLocation: (packageName, version, location) =>
-               this.recordVersionContractLocation(
+            // Read once, here: the contract a copy loaded already is
+            // compared with (VersionHost.recordContractLocation).
+            recordContractLocation: async (packageName, version, location) => {
+               const contract = await this.readContractLocationFor(location);
+               // With no store to record it in, nothing puts back the
+               // verdicts a load in the request keeps (a bind's load in
+               // place of the copy served): the restore does, here.
+               const verdictKey = versionInputsKey(
+                  packageName,
+                  version.versionId,
+               );
+               const storeless =
+                  !this.contractStore || this.boundEnvironmentId === null;
+               const verdictsBefore = this.lastVerdicts.get(verdictKey);
+               const restoreRow = await this.recordVersionContractLocation(
                   packageName,
                   version,
                   location,
-               ),
+                  true,
+               );
+               return {
+                  restore: async () => {
+                     await restoreRow();
+                     if (!storeless) return;
+                     if (verdictsBefore) {
+                        this.lastVerdicts.set(verdictKey, verdictsBefore);
+                     } else {
+                        this.lastVerdicts.delete(verdictKey);
+                     }
+                  },
+                  sameContract: (loaded) => {
+                     const own = loaded.getInputContract();
+                     return (
+                        own !== undefined && sameContractInputs(own, contract)
+                     );
+                  },
+               };
+            },
+            adoptContractLocation: (loaded, location) =>
+               loaded.setLoadedContractLocation(location),
+            discardUnservedCopy: (packageName, versionId, loaded) => {
+               const key = versionInputsKey(packageName, versionId);
+               // Only this copy: a newer load's stands.
+               if (this.compiledCopies.get(key)?.deref() === loaded) {
+                  this.compiledCopies.delete(key);
+               }
+            },
             packageRemoved: (packageName, purgeAttempted) => {
                for (const key of this.hostOwnedVersionKeys) {
                   if (key.startsWith(`${packageName}@`)) {
