@@ -3707,6 +3707,9 @@ export class Environment {
                this.refusedRecheckCarried.delete(
                   versionInputsKey(packageName, versionId),
                );
+               this.queryRecheckInterval.delete(
+                  versionInputsKey(packageName, versionId),
+               );
                this.versionDeletedHook?.(packageName, versionId);
             },
             reclaimOwedBy: async (packageName, versionId) => {
@@ -3855,7 +3858,11 @@ export class Environment {
    }
    /** Forget every version of `packageName`'s retained verdicts and re-check cooldown. */
    private forgetInputState(packageName: string): void {
-      for (const map of [this.lastVerdicts, this.queryRecheckAt]) {
+      for (const map of [
+         this.lastVerdicts,
+         this.queryRecheckAt,
+         this.queryRecheckInterval,
+      ]) {
          for (const key of [...map.keys()]) {
             if ((JSON.parse(key) as string[])[0] === packageName) {
                map.delete(key);
@@ -3869,6 +3876,14 @@ export class Environment {
    private readonly rechecks = new Map<string, Promise<Package>>();
    /** When each version was last re-checked because a query failed at the warehouse. */
    private readonly queryRecheckAt = new Map<string, number>();
+   /**
+    * The least time between two query-started re-checks of each version,
+    * while its last re-check came back incomplete (a warehouse incident the
+    * check cannot see through): doubled from {@link QUERY_RECHECK_INTERVAL_MS}
+    * by each such re-check, up to {@link REFUSED_RECHECK_MAX_MS}, and
+    * forgotten when a re-check completes.
+    */
+   private readonly queryRecheckInterval = new Map<string, number>();
 
    /**
     * Check a published version's inputs again (docs/inputs.md, §4, "On a
@@ -3955,6 +3970,25 @@ export class Environment {
          }),
       );
       recordInputCheckDuration("recheck", (performance.now() - started) / 1000);
+      // A re-check that could not read all it checks backs the query trigger
+      // off, so a query failing for the whole of an incident does not reload
+      // the version every minute; one that completes resets it.
+      if (
+         loaded
+            .getInputFindings()
+            .some((f) => f.code === "load-check-incomplete")
+      ) {
+         this.queryRecheckInterval.set(
+            key,
+            Math.min(
+               (this.queryRecheckInterval.get(key) ??
+                  QUERY_RECHECK_INTERVAL_MS) * 2,
+               REFUSED_RECHECK_MAX_MS,
+            ),
+         );
+      } else {
+         this.queryRecheckInterval.delete(key);
+      }
       logger.info("Re-checked a published version's inputs", {
          packageName,
          versionId,
@@ -3976,7 +4010,9 @@ export class Environment {
       const key = versionInputsKey(packageName, versionId);
       const last = this.queryRecheckAt.get(key);
       const now = Date.now();
-      if (last !== undefined && now - last < QUERY_RECHECK_INTERVAL_MS) return;
+      const interval =
+         this.queryRecheckInterval.get(key) ?? QUERY_RECHECK_INTERVAL_MS;
+      if (last !== undefined && now - last < interval) return;
       this.queryRecheckAt.set(key, now);
       void this.recheckVersion(packageName, versionId, "query").catch((error) =>
          logger.warn("A query's re-check of a version's inputs failed", {
