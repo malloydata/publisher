@@ -5995,15 +5995,20 @@ export class Environment {
                // Never fails the run before it commits: its tables would
                // go unrecorded. A copy that does not recompile keeps its
                // database tables until it next loads, live (host-owned).
+               // Reported live only once it is: a copy that did not
+               // recompile still serves its stored tables, and says so.
+               let tookLive = true;
                try {
                   await loaded.reloadAllModels({});
                } catch (error) {
+                  tookLive = false;
                   logger.warn(
-                     "Could not take a version a host built live; it serves live from its next load",
+                     "Could not take a version a host built live; it serves its stored tables until its next load, which serves live",
                      { packageName, versionId, error: errMessage(error) },
                   );
                }
                await mz.bindCompiled({ extracts: {} });
+               if (!tookLive) return;
             }
             mz.markServingLive();
          }),
@@ -7608,9 +7613,15 @@ export class Environment {
          const keepServed = options.restoring
             ? new Set<string>()
             : pkg.materialization().servedTableIds();
-         // Recompile first: it is the only step that can throw, and the catch
-         // reports "no manifest applied", which would be false if the new
-         // extract generations were already bound.
+         // The database tier serving now, which an extract bind that fails
+         // after the recompile puts back.
+         const databaseBefore = pkg
+            .materialization()
+            .boundTables()
+            .boundDatabaseEntries();
+         // Recompile first, so the catch's "no manifest applied" holds when
+         // it throws; an extract bind that throws after it puts the database
+         // tier back (below), so it holds then too.
          const recompiled =
             (hasDatabase || hadDatabase) &&
             (await pkg.reloadAllModels(tableNameManifest, {
@@ -7618,9 +7629,21 @@ export class Environment {
                refuseTransientlyUnread: keepServed,
             }));
          if (hasStorage || hadStorage) {
-            await pkg.materialization().bindCompiled({
-               extracts: extractEntries,
-            });
+            try {
+               await pkg.materialization().bindCompiled({
+                  extracts: extractEntries,
+               });
+            } catch (extractError) {
+               if (hasDatabase || hadDatabase) {
+                  await this.restoreDatabaseTier(
+                     pkg,
+                     databaseBefore,
+                     manifestLocation,
+                     extractError,
+                  );
+               }
+               throw extractError;
+            }
          }
 
          // Unconditionally bound, even for a manifest that binds nothing:
@@ -7656,6 +7679,38 @@ export class Environment {
          // never as a bind failure that serves live.
          const loadSignal = packageLoadSignal();
          if (loadSignal?.aborted && err === loadSignal.reason) throw err;
+         // The new database tables serve, the extracts did not bind, and
+         // the tables before could not be put back: a partial bind, never
+         // reported bound to the manifest (its extracts did not land) nor
+         // as serving live. Reported `bind_failed`, and bound again when
+         // the failure was transient. A caller that refuses puts its
+         // previous binding back itself.
+         if (
+            err instanceof DatabaseTierBoundError &&
+            onFailure === "serve-live"
+         ) {
+            recordManifestBind("failed");
+            logger.warn(
+               "Failed to bind a build manifest's extracts, and its stored tables serve: reported bind_failed",
+               {
+                  environmentName: this.environmentName,
+                  packageName,
+                  manifestLocation,
+                  transient: isTransientDatabaseError(err.extractError),
+                  error: errMessage(err.extractError),
+               },
+            );
+            pkg.materialization().markManifestBindFailed();
+            this.retryManifestBindIfTransient(
+               pkg,
+               manifestLocation,
+               err.extractError,
+               attemptKey,
+               recompile,
+               options.fromRetry === true,
+            );
+            return;
+         }
          const timedOut =
             err instanceof Error && err.message.includes("Timed out after");
          // Stopped before it applied anything: the tables bound before
@@ -7736,6 +7791,38 @@ export class Environment {
             recompile,
             options.fromRetry === true,
          );
+      }
+   }
+
+   /**
+    * Put back the database tier `pkg` served before a manifest bind whose
+    * recompile applied the new manifest's tables and whose extract bind then
+    * failed, so the failure it reports (live, or the tables bound before)
+    * is what serves. A put-back that fails leaves the new tables serving,
+    * and throws DatabaseTierBoundError: the bind reports `bind_failed` and
+    * is tried again when the extract failure was transient.
+    */
+   private async restoreDatabaseTier(
+      pkg: Package,
+      before: FreshnessManifest | undefined,
+      manifestLocation: string,
+      extractError: unknown,
+   ): Promise<void> {
+      try {
+         await pkg.reloadAllModels(before ?? {});
+      } catch (error) {
+         logger.error(
+            "Could not put back a package's stored tables after its manifest's extracts failed to bind; the manifest's tables serve",
+            {
+               environmentName: this.environmentName,
+               packageName: pkg.getPackageName(),
+               versionId: pkg.getVersionId(),
+               manifestLocation,
+               extractError: errMessage(extractError),
+               error: errMessage(error),
+            },
+         );
+         throw new DatabaseTierBoundError(extractError);
       }
    }
 
@@ -9614,6 +9701,18 @@ export function refusedRecheckDelay(
  * binder refused, which a reload does not change.
  */
 const TABLE_REFUSAL_CODES = new Set(["load-table-missing"]);
+
+/**
+ * A manifest bind's extracts failed after its recompile bound the new
+ * database tables, and those could not be put back: the new tables serve.
+ */
+class DatabaseTierBoundError extends Error {
+   constructor(readonly extractError: unknown) {
+      super(
+         `The build manifest's extracts did not bind, and its stored tables serve: ${errMessage(extractError)}`,
+      );
+   }
+}
 
 /** A timed re-check whose copy left service before it ran: it loads nothing. */
 class StaleRecheckError extends Error {
