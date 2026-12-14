@@ -98,7 +98,6 @@ export function destinationOverlaps(
 /**
  * The warning code of a storage destination that builds into `main` on the
  * catalog of a managed connection ({@link destinationsInManagedMain}).
- * Pending Kyle's sign-off on the name.
  */
 export const DESTINATION_BUILDS_INTO_MAIN = "destination-builds-into-main";
 
