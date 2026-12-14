@@ -943,10 +943,9 @@ are pending the annotation pass on freshness and schedules ([freshness](freshnes
 
 - **A check passes, and the handle is bound back.** Healing is the pin-time flag, so it needs no
   reload. A refusal one replica saw in error heals everywhere on the next passing check.
-- **A lost built table heals by a rebuild.** `load-table-missing` on a source with a stored table,
-  or `load-connection-unavailable` naming its own managed destination, starts a full build of that
-  source, deduplicated and counted against its failure budget. If the managed database itself is
-  gone, the build starts once it is restored.
+- **A lost built table heals by a rebuild.** `load-table-missing` on a source with a stored table
+  starts a full build of that source, deduplicated and counted against its failure budget. If the
+  managed database itself is gone, the build starts once it is restored.
 - **A broken upstream of a stored table heals when the next build succeeds:** the rebuilt table is
   bound and fresh.
 - **A changed contract means a republish.** If the change upstream is intended, the refusal's

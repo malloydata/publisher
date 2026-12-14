@@ -298,11 +298,6 @@ function wording(
             message: "Every source of the version is refused.",
             why: "Each source reads an input that fails its binding check, or depends on one that does. The version stays loaded and serves again, with no reload, as its inputs pass their check.",
          };
-      case "load-connection-unavailable":
-         return {
-            message: `The input of source ${source} could not be read: its connection is unavailable.`,
-            why: "The connection the input is read through could not be opened. Nothing about the table is known until it can.",
-         };
       default:
          if (code.startsWith("extract-")) {
             return {
