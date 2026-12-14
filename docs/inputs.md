@@ -725,14 +725,16 @@ compares such a column as this release reads both sides, and reports it, never r
   direction: a Malloy release that came to understand the native type (a `HUGEINT` captured as
   `sql native` and now read as a number), or a rollback across one (the number read back as
   `sql native`). It holds when the native type on both sides is the same type, read on a dialect
-  whose catalog gives the whole type: DuckDB, Postgres, BigQuery, MySQL, Trino and Presto. On
-  Snowflake, Databricks and SQL Server, another number kind or `sql native` against a type of its
+  whose catalog gives the whole type: DuckDB, Postgres, BigQuery, Trino and Presto. On
+  Snowflake, Databricks, MySQL (whose `data_type` drops `unsigned`, lengths and precision) and
+  SQL Server, another number kind or `sql native` against a type of its
   own is a change, as before; so is any of these with no native type on either side to show the
   table did not change.
 - **A record's or an array's members** read differently in the same ways, a member's
   `sql native` and a type of its own included, in either direction. The column's own native type
   shows it only when it spells its members (`STRUCT(h HUGEINT)`, `STRUCT<h INT64>`, `ROW(h
-  integer)`, `INTEGER[]`) on both sides, on a dialect above. A bare `OBJECT`, `ARRAY`, `VARIANT` or
+  integer)`, `INTEGER[]`; a list of a composite type such as Postgres's `address[]` does not) on
+  both sides, on a dialect above. A bare `OBJECT`, `ARRAY`, `VARIANT` or
   `STRUCT`, which is all Snowflake's and Databricks's catalogs report for a nested column (and
   Snowflake's members are sampled), says nothing of the members: there a lost or retyped member
   refuses. Without a native type that spells them, each such member's raw type on both sides must

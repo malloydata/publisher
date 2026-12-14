@@ -6,7 +6,7 @@
 // release's reading makes is reported, never refused, while a real change
 // still refuses.
 import { describe, expect, it } from "bun:test";
-import { checkInferred } from "./binding_check";
+import { checkInferred, spellsMembers } from "./binding_check";
 import {
    buildContract,
    decodeContract,
@@ -630,5 +630,105 @@ describe("a nested or remapped reading the native read cannot vouch for", () => 
             },
          ),
       ).toEqual(["load-type-field-mismatch"]);
+   });
+});
+
+describe("whether a native type spells its members", () => {
+   it("is true only for a nested type that names them", () => {
+      for (const t of [
+         "STRUCT(a INTEGER)",
+         "STRUCT<a INT64, b STRING>",
+         "struct<a:int>",
+         "ROW(a integer)",
+         "OBJECT(a NUMBER)",
+         "ARRAY<INT64>",
+         "MAP(VARCHAR, INTEGER)",
+         "INTEGER[]",
+         "character varying(255)[]",
+         "timestamp with time zone[]",
+         "STRUCT(k VARCHAR, v BIGINT)[]",
+      ]) {
+         expect(`${t} ${spellsMembers(t)}`).toBe(`${t} true`);
+      }
+      for (const t of [
+         "STRUCT",
+         "ARRAY",
+         "OBJECT",
+         "VARIANT",
+         "STRUCT()",
+         "ARRAY<>",
+         "record",
+         "address[]",
+         "ARRAY[]",
+         "STRUCT[]",
+      ]) {
+         expect(`${t} ${spellsMembers(t)}`).toBe(`${t} false`);
+      }
+   });
+
+   it("refuses a member change on an exact dialect when the column's native type is bare", () => {
+      // DuckDB reads its native types whole, but a bare STRUCT on both
+      // sides names no member: the retyped member is a change.
+      const column = (member: object) => ({
+         name: "x",
+         type: "record",
+         join: "one",
+         fields: [{ name: "a", ...member }],
+      });
+      const findings = checkInferred(
+         {
+            connectionName: "c",
+            handle: "t",
+            kind: "table",
+            origin: "inferred",
+            columns: [{ name: "x", type: "record", nativeType: "STRUCT" }],
+            schema: {
+               type: "table",
+               dialect: "duckdb",
+               fields: [column({ type: "number", numberType: "integer" })],
+            },
+         } as InputContract,
+         {
+            schema: {
+               type: "table",
+               dialect: "duckdb",
+               fields: [column({ type: "string" })],
+            },
+            nativeTypes: new Map([["x", "STRUCT"]]),
+         },
+         ["s"],
+      );
+      expect(findings.map((f) => f.code)).toEqual(["load-type-field-mismatch"]);
+   });
+
+   it("refuses another number kind on MySQL, whose native read is not whole", () => {
+      const schema = (numberType: string) => ({
+         type: "table",
+         dialect: "mysql",
+         fields: [{ name: "x", type: "number", numberType }],
+      });
+      const findings = checkInferred(
+         {
+            connectionName: "c",
+            handle: "t",
+            kind: "table",
+            origin: "inferred",
+            columns: [
+               {
+                  name: "x",
+                  type: "number",
+                  numberKind: "bigint",
+                  nativeType: "int",
+               },
+            ],
+            schema: schema("bigint"),
+         } as InputContract,
+         {
+            schema: schema("integer"),
+            nativeTypes: new Map([["x", "int"]]),
+         },
+         ["s"],
+      );
+      expect(findings.map((f) => f.code)).toEqual(["load-type-field-mismatch"]);
    });
 });

@@ -335,14 +335,14 @@ function dialectOf(schema: unknown): string | undefined {
  * `sql native` on one side and a type of its own on the other, is the
  * release's. Snowflake's and Databricks's `information_schema` give a
  * nested column only `OBJECT`, `ARRAY`, `VARIANT` or `STRUCT` (Snowflake's
- * members are sampled), and SQL Server's read is not verified, so there any
+ * members are sampled), MySQL's `data_type` drops `unsigned`, lengths, enum
+ * values and precision, and SQL Server's read is not verified, so there any
  * such difference is a change.
  */
 const EXACT_NATIVE_DIALECTS: ReadonlySet<string> = new Set([
    "duckdb",
    "postgres",
    "standardsql",
-   "mysql",
    "trino",
    "presto",
 ]);
@@ -357,18 +357,28 @@ function sharedDialect(a: unknown, b: unknown): string | undefined {
    return x !== undefined && x === dialectOf(b) ? x : undefined;
 }
 
+/** A scalar type's name, as an array's element: it has no members to spell. */
+const SCALAR_ELEMENT =
+   /^(?:TINYINT|SMALLINT|MEDIUMINT|INTEGER|INT\d*|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|FLOAT\d*|DOUBLE|REAL|DECIMAL|NUMERIC|NUMBER|BIGNUMERIC|VARCHAR|CHARACTER|CHAR|BPCHAR|TEXT|STRING|BOOLEAN|BOOL|DATE|DATETIME|TIME|TIMETZ|TIMESTAMP|TIMESTAMPTZ|TIMESTAMP_[A-Z]+|UUID|BLOB|BYTEA|BYTES|JSON|JSONB|INTERVAL|INET|CIDR|BIT|VARBIT)\b/i;
+
 /**
  * Whether a native type spells its members (`STRUCT(a INT)`,
  * `STRUCT<a INT64>`, `ROW(a integer)`, `OBJECT(a NUMBER)`, `ARRAY<INT64>`,
- * `INTEGER[]`, `MAP(VARCHAR, INTEGER)`), so one such type on both sides
- * holds its members' native types. A bare `OBJECT`, `ARRAY`, `VARIANT` or
- * `STRUCT` says nothing of them.
+ * `MAP(VARCHAR, INTEGER)`), so one such type on both sides holds its
+ * members' native types. A bare `OBJECT`, `ARRAY`, `VARIANT` or `STRUCT`, or
+ * an empty `STRUCT()`, says nothing of them. A `…[]` list spells its element
+ * when the element is a scalar type or itself spells its members: Postgres's
+ * `address[]`, of a composite type, does not.
  */
 export function spellsMembers(nativeType: string): boolean {
    const t = nativeType.trim();
-   return (
-      /^(?:STRUCT|ROW|OBJECT|MAP|LIST|ARRAY|UNION)\s*[(<]\s*[^)>\s]/i.test(t) ||
-      /\[\d*\]\s*$/.test(t)
+   const list = /^(.*?)(?:\s*\[\d*\])+$/s.exec(t);
+   if (list) {
+      const element = list[1].trim();
+      return SCALAR_ELEMENT.test(element) || spellsMembers(element);
+   }
+   return /^(?:STRUCT|ROW|OBJECT|MAP|LIST|ARRAY|UNION)\s*[(<]\s*[^)>\s]/i.test(
+      t,
    );
 }
 
