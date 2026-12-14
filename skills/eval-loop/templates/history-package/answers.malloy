@@ -30,12 +30,11 @@ source: subject_routes is routes_stored -> {
 
 #(doc) The Scorecard the workflow made of each Measurement it named: its first. A Scorecard box.py made of it later is its own. `routes_id` is the Routes value Score read when the record holds its rows. When it does not (an answer run scored from the set's routes files, whose Routes value was never stored), it is the newest Routes value stored for the same Subject: the same model version's routes, so a page never says a question has no route when the record holds one.
 source: answer_scorecard is scorecard extend {
-  where: instrument = 'answer'
   join_one: m is measurement on m.measurement_id = measurement_id
   join_one: rs is routes_stored on rs.routes_id = routes_id
   join_one: sr is subject_routes on sr.subject_id = subject_id
 } -> {
-  where: m.run_id != m.measurement_id
+  where: instrument = 'answer' and m.run_id != m.measurement_id
   group_by: scorecard_id, measurement_id, `at`, named_run is m.run_id,
     routes_id is pick routes_id when rs.routes_id is not null else sr.routes_id ?? routes_id
   calculate: nth is row_number() { partition_by: measurement_id; order_by: `at` asc, scorecard_id asc }

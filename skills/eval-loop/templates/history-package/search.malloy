@@ -180,11 +180,11 @@ source: search_finding_causes is finding_item extend {
 
 #(doc) For each question, the first kept change whose model version has routes that lack no term: the change that defined what the question rests on. A kept change made after it stands on it, so its model version has those routes too, and is not the one that defined the term. The routes are those written for the model version the change was measured on (never its baseline's), so a question whose term a kept change defined is listed here once its routes were written again.
 source: defined_by_kept is measurement extend {
-  where: (candidate_id ?? '') != '' and (role is null or role != 'baseline')
   join_one: le is candidate_last_event on le.candidate_id = candidate_id
   join_many: r is route on r.subject_id = subject_id
 } -> {
-  where: (le.last_event = 'kept' | 'pr_opened' | 'merged' | 'published')
+  where: (candidate_id ?? '') != '' and (role is null or role != 'baseline')
+    and (le.last_event = 'kept' | 'pr_opened' | 'merged' | 'published')
     and r.qid is not null and (r.query ?? '') != ''
     and (r.missing_json is null or r.missing_json = '' or r.missing_json = '[]')
   group_by: target, qid is r.qid, candidate_id
@@ -200,13 +200,12 @@ source: defined_by_kept is measurement extend {
 
 #(doc) Each question at each search check: found, shaky or missed, the searches sent, what came back first, and for one not found the causes and owners Diagnose named. `defined_by` names a kept change whose model version defines the term a question with nothing to find rested on at this check.
 source: search_items is verdict extend {
-  where: instrument = 'search'
   join_one: k is search_checks on k.scorecard_id = scorecard_id
   join_one: mi is measurement_item on mi.run_id = k.run_id and mi.qid = qid
   join_one: fc is search_finding_causes on fc.scorecard_id = scorecard_id and fc.qid = qid
   join_one: db is defined_by_kept on db.defined_key = concat(k.target, '|', qid)
 } -> {
-  where: k.run_id is not null
+  where: instrument = 'search' and k.run_id is not null
   select:
     `key` is concat(k.run_id, '|', qid), k.run_id, k.workflow_run_id, k.target, k.started_at, k.candidate_id,
     k.is_base, k.scorecard_id, k.is_current, qid, status, found is found = true, mi.searches,

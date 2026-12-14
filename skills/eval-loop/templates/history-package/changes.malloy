@@ -850,11 +850,11 @@ source: candidate_listed is candidate_shown extend {
 
 #(doc) For each change and each question whose routes were written again for its edit (the candidate row's `routes_written`), the newest Routes value stored for a model version the change itself was measured on (never its baseline's).
 source: candidate_routes_newest is measurement extend {
-  where: (candidate_id ?? '') != '' and (role is null or role != 'baseline')
   join_one: cd is candidate on cd.candidate_id = candidate_id
   join_many: r is route on r.subject_id = subject_id
 } -> {
-  where: r.qid is not null and (cd.routes_written ?? '') != ''
+  where: (candidate_id ?? '') != '' and (role is null or role != 'baseline')
+    and r.qid is not null and (cd.routes_written ?? '') != ''
     and concat(',', cd.routes_written, ',') ~ concat('%,', r.qid, ',%')
   group_by: target, candidate_id, qid is r.qid, routes_id is r.routes_id
   aggregate: stored_at is max(r.`at`)

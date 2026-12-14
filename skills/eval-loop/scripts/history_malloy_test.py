@@ -1865,6 +1865,32 @@ class BeforeAndAfter(Served):
         self.assertEqual(sorted(r["run_id"] for r in got), ["full", "old"])
 
 
+# The sources a person reads the record through.
+MAIN_SOURCES = ("answers", "search_items", "questions", "candidate_status", "measurement_totals", "timing")
+
+
+class AdHocJoins(Served):
+    """A person's own query may join any two sources of the history model. Publisher refuses a query (403,
+    INHERITED_FILTER_UNVERIFIED) when it cannot find the source that declares a filter one of them inherits:
+    history_model.FILTER_RULE is what the model's sources follow so that it can."""
+
+    def test_an_ad_hoc_join_across_each_pair_of_the_main_sources_runs(self):
+        import itertools
+        for a, b in itertools.permutations(MAIN_SOURCES, 2):
+            with self.subTest(base=a, joined=b):
+                (row,) = SERVER.rows("done", f"run: {a} extend {{ join_cross: j is {b} }} -> "
+                                             f"{{ aggregate: n is count(), m is j.count() }}")
+                self.assertIsNotNone(row["n"])
+
+    def test_answers_join_the_search_check_on_the_question(self):
+        """The join a person asked for first: each answer beside the question's status at a search check."""
+        wf = WF
+        rows = SERVER.rows("done", "run: answers extend { join_one: s is search_items on s.qid = qid and "
+                                   f"s.run_id = 's-{wf}-base1' }} -> {{ group_by: s.status; aggregate: n is count() }}")
+        self.assertTrue(rows)
+        self.assertTrue(all(r["status"] for r in rows), rows)
+
+
 class StoredRecord(Served):
     """The local record as the model reads it: typed Parquet in the package's rows/, merged by key."""
 

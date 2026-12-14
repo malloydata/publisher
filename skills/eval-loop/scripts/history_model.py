@@ -486,6 +486,46 @@ STATIC_MODELS = ('set.malloy',
                  'boxes.malloy')
 
 
+# What a source of the history model must not do, so that a person can join any two of its sources in a query
+# of their own (inline_filters says why).
+FILTER_RULE = ("a where: is never written inside an inline `X extend { ... }` that a `-> { ... }` follows. Write "
+               "it in the query stage (`X extend { joins } -> { where: ... }`), or name the filtered source "
+               "(`source: y is X extend { where: ... }`) and build on `y`")
+
+
+def inline_filters(text: str) -> list[tuple[int, str]]:
+    """Each where: that breaks FILTER_RULE in `text` (Malloy source), as (line, the source it is in). Publisher
+    checks that a filter a query inherits still reads the fields it was written against. It finds a filter by
+    the source that declares it, and an inline extend that feeds a query has no name to find: the check passes
+    when the source is queried alone and refuses (403, INHERITED_FILTER_UNVERIFIED, unresolved_declaration)
+    when a request joins it to another source or extends it."""
+    def blank(m: re.Match) -> str:
+        return re.sub(r"[^\n]", " ", m.group(0))
+    clean = text
+    for pattern in (r'"""[\s\S]*?"""', r"//[^\n]*", r"#[^\n]*", r"'(?:[^'\\\n]|\\.)*'", r'"(?:[^"\\\n]|\\.)*"'):
+        clean = re.sub(pattern, blank, clean)
+    out, opens = [], []
+    for m in re.finditer(r"[{}]", clean):
+        if m.group(0) == "{":
+            opens.append((clean[:m.start()].rstrip().endswith("extend"), m.start()))
+            continue
+        if not opens:
+            continue
+        extend, start = opens.pop()
+        if not (extend and clean[m.end():].lstrip().startswith("->")):
+            continue
+        depth = 0
+        for w in re.finditer(r"[{}]|\bwhere\s*:", clean[start + 1:m.start()]):
+            if w.group(0) == "{":
+                depth += 1
+            elif w.group(0) == "}":
+                depth -= 1
+            elif depth == 0:
+                named = re.findall(r"^\s*(?:source|query)\s*:\s*(\w+)", clean[:start], re.M)
+                out.append((clean[:start + 1 + w.start()].count("\n") + 1, named[-1] if named else "?"))
+    return out
+
+
 def build(form: str) -> str:
     """history.malloy over the record file of `form` (local or hosted): the
     static files' imports and the sources still written as SQL."""

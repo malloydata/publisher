@@ -40,8 +40,8 @@ source: question_rows is slots extend {
 #(doc) Each question's answers over every measurement that was not voided: how many were right, and how many were scored (pass or fail).
 source: question_answers is answer extend {
   join_one: void is measurement_void on void.run_id = run_id
-  where: void.run_id is null
 } -> {
+  where: void.run_id is null
   group_by: target, qid
   aggregate:
     answers_right is count() { where: outcome_code = 'pass' }

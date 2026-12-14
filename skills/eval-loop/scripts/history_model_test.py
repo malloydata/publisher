@@ -608,3 +608,23 @@ class WordsInTheModel(unittest.TestCase):
         boxes = (history_model.PACKAGE_TEMPLATE / "boxes.malloy").read_text()
         for k, v in costmodel.LIST_PRICES.items():
             self.assertIn(f"{k} is pick c.{k} when slot = 1 else {q(v) if isinstance(v, str) else repr(v)}\n", boxes, k)
+
+
+class JoinableSources(unittest.TestCase):
+    """A person can join any two sources of the history model in a query of their own only when no source breaks
+    history_model.FILTER_RULE (history_malloy_test.AdHocJoins asks a real Publisher)."""
+
+    def test_the_checker_finds_a_filter_inside_an_inline_extend_that_feeds_a_query(self):
+        bad = "source: a is b extend {\n  where: x = 1\n  join_one: c on c.k = k\n} -> { group_by: x }\n"
+        self.assertEqual(history_model.inline_filters(bad), [(2, "a")])
+        fine = ("source: named is b extend { where: x = '} -> {' }\n"
+                "source: a is named extend { join_one: c on c.k = k } -> {\n  where: x = 1\n"
+                "  aggregate: n is count() { where: y }\n}\n")
+        self.assertEqual(history_model.inline_filters(fine), [])
+
+    def test_no_model_file_filters_inside_an_inline_extend_that_feeds_a_query(self):
+        texts = {f"the {form} model": history_model.model_text(form) for form in ("local", "hosted")}
+        texts["cost.malloy.tmpl"] = (history_model.PACKAGE_TEMPLATE / "cost.malloy.tmpl").read_text()
+        for name, text in texts.items():
+            found = history_model.inline_filters(text)
+            self.assertEqual(found, [], f"{name}: {found}. The rule: {history_model.FILTER_RULE}.")
