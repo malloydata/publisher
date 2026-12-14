@@ -30,7 +30,8 @@ Every change below has merged to `main` and ships in 0.25.0. Each row cites the 
 made it: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479, #2480, #2482,
 #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506,
 #2507, #2528, #2534 and #2537. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
-0.24.0. Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
+0.24.0. One section, #2517, ships in the 0.25.1 patch
+([below](#model-text-reads-only-its-own-packages-extracts-0251)). Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
 issue lists every merged change, including those that need no action.
 
 ## 1. Package authors (models)
@@ -237,6 +238,22 @@ manifest a 0.24.x run wrote, or rebuild under 0.24.x.
 | Written | 0.24.x | 0.25.0 | What to do |
 | --- | --- | --- | --- |
 | An extract (`#(extract)`, or a `storage=` declaration rewritten to one) whose query reads a `trino` connection | Refused, `extract-origin-unsupported` (a rewritten `storage=` declaration failed its load) | Described on the coordinator and built. A column no copy holds exactly is refused at load (`map`, `varbinary`, `json`, an unnamed row field: `extract-type-unmapped`; `char(n)`: `extract-collation-unacknowledged`), and a timestamp or time finer than the microsecond fails its build (`extract-precision-lost`) | Nothing, unless a column is refused: cast it as the finding's fix says. Naive `timestamp` and string watermarks are still refused |
+
+### Model text reads only its own package's extracts (0.25.1)
+
+This change ships in 0.25.1, a patch, deliberately: it closes a read that applied none of the
+owning package's gates. Model text (a `.table()` path, a `.sql()` source, a `sql_*` expression) no
+longer reads tables Publisher wrote for other packages, nor any table at a version its package does
+not bind. Model text cannot read another package's extracts: to share them, read through the owning
+package's sources, over its API. Raw SQL routes are unchanged: who may call them is the gateway's
+to decide. See [extracts.md](extracts.md#what-model-text-reads-in-a-destinations-schema).
+
+| Written | 0.25.0 and earlier | 0.25.1 | What to do |
+| --- | --- | --- | --- |
+| Another package's extract generation read by its physical name (`credible.table('extracts.orders__x…__g3')`, or in a `.sql()` or `sql_*`), on a connection the package extracts into | Read, at any version, with a `physical-table-read-by-name` warning | **Stricter:** refused, `extract-read-out-of-scope`: a `.table()` fails the load, a `.sql()` its compile, a `sql_*` each query (the caller gets the 400, never the rows) | Read the data through the owning package's sources, over its API |
+| A table of a storage destination's schema read on a managed connection the package declares no extract into | Read | **Stricter:** fails the load, `extract-read-out-of-scope` | As above |
+| A stored table (`#(materialize)`, `#@ persist`, `#(rollup)`) in a storage destination's schema, read by its physical name | Read, with a `physical-table-read-by-name` warning | **Stricter:** refused, `extract-read-out-of-scope` | Read it through the model that declares it |
+| Any table read at a version (`AT (VERSION => n)`) in model text, other than the snapshot a binding names, this package's own extract generations included | Read | **Stricter:** refused, `extract-read-out-of-scope` | Read the extract through its target, which reads its bound generation |
 
 ## 2. API clients and hosts
 
@@ -614,3 +631,9 @@ file); with it unset or `0` nothing here changes.
     or none: 0.25.0 ignores the manifest's, so declare the window and fallback in the model before
     the upgrade, and find clients that read either field from a run's manifest
     ([section 2](#response-fields)).
+23. **(0.25.1) Find model text that reads a storage destination's schema by physical name, or
+    reads at a version** ([section 1](#model-text-reads-only-its-own-packages-extracts-0251)):
+    `grep -rnE "AT \(VERSION|__x[0-9a-f]{16}__g[0-9]+|__p[0-9a-f]{8}|__g[0-9]+__[0-9a-f]{12}" --include='*.malloy' <packages>`.
+    A package that loads on 0.25.0 with a `physical-table-read-by-name` warning reads one of those
+    tables by name: on 0.25.1 that read is refused unless it is the package's own extract read
+    through its target.
