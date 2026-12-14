@@ -32,10 +32,14 @@
  *
  * A string derived from a column (`lower`, `concat`, `pick`, a dimension)
  * compares under that column's collation, so the derived value's use is
- * read as a use of every column it reads. Filters a query writes (`where:`,
- * `having:`, a filtered measure's) are judged by the query-filter check
- * (`queryFilterReadsOfQuery`), and are read here only for the joins they
- * reach. Anything this cannot follow is unresolved: the caller fails closed.
+ * read as a use of every column it reads. A condition (a `where:` or
+ * `having:` term, a source's `where:`, a join's `on`) is judged by the gate
+ * walk's rule (`string_uses.ts`) as well: one that compares a string by
+ * anything but equality (`length(c) > 3`, `lower(c) = 'x'`, `c ~ 'b%'`,
+ * `amt > 1 and c = 'x'`), or through a value computed from it, orders every
+ * string it reads. A filtered measure's filter is judged by the query-filter
+ * check (`queryFilterReadsOfQuery`) alone. Anything this cannot follow is
+ * unresolved: the caller fails closed.
  */
 
 import type { QueryMaterializer } from "@malloydata/malloy";
@@ -47,6 +51,7 @@ import { activeName, fieldsByName } from "../../governance/ir/fields";
 import { capabilitiesOf, type Capabilities } from "../domain/dialect";
 import type { GateReads } from "./gate_reads_types";
 import { queryKey, storedUpstreamResolver } from "./stored_upstream";
+import { conditionUse, nonStringType } from "./string_uses";
 
 /** How a value is used by the result. */
 type Use = "order" | "group" | "value";
@@ -160,11 +165,6 @@ const UNORDERED_AGGREGATES = new Set([
    "stddev",
    "variance",
 ]);
-
-/** A known type that is not a string. Unknown is not. */
-function nonStringType(t: unknown): boolean {
-   return typeof t === "string" && t !== "string";
-}
 
 function asArray(x: unknown): unknown[] {
    return Array.isArray(x) ? x : [];
@@ -429,6 +429,28 @@ class Reads {
    }
 }
 
+/**
+ * The field references in `e` (`field`, a stage's `outputField`), each as
+ * its own node, at any depth.
+ */
+function fieldLeaves(e: unknown, out: unknown[] = [], depth = 0): unknown[] {
+   if (depth > 64 || e === null || typeof e !== "object") return out;
+   if (Array.isArray(e)) {
+      for (const x of e) fieldLeaves(x, out, depth + 1);
+      return out;
+   }
+   const n = (e as { node?: unknown }).node;
+   if (n === "field" || n === "outputField") {
+      out.push(e);
+      return out;
+   }
+   // A function's per-dialect templates are not its operands.
+   for (const [k, v] of Object.entries(e)) {
+      if (k !== "overload" && k !== "at") fieldLeaves(v, out, depth + 1);
+   }
+   return out;
+}
+
 /** The walk behind {@link resultReadsOfQuery}. */
 class ResultReadWalk {
    readonly ordered = new Reads();
@@ -577,7 +599,7 @@ class ResultReadWalk {
             this.consume(this.queryField(qf, input, "judge", stage), "order");
          }
          for (const f of asArray(stage.filterList)) {
-            this.expr((f as { e?: unknown }).e, input, "judge", stage);
+            this.condition((f as { e?: unknown }).e, input, stage);
          }
          return;
       }
@@ -606,7 +628,7 @@ class ResultReadWalk {
          }
       }
       for (const f of asArray(stage.filterList)) {
-         this.expr((f as { e?: unknown }).e, input, "judge", stage);
+         this.condition((f as { e?: unknown }).e, input, stage);
       }
       this.ordering(stage, input, last, analytic);
    }
@@ -803,7 +825,7 @@ class ResultReadWalk {
       const at: Scope = { kind: "source", source: owner, prefix, entry };
       this.inner(j);
       if (j.onExpression !== undefined) {
-         this.expr(j.onExpression, at, "judge", undefined);
+         this.condition(j.onExpression, at, undefined);
       }
       const name = activeName(j);
       if (typeof j.primaryKey === "string") {
@@ -831,13 +853,13 @@ class ResultReadWalk {
       for (const f of asArray(
          (source as { filterList?: unknown }).filterList,
       )) {
-         this.expr((f as { e?: unknown }).e, at, "judge", undefined);
+         this.condition((f as { e?: unknown }).e, at, undefined);
       }
       for (const j of fieldsByName<FieldLike>(source).values()) {
          if (j.join === undefined) continue;
          this.inner(j);
          if (j.onExpression !== undefined) {
-            this.expr(j.onExpression, at, "judge", undefined);
+            this.condition(j.onExpression, at, undefined);
          }
          this.sourceFilters(j, [...prefix, activeName(j)], depth + 1);
       }
@@ -865,6 +887,126 @@ class ResultReadWalk {
          { kind: "source", source: base, prefix: [], entry: false },
          { fromStage: 0, inner: true },
       );
+   }
+
+   /**
+    * A condition, judged: each comparison inside it as {@link expr} judges
+    * it, and then by the gate walk's rule ({@link conditionUse}), through
+    * every computed field it names, as the gate walk follows them. When the
+    * condition, or a field's expression it reaches, compares a string by
+    * anything but equality (`length(c) > 3`, `lower(c) = 'x'`, `c ~ 'b%'`,
+    * `amt > 1 and c = 'x'`, `lc = 'x'` where `lc is lower(c)`), every string
+    * it reads is ordered, which only a binary collation answers as live.
+    */
+   private condition(e: unknown, scope: Scope, stage: Stage | undefined): void {
+      this.expr(e, scope, "judge", stage);
+      const reads = this.conditionReads(e, scope, stage, 0);
+      if (reads.order)
+         for (const src of reads.strings) this.consume(src, "order");
+   }
+
+   /**
+    * The strings condition `e` reads, read in `scope`, each computed field
+    * followed into its expression whatever its type; and whether `e`, or an
+    * expression it reaches, compares one of them by anything but equality.
+    */
+   private conditionReads(
+      e: unknown,
+      scope: Scope,
+      stage: Stage | undefined,
+      depth: number,
+   ): { strings: Src[]; order: boolean } {
+      if (depth > 32 || this.tooDeep()) {
+         this.unresolved = true;
+         return { strings: [], order: false };
+      }
+      const strings: Src[] = [];
+      let order = false;
+      const follow = (x: unknown, at: Scope, in_: Stage | undefined) => {
+         const inner = this.conditionReads(x, at, in_, depth + 1);
+         strings.push(...inner.strings);
+         order ||= inner.order;
+      };
+      for (const leaf of fieldLeaves(e)) {
+         const src = this.expr(leaf, scope, "trace", stage);
+         if (src.kind === "columns") {
+            strings.push(src);
+            // A string an expression computed from a column.
+            if ([...src.cols.values()].some((c) => c.derived === true)) {
+               order = true;
+            }
+         }
+         const def = this.definitionOf(leaf, scope, stage);
+         if (def !== undefined) follow(def.e, def.scope, def.stage);
+      }
+      if (strings.length === 0) return { strings, order: false };
+      // Every leaf that reads a string column is a string, so none is "none".
+      if (conditionUse(e, () => false) === "order") order = true;
+      return { strings, order };
+   }
+
+   /**
+    * The expression a field reference computes its value with, and the
+    * scope it is read in: a computed field of a source (through joins), or a
+    * stage output that is not a plain reference. Undefined for a column, a
+    * plain reference, or what cannot be found (which {@link expr} reads as
+    * unresolved).
+    */
+   private definitionOf(
+      leaf: unknown,
+      scope: Scope,
+      stage: Stage | undefined,
+   ): { e: unknown; scope: Scope; stage: Stage | undefined } | undefined {
+      const n = leaf as { node?: unknown; path?: unknown; name?: unknown };
+      if (n.node === "outputField") {
+         const qf =
+            stage === undefined
+               ? undefined
+               : stageFields(stage).get(String(n.name));
+         if (qf === undefined) return undefined;
+         if (qf.type === "fieldref" && Array.isArray(qf.path)) {
+            return this.definitionOf(
+               { node: "field", path: qf.path },
+               scope,
+               undefined,
+            );
+         }
+         return qf.e === undefined ? undefined : { e: qf.e, scope, stage };
+      }
+      if (!Array.isArray(n.path) || n.path.length === 0) return undefined;
+      const path = n.path as string[];
+      if (scope.kind === "stage") {
+         const qf =
+            path.length === 1
+               ? stageFields(scope.stage).get(path[0])
+               : undefined;
+         if (qf === undefined) return undefined;
+         if (qf.type === "fieldref" && Array.isArray(qf.path)) {
+            return this.definitionOf(
+               { node: "field", path: qf.path },
+               scope.input,
+               undefined,
+            );
+         }
+         return qf.e === undefined
+            ? undefined
+            : { e: qf.e, scope: scope.input, stage: scope.stage };
+      }
+      let owner = scope.source;
+      const prefix = [...scope.prefix];
+      for (const name of path.slice(0, -1)) {
+         const j = fieldsByName<FieldLike>(owner).get(name);
+         if (j === undefined || j.join === undefined) return undefined;
+         owner = j;
+         prefix.push(name);
+      }
+      const f = fieldsByName<FieldLike>(owner).get(path[path.length - 1]);
+      if (f?.e === undefined) return undefined;
+      return {
+         e: f.e,
+         scope: { kind: "source", source: owner, prefix, entry: scope.entry },
+         stage: undefined,
+      };
    }
 
    /** The children of an expression node, every one. */
