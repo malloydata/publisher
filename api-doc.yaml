@@ -5673,6 +5673,23 @@ components:
             permission denial or a timeout, is a 500), is refused with 400
             `CONTRACT_UNREADABLE` and binds nothing; the version's next load reads it in
             place of capturing its own.
+
+            A copy of the version already loaded against another location (or
+            none) is never left unloaded by the bind. When the contract there
+            equals the copy's own, compared on its inputs alone (when each was
+            captured and the format it was written in do not count), the copy
+            adopts the location in place and serves on, with no load.
+            Otherwise the bind loads a new copy against the new contract
+            within the request, beside the old one, which serves until the
+            new copy takes its place once it has loaded and bound (a
+            placement, by contrast, unloads the old copy before it loads).
+            A load that fails leaves the old copy serving and answers the
+            load's error, with nothing bound and the row as it was. While it
+            loads, the version holds two copies in memory, so under memory
+            back-pressure the bind answers 503 `ADMISSION_REFUSED`, with the
+            old copy still serving and the row as it was. A bind that a delete or an
+            archive of the version overtakes while it loads answers 404 or
+            410. The 200 body describes the copy serving.
         bindingRecord:
           $ref: "#/components/schemas/BindingRecord"
           description: >-
@@ -7596,9 +7613,14 @@ components:
             one not loaded since the server started) is still held, so it is still
             listed, with `loaded: false` and only its `resource`, name, version,
             `latestVersion`, `archived` and `status`. It loads when a request
-            next names it. A version still being published is listed only under
-            `includeLoading`, with `loaded: false`, no `archived`, and
-            `status.loading`.
+            that needs its compiled copy (a query, say) next names it; reading
+            the version's own resource does not load it. A version listed with
+            `loaded: false` and `archived: false` is held, not lost: it loads
+            on such a request, for example after a memory unload, and needs no
+            placement again. A new version still being published (one this
+            server does not hold yet) is listed only under `includeLoading`,
+            with `loaded: false`, no `archived`, and `status.loading`. `status.loading` is per package: it says a load
+            of the package is running here, not which version it is loading.
         archived:
           deprecated: false
           type: boolean

@@ -170,6 +170,23 @@ return the contracts as `inferredContracts` (handle, columns, types, kinds), nev
   replica compiles every environment-bound handle against the runtime default until the binding
   push (I13) reaches it; I16 ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) adds the
   version's environment-binding targets beside `contractLocation`.
+
+  When a bind or a placement names a `contractLocation` other than the one the served copy loaded
+  with, and the contract there equals the copy's own, compared on its `inputs` alone (`capturedAt`
+  and `formatVersion` do not count, as the host compares them), the copy adopts the location in
+  place and serves on, with no load: the usual case, a host naming the contract the copy itself
+  captured. Otherwise (the inputs differ, or the copy has none: a host's version loaded live, or one
+  whose contract could not be read) the version loads against the new contract within the request.
+  A bind never leaves the version unloaded: it loads the new copy beside the old, which serves until
+  the new one takes its place, and a load that fails keeps the old copy serving and answers the
+  load's error, with nothing bound. For that moment the version holds two copies in memory, so under
+  memory back-pressure the bind answers 503 (`ADMISSION_REFUSED`), keeps the old copy serving, and
+  puts the row back. When a bind loads a new copy, its binding record applies to that copy once it
+  serves, so a bind that fails leaves the old copy's verdicts and the applied generation as they
+  were; a bind that keeps the copy it serves (an equal contract, or the same location) applies its
+  record before the manifest binds, and the record's flags stand if the bind then fails. A placement
+  unloads the old copy before its load, so a placement whose load fails leaves the version unloaded
+  until a request that needs it.
 - **Standalone,** with no host, Publisher keeps the contract in its own `publisher.db`, per version.
 
 **A contract changes only on republish, and per draft checkpoint.** Refreshing a contract is a
