@@ -198,8 +198,12 @@ export async function migrate(
       ) {
          earlierCopies.push(recordedLabel);
       } else if (row.checksum !== expected) {
+         // What the row should hold: a rewritten migration's original
+         // checksum, which every store records, so the repair the refusal
+         // names is the right one.
+         const records = previousOf(migration)[0] ?? expected;
          changed.push(
-            `${recordedLabel} with checksum ${row.checksum}, and this release's copy has ${expected}`,
+            `${recordedLabel} with checksum ${row.checksum}, and this release records ${records}`,
          );
       }
    }
@@ -210,7 +214,7 @@ export async function migrate(
       // Every store holds a rewritten migration's original checksum, so this
       // is the normal case on every boot, not an event.
       logger.debug(
-         "publisher.db applied an earlier copy of migrations this release rewrote; their checksums are accepted and kept as recorded",
+         "publisher.db recorded the original checksum of migrations this release rewrote; their checksums are accepted and kept as recorded",
          { code: "store_migration_earlier_copy", migrations: earlierCopies },
       );
    }

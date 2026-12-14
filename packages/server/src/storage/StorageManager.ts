@@ -213,10 +213,24 @@ export class StorageManager {
       remote: PostgresCatalogDriver,
       reinit: boolean,
    ): Promise<void> {
+      let toldLocked = false;
       for (let delayMs = 1_000; ; delayMs = Math.min(delayMs * 2, 30_000)) {
          try {
-            await initializeSchema(remote, reinit);
-            return;
+            // One process opens a store, as DuckDB's file lock makes it for
+            // publisher.db: the store's lock first, then the migrations. A
+            // process that finds it held waits, not ready, as a rolling
+            // update's new pod does until the old one stops.
+            if (await remote.holdStoreLock()) {
+               await initializeSchema(remote, reinit);
+               return;
+            }
+            if (!toldLocked) {
+               toldLocked = true;
+               logger.warn(
+                  "Another Publisher process holds this Postgres store; waiting for it to stop (one process per store)",
+                  { code: "store_locked" },
+               );
+            }
          } catch (error) {
             if (!isConnectionFailure(error) || this.closing) throw error;
          }

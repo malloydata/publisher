@@ -211,26 +211,26 @@ deliberate and the store is known to match this release. Typical cases: a `schem
 or a developer's store migrated by a copy of a migration that changed before it shipped. An edit to a migration
 that has shipped is not one of them: revert it instead (above).
 
-`PUBLISHER_STORE_MIGRATION_CHANGED` names each migration with the checksum the store recorded and this release's,
-in full:
+`PUBLISHER_STORE_MIGRATION_CHANGED` names each migration with the checksum the store recorded and the one this release
+records for it, in full:
 
 ```
 PUBLISHER_STORE_MIGRATION_CHANGED: publisher.db applied 0002_environments_packages_connections with checksum
-hand-edited, and this release's copy has 5a24aefea6c36e8a969874e017334ee34f963f9afdf3d93be00e004ea9ffd1fa. ...
+hand-edited, and this release records 5a24aefea6c36e8a969874e017334ee34f963f9afdf3d93be00e004ea9ffd1fa. ...
 ```
 
 1. **Back up the store**: copy `publisher.db`, and `publisher.db.wal` if there is one, next to it.
-2. **Set the row to this release's checksum** with the DuckDB CLI, which the Publisher image ships at
+2. **Set the row to the checksum the refusal names** with the DuckDB CLI, which the Publisher image ships at
    `/usr/local/bin/duckdb` (pinned to the server's DuckDB version). The version is the migration's number:
 
    ```bash
-   duckdb <root>/publisher.db "UPDATE schema_migrations SET checksum = '<this release's checksum>' WHERE version = 2"
+   duckdb <root>/publisher.db "UPDATE schema_migrations SET checksum = '<the checksum the refusal names>' WHERE version = 2"
    ```
 
    For a migration rewritten on purpose (one `MIGRATION_PREVIOUS_CHECKSUMS` in
-   `packages/server/src/storage/migrations/checksums.ts` lists), set the row to its original checksum, the first one
-   listed, not the refusal's "this release's copy": every release since the migration shipped knows the original,
-   so the store still opens after a rollback, while the release before the rewrite would refuse the new one.
+   `packages/server/src/storage/migrations/checksums.ts` lists), the refusal names its original checksum, the first
+   one listed, which is what every store records: every release since the migration shipped knows the original, so
+   the store still opens after a rollback, while the release before the rewrite would refuse the new one.
 
    If the refusal says the migration was renamed (`0005_old, which this release names 0005_new`), set `name` the
    same way. A server that refused the store stays up, not ready, and has closed `publisher.db`, so this works
