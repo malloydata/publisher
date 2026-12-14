@@ -218,6 +218,50 @@ describe("S3PackageSource cancellation", () => {
       ).rejects.toBe(why);
    });
 
+   it("sends no object request once the load is cancelled during its directory work", async () => {
+      const controller = new AbortController();
+      const why = new Error("client disconnected");
+      let sent = 0;
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [{ Key: "pkg/model.malloy" }],
+            }),
+            send: async () => {
+               sent += 1;
+               return {
+                  Body: body("source: x is duckdb.sql('select 1')\n", false),
+               };
+            },
+         }) as unknown as S3;
+      // The cancel lands while the object's directory is made.
+      const realMkdir = fs.promises.mkdir;
+      const mkdir = spyOn(fs.promises, "mkdir").mockImplementation((async (
+         target: fs.PathLike,
+         options?: fs.MakeDirectoryOptions,
+      ) => {
+         const made = await realMkdir(target, options);
+         controller.abort(why);
+         return made;
+      }) as typeof fs.promises.mkdir);
+      try {
+         await expect(
+            new S3PackageSource(s3).fetch(
+               "s3://bucket/pkg",
+               path.join(root, "pkg"),
+               {
+                  environmentName: "env",
+                  packageName: "pkg",
+                  signal: controller.signal,
+               },
+            ),
+         ).rejects.toBe(why);
+      } finally {
+         mkdir.mockRestore();
+      }
+      expect(sent).toBe(0);
+   });
+
    it("answers a cancel only once every file's directory work has settled", async () => {
       const controller = new AbortController();
       const s3 = () =>

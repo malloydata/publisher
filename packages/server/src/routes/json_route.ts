@@ -75,7 +75,13 @@ export function apiRoute(
             logger.info("Request cancelled: the client disconnected", {
                method: req.method,
                path: req.path,
-               packageName: req.params.packageName ?? req.body?.name,
+               // A body's name only when it is a string: never an object
+               // a caller sent, logged as it is.
+               packageName:
+                  req.params.packageName ??
+                  (typeof req.body?.name === "string"
+                     ? req.body.name
+                     : undefined),
                code: errorCodeOf(error),
             });
             return;

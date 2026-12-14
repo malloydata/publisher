@@ -557,6 +557,10 @@ export class PackageController {
             packageName,
             versionId,
          );
+         // A reload whose deadline passed after its work, uncommitted (a
+         // published version's, answered as it is), is answered as timed
+         // out by its wrapper: counted as failed, not as a success.
+         throwIfLoadAborted();
          recordPackageReload(trigger, "success");
          return reloaded;
       } catch (error) {

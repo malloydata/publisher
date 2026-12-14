@@ -88,6 +88,9 @@ export class S3PackageSource implements PackageSource {
                Bucket: bucketName,
                Key: prefix,
             });
+            // Before the request: a cancel during the mkdir above starts no
+            // credential lookup or request.
+            signal?.throwIfAborted();
             const item = await unlessAborted(
                s3Client.send(command, abort),
                signal,
@@ -147,6 +150,9 @@ export class S3PackageSource implements PackageSource {
                Bucket: bucketName,
                Key: key,
             });
+            // Before the request: a cancel during the mkdir above starts no
+            // credential lookup or request.
+            signal?.throwIfAborted();
             const item = await unlessAborted(
                s3Client.send(command, abort),
                signal,

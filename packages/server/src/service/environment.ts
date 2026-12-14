@@ -6696,9 +6696,7 @@ export class Environment {
          await downloader(stagingPath);
          throwIfLoadAborted();
       } catch (err) {
-         await fs.promises
-            .rm(stagingPath, { recursive: true, force: true })
-            .catch(() => {});
+         await this.removeStagedTree(packageName, stagingPath);
          throw err;
       }
       logger.debug("install.phase1.download.completed", {
@@ -6818,12 +6816,31 @@ export class Environment {
          });
       } catch (error) {
          if (!locked) {
-            await fs.promises
-               .rm(stagingPath, { recursive: true, force: true })
-               .catch(() => {});
+            await this.removeStagedTree(packageName, stagingPath);
          }
          throw error;
       }
+   }
+
+   /**
+    * Remove a staged tree that will not be installed. A failure is logged
+    * and does not replace the error the caller is answering (a cancel, a
+    * refusal): the tree is left for the next boot's staging sweep.
+    */
+   private async removeStagedTree(
+      packageName: string,
+      stagingPath: string,
+   ): Promise<void> {
+      await fs.promises
+         .rm(stagingPath, { recursive: true, force: true })
+         .catch((error: unknown) =>
+            logger.warn("Could not remove a staged package tree", {
+               environmentName: this.environmentName,
+               packageName,
+               code: errorCodeOf(error),
+               error: errMessage(error),
+            }),
+         );
    }
 
    /** Phases 2 and 3 of an install, holding the package lock. */
@@ -6838,9 +6855,7 @@ export class Environment {
             this.packages.get(packageName),
          );
       } catch (err) {
-         await fs.promises
-            .rm(stagingPath, { recursive: true, force: true })
-            .catch(() => {});
+         await this.removeStagedTree(packageName, stagingPath);
          throw err;
       }
       logger.debug("install.phase2.swap.started", {

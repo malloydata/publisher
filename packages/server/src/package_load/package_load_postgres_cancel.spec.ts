@@ -100,7 +100,7 @@ describe.skipIf(!url)("a package load past its deadline, on Postgres", () => {
             { prefix: "publisher-pg-warm-" },
          );
          try {
-            await withPackageLoadDeadline("warm", () =>
+            const warmed = await withPackageLoadDeadline("warm", () =>
                pool.loadPackage({
                   packagePath: warm,
                   packageName: "warm",
@@ -109,6 +109,17 @@ describe.skipIf(!url)("a package load past its deadline, on Postgres", () => {
                   defaultConnectionName: "duckdb",
                }),
             );
+            // A model that did not compile comes back as a result, not a
+            // rejection: the Postgres read the timed load relies on being
+            // warm must have succeeded.
+            expect(
+               warmed.models
+                  .map((m) => [m.modelPath, m.compilationError])
+                  .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+            ).toEqual([
+               ["fine.malloy", undefined],
+               ["warm_pg.malloy", undefined],
+            ]);
          } finally {
             fs.rmSync(warm, { recursive: true, force: true });
          }

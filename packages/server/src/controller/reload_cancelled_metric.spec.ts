@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
+import { PackageLoadTimeoutError } from "../errors";
 import { Environment } from "../service/environment";
 import { Package } from "../service/package";
 import {
@@ -17,6 +18,7 @@ import {
    withPackageLoadDeadline,
 } from "../service/package_load_deadline";
 import { resetInstrumentsForTesting } from "../telemetry";
+import { installSettings } from "../test_helpers/settings_env";
 import {
    startMetricsHarness,
    type MetricsHarness,
@@ -46,6 +48,8 @@ describe("the reload metric", () => {
       controller = new PackageController(
          {
             getEnvironment: async () => env,
+            // A publish that was not cancelled gets as far as recording it.
+            addPackageToDatabase: async () => undefined,
          } as unknown as ConstructorParameters<typeof PackageController>[0],
          {} as ConstructorParameters<typeof PackageController>[1],
       );
@@ -91,6 +95,40 @@ describe("the reload metric", () => {
       expect(await count("failed")).toBe(0);
    }, 30_000);
 
+   it("counts a reload whose deadline passed after its work as failed, not a success", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "100" },
+      });
+      // The reload's own work finishes, committing nothing (a published
+      // version is answered as it is), after the request's deadline.
+      const work = spyOn(
+         controller as unknown as {
+            reloadPackageFrom: (...args: unknown[]) => Promise<unknown>;
+         },
+         "reloadPackageFrom",
+      ).mockImplementation(async () => {
+         await new Promise((r) => setTimeout(r, 300));
+         return { mode: "unchanged" };
+      });
+      let failure: unknown;
+      try {
+         failure = await withPackageLoadDeadline(
+            "pkg",
+            () => controller.reloadPackage("testEnv", "pkg", "rest"),
+            { startedAt: performance.now() },
+         ).then(
+            () => undefined,
+            (error: unknown) => error,
+         );
+      } finally {
+         work.mockRestore();
+         restore();
+      }
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(await count("success")).toBe(0);
+      expect(await count("failed")).toBe(1);
+   }, 30_000);
+
    it("records no add failure for a first publish its client left", async () => {
       writePackageFiles(
          path.join(rootDir, "env", "fresh"),
@@ -98,15 +136,14 @@ describe("the reload metric", () => {
          { manifest: { name: "fresh" } },
       );
       const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
       const proto = Package.prototype as unknown as {
          discoverReports: (...args: unknown[]) => Promise<unknown>;
       };
       const original = proto.discoverReports;
       const spy = spyOn(proto, "discoverReports").mockImplementation(
          async function (this: unknown, ...args: unknown[]) {
-            if (packageLoadSignal()) {
-               disconnect.abort(new Error("client disconnected"));
-            }
+            if (packageLoadSignal()) disconnect.abort(gone);
             return original.apply(this, args);
          },
       );
@@ -126,7 +163,9 @@ describe("the reload metric", () => {
       } finally {
          spy.mockRestore();
       }
-      expect(failure).toBeDefined();
+      // The cancel itself, not a failure that would pass for one.
+      expect(disconnect.signal.aborted).toBe(true);
+      expect(failure).toBe(gone);
       // Strict readiness reads this: a client leaving must not fail it.
       expect(env.getFailedPackages().has("fresh")).toBe(false);
    }, 30_000);

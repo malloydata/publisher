@@ -12,6 +12,7 @@ import express from "express";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import request from "supertest";
+import * as errorsModule from "../errors";
 import { logger } from "../logger";
 import {
    enterLoadPhase,
@@ -79,6 +80,8 @@ describe("a package load route", () => {
       const loading = new Promise<void>((r) => (started = r));
       const seen: { reason?: unknown; started?: () => void } = { started };
       const info = spyOn(logger, "info");
+      // The cancel is answered nothing: no error is mapped to a response.
+      const mapped = spyOn(errorsModule, "internalErrorToHttpError");
       const server = http.createServer(loadingApp(seen));
       await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
       try {
@@ -107,8 +110,10 @@ describe("a package load route", () => {
                   "Request cancelled: the client disconnected",
             ),
          ).toBe(true);
+         expect(mapped).not.toHaveBeenCalled();
       } finally {
          info.mockRestore();
+         mapped.mockRestore();
          await new Promise((r) => server.close(r));
       }
    });
