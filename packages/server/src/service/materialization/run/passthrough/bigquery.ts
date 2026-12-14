@@ -537,7 +537,9 @@ export async function splitBigQueryRead(
             WHERE job_type = 'QUERY')
       ORDER BY creation_time DESC`,
       );
-      const row = resultRows(child).find((r) => str(r.dataset) && str(r.table));
+      const row = resultRows(child).find(
+         (r) => str(r.project) && str(r.dataset) && str(r.table),
+      );
       if (row === undefined) {
          // Retried: a listing can answer 200 before it enumerates the child.
          throw new Error(
@@ -548,13 +550,22 @@ export async function splitBigQueryRead(
    }, parentJobId);
 
    const path = [
-      str(located.project) ?? handle,
+      str(located.project),
       str(located.dataset),
       str(located.table),
    ].join(".");
    const jobId = str(located.job_id);
+   // Read through the attachment, not `bigquery_scan(path)`: under the
+   // lockdown (enable_external_access=false) the extension answers only
+   // through an attachment approved for it (bigQueryAttachSQL), and
+   // `bigquery_scan` takes a table path, never an attachment, so it is
+   // refused. The attached catalog does not list a job's hidden result
+   // dataset either. A query of the result table is a second QUERY job,
+   // billed for the result's bytes and unlabelled; drop this for
+   // `bigquery_scan` once the extension routes it through an attachment.
+   const resultTable = `SELECT * FROM \`${path}\``;
    return {
-      selectSQL: `SELECT * FROM bigquery_scan('${escapeSQL(path)}')`,
+      selectSQL: `SELECT * FROM bigquery_query('${escapeSQL(handle)}', '${escapeSQL(resultTable)}')`,
       jobId,
       cost: bigQueryReadCost(located, jobId, parentJobId),
    };

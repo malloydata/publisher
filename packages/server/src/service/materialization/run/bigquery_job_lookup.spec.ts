@@ -112,7 +112,7 @@ describe("the BigQuery job-record lookup of a labelled read", () => {
 
       expect(fake.lookups()).toBe(3);
       expect(read.selectSQL).toBe(
-         "SELECT * FROM bigquery_scan('proj._anon.anon_tbl')",
+         "SELECT * FROM bigquery_query('proj', 'SELECT * FROM `proj._anon.anon_tbl`')",
       );
       expect(read.jobId).toBe("child-1");
    });
