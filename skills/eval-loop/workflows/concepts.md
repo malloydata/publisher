@@ -331,7 +331,8 @@ It is never a drop and can be decided again.
   person decides) or dropped; then `pr_opened` -> `merged` -> `published`,
   or straight to `published` where a person publishes the draft. A confirm
   replay over the built tables then decides it by the latency keep rule
-  (`../reference/latency-concepts.md`, "The keep rule"). On a direct
+  (`../reference/latency-concepts.md`, "The keep rule"): kept only with a
+  measured gain on a query it was aimed at. On a direct
   connection a local server builds the tables, so the confirm replay can run
   before publishing (`improve-latency.md`, step 3.7).
 

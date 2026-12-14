@@ -40,7 +40,7 @@ export function keptWords(kind) {
   return RULES.kept_words[kind]
 }
 const share = (x) => `${Math.round(Number(x) * 100)}%`
-const latencyKeepWords = () => `A latency change is kept only when a stored table answered the queries it was aimed at, every answer stayed the same and could be checked, and no query the change could touch got slower by more than ${share(rule('latency_band'))} and ${rule('min_delta_ms')} ms and, for a query answered live, its own measured noise; a query answered live whose SQL did not change cannot have been touched, so its move is the machine’s noise; nothing requires a query to get faster.`
+const latencyKeepWords = () => `A latency change is kept only when a stored table answered the queries it was aimed at, every answer stayed the same and could be checked, a query it was aimed at got faster by more than ${share(rule('latency_band'))} and ${rule('min_delta_ms')} ms and its own measured noise (with no query named, the typical query did), and no query the change could touch got slower by more than ${share(rule('latency_band'))} and ${rule('min_delta_ms')} ms and, for a query answered live, its own measured noise; a query answered live whose SQL did not change cannot have been touched, so its move is the machine’s noise; with the same answers and nothing measurably faster it is undecided, not kept.`
 
 // GLOSSARY: the few words the app cannot avoid, each said in plain words. The workflows use the same words
 // (eval-loop/workflows/concepts.md, "The words"). A page explains any other word where it uses it.
@@ -163,7 +163,7 @@ export const LATENCY_LOOP = [
   { say: 'Pick results worth storing as tables', page: ['latency-options'], more: 'A simulator forecasts which results, stored ahead of time as tables, would save the most time, within a budget for building them.' },
   { say: 'Build the tables', page: ['latency-tables'], more: 'Publisher builds each chosen table, from a line in the model that asks for it.' },
   { say: 'Run the queries again', page: ['latency-replays'], from: 'latency-run', get more() { return `The workload runs again, with and without the tables, on the same server, ${numberWord(rule('timed_repeats'))} times each.` } },
-  { say: 'Keep only if every answer is the same and nothing is slower', page: ['latency'], from: 'latency-candidate', get more() { return `${latencyKeepWords()} Otherwise the tables are removed, or the change is left undecided when the replay could not show it either way.` } },
+  { say: 'Keep only if every answer is the same, a query it aimed at is faster and nothing is slower', page: ['latency'], from: 'latency-candidate', get more() { return `${latencyKeepWords()} Otherwise the tables are removed, or the change is left undecided when the replay could not show it either way.` } },
 ]
 
 /** One part of an improve-quality run as rules.json names it (search.phases): { label, words }, or null. */
@@ -1220,7 +1220,8 @@ export function latencyRules(o, domains = [], row = null) {
   return [
     `Goal: lower ${latencyAimsWords(o?.slow_query_ms ?? null)}, in that order.`,
     'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
-    `Slower queries: a change is not kept when any one query it could touch gets slower by more than ${Math.round(band * 100)}% and ${minDelta} ms and, for a query answered live, its own measured noise. A query answered live whose SQL did not change cannot have been touched: its move is the machine’s noise. Nothing requires a query to get faster.`,
+    `Slower queries: a change is not kept when any one query it could touch gets slower by more than ${Math.round(band * 100)}% and ${minDelta} ms and, for a query answered live, its own measured noise. A query answered live whose SQL did not change cannot have been touched: its move is the machine’s noise.`,
+    `Faster queries: a change is kept only when a query it was aimed at gets faster by more than ${Math.round(band * 100)}% and ${minDelta} ms and its own measured noise. With no query named, the typical query must. With the same answers and nothing measurably faster it is undecided, not kept.`,
     o?.max_build_ms_per_day != null ? `Build budget: at most ${hoursWords(o.max_build_ms_per_day)} of table builds a day.` : null,
     cadence ? `Freshness: tables refresh ${cadence}${fresh.length === 1 ? `, so data is at most ${fresh[0]} hours old` : ''}.` : null,
     tails.length === 1 ? `Each source’s target: its slowest 5% of runs under ${secs(tails[0]).replace(/^1\.00 s$/, '1 second')}.` : tails.length > 1 ? 'Each source has its own target for its slowest 5% of runs.' : null,

@@ -65,7 +65,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
-from boxes import score_rules, values
+from boxes import measure_rules, score_rules, values
 from boxes.compare import moves
 from boxes import decide_rules, keep_answer
 from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_replay used to import it here)
@@ -330,7 +330,8 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
     each query the change cannot have touched (decide_rules.untouched), with
     its time before and after: counted within, never faster or slower.
     `sql_unrecorded`: a query live on both sides with no SQL recorded on a
-    side, which counts as any live query. `blocked`:
+    side, which counts as any live query. `typical`: the workload's typical
+    query before and after and how it moved. `blocked`:
     a changed or failed answer, a missing or unchecked one, or none compared."""
     t = c.candidate_totals
     if t.get("compared") is None:
@@ -363,6 +364,7 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
     if (c.base_totals or {}).get("noise"):
         out["noise_run"] = c.base_totals["noise"].get("run") or ""
     tot_a = tot_b = 0.0
+    timed: dict[str, tuple[float, float]] = {}
     for q in of(*ANSWER_HELD):
         i = items[q]
         if i["base_score"] is None or i["candidate_score"] is None:
@@ -370,6 +372,7 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
             continue
         a, b = -i["base_score"], -i["candidate_score"]
         tot_a, tot_b = tot_a + a, tot_b + b
+        timed[q] = (a, b)
         ratio = b / a if a else None
         if abs(b - a) > min_delta_ms and ratio is not None and abs(ratio - 1) > out.get("swing", 0):
             out["swing"], out["swing_qid"] = round(abs(ratio - 1), 3), q
@@ -377,8 +380,7 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
             out["within_band"] += 1
             out["untouched"].append({"qid": q, "before_ms": a, "after_ms": b})
             continue
-        allow = decide_rules.noise_allowance(noise.get(q), answered.get(q))
-        way = speed(a, b, band, min_delta_ms, allow)
+        way, allow = decide_rules.query_move(a, b, band, min_delta_ms, noise.get(q), answered.get(q))
         if way == "within":
             out["within_band"] += 1
             if allow and speed(a, b, band, min_delta_ms) != "within":
@@ -391,6 +393,18 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
                              "ratio": round(ratio, 3) if ratio is not None else None})
     out.update(total_before_ms=round(tot_a, 1), total_after_ms=round(tot_b, 1),
                total_ratio=round(tot_b / tot_a, 3) if tot_a else None)
+    # The workload's typical query and how it moved: the gain the keep rule reads when the candidate names
+    # no query (decide_rules.measured_gain). It is the typical time (measure_rules.weighted_percentile, each
+    # query counted as often as it runs: the candidate Scorecard's `counts`) over the SAME queries on both
+    # sides, the ones timed above, so a narrowed replay or a query set aside does not move it. Its noise is
+    # the range of the typical time over the replays of the unchanged model (compare.with_noise).
+    counts = t.get("counts") or {}
+    tb, tc = (measure_rules.weighted_percentile([(x[k], counts.get(q) or 1) for q, x in timed.items()], 0.5)
+              for k in (0, 1))
+    if tb is not None and tc is not None:
+        tn = float(((c.base_totals or {}).get("noise") or {}).get("typical_ms") or 0.0)
+        out["typical"] = {"before_ms": round(tb, 1), "after_ms": round(tc, 1), "noise_ms": tn,
+                          "move": speed(tb, tc, band, min_delta_ms, tn)}
     # A query a stored table answered whose answer was never compared (its
     # text changed with no declared rewrite, or the base query failed): the
     # table's answer is unchecked. A set-aside one has its own rule.
@@ -405,7 +419,7 @@ def with_moves(c: values.Comparison, base: values.Scorecard, cand: values.Scorec
                min_delta_ms: float) -> values.Comparison:
     """A replay Comparison with each item's `move`: `faster`, `slower` or
     `within` the noise, by the keep rule's band, floor and the query's
-    measured noise when it ran live (decide_rules.speed, noise_allowance;
+    measured noise (decide_rules.query_move;
     the noise is in the base totals, compare.with_noise, so attach it first)
     over the typical time each side's verdict holds. A query the change
     cannot have touched (decide_rules.untouched) is `within`: it is noise.
@@ -425,7 +439,7 @@ def with_moves(c: values.Comparison, base: values.Scorecard, cand: values.Scorec
             return {}
         if q in control:
             return {"move": "within"}
-        return {"move": speed(a, b, band, min_delta_ms, decide_rules.noise_allowance(noise.get(q), answered.get(q)))}
+        return {"move": decide_rules.query_move(a, b, band, min_delta_ms, noise.get(q), answered.get(q))[0]}
     return dataclasses.replace(c, items=[{**i, **move(i)} for i in c.items])
 
 
@@ -446,6 +460,7 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
              "slower": slow, "answers_unchecked": cmp_ and cmp_["missing"] + cmp_["rows_unverifiable"]
              + cmp_["table_unchecked"],
              "data_moved": [q for q in aside if q in aims],
+             "no_measured_gain": no_gain_words(cmp_, aims),
              "none_from_storage": [q for q, k in (c.candidate_totals.get("answered") or {}).items()
                                    if k == "live" and (not aims or q in aims)],
              "answerer_unknown": [q for q, k in (c.candidate_totals.get("answered") or {}).items()
@@ -463,12 +478,39 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
             + (f"; no SQL recorded on a side, so counted as touched: {', '.join(unrecorded)}"
                if unrecorded else ""))
     if result == "kept":
-        return True, (f"no answer changed, every answer checked, no query slower by more than {bound}"
+        gain = decide_rules.measured_gain(cmp_ or {}, aims)
+        return True, (f"no answer changed, every answer checked, faster: "
+                      f"{', '.join(gain_words(cmp_ or {}, gain))}; no query slower; a move counts beyond {bound}"
                       + (f"; within their noise: {', '.join(within)}" if within else "")
                       + (f"; set aside, data moved: {', '.join(aside)}" if aside else "") + said), reason
     return ({"dropped": False, "undecided": None}[result],
             decide_rules.REASON_WORDS[reason] + (f" ({bound})" if reason == "slower" else "")
             + (f": {', '.join(named)}" if named else "") + said, reason)
+
+
+def gain_words(cmp_: dict[str, Any], gained: list[str]) -> list[str]:
+    """Each thing decide_rules.measured_gain named, with its time before and after."""
+    by = {s["qid"]: s for s in cmp_.get("faster") or []}
+    t = cmp_.get("typical") or {}
+    return [f"{q} {fmt(by[q]['before_ms'])} -> {fmt(by[q]['after_ms'])} ms" if q in by else
+            f"{q} {fmt(t.get('before_ms'))} -> {fmt(t.get('after_ms'))} ms" for q in gained]
+
+
+def no_gain_words(cmp_: dict[str, Any] | None, aims: list[str]) -> list[str]:
+    """What a candidate with no measured gain was read on: with queries named, how many of them were
+    timed on both sides and found within the band, the floor and their noise; with none, the typical
+    query before and after."""
+    cmp_ = cmp_ or {}
+    if aims:
+        near = [s for s in cmp_.get("within_noise") or [] if s["qid"] in aims]
+        return [f"none of {', '.join(aims)}"] + [
+            f"{s['qid']} {fmt(s['before_ms'])} -> {fmt(s['after_ms'])} ms is within its noise of "
+            f"{s['noise_ms']:g} ms" for s in near]
+    t = cmp_.get("typical")
+    if not t:
+        return ["no query was named and the typical query has no time on a side"]
+    return [f"no query was named and the typical query went {fmt(t['before_ms'])} -> {fmt(t['after_ms'])} ms"
+            + (f" (noise {t['noise_ms']:g} ms)" if t.get("noise_ms") else "")]
 
 
 def simulation_rule(band: float, min_delta_ms: float) -> dict[str, Any]:

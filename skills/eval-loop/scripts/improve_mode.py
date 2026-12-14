@@ -575,8 +575,8 @@ def speed_verdict(summaries: list[dict[str, Any]], answers: list[dict[str, dict[
     Each replay is decided by the one latency keep rule
     (decide_rules.latency_keep, the rule R measure --confirm and the boxes
     read): a stored table answered a targeted query, no answer changed, every
-    answer was checked, and no query is slower beyond the band. Nothing has
-    to get faster. Two replays, because one replay's total moves by itself
+    answer was checked, no query is slower beyond the band, and a targeted
+    query got measurably faster. Two replays, because one replay's total moves by itself
     (an unchanged package measured 11 to 24% apart on a loaded machine): it
     is kept only when both keep it, dropped when either drops it, and
     undecided otherwise."""

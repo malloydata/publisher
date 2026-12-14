@@ -2099,7 +2099,7 @@ function candidateWhy(c, st) {
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
   if (c.status === 'undecided') return `${cap(c.status_label)}. It is neither kept nor dropped until it is decided again.`
   if (c.kind === 'quality' && isKept(c)) return keptWhy(st, undefined, c)
-  if (c.kind === 'latency' && isKept(c)) return `Kept: every answer stayed the same, and no query got slower with its tables. ${latencyKeepRule()}`
+  if (c.kind === 'latency' && isKept(c)) return `Kept: every answer stayed the same, a query it was aimed at got faster, and no query got slower with its tables. ${latencyKeepRule()}`
   // Any other end (void, say) is said in the model's words, never as kept.
   return c.status_label ? `${cap(c.status_label)}.` : ''
 }

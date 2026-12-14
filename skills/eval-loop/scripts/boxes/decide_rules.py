@@ -25,10 +25,13 @@ question. Edits kept at search are kept when it loses no question; any
 other edit when the score rises.
 
 THE LATENCY KEEP RULE (the replay) is `latency_keep`: kept only when its
-aimed queries were answered by a stored table, no query got slower by more
-than the band, the floor and its measured noise, and every answer was
-checked. Nothing has to get faster. A query the change cannot have touched
-(`untouched`) is never slower or faster: its move is the confirm's noise.
+aimed queries were answered by a stored table, every answer was checked, no
+query got slower by more than the band, the floor and its measured noise,
+and a query it was aimed at got faster by more than the band, the floor and
+its measured noise (`measured_gain`; with none named, the workload's typical
+query). With no measured gain it is undecided, never kept. A query the
+change cannot have touched (`untouched`) is never slower or faster: its move
+is the confirm's noise.
 """
 from __future__ import annotations
 
@@ -50,8 +53,12 @@ MIN_DELTA_MS: float = config.BUILTIN[("performance", "min_delta_ms")]
 
 # The latency keep rule's version, stored with each latency decision (the
 # replay rule's `version`, boxes/decide.py replay_rule). 2: a live query whose
-# SQL did not change is noise, never slower (the owner's ruling L5).
-LATENCY_RULE_VERSION = 2
+# SQL did not change is noise, never slower (the owner's ruling L5). 3: kept
+# only with a measured gain where it aimed; the same answers from a stored
+# table with nothing slower and nothing faster is undecided
+# (`no_measured_gain`). And a query counts as faster only beyond its measured
+# noise, whatever answered it (`query_move`). The owner's choice of 2026-12-14.
+LATENCY_RULE_VERSION = 3
 
 # Tries of each target on each side before the targets' rate is read, and
 # the same when the edit has a single target. Chosen by judgement.
@@ -149,6 +156,44 @@ def noise_allowance(noise_ms: float | None, answered: str | None) -> float:
     and says nothing of the table's, so the guard against a table making an
     answered query slower reads the band and the floor alone."""
     return float(noise_ms or 0.0) if answered == "live" else 0.0
+
+
+def query_move(before_ms: float, after_ms: float, band: float, min_delta_ms: float,
+               noise_ms: float | None, answered: str | None) -> tuple[str, float]:
+    """A timed query's move as the keep rule counts it (MOVES), and the noise
+    it was held to.
+
+      slower  beyond the band, the floor and, when it was answered live, its
+              measured noise (`noise_allowance`: a stored table gets no
+              allowance for being slower).
+      faster  beyond the band, the floor and its measured noise, whatever
+              answered it. A gain is a claim about the change, and a query
+              whose time moves that far with nothing changed has not shown
+              one.
+      within  otherwise.
+
+    The one place a replay's query is called faster or slower: the keep
+    rule's lists and the word each item stores both ask this."""
+    allow = noise_allowance(noise_ms, answered)
+    way = speed(before_ms, after_ms, band, min_delta_ms, allow)
+    if way != "faster":
+        return way, allow
+    full = float(noise_ms or 0.0)
+    return speed(before_ms, after_ms, band, min_delta_ms, full), full
+
+
+def measured_gain(cmp_: dict[str, Any], aimed: Iterable[str] = ()) -> list[str]:
+    """What got measurably faster where the change aimed, from a replay's
+    comparison (decide.replay_lists): the aimed queries in its `faster` list
+    (each beyond the band, the floor and its measured noise: `query_move`).
+    With no query named, the workload's typical query when it got faster by
+    more than the band, the floor and its own noise (the comparison's
+    `typical`), named "the typical query". Empty when nothing did: the keep
+    rule then keeps nothing."""
+    aimed_ = set(aimed)
+    if aimed_:
+        return [s["qid"] for s in cmp_.get("faster") or [] if s.get("qid") in aimed_]
+    return ["the typical query"] if (cmp_.get("typical") or {}).get("move") == "faster" else []
 
 
 def untouched(base_answered: str | None, answered: str | None, sql_same: bool | None) -> bool:
@@ -298,10 +343,13 @@ REASONS: dict[str, tuple[str, str]] = {
     "answerer_unknown": ("undecided", "the server did not say what answered the calls it was aimed at"),
     "simulated": ("undecided", "its After replay ran under simulated materialization which builds no table"),
     "compare_unreadable": ("undecided", "there was no comparison with its baseline replay to read"),
+    "no_measured_gain": ("undecided", "a stored table answered the calls it was aimed at and every answer held "
+                                      "and nothing got slower but no call it was aimed at got faster beyond the "
+                                      "band and the floor and its own measured noise"),
     # latency, kept: latency_keep's conditions, each held
-    "latency_rule_held": ("kept", "a stored table answered the calls it was aimed at and every answer held and no "
-                                  "call the change could touch got slower beyond the band and the floor and its "
-                                  "own measured noise"),
+    "latency_rule_held": ("kept", "a stored table answered the calls it was aimed at and every answer held and a "
+                                  "call it was aimed at got faster and no call the change could touch got slower: "
+                                  "each beyond the band and the floor and its own measured noise"),
     "other": ("dropped", "another reason (see the pull request or notes)"),
 }
 REASON_WORDS = {k: w for k, (_, w) in REASONS.items()}
@@ -341,10 +389,10 @@ OUTCOME_WORDS = {"kept": "kept", "dropped": "tried, not kept", "undecided": "und
 # really built and the replay really run, as against a change kept on a forecast.
 KEPT_REPLAYED_WORDS = "kept, built and checked"
 # What a kept change was kept for, in the keep rule's words (the app's label
-# for it). A latency change: latency_keep, which asks nothing to get faster.
-KEPT_WORDS = {"latency": "a stored table answered the queries it was aimed at, every answer held, and no "
-                         "query the change could touch got slower beyond the band, the floor and its own "
-                         "measured noise"}
+# for it). A latency change: latency_keep, which keeps only a measured gain.
+KEPT_WORDS = {"latency": "a stored table answered the queries it was aimed at, every answer held, a query it "
+                         "was aimed at got faster, and no query the change could touch got slower: each beyond "
+                         "the band, the floor and its own measured noise"}
 # The reason code of a latency candidate kept by latency_keep.
 LATENCY_HELD = "latency_rule_held"
 
@@ -491,12 +539,18 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
                  (`data_moved`); nothing was left to compare
                  (`nothing_compared`); the server did not say what answered
                  (`answerer_unknown`)
-      kept       otherwise (`latency_rule_held`). Nothing has to get faster.
+      undecided  nothing got measurably faster where it aimed
+                 (`no_measured_gain`, `measured_gain`): the same answers from
+                 a stored table, with nothing slower, show no harm and no
+                 gain, and a change is kept for a gain
+      kept       otherwise (`latency_rule_held`): a query it was aimed at got
+                 faster beyond the band, the floor and its measured noise
+                 (with none named, the workload's typical query did).
 
-    `slower` is replay_lists': a query whose answer held and whose time moved
-    beyond the band, the floor and, when it was answered live, its measured
-    noise (speed, noise_allowance). A query the change cannot have touched
-    (`untouched`) is never in it.
+    `slower` and `faster` are replay_lists': a query whose answer held and
+    whose time moved beyond the band, the floor and its measured noise
+    (`query_move`). A query the change cannot have touched (`untouched`) is
+    never in either.
     """
     if aborted:
         return "undecided", "aborted"
@@ -524,6 +578,8 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
         shown = "table" in pool.values() and not (aimed_ and None in pool.values())
         if not shown:
             return "undecided", "answerer_unknown"
+    if not measured_gain(cmp_, aimed_):
+        return "undecided", "no_measured_gain"
     return "kept", LATENCY_HELD
 
 

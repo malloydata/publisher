@@ -22,7 +22,9 @@ person runs it. The two limits:
   sets another.
 
 An option is a go when it is forecast to make at least one query faster by
-more than the band, changes no answer, and fits the two limits. How often a
+more than the band, changes no answer, and fits the two limits. Its confirm
+replay must then measure that gain on a query it was aimed at ("The keep
+rule" below). How often a
 query ran only orders what to fix first. Between two options equally fast,
 the one with fewer tables wins. An instruction may add a dollar limit
 (`max_usd_per_day`, `max_cost_vs_baseline`) or another objective
@@ -179,11 +181,15 @@ is never chosen.
 - **The band, the floor and the noise.** A query is faster or slower only
   when its time moved by more than the band (`[performance] latency_band`,
   default 0.2 of the old time, at most 1), AND by more than the floor
-  (`[performance] min_delta_ms`, default 30 ms), AND, when it ran live, by
-  more than its noise. A smaller move is noise. A query a stored table
-  answered gets no noise allowance: the noise was measured live. A query at
-  0 ms before is slower once it passes the floor and its noise. The rule is
-  `decide_rules.speed`.
+  (`[performance] min_delta_ms`, default 30 ms), AND by more than its noise.
+  A smaller move is noise. The noise counts differently each way. A query is
+  **slower** past its noise only when it ran live: a stored table gets no
+  noise allowance for being slower, because the noise was measured live. A
+  query is **faster** only past its noise whatever answered it: a gain is a
+  claim about the change, and a query that moves that far with nothing
+  changed has not shown one. A query at 0 ms before is slower once it passes
+  the floor and its noise. The rules are `decide_rules.speed` and
+  `decide_rules.query_move`.
 - **A query the change cannot have touched** was answered live before and
   with the change, and compiled to the same SQL on both sides. It is never
   faster or slower: its move is the machine's noise, printed and stored as
@@ -227,9 +233,19 @@ decides:
 | A query it was aimed at was set aside (its data moved) | undecided (`data_moved`) |
 | Nothing was left to compare | undecided (`nothing_compared`) |
 | The host did not say what answered (no table shown, or an aimed query unknown) | undecided (`answerer_unknown`) |
-| Otherwise | kept (`latency_rule_held`) |
+| No query it was aimed at got faster by more than the band, the floor and its noise | undecided (`no_measured_gain`) |
+| Otherwise: a query it was aimed at got faster | kept (`latency_rule_held`) |
 
-Nothing has to get faster: check that the queries it was made for did before
-you propose it. The nightly routine replays twice and keeps a candidate only
+**A change is kept only with a measured gain where it aimed** (rule version
+3, `decide_rules.measured_gain`). The same answers from a stored table, with
+nothing slower and nothing faster, show no harm and no gain: the candidate is
+undecided, never kept. A gain on a query it was not aimed at does not count.
+When the candidate names no query, the workload's typical query (the p50 over
+the queries timed on both sides, each counted as often as it runs) must get
+faster by more than the band, the floor and its own noise across the replays
+of the unchanged model. A candidate left undecided for no gain keeps its
+tables out of a pull request: replay it again on a quiet machine, or drop it.
+
+The nightly routine replays twice and keeps a candidate only
 when both replays keep it. The simulation's own keep rule is in `boxes.md`,
 "The replay and the simulation".

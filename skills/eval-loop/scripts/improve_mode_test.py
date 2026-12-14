@@ -670,9 +670,12 @@ class Speed(Base):
         self.assertEqual(im.speed_verdict([ok, ok], [table, table], ["a"]), ("kept", {}))
         self.assertEqual(im.speed_verdict([ok], [table], ["a"]),
                          ("undecided", {"twice": "1 replay(s) of the edit"}))
-        # Nothing has to get faster.
+        # A replay in which the targeted query got no faster keeps nothing: undecided, with why.
         self.assertEqual(im.speed_verdict([ok, self.compare(faster=[], total_ratio=1.0)], [table, table], ["a"]),
-                         ("kept", {}))
+                         ("undecided", {"replay 2": decide_rules.REASON_WORDS["no_measured_gain"]}))
+        # Nor does a gain on a query the edit was not aimed at.
+        self.assertEqual(im.speed_verdict([ok, self.compare(faster=[{"qid": "b"}])], [table, table], ["a"])[0],
+                         "undecided")
         # No replay timed the target: whether a table answered it is unknown.
         result, why = im.speed_verdict([ok, ok], [{}, {}], ["a"])
         self.assertEqual((result, why["replay 1"]), ("undecided", decide_rules.REASON_WORDS["answerer_unknown"]))

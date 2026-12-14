@@ -107,6 +107,8 @@ class FakeEval:
         self.score: dict = {}    # extra fields of every score event
         self.after_run = None    # called after a quality run is written
         self.replay_extra: dict[int, dict] = {}  # extra fields of a replay's row i
+        # The same, one entry a replay, taken in order before `replay_extra`: a command that replays twice.
+        self.replay_queue: list[dict[int, dict]] = []
         self.replay_meta: dict = {}      # extra fields of a replay's run.json
         self.replay_summary: dict = {}   # a replay's summary.json
         self.judge_got: dict[str, str] = {}  # check_judge.py --only: the verdict per run judged again
@@ -193,12 +195,13 @@ class FakeEval:
                                                     "publisher": "https://host.example:443", "environment": "stg",
                                                     "packageVersion": {"id": ver[-1] if ver else None,
                                                                        "baseVersion": "0.2.4"}}))
+            extra = self.replay_queue.pop(0) if self.replay_queue else self.replay_extra
             (d / "results.jsonl").write_text("".join(json.dumps(
                 {"qid": f"w{i}", "source": "s", "median_ms": 100.0 * (i + 1), "max_ms": 120.0,
                  "min_ms": 90.0, "query": "run: s -> v", "count": 4, "rows_sha": f"r{i}", "served_from": ["none"],
                  # the warehouse reports the bytes it read for some rows, and none for others
                  "query_cost_bytes": 5000 * (i + 1) if i < 2 else None,
-                 **self.replay_extra.get(i, {})}) + "\n"
+                 **extra.get(i, {})}) + "\n"
                 for i in range(3)))
             if self.replay_meta:
                 meta = json.loads((d / "run.json").read_text())
@@ -1180,7 +1183,8 @@ class OptionMatchTest(ModelRepoBase):
         self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
         self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
         wf = self.state()["workflow"]
-        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"]}}
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"],
+                                      "median_ms": 4.0}}
         self.R("measure", "--confirm", f"{wf}_c1")
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
         (row,) = self.rows("opt_model_edit__")
@@ -1319,7 +1323,8 @@ class LatencyNextStepsTest(ModelRepoBase):
         self.assertTrue(waits[1].startswith("on a proxy to a host: propose it instead (improve-latency.md, step 4)"),
                         waits)
         self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
-        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"]}}
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"],
+                                      "median_ms": 4.0}}
         self.R("measure", "--confirm", cid)
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
         nxt = self.first_next()
@@ -4749,7 +4754,10 @@ class LatencyTest(Base):
         slow = [{"qid": "dash-season", "before_ms": 21, "after_ms": 3809, "ratio": 181.4}]
         # No comparison is no evidence: never confirmed.
         self.assertEqual(record.decide_rules.latency_keep({}), ("undecided", "compare_unreadable"))
-        self.assertEqual(record.decide_rules.latency_keep({"compared": 3}), ("kept", "latency_rule_held"))
+        # The same answers with nothing slower and nothing faster is not kept either: undecided.
+        self.assertEqual(record.decide_rules.latency_keep({"compared": 3}), ("undecided", "no_measured_gain"))
+        self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "faster": [{"qid": "x"}]}, aimed=["x"]),
+                         ("kept", "latency_rule_held"))
         self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "faster": [{"qid": "x"}], "slower": slow}),
                          ("dropped", "slower"))
         # Changed rows refuse first. A query whose data moved is set aside by
@@ -5012,7 +5020,6 @@ class LatencyTest(Base):
 
     def test_confirm_replay_against_the_baseline(self):
         self.fake.replay_summary = {"compare": {"compared": 3}}
-        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}}}
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
@@ -5028,6 +5035,9 @@ class LatencyTest(Base):
         record.utcnow = lambda: later
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.assertNotEqual(self.state()["workflow"], wf)
+        # The candidate's aim (w0) came with it from the run that opened it: a table answers it, faster.
+        self.assertEqual(self.state()["known"][f"{wf}_c1"]["targets"], ["w0"])
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "median_ms": 4.0}}
         self.R("measure", "--confirm", f"{wf}_c1")
         last = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-1]
         # The baseline's folder under --workdir: a bare label is looked up under eval.toml's.
@@ -5163,7 +5173,7 @@ class LatencyTest(Base):
         self.R("measure")
         self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
-        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}}}
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "median_ms": 4.0}}
         self.R("measure", "--confirm", f"{wf}_c1")
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
         self.assertEqual(self.state()["base_replays"], [f"l-{wf}-3"])
@@ -5324,7 +5334,6 @@ class LatencyTest(Base):
         # A candidate published as a test package on a staging host, and the
         # untouched package on the same host, replayed side by side.
         self.fake.replay_summary = {"compare": {"compared": 3}}
-        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}}}
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
@@ -5337,6 +5346,8 @@ class LatencyTest(Base):
         record.utcnow = lambda: datetime.datetime(2030, 1, 1)
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.assertIn("--baseline-package", self.refused("measure", "--baseline-package", "x"))
+        # The untouched package answers live; the candidate's table answers w0, faster.
+        self.fake.replay_queue = [{}, {0: {"served_by": {"kind": "materialized"}, "median_ms": 4.0}}]
         self.R("measure", "--confirm", f"{wf}_c1", "--baseline-package", TARGET, "--baseline-version", "1")
         replays = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-2:]
         base, conf = replays
@@ -5421,8 +5432,11 @@ class LatencyTest(Base):
                 if served is not None:
                     # What answered each query: `served` maps a qid to a path report's kind.
                     rows = [json.loads(l) for l in (d / "results.jsonl").read_text().splitlines()]
+                    # A stored table answers fast: the gain the keep rule asks for (a patch may say otherwise).
                     (d / "results.jsonl").write_text("".join(json.dumps(
-                        {**r, "served_by": {"kind": served.get(r["qid"], "live")},
+                        {**r, **({"median_ms": 4.0, "min_ms": 4.0, "max_ms": 4.0} if served.get(r["qid"])
+                                 and "median_ms" not in (patch or {}).get(r["qid"], {}) else {}),
+                         "served_by": {"kind": served.get(r["qid"], "live")},
                          "served_from": ["storage" if served.get(r["qid"]) else "none"]}) + "\n"
                         for r in rows))
                 if status != "complete" or simulated:
@@ -5451,7 +5465,7 @@ class LatencyTest(Base):
         # names the slower query with the noise it was allowed.
         self.assertIn("is tried, not kept: a call the change could touch was slower with its tables by more than the "
                       "band and the floor and its own measured noise. Typical query 200 ms -> 200 ms, slowest 5% 300 ms -> 900 ms; "
-                      "0 faster, 1 slower, 2 within (band 20%, floor 30 ms). Slower: w2 300 -> 900 ms (noise 30 ms: "
+                      "1 faster, 1 slower, 1 within (band 20%, floor 30 ms). Slower: w2 300 -> 900 ms (noise 30 ms: "
                       "replays 0, base calls 30, confirm calls 30).", self.err)
 
     def test_a_confirm_stores_its_comparison_with_each_querys_move_and_its_decision(self):
@@ -5464,7 +5478,7 @@ class LatencyTest(Base):
                          (conf["candidate_id"], conf["run_id"], base["run_id"], "baseline"))
         moves = {i["qid"]: i["move"] for i in self.rows("opt_comparison_item__")
                  if i["comparison_id"] == c["comparison_id"]}
-        self.assertEqual(moves, {"w0": "within", "w1": "within", "w2": "slower"})
+        self.assertEqual(moves, {"w0": "faster", "w1": "within", "w2": "slower"})
         (d,) = [r for r in self.rows("opt_decision__") if r["instrument"] == "replay"]
         self.assertEqual((d["candidate_id"], d["result"], d["reason"], d["comparison_id"], d["rule"]),
                          (conf["candidate_id"], "dropped", "slower", c["comparison_id"], "replay_keep"))
@@ -5500,6 +5514,22 @@ class LatencyTest(Base):
         self.assertIn("kept", self.confirm(served={"w0": "materialized"}))
         self.assertNotIn("undecided", self.err)
 
+    def test_a_table_that_answers_no_faster_leaves_it_undecided_with_its_numbers(self):
+        # The owner's choice of 2026-12-14: kept only with a measured gain where it aimed. Before, the same
+        # answers from a stored table with nothing slower was kept though nothing got faster.
+        ev = self.confirm({"w0": {"median_ms": 100.0}}, served={"w0": "materialized"})
+        self.assertEqual(ev & {"kept", "dropped", "undecided"}, {"undecided"})
+        self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
+                         {"no_measured_gain"})
+        self.assertIn("is undecided: a stored table answered the calls it was aimed at and every answer held and "
+                      "nothing got slower but no call it was aimed at got faster beyond the band and the floor and "
+                      "its own measured noise. Typical query 200 ms -> 200 ms, slowest 5% 300 ms -> 300 ms; 0 faster, "
+                      "0 slower, 3 within (band 20%, floor 30 ms).", self.err)
+        self.assertIn("stays undecided, not dropped: its answers held and nothing got slower.", self.err)
+        (d,) = [r for r in self.rows("opt_decision__") if r["instrument"] == "replay"]
+        self.assertEqual((d["result"], d["reason"], json.loads(d["rule_json"])["version"]),
+                         ("undecided", "no_measured_gain", 3))
+
     def test_a_host_that_does_not_say_what_answered_leaves_it_undecided(self):
         # Nothing shows a table answered: the one latency rule does not keep
         # a candidate on an answer it cannot check.
@@ -5515,8 +5545,9 @@ class LatencyTest(Base):
                           summary={"source_rows": {"s": 12}}, base={"source_rows": {"s": 10}})
         self.assertNotIn("answers_changed", ev)
         self.assertNotIn("confirmed", ev)
+        # The query it was aimed at (w0, known from the run that opened it) is among them, and that is said first.
         self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
-                         {"nothing_compared"})
+                         {"data_moved"})
 
     def test_candidate_status_out_of_order_warns_and_records(self):
         self.baseline()

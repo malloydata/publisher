@@ -348,7 +348,8 @@ source: candidate_event_words is candidate_event extend {
       pick 'the server did not say what answered the calls it was aimed at' when reason = 'answerer_unknown'
       pick 'its After replay ran under simulated materialization which builds no table' when reason = 'simulated'
       pick 'there was no comparison with its baseline replay to read' when reason = 'compare_unreadable'
-      pick 'a stored table answered the calls it was aimed at and every answer held and no call the change could touch got slower beyond the band and the floor and its own measured noise' when reason = 'latency_rule_held'
+      pick 'a stored table answered the calls it was aimed at and every answer held and nothing got slower but no call it was aimed at got faster beyond the band and the floor and its own measured noise' when reason = 'no_measured_gain'
+      pick 'a stored table answered the calls it was aimed at and every answer held and a call it was aimed at got faster and no call the change could touch got slower: each beyond the band and the floor and its own measured noise' when reason = 'latency_rule_held'
       pick 'another reason (see the pull request or notes)' when reason = 'other'
       else reason
 }

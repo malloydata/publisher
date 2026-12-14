@@ -38,7 +38,10 @@ class CompareRules(unittest.TestCase):
 
 
 class LatencyKeep(unittest.TestCase):
-    OK = {"compared": 3, "rows_changed": [], "broke": [], "slower": [], "missing": [], "rows_unverifiable": []}
+    # Every answer held, nothing slower, and the aimed query `a` got faster: the comparison a kept change has.
+    FASTER_A = {"qid": "a", "before_ms": 200.0, "after_ms": 50.0, "noise_ms": 0.0, "ratio": 0.25}
+    OK = {"compared": 3, "rows_changed": [], "broke": [], "slower": [], "missing": [], "rows_unverifiable": [],
+          "faster": [FASTER_A], "typical": {"before_ms": 200.0, "after_ms": 50.0, "noise_ms": 0.0, "move": "faster"}}
     TABLE = {"a": "table", "b": "live"}
 
     def test_each_branch_in_order(self):
@@ -70,6 +73,55 @@ class LatencyKeep(unittest.TestCase):
         ]
         for got, want in cases:
             self.assertEqual(got, want)
+
+    def test_kept_only_with_a_measured_gain_where_it_aimed(self):
+        # The owner's choice of 2026-12-14 (the outside review: the design kept an edit with nothing faster,
+        # and the pull request said otherwise). The same answers from a stored table, with nothing slower and
+        # nothing faster, is undecided, with its own reason.
+        k = dr.latency_keep
+        flat = {**self.OK, "faster": [], "typical": {"before_ms": 200.0, "after_ms": 198.0, "noise_ms": 0.0,
+                                                     "move": "within"}}
+        self.assertEqual(k(flat, answered=self.TABLE, aimed=["a"]), ("undecided", "no_measured_gain"))
+        self.assertEqual(dr.REASONS["no_measured_gain"][0], "undecided")
+        # A gain on a query it was not aimed at is not the gain it was made for.
+        other = {**flat, "faster": [{**self.FASTER_A, "qid": "b"}]}
+        self.assertEqual(k(other, answered=self.TABLE, aimed=["a"]), ("undecided", "no_measured_gain"))
+        self.assertEqual(k({**flat, "faster": [self.FASTER_A]}, answered=self.TABLE, aimed=["a"]),
+                         ("kept", dr.LATENCY_HELD))
+        # With no query named, the workload's typical query decides, and one faster query does not.
+        self.assertEqual(k({**flat, "faster": [self.FASTER_A]}, answered=self.TABLE), ("undecided", "no_measured_gain"))
+        self.assertEqual(k({**flat, "typical": {**flat["typical"], "after_ms": 50.0, "move": "faster"}},
+                           answered=self.TABLE), ("kept", dr.LATENCY_HELD))
+        self.assertEqual(k({k_: v for k_, v in flat.items() if k_ != "typical"}, answered=self.TABLE),
+                         ("undecided", "no_measured_gain"))
+        self.assertEqual((dr.measured_gain(self.OK, ["a"]), dr.measured_gain(self.OK), dr.measured_gain(flat, ["a"])),
+                         (["a"], ["the typical query"], []))
+
+    def test_the_order_of_the_tests_stays(self):
+        # Aborted or simulated first; changed answers before anything about speed; slower before the gain.
+        k = dr.latency_keep
+        gain = self.OK
+        self.assertEqual(k(gain, answered=self.TABLE, aimed=["a"], aborted=True, simulated=True), ("undecided", "aborted"))
+        self.assertEqual(k({**gain, "rows_changed": ["a"]}, answered=self.TABLE, aimed=["a"], simulated=True),
+                         ("undecided", "simulated"))
+        self.assertEqual(k({**gain, "rows_changed": ["b"]}, answered=self.TABLE, aimed=["a"]), ("dropped", "rows_changed"))
+        self.assertEqual(k({**gain, "slower": [{"qid": "b"}]}, answered=self.TABLE, aimed=["a"]), ("dropped", "slower"))
+        # No gain is read last: every other reason a candidate is undecided is said before it.
+        flat = {**gain, "faster": []}
+        self.assertEqual(k({**flat, "missing": ["c"]}, answered=self.TABLE, aimed=["a"]), ("undecided", "answers_unchecked"))
+        self.assertEqual(k(flat, answered={"a": None}, aimed=["a"]), ("undecided", "answerer_unknown"))
+        self.assertEqual(k(flat, answered={"a": "live"}, aimed=["a"]), ("undecided", "none_from_storage"))
+
+    def test_a_query_is_faster_only_beyond_its_noise_whatever_answered_it(self):
+        # A stored table gets no allowance for being slower. A gain is held to the query's noise all the
+        # same: 400 -> 250 ms is beyond the band and the floor, and no gain for a query that moves 176 ms
+        # with nothing changed.
+        self.assertEqual(dr.query_move(400, 250, 0.2, 30, 176.0, "table"), ("within", 176.0))
+        self.assertEqual(dr.query_move(400, 155, 0.2, 30, 176.0, "table"), ("faster", 176.0))
+        self.assertEqual(dr.query_move(400, 250, 0.2, 30, None, "table"), ("faster", 0.0))
+        self.assertEqual(dr.query_move(155, 192, 0.2, 30, 176.0, "table"), ("slower", 0.0))
+        self.assertEqual(dr.query_move(155, 192, 0.2, 30, 176.0, "live"), ("within", 176.0))
+        self.assertEqual(dr.LATENCY_RULE_VERSION, 3)
 
     def test_the_speed_test(self):
         # Beyond the band (20%) and the floor (30 ms, the owner's ruling L4) both.

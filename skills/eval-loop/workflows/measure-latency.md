@@ -62,7 +62,10 @@ can build and confirm a candidate here (`../reference/optimizing-locally.md`,
      right after a refresh.
    - A confirm replay that no stored table answered, that failed on every
      call, or whose comparison file cannot be read leaves the candidate
-     `undecided`; `R` names the likely causes. The latest confirm replay's
+     `undecided`; `R` names the likely causes. So does one in which every
+     answer held and nothing got slower, and no query the candidate was
+     aimed at got measurably faster (`no_measured_gain`): a candidate is
+     kept only for a measured gain. The latest confirm replay's
      outcome is the candidate's status.
    - A candidate published as a separate test package on the same host:
      `R measure --confirm <candidate> --candidate-package <target>_test

@@ -52,7 +52,8 @@ above, or added, missing, not_run), `compared` (the items an answer was
 compared on (COMPARED); None when the goldens
 hold nothing, so no comparison could be read), `answered` (each query that
 ran without error, and what answered it: what the keep rule reads to see a
-stored table answered an aimed query), `base_answered` and `sql_same` (each
+stored table answered an aimed query), `counts` (how often each query runs),
+`base_answered` and `sql_same` (each
 verdict's, by qid), `rewritten` (the queries compared
 across a declared rewrite), `narrowed_to` (the queries a narrowed replay set
 out to run, else None), and the replay's own summary of the measurement
@@ -298,6 +299,9 @@ def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values
             **{f: summary[f] for f in ("weighted_ms", "total_ms", "p50_ms", "p95_ms", "max_ms", "errors")},
             "goldens_from": froms[0] if len(froms) == 1 else froms,
             "answered": {v["qid"]: v["answered"] for v in verdicts if v["finished"]},
+            # How often each query runs (its row's `count`, 1 when the workload does not say): what the
+            # typical query of a comparison is weighted by (decide.replay_lists).
+            "counts": {r.get("qid"): r.get("count") or 1 for r in rows},
             # What answered each query on the base side, and whether both sides ran the same SQL (True,
             # False, or None when a side has no SQL recorded): what decide_rules.untouched reads.
             "base_answered": {v["qid"]: v["base_answered"] for v in verdicts if "base_answered" in v},

@@ -52,7 +52,10 @@ def boxes_outcome(old, new, before=None, after=None, readable=True, aims=(), rew
 BASE = [row("a", 100), row("b", 200), row("c", 300, source="users")]
 T = "rollup"  # a stored table answered it
 CASES = {
-    "confirmed": (BASE, [row("a", 50, by=T), row("b", 205), row("c", 300, source="users")], None, None),
+    # No query is named in these, so the gain the keep rule asks for is the typical query's (b, the middle one).
+    "confirmed": (BASE, [row("a", 50, by=T), row("b", 100, by=T), row("c", 300, source="users")], None, None),
+    # The same answers from a stored table, nothing slower, and the typical query no faster.
+    "no measured gain": (BASE, [row("a", 50, by=T), row("b", 205), row("c", 300, source="users")], None, None),
     "slower": (BASE, [row("a", 50, by=T), row("b", 400), row("c", 300, source="users")], None, None),
     "answers changed, and slower": (BASE, [row("a", 50, "s2", by=T), row("b", 400), row("c", 300, source="users")],
                                     None, None),
@@ -81,7 +84,7 @@ CASES = {
 MORE = {
     # The candidate rewrote a's caller on purpose: compared across the rewrite.
     "a declared rewrite": (BASE, [{**row("a", 50, by=T), "query": "run: s -> a_stored"}, row("b", 200),
-                                  row("c", 300, source="users")], None, None, (), {"a"}, None),
+                                  row("c", 300, source="users")], None, None, ("a",), {"a"}, None),
     # The same rewrite, not declared: its answer cannot be compared.
     "an undeclared rewrite": (BASE, [{**row("a", 50, by=T), "query": "run: s -> a_stored"}, row("b", 200),
                                      row("c", 300, source="users")], None, None, (), None, None),
@@ -106,12 +109,14 @@ class Referee(unittest.TestCase):
             got[name] = boxes_outcome(old, new, before, after, aims=aims, rewritten=rewritten, expected=expected)[0]
         want = {
             "confirmed": ("kept", "latency_rule_held"),
+            "no measured gain": ("undecided", "no_measured_gain"),
             "slower": ("dropped", "slower"),
             "answers changed, and slower": ("dropped", "rows_changed"),
             "a query now fails": ("dropped", "query_failed"),
             "a query went missing": ("undecided", "answers_unchecked"),
             "data moved under one query, and another slower": ("dropped", "slower"),
-            "data moved under a query whose rows held": ("kept", "latency_rule_held"),
+            # a is set aside, so its slower time is not read. Nothing else got faster: no gain to keep.
+            "data moved under a query whose rows held": ("undecided", "no_measured_gain"),
             "no stored table answered": ("undecided", "none_from_storage"),
             "the server did not say what answered": ("undecided", "answerer_unknown"),
             "undecided: the comparison could not be read": ("undecided", "compare_unreadable"),
@@ -157,11 +162,11 @@ class Referee(unittest.TestCase):
         new = [row("a", 20, by=T), row("drill", 192), row("c", 300, source="users")]
         noise = [row("a", 5200), row("drill", 331), row("c", 290, source="users")]
         self.assertEqual(boxes_outcome(old, new)[0], ("dropped", "slower"))
-        got, d = boxes_outcome(old, new, noise=noise)
+        got, d = boxes_outcome(old, new, noise=noise, aims=("a",))
         self.assertEqual(got, ("kept", "latency_rule_held"))
         self.assertEqual(d.lost, [])
         # Beyond its noise it is still slower.
-        self.assertEqual(boxes_outcome(old, [*new[:1], row("drill", 600), new[2]], noise=noise)[0],
+        self.assertEqual(boxes_outcome(old, [*new[:1], row("drill", 600), new[2]], noise=noise, aims=("a",))[0],
                          ("dropped", "slower"))
 
     def test_a_query_s_noise_counts_every_base_replay_and_each_side_s_timed_calls(self):
@@ -173,7 +178,7 @@ class Referee(unittest.TestCase):
         old = [row("a", 5000), calls("top3", 6374, 6301, 6423), row("c", 300, source="users")]
         new = [row("a", 20, by=T), calls("top3", 8529, 7487, 10421), row("c", 300, source="users")]
         first = [row("a", 5200), calls("top3", 5406, 5009, 5822), row("c", 290, source="users")]
-        got, d = boxes_outcome(old, new, noise=first)
+        got, d = boxes_outcome(old, new, noise=first, aims=("a",))
         self.assertEqual(got, ("kept", "latency_rule_held"))
         # widespread-species: 2124 -> 2747 ms, base calls 2065 to 2660 (595),
         # replays 2311 and 2124 (187): slower than all of them by 28 ms.
@@ -183,7 +188,7 @@ class Referee(unittest.TestCase):
         self.assertEqual(boxes_outcome(old, new, noise=first)[0], ("dropped", "slower"))
         # A third replay of the unchanged model that ran it at 2830 ms widens it.
         third = [row("a", 5100), calls("wide", 2830, 2800, 2860), row("c", 300, source="users")]
-        self.assertEqual(boxes_outcome(old, new, noise=[first, third])[0], ("kept", "latency_rule_held"))
+        self.assertEqual(boxes_outcome(old, new, noise=[first, third], aims=("a",))[0], ("kept", "latency_rule_held"))
 
     def test_a_query_a_table_answered_gets_no_noise_allowance(self):
         # The guard against a table making an answered query slower is the
@@ -221,6 +226,74 @@ class Referee(unittest.TestCase):
                          "undecided: there was no comparison with its baseline replay to read")
 
 
+class MeasuredGain(unittest.TestCase):
+    """The owner's choice of 2026-12-14: a latency change is kept only with a measured gain where it aimed.
+    Before, the same answers from a stored table with nothing slower was kept, with nothing faster."""
+    OLD = [row("a", 200), row("b", 200), row("c", 300, source="users")]
+
+    def test_a_table_answers_the_aimed_query_no_faster_is_undecided(self):
+        new = [row("a", 195, by=T), row("b", 200), row("c", 300, source="users")]
+        got, d = boxes_outcome(self.OLD, new, aims=("a",))
+        self.assertEqual(got, ("undecided", "no_measured_gain"))
+        self.assertEqual(d.reason, "undecided: a stored table answered the calls it was aimed at and every answer "
+                                   "held and nothing got slower but no call it was aimed at got faster beyond the "
+                                   "band and the floor and its own measured noise: none of a")
+        self.assertEqual(d.rule["version"], 3)
+
+    def test_a_measured_gain_on_the_aimed_query_is_kept_and_named(self):
+        new = [row("a", 50, by=T), row("b", 200), row("c", 300, source="users")]
+        got, d = boxes_outcome(self.OLD, new, aims=("a",))
+        self.assertEqual(got, ("kept", "latency_rule_held"))
+        self.assertEqual(d.reason, "kept: no answer changed, every answer checked, faster: a 200 -> 50 ms; no query "
+                                   "slower; a move counts beyond 20% and 10 ms; noise not measured")
+
+    def test_a_gain_within_the_band_or_the_floor_is_no_gain(self):
+        for after in (170, 195):  # 15% is inside the band; 5 ms is under the floor
+            new = [row("a", after, by=T), row("b", 200), row("c", 300, source="users")]
+            self.assertEqual(boxes_outcome(self.OLD, new, aims=("a",))[0], ("undecided", "no_measured_gain"), after)
+
+    def test_a_gain_within_the_query_s_own_noise_is_no_gain_though_a_table_answered_it(self):
+        # a ran 200 and 330 ms on two replays of the unchanged model: 200 -> 120 ms shows nothing.
+        new = [row("a", 120, by=T), row("b", 200), row("c", 300, source="users")]
+        noise = [row("a", 330), row("b", 200), row("c", 300, source="users")]
+        self.assertEqual(boxes_outcome(self.OLD, new, aims=("a",))[0], ("kept", "latency_rule_held"))
+        got, d = boxes_outcome(self.OLD, new, aims=("a",), noise=noise)
+        self.assertEqual(got, ("undecided", "no_measured_gain"))
+        self.assertIn("a 200 -> 120 ms is within its noise of 130 ms", d.reason)
+        # Beyond that noise it is a gain.
+        self.assertEqual(boxes_outcome(self.OLD, [row("a", 20, by=T), *new[1:]], aims=("a",), noise=noise)[0],
+                         ("kept", "latency_rule_held"))
+
+    def test_a_gain_on_another_query_is_not_the_one_it_aimed_at(self):
+        new = [row("a", 195, by=T), row("b", 50, by=T), row("c", 300, source="users")]
+        self.assertEqual(boxes_outcome(self.OLD, new, aims=("a",))[0], ("undecided", "no_measured_gain"))
+        self.assertEqual(boxes_outcome(self.OLD, new, aims=("a", "b"))[0], ("kept", "latency_rule_held"))
+
+    def test_with_none_named_the_typical_query_decides(self):
+        # One faster query of three does not move the typical one (the middle of 50, 200 and 300 is 200).
+        one = [row("a", 50, by=T), row("b", 200), row("c", 300, source="users")]
+        got, d = boxes_outcome(self.OLD, one)
+        self.assertEqual(got, ("undecided", "no_measured_gain"))
+        self.assertTrue(d.reason.endswith("no query was named and the typical query went 200 -> 200 ms"),
+                        d.reason)
+        two = [row("a", 50, by=T), row("b", 60, by=T), row("c", 300, source="users")]
+        got, d = boxes_outcome(self.OLD, two)
+        self.assertEqual(got, ("kept", "latency_rule_held"))
+        self.assertIn("the typical query 200 -> 60 ms", d.reason)
+
+    def test_the_typical_query_counts_each_query_as_often_as_it_runs_over_the_same_queries(self):
+        # b runs 10 times a day: it is the typical query, and it got faster.
+        old = [row("a", 200), {**row("b", 400), "count": 10}, row("c", 300, source="users")]
+        new = [row("a", 200), {**row("b", 100, by=T), "count": 10}, row("c", 300, source="users")]
+        d = boxes_outcome(old, new)[1]
+        self.assertEqual((d.result, decision_reason(d)), ("kept", "latency_rule_held"))
+        self.assertIn("the typical query 400 -> 100 ms", d.reason)
+
+    def test_changed_answers_still_come_before_anything_about_speed(self):
+        new = [row("a", 50, "s2", by=T), row("b", 200), row("c", 300, source="users")]
+        self.assertEqual(boxes_outcome(self.OLD, new, aims=("a",))[0], ("dropped", "rows_changed"))
+
+
 class Untouched(unittest.TestCase):
     """The owner's ruling L5: a query answered live whose compiled SQL is the
     same before and with the change cannot drop it; its move is the noise.
@@ -235,7 +308,7 @@ class Untouched(unittest.TestCase):
                 row("c", 300, source="users", sql_sha="qc")]
 
     def test_a_live_query_with_the_same_sql_that_reads_slower_is_the_noise(self):
-        got, d = boxes_outcome(self.OLD, self.new(), noise=[])
+        got, d = boxes_outcome(self.OLD, self.new(), noise=[], aims=("a",))
         self.assertEqual(got, ("kept", "latency_rule_held"))
         self.assertEqual(d.lost, [])
         self.assertTrue(d.reason.endswith("; 2 queries the change cannot have touched moved by up to 623 ms: "

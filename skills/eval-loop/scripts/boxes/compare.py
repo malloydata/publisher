@@ -227,7 +227,9 @@ def with_noise(c: values.Comparison, base: values.Scorecard, others: list[values
     `others` are the other replays of the base's model, `runs` the run
     labels of all the replays it was measured over, `cand` the candidate's, and `allowed` the noise each query was
     allowed (decide_rules.noise_allowance: only one answered live). `control`: how far each query the change
-    cannot have touched moved (decide_rules.untouched), after minus before in ms: the confirm's own noise."""
+    cannot have touched moved (decide_rules.untouched), after minus before in ms: the confirm's own noise.
+    `typical_ms`: the range of the workload's typical time over the base and `others`, the noise the
+    typical query's gain must pass when the candidate names no query (decide_rules.measured_gain)."""
     from boxes import decide_rules
     if c.base_scorecard_id != base.id:
         raise CompareRefused(f"Refused: the noise belongs to the comparison's base {c.base_scorecard_id}, "
@@ -240,9 +242,12 @@ def with_noise(c: values.Comparison, base: values.Scorecard, others: list[values
     ms = [{v["qid"]: v.get("median_ms") for v in sc.items} for sc in (base, cand) if sc is not None]
     control = {q: round(ms[1][q] - ms[0][q], 1) for q in decide_rules.untouched_queries(totals)
                if len(ms) == 2 and ms[0].get(q) is not None and ms[1].get(q) is not None}
+    # The typical query's own noise: the range of the workload's typical time (each replay's `p50_ms`)
+    # over the base and the other replays of its unchanged model. None with one replay.
+    typical = decide_rules.spread(sc.totals.get("p50_ms") for sc in (base, *others))
     return dataclasses.replace(c, base_totals={**c.base_totals, "noise": {
         **got, "runs": list(runs or []), "scorecard_ids": [o.id for o in others], "allowed": allowed,
-        "control": control}})
+        "control": control, **({"typical_ms": round(typical, 3)} if typical is not None else {})}})
 
 
 def moves(c: values.Comparison, way: str) -> list[str]:

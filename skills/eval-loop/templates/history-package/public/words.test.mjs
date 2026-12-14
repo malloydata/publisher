@@ -368,7 +368,7 @@ test('a candidate is marked by what was tried and whether it was kept, never by 
   assert.equal(markWords({ kind: 'quality', status: 'kept' }), 'Change kept')
   assert.equal(markWords({ kind: 'quality', status: 'dropped' }), 'Change tried, not kept')
   assert.equal(markWords({ kind: 'quality', status: 'undecided', reason: 'golden_read' }), 'Change not measured: its run was voided')
-  assert.equal(markWords({ kind: 'latency', status: 'kept' }), 'Faster tables kept: a stored table answered the queries it was aimed at, every answer held, and no query the change could touch got slower beyond the band, the floor and its own measured noise')
+  assert.equal(markWords({ kind: 'latency', status: 'kept' }), 'Faster tables kept: a stored table answered the queries it was aimed at, every answer held, a query it was aimed at got faster, and no query the change could touch got slower: each beyond the band, the floor and its own measured noise')
   assert.equal(markWords({ kind: 'latency', status: 'dropped', reason: 'rows_changed' }), 'Faster tables tried, not kept: with them a query failed or an answer changed')
   assert.equal(markWords({ kind: 'latency', status: 'dropped', reason: 'slower' }), 'Faster tables tried, not kept: a query was slower with them')
   assert.equal(PLANTED_MARK, 'Flaw planted (demo)')
@@ -529,13 +529,14 @@ test('the rules are read from the recorded run, and a value not recorded is left
   assert.deepEqual(rules, [
     'Goal: lower the share of runs over 1 second, then the slowest 5% (p95), then the typical query (p50), in that order.',
     'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
-    'Slower queries: a change is not kept when any one query it could touch gets slower by more than 20% and 30 ms and, for a query answered live, its own measured noise. A query answered live whose SQL did not change cannot have been touched: its move is the machine’s noise. Nothing requires a query to get faster.',
+    'Slower queries: a change is not kept when any one query it could touch gets slower by more than 20% and 30 ms and, for a query answered live, its own measured noise. A query answered live whose SQL did not change cannot have been touched: its move is the machine’s noise.',
+    'Faster queries: a change is kept only when a query it was aimed at gets faster by more than 20% and 30 ms and its own measured noise. With no query named, the typical query must. With the same answers and nothing measurably faster it is undecided, not kept.',
     'Build budget: at most 1 hour of table builds a day.',
     'Freshness: tables refresh once a day, so data is at most 24 hours old.',
     'Each source’s target: its slowest 5% of runs under 1 second.',
     'Priority: queries that run more often are fixed first.'])
   const bare = latencyRules(null, [])
-  assert.equal(bare.length, 4)
+  assert.equal(bare.length, 5)
   assert.ok(!bare.some((r) => /budget|Freshness|target/.test(r)))
   assert.match(latencyRules({ max_build_ms_per_day: 7200000, refreshes_per_day: 24 }, [{ tail_ms: 1000 }, { tail_ms: 2000 }]).join(' '), /2 hours.*every hour.*its own target/)
   assert.equal(cadenceWords(null), null)
@@ -751,7 +752,7 @@ test('latency is a before-and-after pair per candidate, in order, and a replay n
     { candidate_id: 'c1', candidate_run_id: 'l-2', query_text: 'run: x -> other', base_ms: 7, candidate_ms: 9, same_rows: true }]
   const { list, waiting: n } = latencyPairs([kept, waiting, refused, { kind: 'quality', candidate_id: 'q1' }], pairs)
   // Oldest first; numbers stored as text are read as numbers.
-  assert.deepEqual(list.map((p) => [p.id, p.label, p.kept]), [['c1', 'not kept: a query was refused', false], ['c2', 'kept: a stored table answered the queries it was aimed at, every answer held, and no query the change could touch got slower beyond the band, the floor and its own measured noise', true]])
+  assert.deepEqual(list.map((p) => [p.id, p.label, p.kept]), [['c1', 'not kept: a query was refused', false], ['c2', 'kept: a stored table answered the queries it was aimed at, every answer held, a query it was aimed at got faster, and no query the change could touch got slower: each beyond the band, the floor and its own measured noise', true]])
   assert.deepEqual([list[1].before, list[1].after], [{ p50: 98, p95: 1849 }, { p50: 11, p95: 400 }])
   assert.match(list[0].reason, /^“run: x -> by_state” ran on the base and failed with the new tables/)
   assert.equal(list[1].reason, null)
@@ -832,7 +833,7 @@ test('a candidate that was not kept says why in one plain sentence, not the raw 
 test('each page leads with one plain sentence of at most about 25 words', async () => {
   const { qualitySentence, latencySentence, overviewSentence, recordingLine, LEAD_MAX_WORDS, wordCount } = await import('./words.js')
   const q = (more) => ({ kind: 'quality', base_a: 35, base_b: 33, cand_a: 37, cand_b: 37, out_of: 40, ...more })
-  const pair = (more) => ({ kept: true, label: 'kept: a stored table answered the queries it was aimed at, every answer held, and no query the change could touch got slower beyond the band, the floor and its own measured noise', before: { p50: 98, p95: 1849 }, after: { p50: 11, p95: 400 }, ...more })
+  const pair = (more) => ({ kept: true, label: 'kept: a stored table answered the queries it was aimed at, every answer held, a query it was aimed at got faster, and no query the change could touch got slower: each beyond the band, the floor and its own measured noise', before: { p50: 98, p95: 1849 }, after: { p50: 11, p95: 400 }, ...more })
   assert.equal(qualitySentence(q({ status: 'kept' }), 'a fix to one field’s description'), 'A fix to one field’s description took answers right from 33–35 to 37 of 40.')
   assert.equal(qualitySentence(q({ status: 'dropped', screened_on_focus: true, base_a: 12, base_b: 13, cand_a: 13, cand_b: 13, out_of: 15 })), 'Not kept: answers right went from 12–13 to 13 of 15 focus questions.')
   assert.equal(latencySentence(pair()), 'Stored tables made queries faster: typical 98 ms to 11 ms, slowest 5% 1.85 s to 400 ms.')
@@ -916,7 +917,7 @@ test('two times that round to the same seconds show milliseconds, and only diffe
   assert.equal(sameShown(12, 7), false)
   assert.equal(pairWords({ base_ms: 12, candidate_ms: 7, saved_ms: 5, move: 'faster' }), 'Faster, outside the noise: 12 ms → 7 ms')
   assert.equal(pairWords({ base_ms: 7, candidate_ms: 7, saved_ms: 0.001, move: 'within' }), 'Within the noise: 7 ms → 7 ms')
-  const pair = (more) => ({ kept: true, label: 'kept: a stored table answered the queries it was aimed at, every answer held, and no query the change could touch got slower beyond the band, the floor and its own measured noise', before: { p50: 12, p95: 400 }, after: { p50: 7, p95: 333 }, ...more })
+  const pair = (more) => ({ kept: true, label: 'kept: a stored table answered the queries it was aimed at, every answer held, a query it was aimed at got faster, and no query the change could touch got slower: each beyond the band, the floor and its own measured noise', before: { p50: 12, p95: 400 }, after: { p50: 7, p95: 333 }, ...more })
   assert.equal(latencySentence(pair()), 'Stored tables kept the same answers, and query times did not change: typical 12 ms to 7 ms, slowest 5% 400 ms to 333 ms.')
   assert.equal(latencySentence(pair({ before: { p50: 7, p95: 333 } })), 'Stored tables kept the same answers, and query times did not change: typical 7 ms to 7 ms, slowest 5% 333 ms to 333 ms.')
   assert.equal(overviewSentence(null, pair()), 'The typical query went from 12 ms to 7 ms.')
@@ -1688,7 +1689,8 @@ test('a kept latency change leads with what got better, then what stayed the sam
   assert.equal(movedBy(2020, 823), 'faster')
   assert.match(LATENCY_KEEP_RULE, /slower by more than 20% and 30 ms/)
   assert.match(LATENCY_KEEP_RULE, /^A latency change is kept only when a stored table answered the queries it was aimed at/)
-  assert.match(LATENCY_KEEP_RULE, /nothing requires a query to get faster\./)
+  assert.match(LATENCY_KEEP_RULE, /a query it was aimed at got faster by more than 20% and 30 ms and its own measured noise \(with no query named, the typical query did\)/)
+  assert.match(LATENCY_KEEP_RULE, /with the same answers and nothing measurably faster it is undecided, not kept\./)
   assert.doesNotMatch(LATENCY_KEEP_RULE, /written reason/)
 })
 

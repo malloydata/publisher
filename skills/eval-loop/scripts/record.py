@@ -2532,7 +2532,10 @@ def begin(a) -> int:
     wf = workflow_id(utcnow())
     known = {**st.get("known", {}), **{c["id"]: {"baseline": c.get("baseline"), "target": st.get("target"),
                                                "last": c.get("last"), "kind": c.get("kind"),
-                                               "noise_runs": c.get("noise_runs"), "workload": c.get("workload")}
+                                               "noise_runs": c.get("noise_runs"), "workload": c.get("workload"),
+                                               # The queries it aimed at: its confirm in a later run is
+                                               # kept only for a gain on them (decide_rules.measured_gain).
+                                               "targets": list(c.get("targets") or [])}
                                        for c in st.get("candidates", {}).values()}}
     st = State()
     st.path = a.out / "state.json"
@@ -6989,12 +6992,15 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if role == "confirm":
         # The one latency keep rule (boxes/decide_rules.latency_keep): kept
         # only when a stored table answered the queries the candidate was
-        # aimed at, no answer changed, every answer was checked, and no
-        # query is slower beyond the band.
-        c_ = st.cands().get(str(cand)) or {}
-        cmp_, result, reason = replay_decision(a, st, run, sc, c_value, c_.get("targets") or [], cid)
+        # aimed at, no answer changed, every answer was checked, no query is
+        # slower beyond the band, and a query it was aimed at got measurably
+        # faster. Its aims are this run's candidate's, or the ones an earlier
+        # run recorded for it (`known`): never another candidate's of the
+        # same number. With none known, the workload's typical query decides.
+        cmp_, result, reason = replay_decision(a, st, run, sc, c_value, pinned.get("targets") or [], cid)
         cmp_ = cmp_ or {}
-        if result in ("kept", "dropped"):
+        if result in ("kept", "dropped") or reason == "no_measured_gain":
+            # No measured gain prints its numbers too: the conductor reads which query moved how far.
             line = decision_line(cid, result, reason, cmp_, c_value)
             print(line, file=sys.stderr)
             notes(a, cid, line.removeprefix("# "))
@@ -7031,6 +7037,10 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                 print(f"# candidate {cid} is undecided: the host reported neither servedFrom nor a path for the "
                       f"queries it was aimed at in confirm replay {label}, so nothing shows a table answered them. "
                       f"Replay on a host that reports what answered.", file=sys.stderr)
+            elif reason == "no_measured_gain":
+                print(f"# candidate {cid} stays undecided, not dropped: its answers held and nothing got slower. "
+                      f"Replay it again when the machine is quiet (R measure --confirm {cid}), or R reject it when "
+                      f"its tables do not make the queries it aimed at faster.", file=sys.stderr)
             elif reason not in ("compare_unreadable", "data_moved"):
                 print(f"# candidate {cid} is undecided: {decide_rules.REASON_WORDS[reason]}.", file=sys.stderr)
         else:

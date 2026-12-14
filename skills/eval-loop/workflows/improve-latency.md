@@ -176,6 +176,10 @@ simulated time as a table's.
         open at once, run `python3 <eval-loop>/scripts/surface_load.py --set
         <set> --queries <workload.jsonl> --surface <name> --users 1,4` on
         the base and the candidate, and report time to last tile.
+      - Undecided for no measured gain (`no_measured_gain`): every answer
+        held and nothing got slower, and no query it was aimed at got faster
+        beyond the band, the floor and its noise. It is not kept. Replay it
+        once more when the machine is quiet, or treat it as dropped.
       Kept: calibrate (above), then go to step 4. A keep ends the loop: do
       not simulate or open another candidate. Dropped or undecided: put the
       model back (the watched package still holds the edit; `R measure`

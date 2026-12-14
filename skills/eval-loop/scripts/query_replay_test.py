@@ -599,8 +599,12 @@ class SameData(unittest.TestCase):
         both = compare(old, new, band=0.2, moved={"orders": [500, 520], "users": [9, 10]})
         self.assertEqual(decide_rules.latency_keep(both), ("undecided", "nothing_compared"))
         one = compare(old, new, band=0.2, moved={"orders": [500, 520]})
-        self.assertEqual(decide_rules.latency_keep(one), ("kept", "latency_rule_held"))
+        # b, on a source that did not move, is compared: no query is named, and the typical query (b alone)
+        # got no faster, so nothing is kept.
+        self.assertEqual(decide_rules.latency_keep(one), ("undecided", "no_measured_gain"))
         self.assertEqual(decide_rules.latency_keep(one, aimed={"a"}), ("undecided", "data_moved"))
+        faster = compare(old, [new[0], result("b", 40, "s1", source="users")], band=0.2, moved={"orders": [500, 520]})
+        self.assertEqual(decide_rules.latency_keep(faster), ("kept", "latency_rule_held"))
 
     def test_a_source_that_could_not_be_counted_is_not_assumed_to_have_moved(self):
         self.assertEqual(qr.data_moved({"orders": None}, {"orders": 520}), {})
