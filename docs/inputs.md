@@ -170,6 +170,12 @@ return the contracts as `inferredContracts` (handle, columns, types, kinds), nev
   replica compiles every environment-bound handle against the runtime default until the binding
   push (I13) reaches it; I16 ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)) adds the
   version's environment-binding targets beside `contractLocation`.
+  A `contractLocation` must be under the environment's package storage or a
+  `contractLocationRoots` root ([configuration](configuration.md)); one that is not answers
+  `400 CONTRACT_LOCATION_NOT_ALLOWED` and nothing is read. A location recorded earlier that the
+  roots no longer admit (after the setting changed) is not refused: the version compiles live,
+  unchecked, with the warning `load-contract-unreadable`, whose detail says the roots no longer
+  admit it.
 - **Standalone,** with no host, Publisher keeps the contract in its own `publisher.db`, per version.
 
 **A contract is read input by input.** A release reads every `formatVersion` up to its own. An

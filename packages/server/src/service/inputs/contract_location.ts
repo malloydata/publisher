@@ -9,7 +9,11 @@
  * absolute path, holding the `contract` a publish answered (both forms).
  */
 
-import { BadRequestError, ContractLocationUnreadableError } from "../../errors";
+import {
+   BadRequestError,
+   ContractLocationNotAllowedError,
+   ContractLocationUnreadableError,
+} from "../../errors";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
@@ -192,7 +196,7 @@ function inObjectRoot(location: string, root: string): boolean {
 }
 
 /**
- * Refuse (400) a `contractLocation` outside a root this server owns or was
+ * Refuse (400 `CONTRACT_LOCATION_NOT_ALLOWED`) a `contractLocation` outside a root this server owns or was
  * configured with: its environment's package storage, and the
  * `contractLocationRoots` setting (gs://, s3:// prefixes and absolute
  * paths). A location a request names (a build manifest's included) is never
@@ -208,7 +212,7 @@ export async function assertContractLocationAllowed(
    allowed: { storageRoot: string; roots?: readonly string[] },
 ): Promise<string> {
    const refuse = (why: string): never => {
-      throw new BadRequestError(
+      throw new ContractLocationNotAllowedError(
          `\`contractLocation\` ${why}: it must be under this server's package storage or a configured contractLocationRoots root.`,
       );
    };

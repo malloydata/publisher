@@ -74,6 +74,7 @@ import {
    type ExtractDeclarationFinding,
    ExtractDeclarationsRefusedError,
    InputsGenerationStaleError,
+   ContractLocationNotAllowedError,
    CompileSupersededError,
    InputsRefusedError,
    InvalidModelPathError,
@@ -4756,11 +4757,16 @@ export class Environment {
                   code: errorCodeOf(error),
                },
             );
+            // A location the roots no longer admit (a contractLocationRoots
+            // change since it was recorded) says so, so an operator can tell
+            // it from one that holds nothing.
             return {
                load: {
                   capture: false,
                   unreadable:
-                     "the location its host recorded could not be read",
+                     error instanceof ContractLocationNotAllowedError
+                        ? "the location its host recorded is no longer one this server may read (it is outside its package storage and every contractLocationRoots root)"
+                        : "the location its host recorded could not be read",
                   ...(unchecked ? { uncheckedTypes: unchecked } : {}),
                },
             };

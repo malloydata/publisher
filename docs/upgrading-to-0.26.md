@@ -31,6 +31,8 @@ Nothing yet.
 | A `contractLocation` with nothing there, over the size limit, not UTF-8 JSON, JSON that is not a contract (a build manifest, `{}`), or a declared type the check cannot declare | `400 CONTRACT_UNREADABLE` | Unchanged | Nothing |
 | A binding-record push (`PUT …/versions/{v}/inputs`) of the record already applied, at its generation (a retry) | `409 INPUTS_GENERATION_STALE` | `200`, nothing applied again. The same generation with another record, or a lower one, is still a 409 | Treat the 200 as the retry's answer |
 | A load that newer binding records superseded while it compiled, three times in a row | `409` with no `reason` | `409 COMPILE_SUPERSEDED` | Retry on that reason |
+| A `contractLocation` outside the package storage and every `contractLocationRoots` root, or with a `.`/`..` segment, percent-encoding or a control character | `400` with no `reason` | `400 CONTRACT_LOCATION_NOT_ALLOWED` | Branch on the reason; name a location under an allowed root |
+| A version whose recorded `contractLocation` the roots no longer admit (after a `contractLocationRoots` change) | Compiled live, `load-contract-unreadable` saying only that the location could not be read | The same, its detail saying the roots no longer admit it | Restore the root, or name a location under one |
 | A stored table whose column reads now as a synonym of its recorded type (`INT8` for `BIGINT`) or a lossless widening of it, or, off Postgres, its collation in another case | `incompatible` (`column_retyped` or `collation_changed`): withdrawn, answered live or refused `load-table-withdrawn`, and rebuilt | Holds as built and keeps serving; a widening is reported as the warning `load-type-field-widened` on `/status` | Nothing |
 
 ## 3. Operators

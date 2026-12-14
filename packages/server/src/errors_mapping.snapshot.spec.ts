@@ -71,6 +71,7 @@ import {
    TableOwnershipError,
    BuildInstructionsInvalidError,
    ContractLocationUnreadableError,
+   ContractLocationNotAllowedError,
    ExtractCatalogUnreadableError,
    ExtractDeclarationsUnreadableError,
    ExtractDeclarationsRefusedError,
@@ -558,6 +559,13 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new ContractLocationUnreadableError(
             "No contract at gs://host/contracts/sales-1.0.0.json.",
+         ),
+   ],
+   [
+      "ContractLocationNotAllowedError",
+      () =>
+         new ContractLocationNotAllowedError(
+            "`contractLocation` is in no configured object-store root: it must be under this server's package storage or a configured contractLocationRoots root.",
          ),
    ],
    [

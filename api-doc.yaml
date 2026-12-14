@@ -2142,8 +2142,8 @@ paths:
             `contractLocationRoots` setting (a gs:// or s3:// prefix, or an
             absolute path), matched by whole path segments. Anything else, a
             `.` or `..` segment, percent-encoding, or a symlink leading out, is
-            refused with 400. It is read now, so one that holds no contract
-            (nothing there, over the size limit, not JSON, JSON that is not a
+            refused with 400 `CONTRACT_LOCATION_NOT_ALLOWED`. It is read now,
+            so one that holds no contract (nothing there, over the size limit, not JSON, JSON that is not a
             contract, or a contract whose declared type the check cannot
             declare; any other read failure, such as a permission denial or a
             timeout, is a 500) is refused with 400 `CONTRACT_UNREADABLE`. A
@@ -5672,7 +5672,8 @@ components:
             (docs/inputs.md, §2), holding the `contract` a publish returned:
             under this server's package storage or a root of the
             `contractLocationRoots` setting (anything else is refused with
-            400). It is read before anything is bound, so one that holds no
+            400 `CONTRACT_LOCATION_NOT_ALLOWED`). It is read before anything is
+            bound, so one that holds no
             contract (nothing there, over the size limit, not JSON, or JSON
             that is not a contract; any other read failure, such as a
             permission denial or a timeout, is a 500) is refused with 400
@@ -8185,9 +8186,10 @@ components:
             request names (a `manifestLocation` included) never widens where it
             may be. The load
             reads it in place of capturing its own, so every replica checks
-            against the same capture. Anything else is refused with 400. One
-            that holds no contract (nothing there, over the size limit, not
-            JSON, or JSON that is not a contract; any other read failure, such
+            against the same capture. Anything else is refused with 400
+            `CONTRACT_LOCATION_NOT_ALLOWED`. One that holds no contract (nothing
+            there, over the size limit, not JSON, or JSON that is not a
+            contract; any other read failure, such
             as a permission denial or a timeout, is a 500) is refused with 400
             `CONTRACT_UNREADABLE`, and nothing is published. A contract this
             release cannot fully decode (an input it cannot read, or a later
@@ -13448,14 +13450,27 @@ components:
             fully decode (an input it cannot read, or a later
             `formatVersion`) is never refused: that part compiles live with
             the warning `load-contract-unreadable`. Any other read failure (a
-            permission denial, a timeout) is a 500, and a malformed location,
-            or one outside the allowed roots, a 400 with no reason. Nothing
+            permission denial, a timeout) is a 500, a malformed location a 400
+            with no reason, and one outside the allowed roots 400
+            `CONTRACT_LOCATION_NOT_ALLOWED`. Nothing
             the request names is recorded, so a location recorded before
             stays in force: fix the location named (it must hold a contract a
             publish or capture load returned) and send again. When the
             recorded location can no longer be read either, run the capture
             load (`reload=true&strict=true`) and name the location of the
             contract it returns.
+
+            CONTRACT_LOCATION_NOT_ALLOWED, on a 400 from a placement
+            (publish), a dry run, a manifest bind or a reload that names a
+            `contractLocation`, means the location is not one this server may
+            read: it is outside its package storage and every
+            `contractLocationRoots` root, or it holds a `.` or `..` segment,
+            percent-encoding or a control character; the message says which.
+            Nothing is read or recorded. Name a location under an allowed
+            root. A location recorded earlier that the roots no longer admit
+            (after a `contractLocationRoots` change) is not refused: the
+            version compiles live, unchecked, with the warning
+            `load-contract-unreadable` saying so.
 
             BUILD_INSTRUCTIONS_INVALID, on a 400 from creating a
             materialization, means its body or build instructions are not a
@@ -13581,7 +13596,7 @@ components:
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
-            CONTRACT_UNREADABLE, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
+            CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,

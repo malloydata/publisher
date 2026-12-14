@@ -202,6 +202,11 @@ export type ErrorReason =
    // is there, it is over the size limit, or it is not a contract. A host
    // starts recovery on it: clear its record, capture again, send again.
    | "CONTRACT_UNREADABLE"
+   // 400: a `contractLocation` a request named is not where this server may
+   // read one: outside its package storage and every contractLocationRoots
+   // root, or with a `.`/`..` segment, percent-encoding or a control
+   // character. Not retried: name a location under an allowed root.
+   | "CONTRACT_LOCATION_NOT_ALLOWED"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
    // database's own table of that name is not the extract. Not retried.
@@ -1051,6 +1056,19 @@ export class BuildInstructionsInvalidError extends BadRequestError {
 export class ContractLocationUnreadableError extends BadRequestError {
    override get kind(): "contract_unreadable" {
       return "contract_unreadable";
+   }
+}
+
+/**
+ * A `contractLocation` outside where this server may read one (docs/
+ * inputs.md, §2): not under its package storage or a `contractLocationRoots`
+ * root, or holding a `.` or `..` segment, percent-encoding or a control
+ * character. 400 with `reason: CONTRACT_LOCATION_NOT_ALLOWED`; the message
+ * says why. Nothing is read.
+ */
+export class ContractLocationNotAllowedError extends BadRequestError {
+   override get kind(): "contract_location_not_allowed" {
+      return "contract_location_not_allowed";
    }
 }
 
@@ -3557,6 +3575,7 @@ type BadRequestKind =
    | "table_ownership"
    | "build_instructions_invalid"
    | "contract_unreadable"
+   | "contract_location_not_allowed"
    | "extract_target_refused"
    | "extract_refinement_refused"
    | "extract_timezone_refused"
@@ -3602,6 +3621,7 @@ interface ErrorByKind {
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
    contract_unreadable: ContractLocationUnreadableError;
+   contract_location_not_allowed: ContractLocationNotAllowedError;
    extract_target_refused: ExtractTargetRefusedError;
    extract_refinement_refused: ExtractRefinementRefusedError;
    extract_timezone_refused: ExtractTimezoneRefusedError;
@@ -3734,6 +3754,7 @@ const ERROR_CLASSES: {
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
    contract_unreadable: ContractLocationUnreadableError,
+   contract_location_not_allowed: ContractLocationNotAllowedError,
    extract_target_refused: ExtractTargetRefusedError,
    extract_refinement_refused: ExtractRefinementRefusedError,
    extract_timezone_refused: ExtractTimezoneRefusedError,
@@ -4075,6 +4096,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
             "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns.",
+         ],
+      },
+   },
+   contract_location_not_allowed: {
+      status: 400,
+      reason: "CONTRACT_LOCATION_NOT_ALLOWED",
+      // Raised by a host's route, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is a host's write, not a query: the contractLocation it names is outside where this server may read a contract. The message says why.",
+            "Name a location under this server's package storage or a contractLocationRoots root, with no . or .. segment, percent-encoding or control character. Nothing the request named was recorded.",
          ],
       },
    },

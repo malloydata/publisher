@@ -895,7 +895,7 @@ describe("a version's input contract, behind a host", () => {
          expectUnreadable(error, /^No contract at /);
       });
 
-      it("but not on a location outside where this server reads, which stays a plain 400", async () => {
+      it("but not on a location outside where this server reads, which answers 400 CONTRACT_LOCATION_NOT_ALLOWED", async () => {
          const env = await newEnvironment();
          await publish(env, source("1.0.0"));
          const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
@@ -909,7 +909,7 @@ describe("a version's input contract, behind a host", () => {
             );
          const answer = answered(error);
          expect(answer.status).toBe(400);
-         expect(answer.json.reason).toBeUndefined();
+         expect(answer.json.reason).toBe("CONTRACT_LOCATION_NOT_ALLOWED");
       });
    });
 
@@ -1278,6 +1278,33 @@ describe("where a contractLocation may point", () => {
                ),
             ).rejects.toBeInstanceOf(BadRequestError);
          },
+      );
+   });
+
+   it("compiles a recorded location the roots no longer admit live, with a warning that says so", async () => {
+      const kept = path.join(root, "host-contracts-recorded");
+      fs.mkdirSync(kept, { recursive: true });
+      const located = path.join(kept, "contract.json");
+      await withSettings(
+         { env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: kept } },
+         async () => {
+            const env = await newEnvironment();
+            const forms = (await publish(env, source("1.0.0"))).inputsAnswer()
+               .contract!;
+            fs.writeFileSync(located, JSON.stringify(forms));
+            const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+            await env.recordVersionContractLocation(PKG, row, located);
+         },
+      );
+      // The root is gone from the configuration: the recorded location is
+      // read no more, and the load says why.
+      const restarted = await version(await newEnvironment(), "1.0.0");
+      expect(restarted.getInputContract()).toBeUndefined();
+      const findings = restarted.getInputFindings();
+      expect(findings.map((f) => f.code)).toEqual(["load-contract-unreadable"]);
+      expect(findings[0].severity).toBe("warn");
+      expect(String(findings[0].detail?.reason)).toContain(
+         "contractLocationRoots",
       );
    });
 

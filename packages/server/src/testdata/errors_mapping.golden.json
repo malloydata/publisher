@@ -3197,6 +3197,42 @@
       ]
     }
   },
+  "ContractLocationNotAllowedError": {
+    "class": "ContractLocationNotAllowedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "`contractLocation` is in no configured object-store root: it must be under this server's package storage or a configured contractLocationRoots root.",
+        "reason": "CONTRACT_LOCATION_NOT_ALLOWED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "`contractLocation` is in no configured object-store root: it must be under this server's package storage or a configured contractLocationRoots root.",
+      "suggestions": [
+        "This is a host's write, not a query: the contractLocation it names is outside where this server may read a contract. The message says why.",
+        "Name a location under this server's package storage or a contractLocationRoots root, with no . or .. segment, percent-encoding or control character. Nothing the request named was recorded."
+      ],
+      "reason": "CONTRACT_LOCATION_NOT_ALLOWED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "`contractLocation` is in no configured object-store root: it must be under this server's package storage or a configured contractLocationRoots root.",
+      "suggestions": [
+        "This is a host's write, not a query: the contractLocation it names is outside where this server may read a contract. The message says why.",
+        "Name a location under this server's package storage or a contractLocationRoots root, with no . or .. segment, percent-encoding or control character. Nothing the request named was recorded."
+      ],
+      "reason": "CONTRACT_LOCATION_NOT_ALLOWED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractDescribeOriginRefusedError": {
     "class": "ExtractDescribeOriginRefusedError",
     "http": {
