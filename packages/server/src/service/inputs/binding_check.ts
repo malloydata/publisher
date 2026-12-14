@@ -201,7 +201,7 @@ function wording(
       case "load-type-field-remapped":
          return {
             message: `Source ${source} reads a column this release reads with another spelling of its type.`,
-            why: "A column in the version's inferred contract reads, on this release, as another spelling of the same type: a native-type synonym, another case, or another Malloy reading of one native type (a number kind, or a zoned timestamp). The table did not change; the release that captured the contract read it differently. Nothing is refused: the column is checked as this release reads it. Republish the version to capture the contract on this release.",
+            why: "A column in the version's inferred contract reads, on this release, as another spelling of the same type: a native-type synonym, another case, or another Malloy reading of one native type (a number kind, a zoned timestamp, or a type of its own for a column captured as `sql native`). The table did not change; the release that captured the contract read it differently. Nothing is refused: the column is checked as this release reads it. Republish the version to capture the contract on this release.",
          };
       case "load-type-field-precision":
          return {
@@ -584,8 +584,14 @@ export function checkInferred(
       const oneNativeType = native === "same" || native === "remapped";
       let release = native === "remapped";
       if (got.type !== want.type) {
-         // Another Malloy type over one native type, within its family.
-         if (oneNativeType && typeFamily(got.type) === typeFamily(want.type)) {
+         // Another Malloy type over one native type: within its family, or
+         // a `sql native` column this release reads as a type of its own
+         // (Malloy came to understand the native type).
+         if (
+            oneNativeType &&
+            (typeFamily(got.type) === typeFamily(want.type) ||
+               (want.type === "sql native" && got.type !== "sql native"))
+         ) {
             remapped.push(want.name);
          } else {
             mismatched.push(want.name);

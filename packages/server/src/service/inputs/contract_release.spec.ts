@@ -114,6 +114,33 @@ describe("a difference only a release's reading makes", () => {
       ).toEqual(REMAPPED);
    });
 
+   it("is reported as remapped: a sql native column this release reads as a type of its own", () => {
+      // A release that maps HUGEINT to a number reads the same column.
+      expect(
+         check(
+            "duckdb",
+            { type: "sql native", nativeType: "HUGEINT" },
+            { type: "number", numberKind: "bigint", nativeType: "hugeint" },
+         ),
+      ).toEqual(REMAPPED);
+      // Over another native type, it is a change.
+      expect(
+         check(
+            "duckdb",
+            { type: "sql native", nativeType: "HUGEINT" },
+            { type: "number", numberKind: "bigint", nativeType: "BIGINT" },
+         ),
+      ).toEqual(MISMATCH);
+      // With no native type read now, nothing shows the table is unchanged.
+      expect(
+         check(
+            "duckdb",
+            { type: "sql native", nativeType: "HUGEINT" },
+            { type: "number", numberKind: "bigint" },
+         ),
+      ).toEqual(MISMATCH);
+   });
+
    it("is reported as remapped: a nested raw type in another case or synonym", () => {
       const record = (raw: string) => ({
          name: "payload",

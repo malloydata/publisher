@@ -6896,7 +6896,8 @@ components:
             `load-type-field-widened`, `load-type-field-remapped` (warn: a
             column of an inferred contract reads, on this release, as another
             spelling of the same type, such as a native-type synonym or
-            another number kind over one native type; the table did not
+            another number kind or, for a column captured as `sql native`,
+            a type of its own over one native type; the table did not
             change, and the column is checked as this release reads it),
             `load-type-field-precision`,
             `load-table-missing`, `load-table-unreadable` (the read was
