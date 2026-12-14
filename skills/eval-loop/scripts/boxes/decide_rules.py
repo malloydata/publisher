@@ -310,6 +310,8 @@ REASONS: dict[str, tuple[str, str]] = {
     # the confirm check, undecided: a condition it reads could not be read (confirm_quality)
     "held_out_short": ("undecided", "a held-out question that passed every try before failed with the edits and "
                                     "had too few tries before to say it always passed"),
+    "held_out_unmeasured": ("undecided", "a held-out question that passed every try before got no verdict on "
+                                         "any try with the edits"),
     "score_unread": ("undecided", "the confirm check could not read whether the score rose"),
     # quality, undecided
     "more_runs": ("undecided", "more tries are needed before the keep rule can say"),
@@ -503,6 +505,12 @@ def confirm_quality(r: dict[str, Any], *, search_kept: bool) -> dict[str, Any]:
                       more tries of each on the model before the edits would
                       settle it (the keep rule's `heldOutShort`): R decide
                       runs them, inside the limit on rerun rounds.
+      held_out_unmeasured  a held-out question passed every try before and
+                      got no verdict on any try with the edits (the keep
+                      rule's `heldOutUnmeasured`). The holdout rule reads
+                      fails, so it says "none failed": nothing says the
+                      question held. More of the same tries measure nothing,
+                      so none is asked: an agent reads why each was void.
       doubted_golden  the holdout or the score hinges on a golden the judge
                       doubted with the edits: a person repairs it first.
       regressions     (edits kept at search) a question that passed every try
@@ -531,6 +539,14 @@ def confirm_quality(r: dict[str, Any], *, search_kept: bool) -> dict[str, Any]:
         return {"result": "dropped", "reason": "score_rises", "detail": f"score rises: {rises_why}"}
     # Then a condition that could not be read: undecided, with what is missing.
     doubted = bool(r.get("doubtedGoldens"))
+    void = sorted(r.get("heldOutUnmeasured") or [])
+    if void:
+        n = len(void)
+        return {"result": "undecided", "reason": "held_out_unmeasured",
+                "detail": (f"{n} held-out question{'' if n == 1 else 's'} passed every try before and got no verdict "
+                           f"on any try with the edits, so nothing says {'it' if n == 1 else 'they'} held "
+                           f"({', '.join(void)}): an agent reads why each try was void, then the confirm check is "
+                           f"measured again")}
     if held is not True:
         short = {q: int(n) for q, n in (r.get("heldOutShort") or {}).items()}
         if doubted and not short:

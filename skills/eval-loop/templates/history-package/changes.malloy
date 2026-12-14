@@ -294,6 +294,7 @@ source: candidate_status is candidate_as_stored extend {
       pick 'with every kept edit the score rose on every question and no held-out question broke' when orr.outcome_reason = 'confirm_held'
       pick 'its answer check also measured edits kept at search and lost a question that passed before: nothing tells which edit lost it' when orr.outcome_reason = 'lost_with_search_edits'
       pick 'a held-out question that passed every try before failed with the edits and had too few tries before to say it always passed' when orr.outcome_reason = 'held_out_short'
+      pick 'a held-out question that passed every try before got no verdict on any try with the edits' when orr.outcome_reason = 'held_out_unmeasured'
       pick 'the confirm check could not read whether the score rose' when orr.outcome_reason = 'score_unread'
       pick 'more tries are needed before the keep rule can say' when orr.outcome_reason = 'more_runs'
       pick 'its targets had too few tries' when orr.outcome_reason = 'targets_tried'

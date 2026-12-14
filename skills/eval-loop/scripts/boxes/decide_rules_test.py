@@ -265,6 +265,24 @@ class DecideQuality(unittest.TestCase):
                                           "on the model before the edits would settle it (h)")
         self.assertEqual(dr.REASONS["held_out_short"][0], "undecided")
 
+    def test_a_held_out_question_with_no_verdict_with_the_edits_is_undecided_never_kept(self):
+        # It passed every try before and every try with the edits was void (out of turns, say): nothing says
+        # it held. The holdout rule read "none failed", and a confirm of edits kept at an answer check said kept.
+        from boxes import keep_answer
+        r = self.reviewers_case(base_h=(3, 0, 3), cand_h=(0, 0, 0), measured={"w": 2, "h": 2})
+        self.assertIs(r["rules"][keep_answer.HOLDOUT_RULE]["ok"], True)
+        self.assertEqual(r["heldOutUnmeasured"], ["h"])
+        for search_kept in (True, False):
+            d = dr.confirm_quality(r, search_kept=search_kept)
+            self.assertEqual((d["result"], d["reason"]), ("undecided", "held_out_unmeasured"), search_kept)
+            self.assertEqual(d["detail"], "1 held-out question passed every try before and got no verdict on any "
+                                          "try with the edits, so nothing says it held (h): an agent reads why "
+                                          "each try was void, then the confirm check is measured again")
+        self.assertEqual(dr.REASONS["held_out_unmeasured"][0], "undecided")
+        # A held-out question that broke still drops them, whatever else was not measured.
+        both = {**r, "rules": {**r["rules"], keep_answer.HOLDOUT_RULE: {"ok": False, "detail": "h2"}}}
+        self.assertEqual(dr.confirm_quality(both, search_kept=False)["result"], "dropped")
+
     def test_the_missing_tries_settle_it_either_way(self):
         # One more base try: a third pass makes it a stable pass that broke; a fail shows it was never stable.
         broke = dr.confirm_quality(self.reviewers_case(base_h=(3, 0, 3)), search_kept=False)

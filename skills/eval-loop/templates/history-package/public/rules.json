@@ -369,6 +369,10 @@
    "result": "undecided",
    "words": "a held-out question that passed every try before failed with the edits and had too few tries before to say it always passed"
   },
+  "held_out_unmeasured": {
+   "result": "undecided",
+   "words": "a held-out question that passed every try before got no verdict on any try with the edits"
+  },
   "keep_rule_held": {
    "result": "kept",
    "words": "its targets passed and the working questions passed more often with it and no rule failed"

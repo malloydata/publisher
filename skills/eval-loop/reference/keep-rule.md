@@ -182,6 +182,10 @@ missing.
   question broke and the edits are dropped. A fail means it never always
   passed. Still short after 2 rounds, it stays undecided. You see the ids and
   the counts, never the answers.
+- A held-out question passed every try before and got no verdict on any try
+  with the edits (`held_out_unmeasured`). Nothing says it held, and more of
+  the same tries measure nothing: read why each try was void, then measure
+  the confirm check again.
 - The holdout or the score hinges on a doubted golden (`doubted_golden`): a
   person repairs it first.
 - Whether the score rose could not be read (`score_unread`), or, for edits

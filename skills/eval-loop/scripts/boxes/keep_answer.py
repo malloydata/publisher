@@ -448,6 +448,9 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
             "noise": noise, "regressions": regressions, "unstableOnBoth": unstable_both,
             "heldOutBroke": [x.split(" (")[0] for x in holdout_regressions],
             "heldOutShort": short_tries,
+            # Each held-out question that passed every try before and got no verdict on any try with the
+            # edit: the holdout rule reads only fails, so it cannot say such a question held.
+            "heldOutUnmeasured": sorted(q for q in unmeasured if split.get(q) == "holdout"),
             "unstableAtBase": unstable_words,
             "targetsFixed": solved, "testCasesLeftOut": len(held_out), "targets": targets,
             "notDevTargets": not_dev,
