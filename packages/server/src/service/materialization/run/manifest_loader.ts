@@ -239,7 +239,6 @@ const TRANSIENT_S3_NAMES = new Set([
    "SlowDown",
    "InternalError",
    "RequestTimeout",
-   "RequestTimeTooSkewed",
    "ThrottlingException",
    "TimeoutError",
 ]);

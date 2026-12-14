@@ -14,7 +14,8 @@ function isOperationalPath(req: Request): boolean {
    return (
       req.path === "/metrics" ||
       req.path.startsWith("/health") ||
-      req.path === "/api/v0/status"
+      req.path === "/api/v0/status" ||
+      req.path === "/api/v0/status/"
    );
 }
 

@@ -682,6 +682,13 @@ describe("isTransientManifestFetchError", () => {
       ],
       ["a plain error", new Error("boom")],
       ["not an error", "boom"],
+      [
+         "a clock skew (S3 RequestTimeTooSkewed), which a retry meets again",
+         Object.assign(new Error("skewed"), {
+            name: "RequestTimeTooSkewed",
+            $metadata: { httpStatusCode: 403 },
+         }),
+      ],
    ])("does not read %s as transient", (_label, error) => {
       expect(isTransientManifestFetchError(error)).toBe(false);
    });

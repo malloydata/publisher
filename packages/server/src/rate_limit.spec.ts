@@ -49,6 +49,7 @@ describe("rateLimitMiddleware", () => {
       const app = appWith(1);
       for (let i = 0; i < 3; i++) {
          expect((await request(app).get("/api/v0/status")).status).toBe(200);
+         expect((await request(app).get("/api/v0/status/")).status).toBe(200);
       }
       expect((await request(app).get("/api/v0/environments")).status).toBe(200);
       expect((await request(app).get("/api/v0/environments")).status).toBe(429);
