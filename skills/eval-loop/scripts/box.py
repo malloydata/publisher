@@ -40,6 +40,7 @@ and is tried several times a side, so its scorecards are pooled:
   python3 box.py measure   --instrument answer --record <dir> --workload <id> --subject <id> --run <run>
   python3 box.py compare   --record <dir> --base <sc> [--base <sc> ...] --candidate <sc> [--candidate ...]
   python3 box.py decide    --record <dir> --comparison <id> --candidate <id> [--final] [--explanation "..."]
+                           [--confirm [--search-kept]]
 
 Each step prints one line: what it wrote and its id. There is no workflow
 state: the record (`--record`, a folder of record.py's CSV batches) is the
@@ -516,6 +517,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="answer instrument: no more reruns; what is short of tries stays undecided")
     x.add_argument("--explanation", default=None,
                    help="answer instrument: the written reason a trigger asks for before it is kept")
+    x.add_argument("--confirm", action="store_true",
+                   help="answer instrument: decide by the confirm check's rule (the kept edits together, on every "
+                        "question, against the baseline check), not the keep rule")
+    x.add_argument("--search-kept", dest="search_kept", action="store_true",
+                   help="with --confirm: every edit it confirms was kept at its search check, so it shows no harm "
+                        "(no question lost) where another edit shows its gain (the score rises)")
     x = p("subject")
     x.add_argument("--subject", default=None, help="the Subject to serve again")
     x.add_argument("--candidate", default=None, help="or a Candidate, applied to its base Subject")

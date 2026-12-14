@@ -45,12 +45,12 @@ source: search_card_first is search_card_counts -> {
 #(doc) The newest search Decision made on each Comparison. A search decision and an answer decision share a candidate id, so only decisions of the search instrument are read.
 source: search_decision is decision -> {
   where: instrument = 'search'
-  group_by: comparison_id, decision_id, `at`, result, reason, explanation, failed_rules, regressions,
+  group_by: comparison_id, decision_id, `at`, result, reason, detail, failed_rules, regressions,
     loop_base_found, loop_base_items, loop_lost, bar_reached
   calculate: nth is row_number() { partition_by: comparison_id; order_by: `at` desc }
 } -> {
   where: nth = 1
-  select: comparison_id, decision_id, `at`, result, reason, explanation, failed_rules, regressions,
+  select: comparison_id, decision_id, `at`, result, reason, detail, failed_rules, regressions,
     loop_base_found, loop_base_items, loop_lost, bar_reached
 }
 
@@ -101,7 +101,7 @@ source: search_check_facts is search_check_rows -> {
     base_later_search is b.later_search, base_listing is b.listing, base_never is b.never, base_undecided is b.undecided,
     base_no_route is b.no_route, base_ranked_by is b.ranked_by,
     base_working_found_share is b.working_found_share,
-    d.decision_id, decided_at is d.`at`, d.result, reason_code is d.reason, d.explanation, d.failed_rules,
+    d.decision_id, decided_at is d.`at`, d.result, reason_code is d.reason, d.detail, d.failed_rules,
     items_lost_list is d.regressions, d.loop_base_found, d.loop_base_items, d.loop_lost,
     bar_reached is d.bar_reached ?? false, le.last_event, answer_reason_code is le.last_reason
   aggregate: answer_runs is paid.count()
@@ -182,7 +182,7 @@ source: search_checks is search_check_compared extend {
       working_found, working_found_share, ladder,
       base_scorecard_id, base_working_found, base_working_items, base_first_search, base_later_search, base_listing,
       base_never, base_undecided, base_no_route, base_ranked_by,
-      items_gained, items_lost, items_lost_list, result, reason_code, explanation, failed_rules,
+      items_gained, items_lost, items_lost_list, result, reason_code, detail, failed_rules,
       decided_at, answer_checked, answer_reason_code, bar_reached, loop_base_found, loop_base_items, loop_lost
     order_by: started_at, run_id
     limit: 5000

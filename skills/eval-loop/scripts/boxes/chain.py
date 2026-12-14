@@ -45,7 +45,31 @@ def run_scorecard(set_dir: pathlib.Path, run_dir: pathlib.Path, w: values.Worklo
     by = score_answer.scorer(m)
     routes = st.routes_of(None, s.id) if st is not None else None
     routes = routes or pin.routes(set_dir, w, s)
-    return m, score_answer.score(m, k, w, by, routes=routes), by
+    # A model version nobody wrote routes for has none: a Scorecard never names a Routes value that holds
+    # nothing, because no row would hold it and the Scorecard could not be made again (box.py redo).
+    return m, score_answer.score(m, k, w, by, routes=routes if routes.items else None), by
+
+
+def keep_scorecard(st: box_store.Store, m: values.Measurement, sc: values.Scorecard, by: values.Scorer,
+                   s: values.Subject, w: values.Workload, run_id: str) -> None:
+    """Store a Scorecard the record does not hold yet, with what it came from
+    (its Scorer, and its Measurement, Subject and Workload when they are not
+    there either). accept.py reads each run again when it decides, with the
+    goldens as they are then, so the Scorecard it decided on can differ from
+    the one `R measure` stored (a golden repaired since): the decision's
+    Comparison names this one, and it must be in the record."""
+    if st.rows("scorecard", scorecard_id=sc.id):
+        return
+    if not any(r.get("goldens_version") == w.goldens_version for r in st.rows("workload", workload_id=w.id)):
+        st.write_workload(w)
+    if not st.rows("subject", subject_id=s.id):
+        st.write_subject(s)
+    if not st.rows("measurement", measurement_id=m.id):
+        # Under its own id, not the run's name: the workflow's row for the run stays the one R measure wrote.
+        st.write_measurement(m, s, w, searches=False)
+    if not st.rows("scorer", scorer_id=by.id):
+        st.write_scorer(by)
+    st.write_scorecard(sc)
 
 
 def answer_run(st: box_store.Store, set_dir: pathlib.Path, run_dir: pathlib.Path,

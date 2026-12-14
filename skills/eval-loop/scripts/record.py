@@ -446,9 +446,6 @@ BASE_KINDS = ("beside", "same_run", "baseline")
 # question or key changed), or read only to look for regressions.
 DECISION_RESULTS = decide_rules.OUTCOMES
 DECISION_ROLES = ("target", "unstable", "regression", "held", "set_aside", "other")
-# The statistic a decision row stores: the rise in the pass rate over every
-# working question both sides scored.
-DECISION_RULE = "dev_pass_rate_rises"
 # What a question did in a decision's score: passed a larger share of its
 # tries with the candidate, a smaller one, the same, or was not in it.
 DECISION_MOVES = ("gained", "lost", "same", "")
@@ -790,23 +787,34 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     # explanation. The app reads these, never working the rule out again.
     "decision": (("candidate_id", "round"), [
         ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        # `rule`: the keep rule's own name (the answer run's is
+        # decide.ANSWER_RULE_NAME, the confirm check's decide.CONFIRM_RULE_NAME).
         ("round", "integer", V), ("at", "timestamp", V), ("rule", "varchar", V),
-        # `reason`: a code of decide_rules.REASONS for R decide; for a boxes
-        # Decision, the name of its first condition that failed or could not
-        # be read (boxes/store.decision_reason). A kept decision has one too
-        # (decide_rules.KEPT_REASON): every decision ends with a reason.
+        # `reason`: the Decision's reason code (boxes/decide.reason_code): a
+        # code of decide_rules.REASONS, the same for every caller. A kept
+        # decision has one too (decide_rules.KEPT_REASON): every decision ends
+        # with a reason.
         ("result", "varchar", DECISION_RESULTS), ("reason", "varchar", V),
         ("statistic", "double", V), ("failed_rules", "varchar", V),
         ("base_failed", "integer", V), ("base_attempts", "integer", V),
         ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V),
         ("gained", "integer", V), ("lost", "integer", V), ("net", "integer", V),
+        # `explanation`: the reason a person or agent wrote when the rule
+        # asked for one. The rule's own words are `detail`.
         ("regressions", "varchar", V), ("explain_triggers", "varchar", V), ("explanation", "varchar", V),
-        # A Decision the boxes made: its id, the Comparison it read, the
-        # instrument, and the keep rule, each condition's outcome and the
-        # aimed items, as JSON.
+        # Every decision is a Decision, written by one function
+        # (boxes/store.Store.write_decision): its id, the Comparison it read
+        # ("" when there was none to read), the instrument, and the keep rule
+        # whole, each condition's outcome and the aimed items, as JSON.
         ("decision_id", "varchar", V), ("comparison_id", "varchar", V),
         ("instrument", "varchar", (*BOX_INSTRUMENTS, "")), ("rule_json", "varchar", V),
         ("conditions_json", "varchar", V), ("aims_json", "varchar", V),
+        # The version of the rule that decided it (the rule's own `version`),
+        # so a resume and R candidate --reopen read it from the record; the
+        # rule's own words for the result; and the items the Decision counted
+        # lost, as JSON (for an answer decision `regressions` is the keep
+        # rule's list, so the Decision's own list is kept here).
+        ("rule_version", "integer", V), ("detail", "varchar", V), ("lost_json", "varchar", V),
         # R decide's reading of each question of the Comparison it decided on
         # (`comparison_id`), as JSON: its role (DECISION_ROLES), what it did in
         # the score (DECISION_MOVES), and, when it undoes an earlier kept edit,
@@ -1402,7 +1410,7 @@ STORED_TEXT = {("candidate", "title"): 200, ("candidate", "summary"): 2000, ("st
                ("answer_override", "reason"): 500, ("build", "error"): 1000,
                ("tool_call", "arguments"): 16000, ("tool_call", "error"): 4000,
                ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
-               ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("candidate", "why"): 2000, ("candidate", "attested_source"): 500,
+               ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("decision", "detail"): 8000, ("candidate", "why"): 2000, ("candidate", "attested_source"): 500,
                ("candidate", "overfit_why"): 1000,
                ("workflow", "caveat"): 2000, ("set_audit", "skip_reason"): 2000,
                ("set_audit", "label"): 400, ("candidate_event", "reason"): 1000,
@@ -3594,6 +3602,11 @@ def resume(a) -> int:
                 "decided": decided or (None if ids or ck["verdict"] != "VALID" else "dropped"),
                 # The reruns it already paid for (confirm_reruns), so no round is paid for twice.
                 **({k: v for k, v in confirm_reruns[int(n)].items() if v} if int(n) in confirm_reruns else {})}
+            # A confirm check R decide left undecided is a stored decision (decide_confirm): R show says
+            # "not confirmed" at once, without R decide running again.
+            left = undecided_confirm(R.get("decision") or [], ids, started(ck))
+            if st["confirm"] and not st["confirm"].get("decided") and left:
+                st["confirm"]["undecided"] = {**left, "rounds": int(st["confirm"].get("rounds") or 0)}
     # What this run repaired (a hold or a retirement is not a repair) and
     # what it holds for a person: each question's newest key row of the run.
     newest: dict[str, dict] = {}
@@ -3669,6 +3682,27 @@ def resume(a) -> int:
     return 0
 
 
+def undecided_confirm(decisions: list[dict], ids: list[str], since) -> dict | None:
+    """What the newest decision of the confirm check's rule (decide.CONFIRM_RULE_NAME) says of the edits
+    `ids`, when it left them undecided: its reason code and its words. None when the newest one kept or
+    dropped them, or there is none since the check's runs started (`since`)."""
+    from boxes import decide as decide_box
+    mine = [d for d in decisions if d.get("rule") == decide_box.CONFIRM_RULE_NAME and d.get("candidate_id") in ids
+            and (since is None or (parse_at(d.get("at")) or since) >= since)]
+    if not mine:
+        return None
+    last = max(mine, key=lambda d: (parse_at(d.get("at")) or datetime.datetime.min.replace(
+        tzinfo=datetime.timezone.utc), int(d.get("round") or 0)))
+    if last.get("result") != "undecided":
+        return None
+    try:
+        said = "; ".join(x.get("detail") or "" for x in json.loads(last.get("conditions_json") or "[]")
+                         if x.get("held") is None)
+    except ValueError:
+        said = ""
+    return {"reason": last.get("reason") or "", "detail": said or last.get("detail") or ""}
+
+
 def rebuild_candidates(st: State, R: dict[str, list[dict]], events: dict[str, dict[str, dict]]) -> None:
     """Rebuild, on resume, what R decide reads of each candidate and nothing else holds: the runs it is
     compared with, and the round its next decision is. From the record:
@@ -3682,7 +3716,8 @@ def rebuild_candidates(st: State, R: dict[str, list[dict]], events: dict[str, di
     - `max_rounds`, for a reopened candidate: the round it was reopened into and the usual rerun rounds
       after it.
     - an open round of reruns, from the decision that asked for it (`rerun_plan_json`) and the reruns of
-      that round that finished: R measure --rerun goes on with the ones left."""
+      that round that finished: R measure --rerun goes on with the ones left.
+    - the version of the keep rule that decided it (`rule_version` on its newest decision)."""
     checks = st.get("checks") or {}
     # A candidate's own reruns on its base are `candidate_run` rows of role baseline too: they are its
     # reruns (c["reruns"]), read beside its base, never part of it.
@@ -3691,9 +3726,11 @@ def rebuild_candidates(st: State, R: dict[str, list[dict]], events: dict[str, di
     for r in R.get("candidate_run") or []:
         if r.get("role") == "baseline" and (r["candidate_id"], r["run_id"]) not in own:
             base_of.setdefault(r["candidate_id"], []).append(r["run_id"])
+    from boxes import decide as decide_box
     decided: dict[str, list[dict]] = {}
     for d in R.get("decision") or []:
-        if (d.get("instrument") or "answer") == "answer" and str(d.get("round") or "").lstrip("-").isdigit():
+        # The keep rule's own decisions: the confirm check and the covered edits store theirs under their rule.
+        if d.get("rule") == decide_box.ANSWER_RULE_NAME and str(d.get("round") or "").lstrip("-").isdigit():
             decided.setdefault(d["candidate_id"], []).append(d)
     done: dict[tuple[str, int, str], int] = {}
     for c in st.cands().values():
@@ -3715,6 +3752,10 @@ def rebuild_candidates(st: State, R: dict[str, list[dict]], events: dict[str, di
         if not ds:
             continue
         last = ds[-1]
+        # The version of the keep rule that decided it, from the decision itself: R candidate --reopen
+        # says "the keep rule changed" only when it did.
+        if str(last.get("rule_version") or "").isdigit():
+            c["rule_version"] = int(last["rule_version"])
         ro = parse_at((events.get(c["id"], {}).get("reopened") or {}).get("at"))
         at = parse_at(last.get("at"))
         reopened = ro is not None and (at is None or ro >= at)
@@ -6735,7 +6776,8 @@ def measure_search(a, st: State) -> int:
         st["search_screened"] = True
         st["base_candidate"] = cid
     else:
-        event(a, st, cid, "undecided", reason="search_undecided")
+        # The reason is the Decision's own (decide.reason_code), as the row holds it.
+        event(a, st, cid, "undecided", reason=box_store.decision_reason(d))
         cand["last"] = "undecided"
         notes(a, cid, f"Undecided at the search check ({moved}): {d.reason}")
     st.save()
@@ -10184,7 +10226,7 @@ def cmd_decide(a) -> int:
     words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in cand_dirs for w in ("--run", d)),
              *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none", "--targets", targets,
              "--no-record", "--rules-only", "--result", str(result), *(["--final"] if final else []),
-             "--first-pin", str(first_pin(a, st))]
+             "--first-pin", str(first_pin(a, st)), *accept_record(a, st)]
     rc, out = call(words, a.env_file, capture=True)
     if rc not in (0, 1, 4, 5):
         sys.stderr.write(out)
@@ -10192,26 +10234,26 @@ def cmd_decide(a) -> int:
                       "read its message above; usually a run to measure again, or a rerun served "
                       "the wrong model")
     r = read_result(result)
-    # The one quality decision (decide_rules.decide_quality), as improve mode
-    # makes it too: the checks, the rule, the triggers and the flip trigger.
-    flips = flip_questions(a, st, c, r) if r.get("result") == "kept" else {}
-    d = decide_rules.decide_quality(r, checks=(("the baseline check", bck["verdict"]),
-                                               ("the candidate's check", cck["verdict"])),
-                                    flips=flips, explanation=(a.explain or "").strip() or None)
-    # Edits kept at search beneath it, which its check of every question
-    # covered: kept when that check lost no question (decide_rules.confirm_quality).
-    # Nothing tells which edit lost a question, so a loss drops this one too.
+    # The one quality decision, made as every caller makes it (boxes/decide.decide over the Comparison
+    # accept read, with the keep rule's reading of it): the rule, the triggers that ask for a written
+    # reason, the flip trigger over the earlier kept edits, and, when its check also measured edits kept
+    # at search beneath it, that those lost no question (nothing tells which edit lost one, so a loss
+    # there drops this one too). Both checks are VALID and no held-out golden was read: refused above.
     covered = [x for _, x in kept_quality(st) if x["id"] in (c.get("covers") or [])]
-    sd = None
-    if covered and d["reason"] != "more_runs":
-        sd = decide_rules.confirm_quality(r, search_kept=True)
-        if sd["result"] == "dropped" and d["result"] != "dropped":
-            d = {**d, "result": "dropped", "reason": "lost_with_search_edits", "detail": sd["detail"]}
+    dec, c_value = quality_decision(
+        a, st, c["id"], r, [t for t in targets.split(",") if t],
+        decide_box_rule=lambda box: box.answer_rule(
+            final=final, explanation=(a.explain or "").strip(), earlier=earlier_kept(a, st, c),
+            covers=[x["id"] for x in covered], extra=box.keep_answer.extra_rules(r)))
+    d = decision_said(dec)
+    from boxes import keep_answer
+    fired, flips = keep_answer.fired(r, dec.rule["conditions"][0]["params"]) if r.get("result") == "kept" \
+        else ({}, {})
     # The keep rule's lines, when they are this decision's: set aside by the
     # rule of the edits beneath it, they would say kept or undecided.
     if d["reason"] != "lost_with_search_edits":
         sys.stderr.write(out)
-    explain = d["explain"] if r.get("result") == "kept" and d["reason"] != "lost_with_search_edits" else {}
+    explain = fired if d["reason"] != "lost_with_search_edits" else {}
     if d["reason"] == "needs_reason":
         sc = r.get("score") or {}
         # A lot of movement hands over every question gained and lost (the
@@ -10235,12 +10277,22 @@ def cmd_decide(a) -> int:
     if rc in (0, 1, 5):
         siblings(a, st, c)
     aside = set_aside_findings(a, st, c, base, r)
-    if d["reason"] == "more_runs":
-        d = {**d, "rerun_plan": rerun_plan_of(r, rounds + 1)}  # stored with the decision that asks for it
-    write_decision(a, st, c["id"], rounds, result, d, explain=explain, flips=flips,
-                   explanation=(a.explain or "").strip() if d["result"] == "kept" else "", findings=aside)
+    # The edits kept at search beneath it, decided by the rule of their answer check (the confirm rule,
+    # over the same Comparison): not read while the keep rule waits for reruns.
+    sdecs = [] if not covered or d["reason"] == "more_runs" else [
+        quality_decision(a, st, x["id"], r, [t for t in targets.split(",") if t],
+                         decide_box_rule=lambda box: box.confirm_rule(search_kept=True, final=final))[0]
+        for x in covered]
+    sd = decision_said(sdecs[0]) if sdecs else None
+    titles = {x.get("candidate_id"): x.get("title") for x in stored_rows(a, "candidate")} if flips else {}
+    store_decision(a, st, dec, c_value, r, round_=rounds, batch=f"{c['id']}_d{rounds}{resumed_tag(st)}",
+                   rerun_plan=rerun_plan_of(r, rounds + 1) if d["reason"] == "more_runs" else None,
+                   questions={q: {"flip_title": titles.get(flip_cid(flips.get(q))) or None, "finding": aside.get(q)}
+                              for q in {*flips, *aside}})
+    for x in sdecs:
+        store_decision(a, st, x, c_value, r)
     # What decided it, so R candidate --reopen can tell when that changed.
-    c["rule_version"] = int(r.get("ruleVersion") or 1)
+    c["rule_version"] = int(dec.rule.get("version") or 1)
     if d["reason"] != "more_runs":
         record_change(a, st, c)
     if d["result"] == "kept":
@@ -10335,7 +10387,8 @@ def split_words(c: dict, r: dict) -> str:
 
 def decide_covered(a, st: State, c: dict, covered: list[dict], sd: dict, r: dict) -> None:
     """The edits kept at search that candidate c's answer check covered,
-    decided by the rule of their answer check (sd, decide_rules.confirm_quality):
+    decided by the rule of their answer check (sd: the confirm rule's
+    Decision as R says it, decide.confirm_rule, stored by cmd_decide):
     kept when it lost no question, whatever became of c. Otherwise every edit
     it measured is dropped, and the conductor finds the one at fault by
     confirming them again in parts (reference/keep-rule.md, "Reopening a
@@ -10873,12 +10926,13 @@ def read_result(result: pathlib.Path) -> dict:
         return {}
 
 
-def flip_questions(a, st: State, c: dict, r: dict) -> dict[str, str]:
-    """The flip trigger (keep_answer.flips) over the earlier kept edits of
-    the same target, read from the stored decision rows: this run's in
-    <out>, and with local storage every earlier run's. An edit dropped
-    after it was kept (at a confirm check) does not count. Returns {qid:
-    words naming the earlier candidate}."""
+def earlier_kept(a, st: State, c: dict) -> dict[str, dict[str, str]]:
+    """What the flip trigger reads (keep_answer.flips): each question an
+    earlier kept edit of the same target gained, and each it lost or
+    regressed, with that edit's id, from the stored decision rows of the keep
+    rule: this run's in <out>, and with local storage every earlier run's.
+    An edit dropped after it was kept (at a confirm check) does not count.
+    The answer rule carries it as data (decide.answer_rule's `earlier`)."""
     cid, target = c["id"], st.get("target")
     rejected = {e.get("candidate_id") for e in stored_rows(a, "candidate_event") if e.get("event") == "dropped"}
     kept = {(d.get("candidate_id"), str(d.get("round"))) for d in quality_decisions(a)
@@ -10903,8 +10957,7 @@ def flip_questions(a, st: State, c: dict, r: dict) -> dict[str, str]:
             fixed[q["qid"]] = q["candidate_id"]
         elif moved == "lost" or q.get("role") == "regression":
             broke[q["qid"]] = q["candidate_id"]
-    from boxes import keep_answer
-    return keep_answer.flips(fixed, broke, r.get("questions") or [])
+    return {"gained": fixed, "lost": broke}
 
 
 def siblings(a, st: State, c: dict) -> None:
@@ -10946,51 +10999,59 @@ def set_aside_findings(a, st: State, c: dict, base: list[str], r: dict) -> dict[
     return {q: f.id for q, f in found.items()}
 
 
-def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path, d: dict,
-                   explain: dict | None = None, flips: dict | None = None, explanation: str = "",
-                   findings: dict | None = None) -> None:
-    """The keep rule's result for one round (`d`, decide_rules.decide_quality
-    over accept.py's --result): the Comparison accept decided on, and a
-    `decision` row naming it, with its reading of each question. `findings`
-    names the finding of each question set aside as unstable."""
-    from boxes import store as box_store, values
-    r = read_result(result)
-    if d.get("result") not in DECISION_RESULTS:
-        return
+def accept_record(a, st: State) -> list[str]:
+    """What tells eval.py accept to store the Scorecards it reads in this run's record, under its target and
+    workflow run: the Comparison it decides on then names values the record holds."""
+    return ["--record", str(a.out), "--record-target", str(st.get("target") or ""), "--record-run", st.wf]
+
+
+def quality_decision(a, st: State, cid: str, r: dict, aims: list[str], decide_box_rule):
+    """One quality Decision of candidate `cid`, made as every caller makes it
+    (boxes/decide.decide): the rule `decide_box_rule` gives (the answer keep
+    rule, or the confirm check's) over the pooled Comparison accept read and
+    wrote into its result `r`, with the keep rule's reading of it (`r`
+    itself). The rule's version is the reading's (`ruleVersion`): the rule
+    that read the runs is the one that decided. Returns the Decision and the
+    Comparison. R reads a quality result here and nowhere else."""
+    from boxes import decide as decide_box, values
     compared = r.get("comparison")
-    comparison_id = box_store.Store(a.out, st.get("target") or "", quiet=False, workflow_run_id=st.wf) \
-        .write_comparison(values.Comparison(**compared)) if compared else ""
-    ev = r.get("evidence") or {}
-    sc = r.get("score") or {}
-    explain = explain if explain is not None else (r.get("explain") or {})
-    flips = flips or {}
-    titles = {c.get("candidate_id"): c.get("title") for c in stored_rows(a, "candidate")} if flips else {}
-    batch = f"{cid}_d{round_}{resumed_tag(st)}"
-    questions = [{
-        "qid": q["qid"], "role": q.get("role") if q.get("role") in DECISION_ROLES else "other",
-        "moved": q.get("moved") if q.get("moved") in DECISION_MOVES else "",
-        "flip": flip_cid(flips.get(q["qid"])),
-        "flip_title": titles.get(flip_cid(flips.get(q["qid"]))) or None,
-        "finding": (findings or {}).get(q["qid"]) or None}
-        for q in r.get("questions") or [] if q.get("qid")]
-    write(a.out, "decision", batch, [{
-        **base_row(st), "candidate_id": cid, "round": round_, "at": now(), "rule": DECISION_RULE,
-        "instrument": "answer",
-        "result": d["result"], "reason": d.get("reason") or "", "statistic": sc.get("rise"),
-        "failed_rules": ",".join(d.get("failed") or []),
-        "base_failed": ev.get("baselineFailures"), "base_attempts": ev.get("baselineAttempts"),
-        "candidate_failed": ev.get("candidateFailures"), "candidate_attempts": ev.get("candidateAttempts"),
-        "gained": len(sc.get("gained") or []) if sc else None, "lost": len(sc.get("lost") or []) if sc else None,
-        "net": sc.get("net"),
-        "regressions": ",".join(x.split(" (")[0] for x in r.get("regressions") or []),
-        "explain_triggers": ",".join(k for k in EXPLAIN_TRIGGERS if k in explain),
-        "explanation": clip("decision", "explanation", explanation), "comparison_id": comparison_id,
-        "questions_json": json.dumps(questions),
-        "rerun_plan_json": json.dumps({k: v for k, v in d["rerun_plan"].items() if k != "done"})
-        if d.get("rerun_plan") else None}])
-    write(a.out, "decision_item", batch, decision_items(questions, compared.get("items") if compared else [],
-                                                        {**base_row(st), "candidate_id": cid, "round": round_,
-                                                         "comparison_id": comparison_id}))
+    if not compared:
+        raise Refused("eval.py accept wrote no Comparison into its result, so there is nothing to decide on.",
+                      "R decide again; if it repeats, read accept's own message")
+    c_value = values.Comparison(**compared)
+    rule = decide_box_rule(decide_box)
+    rule = {**rule, "version": int(r.get("ruleVersion") or rule.get("version") or 1)}
+    return decide_box.decide(c_value, rule, aims, cid, at=now(), keep=r), c_value
+
+
+def decision_said(dec) -> dict:
+    """A Decision as R says it: its result, its reason code
+    (decide.reason_code), the conditions that failed, and the words of the
+    conditions that decided it (the ones that failed for a drop, the ones
+    that could not be read for undecided)."""
+    from boxes import decide as decide_box
+    want = {"dropped": False, "undecided": None}.get(dec.result, True)
+    said = "; ".join(x["detail"] for x in dec.conditions if x["held"] is want and x.get("detail"))
+    return {"result": dec.result, "reason": decide_box.reason_code(dec) or None,
+            "failed": decide_box.keep_answer.failed_codes(dec.conditions),
+            "detail": said if dec.result != "kept" else "every rule holds"}
+
+
+def store_decision(a, st: State, dec, c_value, r: dict | None = None, round_: int | None = None,
+                   batch: str = "", rerun_plan: dict | None = None, questions: dict | None = None) -> None:
+    """Store a Decision R made, by the one writer every caller uses
+    (boxes/store.Store.write_decision): its Comparison first, then the
+    decision row with the rule, its version, the aims and every condition,
+    and its reading of each question as decision_item rows. `r` is the keep
+    rule's reading of the Comparison (accept's result). `round_` is R's own
+    number for a keep-rule decision (the candidate's round of reruns, which a
+    resume reads); `rerun_plan` the round of reruns it asks for; `questions`
+    what R alone knows of a question ({qid: {"flip_title", "finding"}})."""
+    store = record_store(a, st)
+    if c_value is not None:
+        store.write_comparison(c_value)
+    store.write_decision(dec, c_value, round=round_, batch=batch, keep=r,
+                         workflow={"rerun_plan": rerun_plan, "questions": questions or {}})
 
 
 def decision_items(questions: list[dict], items: list[dict], names: dict) -> list[dict]:
@@ -11012,9 +11073,12 @@ def decision_items(questions: list[dict], items: list[dict], names: dict) -> lis
 
 
 def quality_decisions(a) -> list[dict]:
-    """The stored decisions of the answer keep rule (instrument `answer`):
-    the search check and the latency confirm store theirs in the same table."""
-    return [d for d in stored_rows(a, "decision") if d.get("instrument") == "answer"]
+    """The stored decisions of the answer keep rule (decide.ANSWER_RULE_NAME).
+    The search check, the latency confirm, the confirm check and the edits an
+    answer check covered store theirs in the same table, under their own
+    rules."""
+    from boxes import decide as decide_box
+    return [d for d in stored_rows(a, "decision") if d.get("rule") == decide_box.ANSWER_RULE_NAME]
 
 
 def decision_questions(a) -> list[dict]:
@@ -11044,7 +11108,7 @@ def decision_questions(a) -> list[dict]:
 
 
 def flip_cid(words: str | None) -> str:
-    """The earlier candidate's id out of flip_questions' words."""
+    """The earlier candidate's id out of the flip trigger's words (keep_answer.flips)."""
     m = re.search(r"earlier kept (\S+?)(?:,|$)", words or "")
     return m[1] if m else ""
 
@@ -11089,7 +11153,7 @@ def decide_confirm(a, st: State, cf: dict) -> int:
     words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in run_dirs for w in ("--run", d)),
              *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none",
              *(["--targets", ",".join(targets)] if targets else []), "--no-record", "--rules-only",
-             "--result", str(result), "--final", "--first-pin", str(first_pin(a, st))]
+             "--result", str(result), "--final", "--first-pin", str(first_pin(a, st)), *accept_record(a, st)]
     # Accept's own lines are not printed: they are the keep rule's (targets
     # short of tries, say), and the confirm check is decided by its own rule,
     # whose lines follow.
@@ -11104,9 +11168,20 @@ def decide_confirm(a, st: State, cf: dict) -> int:
     if sc.get("lost"):
         print(f"# confirm check {cf['check']}: lost against the baseline check: {', '.join(sc['lost'])}",
               file=sys.stderr)
-    # Edits kept at search showed their gain there; here they show no harm (decide_rules.confirm_quality).
-    d = decide_rules.confirm_quality(got, search_kept=bool(kept) and all(
-        (c.get("search") or {}).get("result") == "kept" for c in kept))
+    # The confirm check's rule (decide.confirm_rule, which is decide_rules.confirm_quality), one Decision
+    # for each kept edit it measured, each stored whatever it says: an undecided check is a decision too,
+    # so a resume reads it. Edits kept at search showed their gain there; here they show no harm.
+    search_kept = bool(kept) and all((c.get("search") or {}).get("result") == "kept" for c in kept)
+    decs = [quality_decision(a, st, c["id"], got, targets,
+                             decide_box_rule=lambda box: box.confirm_rule(search_kept)) for c in kept]
+    for dec, c_value in decs:
+        store_decision(a, st, dec, c_value, got)
+    # With no kept edit to name, the rule still says what the check shows: nothing is stored under no candidate.
+    d = decision_said(decs[0][0] if decs else quality_decision(
+        a, st, "", got, targets, decide_box_rule=lambda box: box.confirm_rule(search_kept))[0])
+    if d["reason"] == "held_out_short":
+        # The tries that would settle it: the keep rule's own list (keep_answer.keep's heldOutShort).
+        d["rerun"] = {"baseline": {q: int(n) for q, n in (got.get("heldOutShort") or {}).items()}}
     why = decide_rules.REASON_WORDS.get(d["reason"] or "", "")
     if d["result"] == "undecided":
         return confirm_undecided(a, st, cf, kept, d)
@@ -11165,8 +11240,8 @@ def decide_confirm(a, st: State, cf: dict) -> int:
 
 
 def confirm_undecided(a, st: State, cf: dict, kept: list[dict], d: dict) -> int:
-    """A confirm check a condition of which could not be read (decide_rules.confirm_quality): neither kept
-    nor dropped. When more tries would settle it, R runs them (confirm_reruns) and decides again, for at
+    """A confirm check a condition of which could not be read (decide.confirm_rule): neither kept
+    nor dropped. Its Decision is stored (decide_confirm), so a resume says it is not confirmed. When more tries would settle it, R runs them (confirm_reruns) and decides again, for at
     most MAX_RERUN_ROUNDS rounds. Still unread after that, or unread for a reason more tries cannot clear,
     it is undecided: nothing is recorded as decided, the kept edits stay kept and not confirmed, so no
     pull request carries them (confirm_due), and the reason says what evidence is missing. Held-out

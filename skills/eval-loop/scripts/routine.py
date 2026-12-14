@@ -30,8 +30,8 @@ model's repository owns (`--max-edits` of them), one agent makes one edit, the
 edit is re-asked twice as an experiment beside the main package, and the
 acceptance rules decide. When they need more tries, the reruns they name are
 run on both models, for at most two rounds, and the last check is --final.
-It decides each edit the way R decide does (boxes/decide_rules.py
-decide_quality): an edit a trigger asks a written reason for is left
+It decides each edit the way R decide does (boxes/decide.py decide, with
+decide.answer_rule): an edit a trigger asks a written reason for is left
 undecided, since nobody is there to write it. A kept edit is left as a
 commit on the branch eval/<label> in the model's repository; a dropped or
 undecided one is taken off and recorded. It stops trying edits as the loop's

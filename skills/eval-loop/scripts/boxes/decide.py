@@ -169,7 +169,8 @@ def no_aims(cond: dict[str, Any], c: values.Comparison, aside: list[str]) -> tup
     return ok, f"no aimed items, so {detail}"
 
 
-def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tuple[bool | None, str]:
+def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str],
+             keep: dict[str, Any] | None = None) -> tuple[bool | None, str]:
     check = cond["check"]
     aside = [q for q in aims if any(i["qid"] == q and i["moved"] == "set_aside" for i in c.items)]
     aims = [q for q in aims if q not in aside]
@@ -264,7 +265,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
     if check == "answer_keep":
         # A set-aside question is in no rule, as accept.check sets one aside:
         # the rule reads the comparison without it (and `aims` without it, above).
-        return keep_answer.condition(cond, dataclasses.replace(c, items=judged(c)), aims)
+        return keep_answer.condition(cond, dataclasses.replace(c, items=judged(c)), aims, keep)
     if check == "latency_keep":
         return latency_condition(cond, c, aims)
     raise ValueError(f"Invalid keep rule condition {cond.get('name')!r}: unknown check {check!r}. "
@@ -273,14 +274,19 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
 
 
 def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = None,
-           candidate_id: str = "", at: str = "") -> values.Decision:
+           candidate_id: str = "", at: str = "", keep: dict[str, Any] | None = None) -> values.Decision:
+    """The Decision: `rule` applied to Comparison `c` for the items the
+    candidate aimed at. `keep` is the answer keep rule's reading of this same
+    Comparison when the caller already holds it (accept.py writes it into its
+    result beside the Comparison): the answer conditions are then read from
+    it, not worked out again (keep_answer.read). It changes nothing else."""
     if rule.get("instrument") != c.instrument:
         raise ValueError(f"Refused: rule {rule.get('name')!r} is for the {rule.get('instrument')} instrument, "
                          f"and the comparison is of {c.instrument}.")
     aims = list(aims or [])
     conds = []
     for cond in rule["conditions"]:
-        got = evaluate(cond, c, aims)
+        got = evaluate(cond, c, aims, keep)
         # A condition that applies a rule with its own reason codes
         # (latency_keep) adds the code R records beside its words.
         conds.append({"name": cond["name"], "held": got[0], "detail": got[1], **({"code": got[2]} if len(got) > 2 else {})})
@@ -289,7 +295,7 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
     # every item that moved lost.
     answer = next((cond for cond in rule["conditions"] if cond["check"] == "answer_keep"), None)
     latency = next((cond for cond in rule["conditions"] if cond["check"] == "latency_keep"), None)
-    lost = (keep_answer.lost(dataclasses.replace(c, items=judged(c)), aims, answer.get("params") or {})
+    lost = (keep_answer.lost(dataclasses.replace(c, items=judged(c)), aims, answer.get("params") or {}, keep)
             if answer else latency_lost(c, latency) if latency else moves(c, "lost"))
     unread = [x for x, cond in zip(conds, rule["conditions"]) if cond.get("required") and x["held"] is None]
     first = next((x for x in conds if x["held"] is not True), None) if rule.get("in_order") else None
@@ -321,11 +327,14 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
 
 
 def without_comparison(rule: dict[str, Any], candidate_totals: dict[str, Any] | None, aims: list[str] | None,
-                       candidate_id: str, why: str, at: str = "") -> values.Decision:
-    """The Decision of a candidate that has no Comparison: its base is not
-    here, or Compare refused the pair. No condition could be read, so the
-    result is undecided and `why` says what is missing. It is never kept and
-    never dropped: an error carries no evidence.
+                       candidate_id: str, why: str, at: str = "", code: str = "") -> values.Decision:
+    """The Decision of a candidate that has no Comparison to read: its base
+    is not here, Compare refused the pair, the keep rule could not read its
+    runs, or a measurement it would be decided on is not valid. No condition
+    could be read, so the result is undecided and `why` says what is missing.
+    It is never kept and never dropped: an error carries no evidence. `code`
+    is its reason code (decide_rules.REASONS) when the caller knows which
+    (`cannot_check`, `check_invalid`).
 
     `candidate_totals` are the candidate Scorecard's totals when it has one.
     The latency rule reads from them what it can say with no base: the replay
@@ -343,7 +352,7 @@ def without_comparison(rule: dict[str, Any], candidate_totals: dict[str, Any] | 
             said = decide_rules.REASON_WORDS[code] + ("" if code != "compare_unreadable" else f": {why}")
             conds.append({"name": cond["name"], "held": None, "detail": said, "code": code})
         else:
-            conds.append({"name": cond["name"], "held": None, "detail": why})
+            conds.append({"name": cond["name"], "held": None, "detail": why, **({"code": code} if code else {})})
     return values.Decision(comparison_id="", candidate_id=candidate_id, result="undecided", rule=rule, aims=aims,
                            conditions=conds, lost=[], reason="undecided: " + conds[0]["detail"], at=at)
 
@@ -355,9 +364,18 @@ def reason_code(d: values.Decision) -> str:
     `latency_rule_held`), else the search rule's (decide_rules.KEPT_REASON):
     every decision ends with a reason. The answer rule's is the keep rule's
     own (keep_answer.reason_code). Every caller reads the code here."""
-    if any(cond.get("check") == "answer_keep" for cond in d.rule.get("conditions") or []):
+    if not d.comparison_id:
+        # Made with no Comparison (without_comparison): the code it was given, else its first condition's name.
+        first = (d.conditions or [{}])[0]
+        return first.get("code") or first.get("name") or ""
+    if d.rule.get("name") == ANSWER_RULE_NAME:
         final = bool(((d.rule["conditions"][0].get("params")) or {}).get("final"))
         return keep_answer.reason_code(d.conditions, final) or ""
+    if d.rule.get("name") == SEARCH_RULE["name"] and d.result == "undecided":
+        # A code names one result (decide_rules.REASONS). The rule's first condition is the only one whose
+        # code means undecided; any other condition left unread is the search check's general one.
+        first = SEARCH_RULE["conditions"][0]["name"]
+        return first if any(x["name"] == first and x["held"] is None for x in d.conditions) else "search_undecided"
     want = {"dropped": False, "undecided": None, "kept": True}.get(d.result, "")
     coded = next((x for x in d.conditions if "code" in x and x.get("held") is want), None) if want != "" else None
     if coded is not None:
@@ -608,17 +626,54 @@ RULES["replay"] = replay_rule()
 RULES["simulation"] = SIMULATION_RULE
 
 
-def answer_rule(final: bool = False, explanation: str = "") -> dict[str, Any]:
+ANSWER_RULE_NAME, CONFIRM_RULE_NAME = "answer_run_keep", "confirm_check"
+
+
+def answer_rule(final: bool = False, explanation: str = "", earlier: dict[str, dict[str, str]] | None = None,
+                covers: list[str] | None = None, extra: list[str] | None = None) -> dict[str, Any]:
     """The answer run's keep rule: accept.py's, unchanged, one condition per
     rule it checks (boxes/keep_answer.py), each read with the check
     `answer_keep`. `final` is accept's --final (no more reruns: what is short
     of tries is undecided for good). `explanation` is the written reason a
     trigger asks for (accept's `explain`); without it, a candidate that
-    fired one is undecided, not kept."""
-    params = {"final": final, "explanation": explanation, "numbers": dict(decide_rules.QUALITY_NUMBERS)}
-    return {"name": "answer_run_keep", "instrument": "answer", "version": keep_answer.KEEP_RULE_VERSION,
+    fired one is undecided, not kept.
+
+    What only a workflow knows is carried as data, so the stored rule is
+    whole: `earlier`, each question an earlier kept edit gained or lost and
+    that edit's id ({"gained": {qid: cid}, "lost": {qid: cid}}), which the
+    flip trigger reads; and `covers`, the edits kept at search that this
+    candidate's answer check also measured beneath it. With `covers` the rule
+    has one more condition: those edits lost no question
+    (keep_answer.COVERED). A standalone `box.py decide` names neither.
+    `extra` names any other rule the keep rule's reading holds
+    (keep_answer.extra_rules: the replay's "rows held"), each a condition
+    after accept's own, so a rule that failed is never left out."""
+    params = {"final": final, "explanation": explanation, "numbers": dict(decide_rules.QUALITY_NUMBERS),
+              **({"earlier": earlier} if earlier and (earlier.get("gained") or earlier.get("lost")) else {}),
+              **({"covers": list(covers)} if covers else {})}
+    return {"name": ANSWER_RULE_NAME, "instrument": "answer", "version": keep_answer.KEEP_RULE_VERSION,
             "conditions": [{"name": n, "check": "answer_keep", "rule": r, "params": params}
-                           for n, r in keep_answer.RULE_NAMES]}
+                           for n, r in keep_answer.RULE_NAMES]
+            + [{"name": decide_rules.rule_code(k), "check": "answer_keep", "rule": k, "params": params}
+               for k in extra or []]
+            + ([{"name": keep_answer.COVERED_NAME, "check": "answer_keep", "rule": keep_answer.COVERED,
+                 "params": params}] if covers else [])}
+
+
+def confirm_rule(search_kept: bool, final: bool = True) -> dict[str, Any]:
+    """The confirm check's rule (decide_rules.confirm_quality): the kept
+    edits together, on every question, against the baseline check. One
+    condition, which holds, fails or could not be read, with the rule's own
+    reason code. `search_kept`: every edit it confirms was kept at its search
+    check, so the check shows no harm (no question lost); otherwise it shows
+    the gain (the score rises). The keep rule under it runs as final. It is
+    also the rule of the edits kept at search that an answer candidate's
+    check covered: there `final` is that check's own (whether its reruns
+    were used up), so the rule reads the keep rule as the check read it."""
+    params = {"final": bool(final), "search_kept": bool(search_kept), "numbers": dict(decide_rules.QUALITY_NUMBERS)}
+    return {"name": CONFIRM_RULE_NAME, "instrument": "answer", "version": keep_answer.KEEP_RULE_VERSION,
+            "conditions": [{"name": keep_answer.CONFIRM_NAME, "check": "answer_keep", "rule": keep_answer.CONFIRM,
+                            "params": params}]}
 
 
 RULES["answer"] = answer_rule()

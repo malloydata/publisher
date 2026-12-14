@@ -3,7 +3,9 @@
 The one home for what a decision is. Every caller (R decide and R measure
 --confirm in record.py, improve mode, the routine, optimize.py, the boxes'
 Decide, the flip table, the query replay and the history app) asks this
-module and keeps no copy. The history app is JavaScript and cannot import
+module and keeps no copy. The rules here are applied in one place, the Decide
+box (boxes/decide.py), and every decision is stored by one writer
+(boxes/store.Store.write_decision). The history app is JavaScript and cannot import
 it: `app_rules()` writes the numbers and words it shows as data
 (templates/history-package/public/rules.json), and the app reads them.
 
@@ -14,11 +16,13 @@ stores the three words and the reason code (decision.result and reason,
 candidate_event.event and reason), and nothing else.
 
 THE QUALITY KEEP RULE (the answer run) is boxes/keep_answer.py's `keep`, over
-Compare's tallies (boxes/compare_rules.py). `decide_quality` applies it the
-same way for every caller, attended or not: both measurements valid, no
-held-out golden read, the rule, the triggers that ask for a written reason, and
-the flip trigger. With nobody there to write the reason, a trigger makes the
-result undecided, never kept.
+Compare's tallies (boxes/compare_rules.py). Every caller, attended or not,
+makes its decision the same way: boxes/decide.decide over the pooled
+Comparison with decide.answer_rule (the rule, the triggers that ask for a
+written reason, and the flip trigger). With nobody there to write the reason,
+a trigger makes the result undecided, never kept. A measurement that is not
+valid, or a held-out golden read, is settled before the rule runs: R refuses,
+and the unattended routine records the edit undecided.
 
 THE CONFIRM CHECK (`confirm_quality`): the kept edits together, on every
 question. Edits kept at search are kept when it loses no question; any
@@ -439,49 +443,6 @@ def words(result: str, reason: str | None = None) -> str:
 
 
 # ------------------------------------------------------------------ quality
-def decide_quality(r: dict[str, Any], *, checks: Iterable[tuple[str, str | None]] = (),
-                   golden_read: Iterable[str] = (), flips: dict[str, str] | None = None,
-                   explanation: str | None = None) -> dict[str, Any]:
-    """One quality candidate decided, the same way for every caller.
-
-    `r` is the keep rule's result (accept.check / keep_answer.keep). `checks`
-    names each measurement and its check verdict ("VALID", or why not);
-    `golden_read` the refusals of the golden-read check (Propose's); `flips` the
-    questions on which it undoes an earlier kept edit (keep_answer.flips);
-    `explanation` the written reason, None when nobody is there to write it.
-
-    Returns {"result", "reason", "failed", "explain", "detail"}: the result,
-    its reason code (the first rule that failed or could not be read), every
-    rule that failed, every trigger that fired, and words."""
-    explain = {**(r.get("explain") or {}), **({"flip": sorted(flips)} if flips else {})}
-    rules = r.get("rules") or {}
-    failed = [rule_code(k) for k, v in rules.items() if isinstance(v, dict) and v.get("ok") is False]
-
-    def out(result: str, reason: str | None, detail: str) -> dict[str, Any]:
-        return {"result": result, "reason": reason, "failed": failed, "explain": explain, "detail": detail}
-    read = list(golden_read)
-    if read:
-        return out("undecided", "golden_read", "; ".join(read))
-    bad = [f"{name}: {v or 'none'}" for name, v in checks if v != "VALID"]
-    if bad:
-        return out("undecided", "check_invalid", "; ".join(bad))
-    if r.get("result") in ("dropped", "undecided"):
-        unread = [k for k, v in rules.items() if isinstance(v, dict) and v.get("ok") is (
-            False if r["result"] == "dropped" else None)]
-        return out(r["result"], r.get("reason") or "other",
-                   ("; ".join(f"{k}: {rules[k]['detail']}" for k in unread)
-                    or r.get("haltWhy") or DEFAULT_DETAIL[r["result"]]))
-    missing = reason_missing(explain, explanation) if explain else None
-    if missing:
-        fired = "; ".join(f"{k}: {', '.join(v)}" for k, v in explain.items())
-        return out("undecided", "needs_reason", f"needs {missing} before it is kept ({fired})")
-    return out("kept", KEPT_REASON["answer"], "; ".join(["every rule holds", *(r.get("notes") or [])]) + (
-        f"; explained: {explanation.strip()}" if explain and explanation else ""))
-
-
-DEFAULT_DETAIL = {"dropped": "a rule failed", "undecided": "more runs needed"}
-
-
 # The reasons confirm_quality drops the edits a confirm check measured.
 CONFIRM_DROPS = ("no_held_out_question_broke", "lost_at_confirm", "lost_with_search_edits", "score_rises")
 # The keep rule's rules a confirm check reads, by the name the rule gives each.

@@ -231,20 +231,47 @@ class ReplaysAgree(unittest.TestCase):
         self.assertEqual(dr.bounds_of(None), (dr.LATENCY_BAND, dr.MIN_DELTA_MS))
 
 
+RULES_HOLD = {k: {"ok": True, "detail": "holds"} for k in (
+    "twice", "targets tried", "regressions", "score rises", "no held-out question broke", "both splits", "one change")}
+
+
+def quality(r, explanation="", earlier=None, final=False, covers=None):
+    """One quality candidate decided as every caller decides it: the answer rule (decide.answer_rule) over
+    the keep rule's reading `r` of a pooled Comparison. Returns what a caller reads of the Decision."""
+    from boxes import decide, keep_answer, values
+    c = values.Comparison(instrument="answer", workload_version="", search_mode="", base_scorecard_id="",
+                          candidate_scorecard_id="", base_subject_id="", candidate_subject_id="", items=[],
+                          base_totals={}, candidate_totals={})
+    rule = decide.answer_rule(final, explanation, earlier, covers, keep_answer.extra_rules(r))
+    d = decide.decide(c, rule, [], "cd-1", keep=r)
+    want = {"dropped": False, "undecided": None}.get(d.result, True)
+    return {"result": d.result, "reason": decide.reason_code(d), "failed": keep_answer.failed_codes(d.conditions),
+            "detail": "; ".join(x["detail"] for x in d.conditions if x["held"] is want),
+            "explain": keep_answer.fired(r, rule["conditions"][0]["params"])[0]}
+
+
 class DecideQuality(unittest.TestCase):
-    KEPT = {"result": "kept", "reason": None, "rules": {"twice": {"ok": True, "detail": "2"}}, "explain": {}}
+    KEPT = {"result": "kept", "reason": "keep_rule_held", "rules": RULES_HOLD, "explain": {}}
 
     def test_each_branch(self):
-        d = dr.decide_quality
-        self.assertEqual(d(self.KEPT, golden_read=["t.jsonl:4 read held-out"])["reason"], "golden_read")
-        self.assertEqual(d(self.KEPT, checks=[("base", "INVALID")])["reason"], "check_invalid")
-        rej = {"result": "dropped", "reason": "score_rises", "rules": {"score rises": {"ok": False, "detail": "net 0"}}}
+        d = quality
+        self.assertEqual((d(self.KEPT)["result"], d(self.KEPT)["reason"]), ("kept", "keep_rule_held"))
+        rej = {"result": "dropped", "reason": "score_rises",
+               "rules": {**RULES_HOLD, "score rises": {"ok": False, "detail": "net 0"}}}
         self.assertEqual((d(rej)["result"], d(rej)["reason"], d(rej)["failed"]), ("dropped", "score_rises", ["score_rises"]))
+        # A rule the reading holds beside accept's own (the replay's) is a condition too: it is never left out.
+        more_rules = {**rej, "rules": {**rej["rules"], "rows held": {"ok": False, "detail": "1 changed"}}}
+        self.assertEqual(d(more_rules)["failed"], ["score_rises", "rows_held"])
         halt = {"result": "undecided", "reason": "doubted_golden", "doubtedGoldens": ["q7"], "haltWhy": "it hinges",
-                "rules": {}}
-        self.assertEqual((d(halt)["result"], d(halt)["reason"], d(halt)["detail"]), ("undecided", "doubted_golden", "it hinges"))
-        more = {"result": "undecided", "reason": "more_runs", "rules": {"targets tried": {"ok": None, "detail": "x"}}}
+                "rules": {**RULES_HOLD, "score rises": {"ok": None, "detail": "hinges on a doubted golden"}}}
+        self.assertEqual((d(halt)["result"], d(halt)["reason"]), ("undecided", "doubted_golden"))
+        self.assertIn("it hinges", d(halt)["detail"])
+        more = {"result": "undecided", "reason": "more_runs",
+                "rules": {**RULES_HOLD, "targets tried": {"ok": None, "detail": "x"}}}
         self.assertEqual((d(more)["result"], d(more)["reason"]), ("undecided", "more_runs"))
+        self.assertEqual(d(more, final=True)["reason"], "targets_tried")
+        # A rule the reading does not hold could not be read: never read as held.
+        self.assertEqual(d({"result": "kept", "rules": {"twice": {"ok": True, "detail": "2"}}})["result"], "undecided")
         fired = {**self.KEPT, "explain": {"easy_lost": ["q3"]}}
         self.assertEqual(d(fired)["reason"], "needs_reason")                       # nobody to write it
         self.assertEqual(d(fired, explanation="too short")["reason"], "needs_reason")
@@ -261,8 +288,28 @@ class DecideQuality(unittest.TestCase):
         self.assertEqual(d(moved, explanation="q3 read the calendar year, as q12 does not")["result"], "kept")
         self.assertEqual(d(moved, explanation="q30 and q120 read the calendar year everywhere")["reason"],
                          "needs_reason")                                         # q3 is not q30
-        self.assertEqual(d(self.KEPT, flips={"q1": "gained by c1"})["explain"], {"flip": ["q1"]})
-        self.assertEqual(d(self.KEPT, flips={"q1": "gained by c1"})["reason"], "needs_reason")
+        # The flip trigger: an earlier kept edit gained q1, and this one fails it on every try.
+        flipped = {**self.KEPT, "questions": [{"qid": "q1", "candidateAttempts": 3, "candidateFails": 3,
+                                               "candidateFailures": 3}]}
+        self.assertEqual(d(flipped, earlier={"gained": {"q1": "c1"}, "lost": {}})["explain"], {"flip": ["q1"]})
+        self.assertEqual(d(flipped, earlier={"gained": {"q1": "c1"}, "lost": {}})["reason"], "needs_reason")
+        self.assertEqual(d(flipped)["reason"], "keep_rule_held")
+
+    def test_an_edit_kept_at_search_beneath_it_that_lost_a_question_drops_it_too(self):
+        # Its answer check measured the edits kept at search too, and nothing tells which edit lost a question.
+        lost = {**self.KEPT, "score": {"gained": ["q1", "q2"], "lost": ["q3"], "net": 1}}
+        got = quality(lost, covers=["c1"])
+        self.assertEqual((got["result"], got["reason"], got["failed"]),
+                         ("dropped", "lost_with_search_edits", ["lost_with_search_edits"]))
+        self.assertEqual(quality(lost)["result"], "kept")                # with no edit beneath it, its own rule
+        self.assertEqual(quality({**self.KEPT, "score": {"lost": []}}, covers=["c1"])["result"], "kept")
+        # Its own rule dropped it first: that is its reason.
+        both = {**lost, "result": "dropped", "rules": {**RULES_HOLD, "score rises": {"ok": False, "detail": "net 0"}}}
+        self.assertEqual(quality(both, covers=["c1"])["reason"], "score_rises")
+        # While the keep rule waits for reruns, the edits beneath it are not read.
+        waiting = {**lost, "result": "undecided", "rules": {**RULES_HOLD, "targets tried": {"ok": None, "detail": "x"}}}
+        self.assertEqual((quality(waiting, covers=["c1"])["result"], quality(waiting, covers=["c1"])["reason"]),
+                         ("undecided", "more_runs"))
 
     def reviewers_case(self, base_h=(2, 0, 2), cand_h=(0, 2, 2), **kw):
         """Working 0 of 2 -> 2 of 2, and a held-out question h, read as a confirm check reads it (final)."""
@@ -362,7 +409,7 @@ class DecideQuality(unittest.TestCase):
         # Every decision ends with a reason, a kept one too, and each kept code is a kept reason with words.
         for code in dr.KEPT_REASON.values():
             self.assertEqual(dr.REASONS[code][0], "kept", code)
-        self.assertEqual(dr.decide_quality(self.KEPT)["reason"], "keep_rule_held")
+        self.assertEqual(quality(self.KEPT)["reason"], "keep_rule_held")
         self.assertIn("lost no question", dr.words("kept", "search_gain_held"))
 
 

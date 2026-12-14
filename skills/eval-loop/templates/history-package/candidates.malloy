@@ -79,14 +79,30 @@ source: candidate_events is candidate_event extend {
   }
 }
 
-#(doc) Each time the keep rule read a quality candidate's runs (`R decide`), or the search check decided on one: its result, reason, the statistic it decided on, the failures on each side, the questions gained and lost, and the conductor's explanation. A latency confirm's decisions are read through its Comparison (query_pairs). The app reads these, never working the rule out again.
+#(doc) Each time the keep rule read a quality candidate's runs (`R decide`), or the search check decided on one: its result, reason, the statistic it decided on, the failures on each side, the questions gained and lost, and the conductor's explanation. Every decision is stored by one writer, so each row also holds the rule that decided it (`rule`, `rule_version`), the rule's own words (`detail`) and the items it counted lost (`lost_json`). A latency confirm's decisions are read through its Comparison (query_pairs), and the confirm check's are `confirm_decisions`. The app reads these, never working the rule out again.
 source: decisions is decision extend {
-  where: instrument = 'answer' | 'search'
+  where: (instrument = 'answer' | 'search') and rule != 'confirm_check'
   primary_key: `key`
   #(doc) One candidate's rounds, filtered by candidate_id.
   view: by_round is {
     select: `round`, `at`, result, statistic, failed_rules, base_failed, base_attempts, candidate_failed,
       candidate_attempts, gained, lost, net, regressions, explain_triggers, explanation
+    order_by: `round`
+  }
+  #(doc) What decided each round of one candidate, filtered by candidate_id: the rule by name and version, its own words for the result, and the items it counted lost (a JSON list).
+  view: rule_by_round is {
+    select: `round`, `at`, rule, rule_version, result, reason, detail, lost_json
+    order_by: `round`
+  }
+}
+
+#(doc) Each time the confirm check decided on a kept edit: every kept edit measured together on every question against the baseline check (`R decide` after the confirm check), or an edit kept at search that a later candidate's answer check measured beneath it. One row for each edit and each time, kept, dropped or undecided, with the reason and the rule's own words. An undecided one says what evidence is missing.
+source: confirm_decisions is decision extend {
+  where: rule = 'confirm_check'
+  primary_key: `key`
+  #(doc) One candidate's confirm decisions, oldest first, filtered by candidate_id.
+  view: by_candidate is {
+    select: `round`, `at`, rule_version, result, reason, detail, gained, lost, net, comparison_id
     order_by: `round`
   }
 }

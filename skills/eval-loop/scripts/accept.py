@@ -65,7 +65,7 @@ sys.path.insert(0, str(HERE))
 import attempts  # noqa: E402
 import config  # noqa: E402
 import run_index  # noqa: E402
-from flip_table import COMPARABLE, MODEL_PINS, SET_PINS, config as run_config  # noqa: E402
+from flip_table import COMPARABLE, config as run_config  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 import ledger  # noqa: E402
 
@@ -229,11 +229,22 @@ RESULT_KEYS = ("baseline", "baselines", "candidates", "aa", "unstable", "openTar
 def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candidates: list[pathlib.Path],
           targets: list[str] | None, replay: pathlib.Path | None,
           aa: pathlib.Path | None = None, final: bool = False,
-          first_pin: dict[str, str] | None = None) -> dict[str, Any]:
+          first_pin: dict[str, str] | None = None, record: pathlib.Path | None = None,
+          record_names: tuple[str, str] = ("", "")) -> dict[str, Any]:
     """Score each run, pool the two sides (Compare), and apply the keep rule
     (boxes/keep_answer.py) to the Comparison. `first_pin` is the workflow
     run's first pin of each golden: a question whose golden changed since is
-    set aside, awaiting sign-off."""
+    set aside, awaiting sign-off.
+
+    The keep rule reads the Comparison and nothing else, so its reading here
+    is the one Decide makes of the same Comparison (keep_answer.read). The
+    result holds that Comparison whole.
+
+    `record` is a record folder (R's out folder, or the routine's): each
+    Scorecard read here that it does not hold is stored there, with its
+    Scorer, so the Comparison's parents are in the record and the decision
+    made on it can be made again (box.py redo). `record_names` are the
+    target and the workflow run those rows are stored under (R's own)."""
     bases = list(baseline) if isinstance(baseline, list) else [baseline]
     bases += [aa] if aa is not None else []
     try:
@@ -242,32 +253,30 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
         raise CannotCheck(f"the set cannot be pinned: {e}") from e
     k = score_answer.goldens(cfg.set_dir, w.id)
 
+    st = None
+    if record is not None:
+        from boxes import store as box_store
+        st = box_store.Store(record, record_names[0] or str(cfg.get("model", "package") or ""),
+                             workflow_run_id=record_names[1])
+
     def cards(runs: list[pathlib.Path]) -> list[Any]:
         # One side is one model (one_model): its runs are tries of one Subject.
         try:
             s = pin.subject_of_run(run_config(runs[0]))
         except pin.PinRefused as e:
             raise CannotCheck(f"{runs[0].name}: {e}") from e
-        return [chain.run_scorecard(cfg.set_dir, r, w, k, s)[1] for r in runs]
+        out = []
+        for r in runs:
+            m, sc, by = chain.run_scorecard(cfg.set_dir, r, w, k, s, st)
+            if st is not None:
+                chain.keep_scorecard(st, m, sc, by, s, w, r.name)
+            out.append(sc)
+        return out
     B, C = cards(bases), cards(candidates)
     try:
         c = compare.pool(B, C, first_pin)
     except compare.CompareRefused as e:
         raise CannotCheck(str(e)) from e
-    # A candidate run that passed a doubted golden, by name.
-    doubted = [i["qid"] for i in c.items if i["candidate_doubted"]]
-    matched = {q: [r.name for r, sc in zip(candidates, C)
-                   if any(v["qid"] == q and passed(v) is True for v in sc.items)] for q in doubted}
-    # Every pooled baseline, as well as every candidate, is held to the first
-    # baseline's pins: a baseline judged by another model is another change.
-    base_pins = run_config(bases[0])
-    others = [*bases[1:], *candidates]
-    other = sorted({k for c_ in others for k in COMPARABLE
-                    if k not in MODEL_PINS + SET_PINS
-                    and run_config(c_).get(k) != base_pins.get(k)}
-                   | {k for c_ in others for k in RUN_SETTINGS
-                      if None not in (run_config(c_).get(k), base_pins.get(k))
-                      and run_config(c_).get(k) != base_pins.get(k)})
     extra: dict[str, dict[str, Any]] = {}
     if replay is not None:
         # The replay beside the one it was compared with, through Compare (boxes/chain.folder_comparison).
@@ -286,8 +295,9 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
                                          if not cmp_ else f"{len(cmp_['rows_changed'])} changed, "
                                          f"{len(cmp_['broke'])} broke, "
                                          f"{len(cmp_.get('missing') or [])} missing, over {cmp_['compared']}")}
-    r = keep_answer.from_comparison(c, targets, final=final, other_pins=other, matched=matched,
-                                    extra_rules=extra)
+    # What moved besides the model, and which doubted goldens a candidate try matched, are read from the
+    # Comparison (keep_answer.settings_moved, the tries): the same facts box.py decide reads.
+    r = keep_answer.from_comparison(c, targets, final=final, extra_rules=extra)
     r.update({"baseline": bases[0].name, "baselines": [b.name for b in bases],
               "candidates": [c_.name for c_ in candidates], "aa": aa.name if aa else None,
               "unstable": unstable(B), "replay": replay.name if replay else None})
@@ -349,6 +359,12 @@ def main(argv: list[str] | None = None) -> int:
                          "whose golden changed since is set aside, awaiting sign-off")
     ap.add_argument("--result", type=pathlib.Path, default=None,
                     help="also write the result JSON here")
+    ap.add_argument("--record", type=pathlib.Path, default=None,
+                    help="a record folder: each Scorecard read here that it does not hold is stored there, so the "
+                         "decision made on this check can be made again from the record (R decide passes its out "
+                         "folder)")
+    ap.add_argument("--record-target", default=None, help="with --record: the target those rows are stored under")
+    ap.add_argument("--record-run", default=None, help="with --record: the workflow run that stores them")
     ap.add_argument("--issue", action="append", default=None,
                     help="the diagnosed issue this edit is for (recorded with the attempt)")
     ap.add_argument("--patch", type=pathlib.Path, default=None,
@@ -389,7 +405,8 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     targets = a.targets.split(",") if a.targets else None
     first = json.loads(a.first_pin.read_text()) if a.first_pin and a.first_pin.is_file() else None
-    r = check(cfg, bases, candidates, targets, replay, aa, final=a.final, first_pin=first)
+    r = check(cfg, bases, candidates, targets, replay, aa, final=a.final, first_pin=first, record=a.record,
+              record_names=(a.record_target or "", a.record_run or ""))
     print(f"acceptance: {', '.join(r['candidates'])} against {', '.join(r['baselines'])}")
     for name, rule in r["rules"].items():
         tag = "ok  " if rule["ok"] else "MORE" if rule["ok"] is None else "FAIL"
@@ -431,7 +448,7 @@ def main(argv: list[str] | None = None) -> int:
         if r["heldTargets"]:
             print(f"    not counted as targets (held): {', '.join(r['heldTargets'])}")
     for q, m in r["doubtedButMatched"].items():
-        print(f"  {q}: doubted, but matched in run {', '.join(m)}. Not undecided: the golden was "
+        print(f"  {q}: doubted, but matched in {', '.join(m)}. Not undecided: the golden was "
               f"reachable, so the case counts by its results. No repair is started for it: follow this line, "
               f"not the run's own line about a doubted golden. If its tries disagree, R show lists it as "
               f"unstable, with a finding that says whether the model or the rubric is fixed")

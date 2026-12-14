@@ -84,7 +84,7 @@ HOMES = {
     "decide_rules": ["LATENCY_BAND", "MIN_DELTA_MS", "MIN_TRIES", "MIN_TRIES_ONE_TARGET", "CHURN_LOST_PER_NET",
                      "FLIP_FAILS", "RERUNS", "MAX_RERUN_ROUNDS", "EXPLANATION_MIN_CHARS", "QUALITY_NUMBERS",
                      "rerun_plan", "REASONS", "REASON_WORDS", "TRIGGER_WORDS", "OUTCOME_WORDS", "KEPT_REPLAYED_WORDS",
-                     "KEPT_WORDS", "decide_quality", "CONFIRM_DROPS", "confirm_quality", "latency_keep", "app_rules", "band_of",
+                     "KEPT_WORDS", "CONFIRM_DROPS", "confirm_quality", "latency_keep", "app_rules", "band_of",
                      "min_delta_of", "query_noise", "noise_allowance", "LATENCY_RULE_VERSION", "untouched", "query_move", "measured_gain",
                      "untouched_queries", "control_words", "LEFT_OUT_WORDS", "LEFT_OUT_LISTS", "left_out",
                      "left_out_words", "has_move", "SETTLED_AT_SEARCH", "SETTLED_WORDS", "bounds_of",

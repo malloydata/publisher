@@ -32,6 +32,13 @@ def ledger_qids(set_dir):
             if x.strip() and json.loads(x).get("split") != "test"]
 
 
+# A pooled Comparison of the answer run, as accept.py writes into its result: what the routine decides on.
+POOLED = {"instrument": "answer", "workload_version": "v", "search_mode": "lexical", "base_scorecard_id": "sc-b",
+          "candidate_scorecard_id": "sc-c", "base_subject_id": "sb-b", "candidate_subject_id": "sb-c",
+          "items": [], "base_totals": {}, "candidate_totals": {}, "base_scorecard_ids": ["sc-b"],
+          "candidate_scorecard_ids": ["sc-c"]}
+
+
 class FakeRoutine:
     """A routine whose steps are functions, so no server or agent is needed."""
 
@@ -101,12 +108,15 @@ class Mode(unittest.TestCase):
         def accept(*args):
             out = self.root / "w" / "acceptances"
             out.mkdir(parents=True, exist_ok=True)
+            # A whole result, as accept.py writes one: every rule of the keep rule, and the Comparison it read.
+            rules = {k: {"ok": True, "detail": "holds"} for k in (
+                "twice", "targets tried", "regressions", "no held-out question broke", "both splits", "one change")}
+            rules["score rises"] = {"ok": accepted, "detail": "net +1" if accepted else "net -1"}
             (out / "1.json").write_text(json.dumps({
                 "result": "kept" if accepted else "dropped",
-                "reason": None if accepted else "score_rises",
+                "reason": "keep_rule_held" if accepted else "score_rises",
                 "baseline": "night", "candidates": ["a", "b"],
-                "replay": None, "targets": ["fix"],
-                "rules": {"score rises": {"ok": accepted, "detail": "net +1" if accepted else "net -1"}}}))
+                "replay": None, "targets": ["fix"], "rules": rules, "comparison": POOLED}))
             attempts.append(self.cfg.set_dir, attempts.row(
                 what="say what net sales excludes", outcome="kept" if accepted else "dropped",
                 baseline="night", candidates=["a", "b"], targets=["fix"],

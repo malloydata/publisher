@@ -250,9 +250,13 @@ class FakeEval:
                      "candidateFailures": 2, "candidateAttempts": 2,
                      # one of the two left for a person: neither
                      "baseFails": 0, "candidateFails": 1}]
+                rules = fake_rules(self.accept_rc, self.accept_rules)
                 res.write_text(json.dumps({"rerun": self.accept_rerun if self.accept_rc == 4 else {},
-                                           "rules": self.accept_rules,
-                                           **fake_result(self.accept_rc, self.accept_rules),
+                                           "rerunTries": {"baseline": {}, "candidate": {}},
+                                           "doubtedGoldens": [], "heldForRepair": [], "haltWhy": "",
+                                           "heldOutBroke": [],
+                                           "rules": rules,
+                                           **fake_result(rules, "--final" in words, self.accept_extra),
                                            "evidence": {"baselineFailures": 2, "baselineAttempts": 2,
                                                         "candidateFailures": 0, "candidateAttempts": 2,
                                                         "rise": 0.5},
@@ -316,13 +320,30 @@ class FakeEval:
         return self.rc_for.get(words[0], 0), ""
 
 
-def fake_result(rc: int, rules: dict) -> dict:
-    """accept.py's result and reason for an exit code, as keep_answer.keep says them."""
-    first = [k for k, v in (rules or {}).items() if v.get("ok") is (False if rc == 1 else None)]
-    code = ((rules[first[0]].get("code") or record.decide_rules.rule_code(first[0])) if first else None)
-    return {0: {"result": "kept", "reason": None}, 1: {"result": "dropped", "reason": code or "other"},
-            4: {"result": "undecided", "reason": "more_runs"},
-            5: {"result": "undecided", "reason": code or "targets_tried"}}.get(rc, {})
+# The keep rule's rules, as accept.py names them (keep_answer.RULE_NAMES): a result holds every one.
+KEEP_RULES = ("twice", "targets tried", "regressions", "score rises", "no held-out question broke", "both splits",
+              "one change")
+
+
+def fake_rules(rc: int, planted: dict) -> dict:
+    """The `rules` of an accept result that exits `rc`, whole and at one with that exit, as the real keep
+    rule writes them: every rule holds unless `planted` says otherwise; a dropped one (exit 1) has a rule
+    that failed; an undecided one (exit 4 or 5) a rule that could not be read. A test plants the rule it is
+    about; the rest are filled in here, so R decides on a result accept.py could have written."""
+    rules = {**{k: {"ok": True, "detail": "holds"} for k in KEEP_RULES}, **(planted or {})}
+    if rc == 1 and not any(v.get("ok") is False for v in rules.values()):
+        rules["score rises"] = {"ok": False, "detail": "net -1"}
+    if rc in (4, 5) and not any(v.get("ok") is None for v in rules.values()) \
+            and not any(v.get("ok") is False for v in rules.values()):
+        rules["targets tried"] = {"ok": None, "detail": "more runs needed" if rc == 4 else "undecided: too few tries"}
+    return rules
+
+
+def fake_result(rules: dict, final: bool, extra: dict | None = None) -> dict:
+    """accept.py's result and reason for these rules, by the keep rule's own function (keep_answer.result_of)."""
+    from boxes import keep_answer
+    result, reason = keep_answer.result_of(rules, bool((extra or {}).get("doubtedGoldens")), final)
+    return {"result": result, "reason": reason}
 
 
 class Base(unittest.TestCase):
@@ -7180,7 +7201,7 @@ class ReopenTest(Base):
         self.assertNotIn("--final", acc)
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
         rounds = sorted((r["round"], r["result"], r["reason"]) for r in self.rows("opt_decision__"))
-        self.assertEqual(rounds, [("0", "dropped", "other"), ("1", "undecided", "more_runs"),
+        self.assertEqual(rounds, [("0", "dropped", "score_rises"), ("1", "undecided", "more_runs"),
                                   ("2", "kept", "keep_rule_held")])
         # Kept now: nothing to reopen.
         self.assertIn("kept", self.refused("candidate", "--reopen", "c1", "--why", self.WHY))
@@ -8715,7 +8736,7 @@ class DecisionTest(Base):
         self.assertIn("Kept by the keep rule: its targets passed and the working questions passed more often with "
                       "it and no rule failed.", (self.out / "notes" / f"{kept[0]['candidate_id']}.md").read_text())
         self.assertEqual((ds[1]["statistic"], ds[1]["rule"], ds[1]["failed_rules"]),
-                         ("0.25", "dev_pass_rate_rises", ""))
+                         ("0.25", "answer_run_keep", ""))
         self.assertEqual((ds[1]["gained"], ds[1]["lost"], ds[1]["net"], ds[1]["regressions"]), ("1", "1", "0", "q3"))
         roles = {(q["round"], q["qid"]): q["role"] for q in self.questions()}
         self.assertEqual(roles[("1", "q3")], "regression")
@@ -8746,11 +8767,11 @@ class DecisionTest(Base):
         self.assertEqual(record.decision_questions(a), [])
         record.write(self.out, "decision", "ans", [
             {"workflow_run_id": "w", "target": TARGET, "candidate_id": cid, "round": 1, "at": "2030-01-02T00:00:00Z",
-             "result": "dropped", "instrument": "answer"}])
+             "result": "dropped", "instrument": "answer", "rule": "answer_run_keep"}])
         self.assertEqual(record.decided_at(a, {"id": cid}).day, 2)
-        # q1 fails every try with this candidate: a quality edit that gained it would be undone.
-        r = {"questions": [{"qid": "q1", "candidateAttempts": 3, "candidateFails": 3, "candidateFailures": 3}]}
-        self.assertEqual(record.flip_questions(a, record.State.load(self.out), {"id": cid}, r), {})
+        # q1 fails every try with this candidate: a quality edit that gained it would be undone. The kept
+        # latency decision above gained q1, and is no earlier kept quality edit.
+        self.assertEqual(record.earlier_kept(a, record.State.load(self.out), {"id": cid}), {"gained": {}, "lost": {}})
 
 
 class JudgementTest(Base):
@@ -9319,7 +9340,8 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual(have | {("answer_override", "reason"), ("build", "error"), ("tool_call", "arguments"),
                                 ("tool_call", "error"), ("search_target", "search_text"),
                                 ("host_build_unit", "message"), ("host_build", "error"),
-                                ("decision", "explanation"), ("candidate", "why"), ("workflow", "caveat"),
+                                ("decision", "explanation"), ("decision", "detail"), ("candidate", "why"),
+                                ("workflow", "caveat"),
                                 ("candidate", "attested_source"), ("candidate", "overfit_why"),
                                 ("set_audit", "skip_reason"), ("candidate_event", "reason"),
                                 ("step", "why"), ("measurement_void", "why"), ("query_run", "query"),
@@ -11017,6 +11039,95 @@ class WhatTheCommandsSay(unittest.TestCase):
             said = record.overfit_words(argparse.Namespace(set_dir=None), None)
         self.assertIn("w00, w01, w02, w03, w04, w05, 45 more working, 2 held out; they rest on the definition season", said)
         self.assertNotIn("w06", said)
+
+
+class OneDecisionWriterTest(Base):
+    """P2-c: every decision is written by one function through the boxes Store, whoever made it. So an
+    ordinary quality decision R decide recorded has its id, its Comparison, both lists of Scorecards, the
+    rule whole with its version, the candidate's aims and every condition's outcome, and it can be made again
+    from the record (the reviewer's test)."""
+
+    def kept(self) -> tuple[str, dict]:
+        """One quality candidate measured on fixture runs and kept by the real keep rule (accept.py itself)."""
+        self.fake.real_accept = True
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        base = {**{q: "match" for q in QIDS}, "q1": "no_match", "q2": "no_match"}
+        self.fake.default = dict(base)
+        for lab in ("2a", "2b", *(f"c1r{r}c{i}" for r in (1, 2) for i in (1, 2, 3))):
+            self.fake.verdicts[f"q-{wf}-{lab}"] = {q: "match" for q in QIDS}
+            self.fake.run_meta[f"q-{wf}-{lab}"] = {"modelSha": "edit", "modelGitSha": "edit"}
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.R("candidate", "--targets", "q1,q2", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.R("decide", "--no-auto")
+        while self.state()["candidates"]["1"]["last"] == "open":
+            while record.next_rerun(self.state()["candidates"]["1"]):
+                self.assertEqual(self.R("measure", "--rerun")[0], 0)
+            self.R("decide", "--no-auto")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        (d,) = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
+        return wf, d
+
+    def test_a_recorded_quality_decision_holds_what_it_takes_to_make_it_again(self):
+        from boxes import decide as decide_box
+        from boxes.store import Store
+        wf, d = self.kept()
+        self.assertEqual(d["candidate_id"], f"{wf}_c1")
+        for column in ("decision_id", "comparison_id", "rule_json", "conditions_json", "aims_json", "detail"):
+            self.assertTrue(d[column], column)
+        rule = json.loads(d["rule_json"])
+        self.assertEqual((d["rule"], d["rule_version"], rule["version"]),
+                         (rule["name"], str(accept_py.KEEP_RULE_VERSION), accept_py.KEEP_RULE_VERSION))
+        self.assertEqual(json.loads(d["aims_json"]), ["q1", "q2"])
+        conds = {x["name"]: x["held"] for x in json.loads(d["conditions_json"])}
+        self.assertEqual(set(conds.values()), {True})
+        self.assertEqual(sorted(conds), sorted(n for n, _ in decide_box.keep_answer.RULE_NAMES))
+        # Every decision of the candidate has the same shape: the one that asked for reruns too.
+        for row in self.rows("opt_decision__"):
+            self.assertTrue(row["decision_id"] and row["rule_json"] and row["conditions_json"], row["reason"])
+        # The Comparison it read is in the record with every Scorecard of both sides.
+        st = Store(self.out, TARGET)
+        c = st.comparison(d["comparison_id"])
+        self.assertTrue(len(c.base_scorecard_ids) >= 2 and len(c.candidate_scorecard_ids) >= 2)
+        for sid in (*c.base_scorecard_ids, *c.candidate_scorecard_ids):
+            self.assertTrue(st.measurement(st.scorecard(sid).measurement_id).items, sid)
+        # Read back, it is the Decision that was made.
+        back = st.decision(d["decision_id"])
+        self.assertEqual((back.id, back.result, decide_box.reason_code(back)),
+                         (d["decision_id"], "kept", "keep_rule_held"))
+
+    def test_the_lineage_of_a_candidate_reaches_its_decisions(self):
+        from boxes.store import Store
+        wf, d = self.kept()
+        st = Store(self.out, TARGET)
+        mine = [r["decision_id"] for r in self.rows("opt_decision__") if r["candidate_id"] == f"{wf}_c1"]
+        self.assertTrue(len(mine) >= 2)
+        self.assertEqual(sorted(i for t, i in st.lineage(f"{wf}_c1") if t == "decision"), sorted(mine))
+        c = st.comparison(d["comparison_id"])
+        self.assertIn(("decision", d["decision_id"]), st.lineage(c.candidate_scorecard_ids[0]))
+
+    def test_redoing_an_ordinary_recorded_quality_decision_makes_a_new_one(self):
+        # The reviewer's test. Redo under a keep rule with no more reruns allowed: nothing is measured
+        # again, and the candidate gets a new decision beside the old one.
+        import box
+        from boxes.store import Store
+        wf, d = self.kept()
+        st = Store(self.out, TARGET)
+        sid = st.comparison(d["comparison_id"]).candidate_scorecard_ids[0]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(box.main(["redo", "--record", str(self.out), "--scorecard", sid, "--final"]), 0,
+                             out.getvalue())
+        self.assertIn(f"(was {d['decision_id']})", out.getvalue())
+        made = re.search(rf"decided (dc-[0-9a-f]+): .*\(was {d['decision_id']}\)", out.getvalue())[1]
+        (new,) = st.rows("decision", decision_id=made)
+        self.assertEqual((new["result"], new["reason"], new["rule_version"]),
+                         ("kept", "keep_rule_held", accept_py.KEEP_RULE_VERSION))
+        self.assertTrue(json.loads(new["rule_json"])["conditions"][0]["params"]["final"])
+        self.assertNotEqual(new["round"], int(d["round"]))
+        # The old decision is still there, and both are in the candidate's lineage.
+        self.assertEqual({d["decision_id"], new["decision_id"]} - {i for t, i in st.lineage(f"{wf}_c1")}, set())
 
 
 if __name__ == "__main__":

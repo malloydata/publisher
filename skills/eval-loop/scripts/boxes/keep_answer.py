@@ -562,11 +562,14 @@ def from_comparison(c: Any, aims: list[str] | None, final: bool = False,
                     numbers: dict[str, int] | None = None, *, other_pins: list[str] | None = None,
                     matched: dict[str, list[str]] | None = None,
                     extra_rules: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """`keep` over a pooled Comparison. accept.py passes what it reads from the
-    runs themselves: the pins that moved (`other_pins`, from run.json), the
-    runs that matched a doubted golden by name (`matched`), and the replay's
-    rule (`extra_rules`). Without them: the Scorecards' settings, and a count
-    of the candidate tries."""
+    """`keep` over a pooled Comparison: the keep rule's reading of it. Every
+    caller reads the same facts from the Comparison: the settings that moved
+    are the Scorecards' (`settings_moved`), and a doubted golden a candidate
+    try matched is counted from the tries. So accept.py, R decide, the
+    scheduled routine and box.py reach the same reading of the same
+    Comparison. `extra_rules` is the replay's rule, which only the standalone
+    `eval.py accept --replay` adds. `other_pins` and `matched` are for a
+    test that plants them."""
     if not c.items or "base_tries" not in c.items[0]:
         raise ValueError(f"Refused: comparison {c.id} pairs one scorecard a side; the answer run's keep "
                          "rule reads tries. Fix: compare with compare.pool (box.py compare pools the "
@@ -593,7 +596,8 @@ def from_comparison(c: Any, aims: list[str] | None, final: bool = False,
 def rerun_words(r: dict[str, Any]) -> str:
     def times(t: dict[str, int]) -> str:
         return ", ".join(f"{q} {k} more time{'s' if k != 1 else ''}" for q, k in t.items())
-    tb, tc = r["rerunTries"]["baseline"], r["rerunTries"]["candidate"]
+    tries = r.get("rerunTries") or {}
+    tb, tc = tries.get("baseline") or {}, tries.get("candidate") or {}
     parts = ([f"{times(tb)} on the base"] if tb else []) + ([f"{times(tc)} on the candidate"] if tc else [])
     return ("; rerun " + " and ".join(parts)) if parts else ""
 
@@ -601,54 +605,169 @@ def rerun_words(r: dict[str, Any]) -> str:
 def reason_code(conditions: list[dict[str, Any]], final: bool) -> str | None:
     """The reason code R decide records (decide_rules.REASONS) for a Decision
     of the answer rule, read from its conditions: result_of over accept's
-    rules, then a trigger with no written reason (`needs_reason`, as
-    decide_rules.decide_quality says it). Kept: the keep rule's own code."""
+    rules, then an edit kept at search beneath it that lost a question
+    (`lost_with_search_edits`), then a trigger with no written reason
+    (`needs_reason`). Kept: the keep rule's own code."""
     held = {x["name"]: x["held"] for x in conditions}
-    codes = {x["name"]: x.get("code") for x in conditions}
-    rules = {rule: {"ok": held[name], "code": codes[name]} for name, rule in RULE_NAMES
-             if name in held and rule not in ("doubt", "explain")}
+    # Every rule the keep rule read, in the order it read them: accept's own, then any other the reading
+    # held (decide.answer_rule's `extra`: the replay's "rows held"), named by its code.
+    known = dict(RULE_NAMES)
+    rules = {known.get(x["name"], x["name"]): {"ok": x["held"], "code": x.get("code")} for x in conditions
+             if known.get(x["name"]) not in ("doubt", "explain") and x["name"] not in (COVERED_NAME, CONFIRM_NAME)}
     result, reason = result_of(rules, held.get("doubt_does_not_decide") is None, final)
+    if result != "dropped" and reason != "more_runs" and held.get(COVERED_NAME) is False:
+        # The keep rule did not drop it, and an edit kept at search beneath it lost a question.
+        return LOST_WITH_SEARCH_EDITS
     if result == "kept" and held.get("reason_written") is None:
         return "needs_reason"
     return reason
 
 
-def lost(c: Any, aims: list[str], params: dict[str, Any]) -> list[str]:
+def failed_codes(conditions: list[dict[str, Any]]) -> list[str]:
+    """The reason code of each condition of an answer decision that failed: the keep rule's rules by
+    their code (`twice`, `score_rises`), an edit kept at search that lost a question, the confirm check's
+    own code."""
+    known = dict(RULE_NAMES)
+    return [LOST_WITH_SEARCH_EDITS if x["name"] == COVERED_NAME else x.get("code") or x["name"]
+            if x["name"] == CONFIRM_NAME else dr.rule_code(known.get(x["name"], x["name"]))
+            for x in conditions if x.get("held") is False]
+
+
+def extra_rules(r: dict[str, Any]) -> list[str]:
+    """The rules a keep rule's reading holds beside accept's own (the replay's "rows held", which only
+    `eval.py accept --replay` adds): the answer rule takes each as a condition, so none is left unread."""
+    known = {rule for _, rule in RULE_NAMES}
+    return [k for k, v in (r.get("rules") or {}).items() if k not in known and isinstance(v, dict)]
+
+
+def decision_columns(d: Any, c: Any, keep: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What a decision of the answer run stores beside the Decision itself,
+    the same for every caller (the store asks the instrument: SPEC's
+    `decision_columns`): the score's gained, lost and net and its rise, the
+    targets' tries and failures on each side, the regressions, the triggers
+    that asked for a written reason, and the rule's reading of each question
+    (`questions`: its role, what it did in the score, and the earlier kept
+    edit it undoes), which the store writes as decision_item rows."""
+    params = next((x.get("params") or {} for x in d.rule.get("conditions") or [] if x.get("check") == "answer_keep"),
+                  {})
+    r = read(c, d.aims, params, keep)
+    ev, sc = r.get("evidence") or {}, r.get("score") or {}
+    fired_, flipped = fired(r, params)
+    earlier = params.get("earlier") or {}
+    undone = {**(earlier.get("lost") or {}), **(earlier.get("gained") or {})}
+    # The triggers are this decision's only where the keep rule itself would keep it and no edit beneath it
+    # lost a question: otherwise its lines are another rule's.
+    held = {x["name"]: x["held"] for x in d.conditions}
+    own = r.get("result") == "kept" and held.get(COVERED_NAME) is not False
+    confirm = any(x.get("rule") == CONFIRM for x in d.rule.get("conditions") or [])
+    questions = question_readings(r, undone, flipped)
+    return {
+        "statistic": sc.get("rise"), "base_failed": ev.get("baselineFailures"),
+        "base_attempts": ev.get("baselineAttempts"), "candidate_failed": ev.get("candidateFailures"),
+        "candidate_attempts": ev.get("candidateAttempts"),
+        "gained": len(sc.get("gained") or []) if sc else None, "lost": len(sc.get("lost") or []) if sc else None,
+        "net": sc.get("net"), "regressions": ",".join(x.split(" (")[0] for x in r.get("regressions") or []),
+        # Each rule that failed, by its reason code (decide_rules.REASONS), as the history reads them.
+        "failed_rules": ",".join(failed_codes(d.conditions)),
+        "explain_triggers": [k for k in fired_ if own and not confirm],
+        # The confirm check's decision keeps no reading of each question: the candidate's own answer check
+        # holds its questions, and the history shows those.
+        **({} if confirm else {"questions": questions})}
+
+
+def question_readings(r: dict[str, Any], undone: dict[str, str], flipped: dict[str, str]) -> list[dict[str, Any]]:
+    """The keep rule's reading of each question, for the decision's decision_item rows."""
+    return [{"qid": q["qid"], "role": q.get("role"), "moved": q.get("moved"),
+             # A flip is named where the keep rule itself would keep the edit, as the trigger is.
+             "flip": undone.get(q["qid"], "") if q["qid"] in flipped and r.get("result") == "kept" else ""}
+            for q in r.get("questions") or [] if q.get("qid")]
+
+
+def read(c: Any, aims: list[str], params: dict[str, Any], keep: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The keep rule's reading of a Comparison, for Decide and for the store:
+    `keep` when the caller already has it (accept.py wrote it into its result
+    beside the Comparison it read: the same function made it), else
+    from_comparison now. One reading: no caller works a rule out twice."""
+    if keep is not None:
+        return keep
+    return from_comparison(c, aims, final=bool(params.get("final")), numbers=params.get("numbers"))
+
+
+def lost(c: Any, aims: list[str], params: dict[str, Any], keep: dict[str, Any] | None = None) -> list[str]:
     """The questions the answer rule counts as lost, not every item Compare
     saw move: the working questions its score lost (compare_rules.counted),
     then each held-out question that broke, by its id."""
-    r = from_comparison(c, aims, final=bool(params.get("final")), numbers=params.get("numbers"))
-    return r["score"]["lost"] + r["heldOutBroke"]
+    r = read(c, aims, params, keep)
+    return list((r.get("score") or {}).get("lost") or []) + list(r.get("heldOutBroke") or [])
 
 
-def condition(cond: dict[str, Any], c: Any, aims: list[str]) -> tuple[bool | None, str]:
-    """One condition of the answer rule (decide.answer_rule): held, failed or
-    unread, and why. `cond["rule"]` names one of accept.check's rules, or
-    `doubt` or `explain`."""
+# The condition an answer check adds when it also measured edits kept at
+# search beneath the candidate (decide.answer_rule's `covers`), and the one
+# condition of the confirm check's rule (decide.confirm_rule).
+COVERED, CONFIRM = "covered", "confirm"
+COVERED_NAME, CONFIRM_NAME = "edits_beneath_lost_nothing", "confirm_check_holds"
+LOST_WITH_SEARCH_EDITS = "lost_with_search_edits"
+
+
+def fired(r: dict[str, Any], params: dict[str, Any]) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """The triggers that ask for a written reason, and the flips among them:
+    the keep rule's own (`explain`), and the flip trigger over the earlier
+    kept edits the rule carries as data (`earlier`: {"gained": {qid: cid},
+    "lost": {qid: cid}}). Returns ({trigger: qids}, {qid: words})."""
+    earlier = params.get("earlier") or {}
+    flipped = flips(earlier.get("gained") or {}, earlier.get("lost") or {}, r.get("questions") or [])
+    return {**(r.get("explain") or {}), **({"flip": sorted(flipped)} if flipped else {})}, flipped
+
+
+def condition(cond: dict[str, Any], c: Any, aims: list[str],
+              keep: dict[str, Any] | None = None) -> tuple[bool | None, str]:
+    """One condition of the answer rule (decide.answer_rule) or of the
+    confirm check's (decide.confirm_rule): held, failed or unread, and why.
+    `cond["rule"]` names one of accept.check's rules, or `doubt`, `explain`,
+    `covered` or `confirm`. `keep` is the keep rule's reading of `c` when the
+    caller has it (`read`)."""
     p = cond.get("params") or {}
-    r = from_comparison(c, aims, final=bool(p.get("final")), numbers=p.get("numbers"))
+    r = read(c, aims, p, keep)
     name = cond["rule"]
+    if name == CONFIRM:
+        # The confirm check's one rule (decide_rules.confirm_quality), three-valued, with its own code.
+        got = dr.confirm_quality(r, search_kept=bool(p.get("search_kept")))
+        return {"kept": True, "dropped": False, "undecided": None}[got["result"]], got["detail"], got["reason"]
+    if name == COVERED:
+        # Its check also measured edits kept at search beneath it. Nothing tells which edit lost a
+        # question, so a loss there drops this one too. Not read while the keep rule waits for reruns.
+        _, why = result_of({k: v for k, v in (r.get("rules") or {}).items() if isinstance(v, dict)},
+                           bool(r.get("doubtedGoldens")), bool(p.get("final")))
+        if why == "more_runs":
+            return None, "read once the reruns the keep rule asked for are done"
+        got = dr.confirm_quality(r, search_kept=True)
+        under = ", ".join(p.get("covers") or [])
+        if got["result"] == "dropped":
+            return False, f"its answer check also measured the edits kept at search ({under}): {got['detail']}", \
+                LOST_WITH_SEARCH_EDITS
+        return True, f"the edits kept at search beneath it ({under}) lost no question on its answer check"
     if name == "doubt":
-        if r["doubtedGoldens"]:
+        if r.get("doubtedGoldens"):
             return None, (f"the judge doubts the golden on {', '.join(r['doubtedGoldens'])}, and the decision "
-                          f"hinges on it: {r['haltWhy']}; a person repairs the golden first")
-        held = r["heldForRepair"]
+                          f"hinges on it: {r.get('haltWhy') or ''}; a person repairs the golden first")
+        held = r.get("heldForRepair") or []
         return True, "no doubted golden decides it" + (f"; held for repair: {', '.join(held)}" if held else "")
     if name == "explain":
         # The flip trigger reads earlier kept decisions, which the rule
         # carries as data (`earlier`: {"gained": {qid: cid}, "lost": {...}}).
-        earlier = p.get("earlier") or {}
-        flipped = flips(earlier.get("gained") or {}, earlier.get("lost") or {}, r["questions"])
-        fired_ = {**r["explain"], **({"flip": sorted(flipped)} if flipped else {})}
-        fired = "; ".join(f"{k}: {', '.join(v)}" for k, v in fired_.items())
-        if not fired:
+        fired_, _ = fired(r, p)
+        said = "; ".join(f"{k}: {', '.join(v)}" for k, v in fired_.items())
+        if not said:
             return True, "no trigger needs a written reason"
         missing = dr.reason_missing(fired_, p.get("explanation"))
         if not missing:
-            return True, f"explained ({fired}): {p['explanation']}"
-        return None, f"needs {missing} before it is kept ({fired})"
-    rule = r["rules"][name]
-    detail = rule["detail"]
-    if rule["ok"] is None and name in ("targets tried", "regressions"):
+            return True, f"explained ({said}): {p['explanation']}"
+        return None, f"needs {missing} before it is kept ({said})"
+    rule = (r.get("rules") or {}).get(name)
+    if not isinstance(rule, dict):
+        # The reading holds no such rule: it could not be read, and is never read as held.
+        return None, f"the keep rule's reading holds no \"{name}\" rule"
+    detail = str(rule.get("detail") or "")
+    if rule.get("ok") is None and name in ("targets tried", "regressions"):
         detail += rerun_words(r)
-    return rule["ok"], detail, rule.get("code")
+    return rule.get("ok"), detail, rule.get("code")

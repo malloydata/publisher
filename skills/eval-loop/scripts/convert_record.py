@@ -33,6 +33,13 @@ event shapes, Diagnose's run.json fields, the judge check report).
 
 WHAT IT CONVERTS, AND HOW IT READS WHAT AN OLD ROW CANNOT SAY
 
+One writer for every decision. A decision row written before every decision
+had one writer (boxes/store.Store.write_decision) gets that writer's shape
+(one_writer_shape): the rule's own name, its version, the rule's words in
+`detail`, the items lost, and an id on every row. A row R decide wrote is made
+again from the keep rule's reading R kept beside its rows, when that file is
+there and agrees with the row; otherwise it says its conditions are not known.
+
 Decisions. decision.result rejected, inconclusive and more_runs become dropped,
 undecided and undecided, with a new `reason`: the first failed rule in the
 keep rule's order (decision.failed_rules held them sorted by name, so the
@@ -215,6 +222,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import pathlib
@@ -295,6 +303,88 @@ RENAMED = {"option": {"why_not": "infeasible_because"}, "option_query": {"why_no
            "workload_item": {"keys_version": "goldens_version", "key_sha": "golden_sha"},
            "scorecard": {"key_id": "golden_id", "keys_version": "goldens_version"},
            "verdict": {"key_sha": "golden_sha"}}
+
+
+# The keep rule's name on a decision row before every decision stored its rule's own name.
+OLD_RULE_NAMES = {"dev_pass_rate_rises": "answer_run_keep"}
+CONVERTED_DETAIL = ("written before a decision stored its rule and each condition: what the row held then is "
+                    "kept, and the rule's conditions are not known")
+
+
+def one_writer_shape(r: dict, ctx: dict) -> dict:
+    """A decision row written before every decision had one writer
+    (boxes/store.Store.write_decision), in the shape that writer gives every
+    row: `rule` is the rule's own name, `rule_version` its version, `detail`
+    the rule's own words, `lost_json` the items the Decision counted lost, and
+    every row has a `decision_id`, `rule_json`, `conditions_json` and
+    `aims_json`.
+
+    A row the boxes wrote (the search check, the latency confirm, box.py)
+    held the rule's words in `explanation`: they move to `detail`, and its
+    version and lost items are read from its own `rule_json` and
+    `regressions`. A row R decide wrote held none of them. It is made again
+    from the keep rule's reading R kept beside the record
+    (`<out>/accept/<candidate>_<round>.json`: the Comparison and each rule),
+    when that file is here and gives the result and reason the row stored.
+    Otherwise it gets an id, so the lineage reaches it, and says in `detail`
+    that its conditions are not known. Nothing is guessed."""
+    if r.get("detail") or r.get("lost_json"):
+        return r
+    r["rule"] = OLD_RULE_NAMES.get(r.get("rule") or "", r.get("rule") or "")
+    if r.get("rule_json"):
+        try:
+            rule = json.loads(r["rule_json"])
+        except ValueError:
+            rule = {}
+        r["detail"], r["explanation"] = r.get("explanation") or "", ""
+        r["rule_version"] = "" if rule.get("version") is None else rule["version"]
+        r["lost_json"] = json.dumps([q for q in str(r.get("regressions") or "").split(",") if q])
+        return r
+    r["rule"] = r["rule"] or OLD_RULE_NAMES["dev_pass_rate_rises"]
+    made = remade_decision(r, ctx)
+    if made:
+        r.update(made)
+        return r
+    key = json.dumps([r.get("workflow_run_id"), r.get("candidate_id"), str(r.get("round")), r.get("at")])
+    r.update({"decision_id": "dc-" + hashlib.sha256(key.encode()).hexdigest()[:16],
+              "rule_json": json.dumps({"name": r["rule"], "instrument": r.get("instrument") or "answer",
+                                       "conditions": [], "converted": True}, sort_keys=True),
+              "conditions_json": "[]", "aims_json": "[]", "lost_json": "[]", "rule_version": "",
+              "detail": CONVERTED_DETAIL})
+    return r
+
+
+def remade_decision(r: dict, ctx: dict) -> dict | None:
+    """An old R decide row made again as the Decision it was, from the keep
+    rule's reading R kept for it (accept.py's result, with the Comparison it
+    read): the columns the one writer adds. None when the reading is not
+    here, or the Decision made from it does not give the result and reason
+    the row stored (it had an earlier edit's flip, or edits kept at search
+    beneath it, which the old row did not record)."""
+    folder = ctx.get("accept_dir")
+    f = folder / f"{r.get('candidate_id')}_{r.get('round')}.json" if folder else None
+    if f is None or not f.is_file():
+        return None
+    try:
+        got = json.loads(f.read_text())
+        from boxes import decide, keep_answer, values
+        c = values.Comparison(**got["comparison"])
+        aims = [*(got.get("targets") or []), *(got.get("setAsideTargets") or []), *(got.get("heldTargets") or []),
+                *(got.get("notDevTargets") or [])]
+        for final in (False, True):
+            rule = decide.answer_rule(final=final, explanation=r.get("explanation") or "",
+                                      extra=keep_answer.extra_rules(got))
+            rule = {**rule, "version": int(got.get("ruleVersion") or rule["version"])}
+            d = decide.decide(c, rule, aims, r.get("candidate_id") or "", at=r.get("at") or "", keep=got)
+            if (d.result, decide.reason_code(d)) == (r.get("result"), r.get("reason")) \
+                    and c.id == (r.get("comparison_id") or c.id):
+                return {"decision_id": d.id, "comparison_id": c.id, "rule_json": json.dumps(d.rule, sort_keys=True),
+                        "conditions_json": json.dumps(d.conditions, sort_keys=True),
+                        "aims_json": json.dumps(d.aims, sort_keys=True), "lost_json": json.dumps(d.lost),
+                        "rule_version": rule["version"], "detail": d.reason}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None
 
 
 def first_rule(codes: str) -> str:
@@ -416,6 +506,7 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
         made = ctx.get("decided", {}).get((r.get("candidate_id"), str(r.get("round"))))
         if made and not r.get("questions_json"):
             r["comparison_id"], r["questions_json"] = made
+        r = one_writer_shape(r, ctx)
     elif table == "candidate_event":
         ev = r.get("event") or ""
         if ev in EVENT:
@@ -1198,15 +1289,20 @@ def confirm_values(confirm: dict, base: tuple[str, str], events: dict[str, list[
                              **{x: j(v) if isinstance(v, list) else v for x, v in i.items()}}
                             for k, i in enumerate(c.items, 1)]}
     if outcome and outcome.get("event") in record.OUTCOMES:
+        # The outcome is the one recorded then, by the rule of that day: today's rule is not applied to it,
+        # and the row does not say it was (no version, no condition, marked converted).
+        rule = {"name": decide.replay_rule(band, floor)["name"], "instrument": "replay", "conditions": [],
+                "converted": True}
         d = values.Decision(comparison_id=c.id, candidate_id=confirm.get("candidate_id") or "",
-                            result=outcome["event"], rule=decide.replay_rule(band, floor), aims=[], conditions=[],
+                            result=outcome["event"], rule=rule, aims=[], conditions=[],
                             lost=[], reason=f"{outcome['event']}: the outcome recorded before the confirm stored "
                                             f"its decision", at=outcome.get("at") or "")
         out["decision"] = [{**row, "candidate_id": d.candidate_id, "round": 1, "at": d.at, "rule": d.rule["name"],
                             "result": d.result, "reason": outcome.get("reason") or "", "gained": count["gained"],
-                            "lost": count["lost"], "net": count["gained"] - count["lost"], "explanation": d.reason,
+                            "lost": count["lost"], "net": count["gained"] - count["lost"], "detail": d.reason,
                             "decision_id": d.id, "comparison_id": c.id, "instrument": "replay",
-                            "rule_json": j(d.rule, sort_keys=True), "conditions_json": "[]", "aims_json": "[]"}]
+                            "rule_json": j(d.rule, sort_keys=True), "conditions_json": "[]", "aims_json": "[]",
+                            "lost_json": "[]"}]
     return out
 
 
@@ -1343,7 +1439,8 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
     if not stale:
         raise AlreadyCurrent(f"Refused: {folder} is already in the go-forward shape: every file has the columns "
                          f"record.SCHEMA names. Nothing to convert.")
-    ctx: dict[str, Any] = {"issues": {}, "unsure": {}, "diffs": {}}
+    # R kept the keep rule's reading of each decision beside its rows (<out>/accept): one_writer_shape reads it.
+    ctx: dict[str, Any] = {"issues": {}, "unsure": {}, "diffs": {}, "accept_dir": folder / "accept"}
     ctx["instruments"] = {r.get("run_id"): r.get("instrument") for f, (t, _, rows) in data.items()
                           if t == "measurement" for r in rows}
     ctx["started"] = {r.get("run_id"): r.get("started_at") for f, (t, _, rows) in data.items()

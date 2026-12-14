@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import subprocess
 import sys
 from typing import Any
@@ -354,6 +355,7 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     # Every run this edit started, finished or not: each one cost money.
     out["costRuns"] = started = []
     failed, unsure, r = None, None, {}
+    final_round = False  # whether the last acceptance check ran as final
     served_base = False
     before = len(attempts.read(cfg.set_dir))
 
@@ -387,7 +389,7 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                 unsure = other_model(R, base)
                 if unsure:
                     break
-            final = rnd == RERUN_ROUNDS
+            final = final_round = rnd == RERUN_ROUNDS
             result = cfg.workdir() / "acceptances" / f"{name}-{rnd}.json"
             # The base runs are the night's run and its reruns, as R decide's
             # are its baseline check and its reruns: accept never picks a
@@ -396,7 +398,9 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
                         *(w for b in base for w in ("--baseline", b)), "--aa", "none",
                         *(w for c in cand for w in ("--run", c)), "--targets", ",".join(targets),
                         "--issue", iid, "--patch", str(cluster / "edit.patch"), "--what", what,
-                        "--result", str(result), *(("--final",) if final else ()))
+                        "--result", str(result), *(("--final",) if final else ()),
+                        # The Scorecards it reads go in the routine's record, with the decision made on them.
+                        "--record", str(record_of(R).out))
             if code == 3:
                 # The check refused to measure (accept's CannotCheck): the
                 # edit is undecided, in accept's own words, and recorded.
@@ -431,36 +435,71 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     out["runs"] = cand
     if len(base) > 1:
         out["baselineRuns"] = base
-    if unsure is not None and failed is None:
-        # Undecided, and said so in attempts.jsonl: a skipped edit nobody
-        # recorded is proposed again tomorrow and fails the same way.
+    from boxes import decide, values
+    st = record_of(R)
+
+    def rule_now(final_: bool, version: Any = None, extra: list[str] | None = None) -> dict[str, Any]:
+        """The answer keep rule as this routine applies it: nobody is here to write the reason a trigger
+        asks for, and the flip trigger reads the edits this routine kept earlier. `final_` is whether the
+        check it reads ran as final; `version` the version of the rule that read the runs."""
+        gained, lost = earlier_kept(cfg.workdir(), name)
+        rule = decide.answer_rule(final=final_, explanation="", earlier={"gained": gained, "lost": lost},
+                                  extra=extra)
+        return {**rule, "version": int(version or rule["version"])}
+
+    def left_undecided(why: str, code: str) -> dict[str, Any]:
+        """Undecided with no Comparison read: stored as a Decision (decide.without_comparison), and said in
+        attempts.jsonl: a skipped edit nobody recorded is proposed again tomorrow and fails the same way."""
+        cid = candidate_of(st, "", cluster, what, targets)
+        d_ = decide.without_comparison(rule_now(True), None, targets, cid, why, at=ledger.now(), code=code)
+        st.write_decision(d_, None)
+        out["decisions"] = [d_.id]
         diff = (cluster / "edit.patch").read_text() if (cluster / "edit.patch").exists() else None
         attempts.append(cfg.set_dir, attempts.row(
             what=what, outcome="undecided", baseline=label, candidates=cand, targets=targets,
-            issue_ids=[iid], failed={"measured": unsure}, effect={}, diff=diff))
-        return keep_or_drop(R, repo, out, False, "", unsure, True, before, outcome="undecided")
+            issue_ids=[iid], failed={"measured" if code == "cannot_check" else code: why}, effect={}, diff=diff))
+        return keep_or_drop(R, repo, out, False, "", why, True, before, outcome="undecided")
+    if unsure is not None and failed is None:
+        return left_undecided(unsure, "cannot_check")
     if not r or failed is not None:
         return keep_or_drop(R, repo, out, False, "", failed, failed is None, before)
     out["acceptance"] = {k: r.get(k) for k in ("targetsFixed", "failedAnotherWay", "regressions", "noise",
                                                 "unstable", "doubtedGoldens", "result", "reason")}
     out["acceptance"]["rules"] = {k: v.get("ok") for k, v in (r.get("rules") or {}).items()}
-    # The one quality decision, as R decide makes it (decide_rules.decide_quality):
-    # every run finished, the rule, and the triggers (a read of a held-out golden
-    # by the agent that wrote the edit stopped it before it was measured:
-    # propose_check). Nobody is here to write the reason a trigger asks for,
-    # so a trigger leaves the edit undecided, never kept.
-    d = decide_rules.decide_quality(
-        r, checks=[*((f"run {lab}", "VALID" if run_status(cfg, lab) == "complete" else run_status(cfg, lab))
-                     for lab in [*base, *cand]),
-                   *((f"the {side} runs", validity(cfg, labs)) for side, labs in (("base", base), ("candidate", cand)))],
-        flips=keep_answer.flips(*earlier_kept(cfg.workdir(), name), r.get("questions") or []),
-        explanation=None)
+    # A measurement that is not valid decides nothing, as R decide refuses on a check that is not VALID
+    # (a read of a held-out golden by the agent that wrote the edit stopped it before it was measured:
+    # propose_check). Unattended it is recorded as undecided.
+    checks = [*((f"run {lab}", "VALID" if run_status(cfg, lab) == "complete" else run_status(cfg, lab))
+                for lab in [*base, *cand]),
+              *((f"the {side} runs", validity(cfg, labs)) for side, labs in (("base", base), ("candidate", cand)))]
+    bad = [f"{what_}: {v or 'none'}" for what_, v in checks if v != "VALID"]
+    if bad:
+        said = f"{decide_rules.REASON_WORDS['check_invalid']} ({'; '.join(bad)})"
+        out["acceptance"]["result"], out["acceptance"]["reason"] = "undecided", "check_invalid"
+        if result.is_file():
+            result.write_text(json.dumps({**r, "result": "undecided", "reason": "check_invalid"}, indent=1) + "\n")
+        return left_undecided(said, "check_invalid")
+    # The one quality decision, made as R decide makes it (boxes/decide.decide over the Comparison accept
+    # read, with the keep rule's reading of it), and stored by the writer R uses. With nobody here to
+    # write the reason a trigger asks for, a trigger leaves the edit undecided, never kept.
+    c_value = values.Comparison(**r["comparison"]) if r.get("comparison") else None
+    if c_value is None:
+        return left_undecided("the acceptance check wrote no Comparison into its result", "cannot_check")
+    cid = candidate_of(st, c_value.base_subject_id, cluster, what, targets)
+    dec = decide.decide(c_value, rule_now(final_round, r.get("ruleVersion"), keep_answer.extra_rules(r)), targets,
+                        cid, at=ledger.now(), keep=r)
+    st.write_comparison(c_value)
+    st.write_decision(dec, c_value, keep=r)
+    out["decisions"] = [dec.id]
+    d = {"result": dec.result, "reason": decide.reason_code(dec) or None,
+         "detail": "; ".join(x["detail"] for x in dec.conditions
+                             if x["held"] is {"dropped": False, "undecided": None}.get(dec.result, True))}
     out["acceptance"]["result"], out["acceptance"]["reason"] = d["result"], d["reason"]
     if result.is_file():
         result.write_text(json.dumps({**r, "result": d["result"], "reason": d["reason"]}, indent=1) + "\n")
     if d["result"] == "undecided":
-        why = f"{decide_rules.REASON_WORDS[d['reason']]} ({d['detail']})"
-        if d["reason"] in ("needs_reason", "golden_read", "check_invalid"):
+        why = f"{decide_rules.REASON_WORDS.get(d['reason'] or '', d['reason'] or '')} ({d['detail']})"
+        if d["reason"] == "needs_reason":
             # accept recorded the check as it saw it; the decision is this one.
             diff = (cluster / "edit.patch").read_text() if (cluster / "edit.patch").exists() else None
             attempts.append(cfg.set_dir, attempts.row(
@@ -498,13 +537,18 @@ def earlier_kept(workdir: pathlib.Path, name: str) -> tuple[dict[str, str], dict
     gained: dict[str, str] = {}
     lost: dict[str, str] = {}
     for f in sorted((workdir / "acceptances").glob("*.json")):
+        # Only a result this routine decided: `<label>-c<k>-<round>.json` (one_edit). accept.py also keeps a
+        # copy of every check under its time, this edit's own included, and that copy is no earlier edit.
+        who = re.fullmatch(r"(.+-c\d+)-\d+", f.stem)
+        if not who or who[1] == name:
+            continue
         try:
             got = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
-        if got.get("result") != "kept" or f.stem.startswith(f"{name}-"):
+        if got.get("result") != "kept":
             continue
-        who = f.stem.rsplit("-", 1)[0]
+        who = who[1]
         for q in got.get("questions") or []:
             if q.get("moved") == "gained":
                 gained[q["qid"]] = who

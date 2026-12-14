@@ -268,9 +268,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(r["rules"]["both splits"], {"ok": True, "detail": na})
         self.assertEqual(r["result"], "kept")
         self.assertEqual(r["notes"], ["nothing checked for overfitting: this set has no holdout"])
-        from boxes import decide_rules
-        self.assertEqual(decide_rules.decide_quality(r)["detail"],
-                         "every rule holds; nothing checked for overfitting: this set has no holdout")
+        # The note travels with the keep rule's reading, for whoever reports the decision.
+        self.assertEqual(r["notes"], ["nothing checked for overfitting: this set has no holdout"])
 
     def test_a_dev_case_with_no_split_field_counts_as_dev(self):
         (self.set / "cases.jsonl").write_text("".join(json.dumps(case(c)) + "\n" for c in (
@@ -367,11 +366,13 @@ class Rules(unittest.TestCase):
         # The owner's ruling U1: a held-out question broke and the score fell.
         # The reason is the first failed rule in the table's order, with every
         # failed rule listed beside it.
-        from boxes import decide_rules
+        from boxes import decide, keep_answer, values
         r = self.check(*self.cands(5, fix="no_match", keep="no_match", held="no_match"),
                        bases=self.more_bases(4), final=True)
         self.assertEqual((r["result"], r["reason"]), ("dropped", "score_rises"))
-        self.assertEqual(decide_rules.decide_quality(r)["failed"], ["score_rises", "no_held_out_question_broke"])
+        d = decide.decide(values.Comparison(**r["comparison"]), decide.answer_rule(final=True), [], "cd-1", keep=r)
+        self.assertEqual((d.result, decide.reason_code(d), keep_answer.failed_codes(d.conditions)),
+                         ("dropped", "score_rises", ["score_rises", "no_held_out_question_broke"]))
 
     def test_a_rule_that_fails_without_the_doubted_golden_drops_it(self):
         # The owner's ruling U2: the holdout drops only on a doubted golden,
@@ -441,7 +442,7 @@ class Rules(unittest.TestCase):
         r = self.check(run(self.runs / "a", {**self.GOOD, "held": "no_match"},
                            doubtedGoldens=[{"qid": "held"}]),
                        *[run(self.runs / n, self.GOOD) for n in "bcde"], bases=self.more_bases(4), final=True)
-        self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"]), ([], {"held": ["b", "c", "d", "e"]}))
+        self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"]), ([], {"held": ["4 of 5 candidate tries"]}))
         self.assertEqual(r["result"], "kept", r["rules"])
 
     def test_a_doubt_matched_elsewhere_is_told_one_thing_no_repair(self):
@@ -458,7 +459,7 @@ class Rules(unittest.TestCase):
                                                    for w in ("--baseline", n)),
                          *(w for n in "abcde" for w in ("--run", n)), "--aa", "none", "--no-record", "--final"])
         said = out.getvalue()
-        self.assertIn("held: doubted, but matched in run b, c, d, e. Not undecided: the golden was reachable, so "
+        self.assertIn("held: doubted, but matched in 4 of 5 candidate tries. Not undecided: the golden was reachable, so "
                       "the case counts by its results. No repair is started for it", said)
         self.assertIn("If its tries disagree, R show lists it as unstable", said)
         self.assertNotIn("held for repair", said)

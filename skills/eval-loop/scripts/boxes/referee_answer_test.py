@@ -1,10 +1,11 @@
 """The answer run's referee, and the pooled Compare it needs. No model call.
 
-The referee runs one fixture through today's path (run_baseline.py --rebuild,
-then accept.check and decide_rules.decide_quality, as R decide records it) and
-through the boxes (Measure, Score, compare.pool, Decide), and checks, case by
-case, that they reach the same result, the same reason code and the same lost
-questions.
+The referee runs one fixture the two ways a quality Decision is reached. As R
+decide and the scheduled routine reach it: run_baseline.py --rebuild, then
+accept.check, then Decide over the Comparison accept read, with accept's
+reading of it. And as box.py reaches it: Measure, Score, compare.pool, Decide.
+It checks, case by case, that they reach the same result, the same reason
+code, the same conditions and the same lost questions.
 """
 import contextlib
 import dataclasses
@@ -27,6 +28,12 @@ import agent_harness  # noqa: E402
 import run_baseline as rb  # noqa: E402
 
 NO_MODEL = mock.patch.object(agent_harness, "claude", side_effect=AssertionError("a model was called"))
+
+
+def as_r_decides(old, rule):
+    """The Decision as R decide and the scheduled routine make it: Decide over the Comparison accept.check
+    read (it is in accept's result), with accept's own reading of it."""
+    return decide.decide(values.Comparison(**old["comparison"]), rule, [], "cd-1", keep=old)
 
 
 def chain(set_dir, runs, model):
@@ -67,9 +74,13 @@ class Referee(unittest.TestCase):
         result and reason code R decide records, and the lost questions."""
         old = accept.check(self.cfg, self.runs["b"][:n_base], self.runs[kind][:n_cand], None, None, final=final)
         c = compare.pool(self.cards["b"][:n_base], self.cards[kind][:n_cand])
-        d = decide.decide(c, decide.answer_rule(final=final, explanation=explanation), [], "cd-1")
-        r = decide_rules.decide_quality(old, explanation=explanation or None)
-        self.assertEqual((d.result, decision_reason(d) or None), (r["result"], r["reason"]))
+        rule = decide.answer_rule(final=final, explanation=explanation)
+        d = decide.decide(c, rule, [], "cd-1")
+        r = as_r_decides(old, rule)
+        self.assertEqual((d.result, decision_reason(d)), (r.result, decision_reason(r)))
+        self.assertEqual([(x["name"], x["held"], x["detail"]) for x in d.conditions],
+                         [(x["name"], x["held"], x["detail"]) for x in r.conditions])
+        self.assertEqual(d.lost, r.lost)
         self.assertEqual(d.lost, old["score"]["lost"] + old["heldOutBroke"])
         return old, c, d
 
@@ -124,8 +135,8 @@ class Referee(unittest.TestCase):
         self.assertEqual(old["explain"], {"movement": ["keep"], "easy_lost": ["keep"]})
         self.assertEqual((self.moved(c, "gained"), self.moved(c, "lost")), (["fix", "fix2"], ["keep"]))
         self.same_reasons(old, d)
-        # accept.check alone says kept; R decide (decide_quality) and Decide
-        # both say undecided until the reason is written.
+        # accept.check alone says kept; R decide and box.py decide both say
+        # undecided until the reason is written.
         self.assertEqual((old["result"], d.result, decision_reason(d)), ("kept", "undecided", "needs_reason"))
         self.assertEqual(d.reason, "undecided: needs a written reason of at least 20 characters before it is "
                                    "kept (movement: keep; easy_lost: keep)")
@@ -164,11 +175,11 @@ class Referee(unittest.TestCase):
         old = accept.check(config.load(s), b, k, None, None)
         c = compare.pool(base_cards, chain(s, k, "m-cand"))
         d = decide.decide(c, decide.answer_rule(), [], "cd-1")
-        r = decide_rules.decide_quality(old)
+        r = as_r_decides(old, decide.answer_rule())
         self.assertEqual(old["setAside"], ["keep"])
         self.assertEqual([i["qid"] for i in c.items if i["moved"] == "set_aside"], ["keep"])
         # Without it, keep is no loss and fires no trigger: kept on both paths.
-        self.assertEqual((d.result, decision_reason(d) or None, d.lost), (r["result"], r["reason"], []))
+        self.assertEqual((d.result, decision_reason(d), d.lost), (r.result, decision_reason(r), []))
         self.assertEqual(d.result, "kept")
 
     def test_box_py_runs_the_chain_through_the_record(self):

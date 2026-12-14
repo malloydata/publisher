@@ -24,6 +24,9 @@ A field that runs a box takes the same few things for every instrument:
   keep_rule(a)                the keep rule, with the command's settings.
   redo_refusal(old, new)      why a Scorecard cannot be made again under a
                               new Scorer for free, or None.
+  decision_columns(d, c, keep) what a Decision stores beside itself (the
+                              answer run: its score and each question's
+                              role). The store's one decision writer asks.
 """
 from __future__ import annotations
 
@@ -93,6 +96,10 @@ class Instrument:
     redo_refusal: Callable[[values.Scorer, values.Scorer], str | None] = lambda old, new: None
     # Diagnose, when it has one: the name of a module with `diagnose` and `lines`.
     diagnose: str | None = None
+    # What a Decision of this instrument stores beside itself, for the history to read: (decision,
+    # comparison, the keep rule's reading when the caller holds it) -> columns of its row, with `questions`
+    # for the rows of its decision_item table. None: the store's own counts (items gained, items lost).
+    decision_columns: Callable[..., dict[str, Any]] | None = None
 
 
 def get(name: str) -> Instrument:

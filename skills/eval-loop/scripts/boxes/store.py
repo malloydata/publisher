@@ -40,7 +40,8 @@ PARENT_COLUMNS = {
     "candidate": ("candidate_id", ("base_subject_id",), ()),
     "comparison": ("comparison_id", ("base_scorecard_id", "candidate_scorecard_id"),
                    ("base_scorecard_ids_json", "candidate_scorecard_ids_json")),
-    "decision": ("decision_id", ("comparison_id",), ()),
+    # A Decision comes from its Comparison and from the Candidate it decides.
+    "decision": ("decision_id", ("comparison_id", "candidate_id"), ()),
     "check": ("check_id", ("comparison_id",), ()),
     "finding": ("finding_id", ("scorecard_id", "measurement_id", "subject_id"), ()),
     "agreement": ("agreement_id", ("a_scorecard_id", "b_scorecard_id"), ()),
@@ -102,6 +103,16 @@ def decision_reason(d: values.Decision) -> str:
     """A Decision's reason code: Decide's own reading (decide.reason_code)."""
     from boxes import decide
     return decide.reason_code(d)
+
+
+def written_reason(d: values.Decision) -> str:
+    """The reason a person or agent wrote for a Decision, when its rule asked
+    for one and it was kept on it: the rule carries it (the answer rule's
+    `explanation`). "" otherwise. The rule's own words are `d.reason`."""
+    if d.result != "kept":
+        return ""
+    return next((str((x.get("params") or {}).get("explanation") or "").strip()
+                 for x in d.rule.get("conditions") or [] if (x.get("params") or {}).get("explanation")), "")
 
 
 class Store:
@@ -255,8 +266,11 @@ class Store:
                "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else "",
                "finishes": m.finishes}
         self.put("measurement", batch or rid, [{**own, **(bookkeeping or {}),
+                                       # The Measurement's own fields win: what is read back is the value
+                                       # written (its search mode is its Subject's, whatever the run's pin said).
                                        **{k: own[k] for k in ("run_id", "measurement_id", "instrument",
-                                                              "subject_id", "workload_id", "settings_json")}}])
+                                                              "subject_id", "workload_id", "settings_json",
+                                                              "retrieval_mode")}}])
         self.put("measurement_item", rid, [{
             "run_id": rid, "target": self.target, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
             "error": it["error"], "request_json": j(it["request"]), "event_json": j(it["event"]),
@@ -385,27 +399,79 @@ class Store:
                                            for n, i in enumerate(c.items, 1)])
         return c.id
 
-    def write_decision(self, d: values.Decision, c: values.Comparison | None,
-                       loop: dict[str, Any] | None = None) -> str:
-        """A boxes Decision as a decision row. Its `reason` is the name of
-        the first condition that failed (dropped) or could not be read
-        (undecided), the boxes' code for why. `loop` is the search loop's
-        standing after a change kept at the search check (search_loop.bar).
+    def write_decision(self, d: values.Decision, c: values.Comparison | None, loop: dict[str, Any] | None = None,
+                       *, round: int | None = None, batch: str = "", keep: dict[str, Any] | None = None,
+                       workflow: dict[str, Any] | None = None) -> str:
+        """THE ONE WRITER OF A DECISION. Every caller stores its Decision here:
+        `box.py decide` and `redo`, `R decide` (the keep rule, the confirm
+        check, the edits its answer check covered), `R measure --search`,
+        `R measure --confirm`, and the scheduled routine. So every decision
+        row has the same shape, whoever made it:
+
+          the Decision's id, its Comparison's and its Candidate's (the
+          Comparison's row names both lists of Scorecards);
+          the rule whole (`rule_json`), its name and its version
+          (`rule_version`), the candidate's aims (`aims_json`), and every
+          condition with its outcome (`conditions_json`);
+          the result, its reason code (decide.reason_code), the rule's own
+          words (`detail`), and the reason a person or agent wrote when the
+          rule asked for one (`explanation`, read from the rule);
+          what the instrument adds (instruments.Instrument.decision_columns:
+          the answer run's score and each question's role, also written as
+          decision_item rows).
+
         `c` is None for a Decision made with no Comparison
-        (decide.without_comparison): the row then names none."""
+        (decide.without_comparison). `keep` is the answer keep rule's reading
+        of `c` when the caller holds it (keep_answer.read). `round` is the
+        workflow's own number for it (R counts a candidate's rounds of
+        reruns); without one it is the candidate's next. `batch` is the
+        workflow's name for the rows' file. `loop` is the search loop's
+        standing after a change kept at the search check (search_loop.bar).
+        `workflow` is what only the workflow knows, written beside it by this
+        call: `rerun_plan` (the round of reruns the decision asks for), and
+        `questions`, {qid: {"flip_title", "finding"}} added to each
+        question's reading."""
         if not d.candidate_id:
             raise SystemExit("Refused: a decision is stored under the candidate it decides, and none was named.\n"
                              "Fix: record the change with `box.py candidate` and pass --candidate.")
-        earlier = [r for r in self.rows("decision", candidate_id=d.candidate_id) if r["decision_id"] != d.id]
+        earlier = [r for r in self.rows("decision", candidate_id=d.candidate_id) if r.get("decision_id") != d.id]
+        if round is None:
+            round = max((r["round"] for r in earlier if r.get("round") is not None), default=0) + 1
+        instrument = c.instrument if c is not None else d.rule.get("instrument") or ""
+        own = instruments.get(instrument).decision_columns if instrument in instruments.NAMES else None
+        extra = dict(own(d, c, keep)) if own is not None and c is not None else {}
+        questions = extra.pop("questions", None)
+        triggers = extra.pop("explain_triggers", None)
         gained = sum(1 for i in c.items if i["moved"] == "gained") if c is not None else 0
-        self.put("decision", d.id, [{
-            "candidate_id": d.candidate_id, "target": self.target, "round": len(earlier) + 1, "at": d.at,
-            "rule": d.rule["name"], "result": d.result, "reason": decision_reason(d),
+        work = workflow or {}
+        if questions is not None:
+            more = work.get("questions") or {}
+            questions = [{"qid": q["qid"], "role": q.get("role") if q.get("role") in record.DECISION_ROLES else "other",
+                          "moved": q.get("moved") if q.get("moved") in record.DECISION_MOVES else "",
+                          "flip": q.get("flip") or "", "flip_title": (more.get(q["qid"]) or {}).get("flip_title"),
+                          "finding": (more.get(q["qid"]) or {}).get("finding")} for q in questions]
+        plan = work.get("rerun_plan")
+        self.put("decision", batch or d.id, [{
+            "candidate_id": d.candidate_id, "target": self.target, "round": round, "at": d.at,
+            "rule": d.rule["name"], "rule_version": d.rule.get("version"), "result": d.result,
+            "reason": decision_reason(d),
             "failed_rules": ",".join(x["name"] for x in d.conditions if x["held"] is False),
             "gained": gained, "lost": len(d.lost), "net": gained - len(d.lost),
-            "regressions": ",".join(d.lost), "explanation": d.reason, "decision_id": d.id,
-            "comparison_id": d.comparison_id, "instrument": c.instrument if c is not None else d.rule.get("instrument"),
-            "rule_json": j(d.rule), "conditions_json": j(d.conditions), "aims_json": j(d.aims), **(loop or {})}])
+            "regressions": ",".join(d.lost), **extra,
+            "explain_triggers": ",".join(k for k in record.EXPLAIN_TRIGGERS if k in (triggers or [])),
+            "explanation": record.clip("decision", "explanation", written_reason(d)),
+            "detail": record.clip("decision", "detail", d.reason), "decision_id": d.id,
+            "comparison_id": d.comparison_id, "instrument": instrument,
+            "rule_json": j(d.rule), "conditions_json": j(d.conditions), "aims_json": j(d.aims),
+            "lost_json": j(d.lost),
+            "questions_json": json.dumps(questions) if questions is not None else None,
+            "rerun_plan_json": json.dumps({k: v for k, v in plan.items() if k != "done"}) if plan else None,
+            **(loop or {})}])
+        if questions:
+            self.put("decision_item", batch or d.id, record.decision_items(
+                questions, c.items if c is not None else [],
+                {"candidate_id": d.candidate_id, "target": self.target, "round": round,
+                 "comparison_id": d.comparison_id}))
         return d.id
 
     # A check's numbers, each a column of its row (record.SCHEMA["check"]).
@@ -601,7 +667,7 @@ class Store:
             comparison_id=r["comparison_id"], candidate_id=r["candidate_id"], result=r["result"],
             rule=json.loads(r["rule_json"]), aims=json.loads(r["aims_json"]),
             conditions=json.loads(r["conditions_json"]),
-            lost=[q for q in r["regressions"].split(",") if q], reason=r["explanation"], at=r["at"])
+            lost=json.loads(r["lost_json"]) if r.get("lost_json") else [], reason=r["detail"], at=r["at"])
 
     def findings(self, scorecard_id: str) -> list[values.Finding]:
         """The Findings Diagnose stored for a Scorecard, in the order it wrote them. Empty when it has not run."""

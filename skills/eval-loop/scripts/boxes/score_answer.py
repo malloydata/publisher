@@ -413,7 +413,11 @@ def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
 
 
 def keep_rule(a: Any) -> dict[str, Any]:
+    """The rule `box.py decide` applies: the answer keep rule, or with --confirm the confirm check's
+    (decide.confirm_rule; --search-kept when every edit it confirms was kept at its search check)."""
     from boxes import decide
+    if getattr(a, "confirm", False):
+        return decide.confirm_rule(search_kept=bool(getattr(a, "search_kept", False)))
     return decide.answer_rule(final=bool(getattr(a, "final", False)),
                               explanation=getattr(a, "explanation", None) or "")
 
@@ -434,6 +438,11 @@ def need_rows(sc: values.Scorecard) -> dict[str, list[dict[str, Any]]]:
     return score_search.need_rows(sc)
 
 
+def decision_columns(d: Any, c: Any, keep: dict[str, Any] | None = None) -> dict[str, Any]:
+    from boxes import keep_answer  # here: keep_answer reads accept, which reads this module
+    return keep_answer.decision_columns(d, c, keep)
+
+
 def _spec():
     from boxes.instruments import Instrument, by_status
     return Instrument(
@@ -449,7 +458,9 @@ def _spec():
         # A failure is any try that is not a pass, an unsure one included, as accept.py counts it.
         readings={"passed": by_status(("pass",), ("unsure", "fail"))}, redo_refusal=redo_refusal,
         # Each need search had to deliver, keyed by the Scorecard, as the search check's are.
-        extra_rows=need_rows, columns=verdict_columns, diagnose="boxes.diagnose_answer")
+        extra_rows=need_rows, columns=verdict_columns, diagnose="boxes.diagnose_answer",
+        # What an answer decision stores beside the Decision: the keep rule's score and each question's role.
+        decision_columns=decision_columns)
 
 
 SPEC = _spec()
