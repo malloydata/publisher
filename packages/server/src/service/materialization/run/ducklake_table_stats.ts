@@ -240,6 +240,55 @@ function integer(value: unknown): number | undefined {
 }
 
 /**
+ * Where the table `parts` names stands: its id and the latest snapshot that
+ * wrote or ended any of its data files, delete files, inlined rows or inlined
+ * deletes (the terms `lastModified` is made of, as ids rather than times), and
+ * its newest file's id. Every commit that changes the table's rows writes or
+ * ends one of those, or writes a file (a flush of inlined rows or deletes keeps
+ * their snapshots and only adds a file), so two equal horizons around a read
+ * mean none landed in it.
+ * Undefined when the catalog does not hold the table (or it is not alone by
+ * that name); throws when the metadata cannot be read.
+ */
+export async function readDuckLakeTableHorizon(
+   rows: CatalogRows,
+   parts: readonly string[],
+   metadataSchema: string | undefined,
+   dialect: string,
+): Promise<string | undefined> {
+   const [located, ...more] = await rows(lakeTableSql(parts));
+   if (!located || more.length > 0) return undefined;
+   const m = await metadataReader(
+      rows,
+      String(located.database_name),
+      metadataSchema,
+      dialect,
+   );
+   const [table] = await m.run(
+      tableIdSql(m, String(located.schema_name), String(located.table_name)),
+   );
+   const id = integer(table?.table_id);
+   if (id === undefined) return undefined;
+   const [files] = await m.run(filesSql(m, id));
+   const terms = [integer(files?.files_snapshot)];
+   const tables = (await m.run(inlinedTablesSql(m, id))).map((r) =>
+      String(r.table_name),
+   );
+   if (tables.length > 0) {
+      const [row] = await m.run(inlinedRowsSql(m, tables, table?.format));
+      terms.push(integer(row?.s));
+   }
+   try {
+      const [row] = await m.run(inlinedDeletesSql(m, id));
+      terms.push(integer(row?.s));
+   } catch (error) {
+      if (!noSuchTable(error, inlinedDeleteTable(id))) throw error;
+   }
+   const latest = Math.max(0, ...terms.filter((n) => n !== undefined));
+   return `${id}:${latest}:${integer(files?.newest_file) ?? 0}`;
+}
+
+/**
  * The stats of the table `parts` names from its DuckLake catalog's metadata
  * (in `metadataSchema` when the connection configures one), or undefined
  * when the table is not in a DuckLake catalog the session attached.

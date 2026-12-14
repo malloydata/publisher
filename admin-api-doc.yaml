@@ -538,7 +538,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the write was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`): no load slot freed within 60 seconds, the table's lock is held, the lock was lost, or (for a request with no key) an earlier write's catalog connection has not ended. Nothing was written, so retry"
+          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the write was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`): no load slot freed within 60 seconds, the table's lock is held, the lock was lost, or (for a request with no key) an earlier write's catalog connection has not ended. Nothing was written, so retry. A keyed resend of a copy that had committed, which replays it, can also be refused `LOAD_BUSY` when answering with the table's row count needs a counting scan and no load slot is free; the copy is already committed, and sending the request again is safe"
           content:
             application/json:
               schema:

@@ -99,8 +99,10 @@ import {
    tableFileMissing,
 } from "./materialization/run/storage_table_load";
 import { runSQLBounded } from "./bounded_sql";
+import { statementCancelled } from "./statement_cancel";
 import {
    parseOwnedTableComment,
+   readDuckLakeTableHorizon,
    readDuckLakeTableStats,
 } from "./materialization";
 
@@ -512,9 +514,9 @@ export class CatalogAdmin {
    /**
     * The table's live row count from the catalog's metadata alone (the stats
     * route's read), or undefined when that gives no exact count. Its statements
-    * are separate reads, so it is read twice and kept only when this table's
-    * last modification is the same in both: a commit that touched the table in
-    * between could make the numbers describe no one state.
+    * are separate reads, so the table's horizon is taken before and after and
+    * the count kept only when the two are equal: a commit that changed the
+    * table in between could make the numbers describe no one state.
     */
    private async metadataRowCount(
       session: DuckDBConnection,
@@ -522,24 +524,29 @@ export class CatalogAdmin {
       schema: string,
       table: string,
    ): Promise<number | undefined> {
-      const read = () =>
-         readDuckLakeTableStats(
-            (sql) => rows(session, sql),
-            [catalog, schema, table],
+      const run = (sql: string) => rows(session, sql);
+      const parts = [catalog, schema, table];
+      try {
+         const before = await readDuckLakeTableHorizon(
+            run,
+            parts,
             catalog,
             "duckdb",
          );
-      try {
-         const before = await read();
-         const stats = await read();
+         const stats = await readDuckLakeTableStats(
+            run,
+            parts,
+            catalog,
+            "duckdb",
+         );
          if (
+            before !== undefined &&
             stats &&
             "rowCount" in stats &&
             stats.rowCount !== null &&
             !stats.rowCountBand &&
-            before &&
-            "lastModified" in before &&
-            before.lastModified === stats.lastModified
+            before ===
+               (await readDuckLakeTableHorizon(run, parts, catalog, "duckdb"))
          ) {
             return stats.rowCount;
          }
@@ -563,8 +570,10 @@ export class CatalogAdmin {
       signal?: AbortSignal,
    ): Promise<number> {
       return this.withLoadSlot(async () => {
-         signal?.throwIfAborted();
+         if (signal?.aborted) throw statementCancelled(signal);
          return this.withAttached(catalog, "read", async (session) => {
+            // Dropped while this waited for the slot: the 404 the first read gives.
+            await requireTable(session, catalog, schema, table);
             const [counted] = await rows(
                session,
                `SELECT count(*) AS n FROM ${q(catalog)}.${q(schema)}.${q(table)}`,
@@ -866,12 +875,7 @@ export class CatalogAdmin {
       identifier(schema, "schema");
       identifier(table, "table");
       const read = await this.withAttached(name, "read", async (s) => {
-         const found = (await rows(
-            s,
-            `SELECT 1 FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' ` +
-               `AND schema_name = '${escapeSQL(schema)}' AND table_name = '${escapeSQL(table)}'`,
-         )) as unknown[];
-         if (found.length === 0) throw noSuchTable(name, schema, table);
+         await requireTable(s, name, schema, table);
          const columns = (
             (await rows(s, `DESCRIBE ${q(name)}.${q(schema)}.${q(table)}`)) as {
                column_name: string;
@@ -2733,6 +2737,21 @@ const noSuchSchema = (catalog: string, schema: string) =>
       "SCHEMA_NOT_FOUND",
       `No schema '${schema}' in catalog '${catalog}'.`,
    );
+
+/** Refuses with 404 a table the attached catalog does not list. */
+async function requireTable(
+   session: DuckDBConnection,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<void> {
+   const found = await rows(
+      session,
+      `SELECT 1 FROM duckdb_tables() WHERE database_name = '${escapeSQL(catalog)}' ` +
+         `AND schema_name = '${escapeSQL(schema)}' AND table_name = '${escapeSQL(table)}'`,
+   );
+   if (found.length === 0) throw noSuchTable(catalog, schema, table);
+}
 
 const noSuchTable = (catalog: string, schema: string, table: string) =>
    new CatalogAdminError(

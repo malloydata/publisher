@@ -1430,6 +1430,14 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                },
             );
             await admin.withLoadSlot(async () => undefined);
+            // Already gone when the slot frees: cancelled, not a 500.
+            await unreadable(() =>
+               expect(
+                  admin.getTable(CATALOG, "s", "rc_abort", {
+                     signal: AbortSignal.abort(),
+                  }),
+               ).rejects.toBeInstanceOf(QueryCancelledError),
+            );
          });
 
          it("answers a committed PUT with the rows its load counted, never reading the metadata or taking a slot", async () => {
@@ -1470,7 +1478,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                "INSERT INTO inl_rc.s.rc_race VALUES (1, 'a'), (2, 'b'), (3, 'c')",
             );
             expect(await inlinedRows("inl_rc", "rc_race")).toBe(3);
-            // Between the second read's file totals and its inlined rows: the rows move into a file.
+            // Between the count read's file totals and its inlined rows: the rows move into a file.
             let reads = 0;
             const read = await unreadable(
                async () =>
@@ -1488,11 +1496,79 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                },
                false,
             );
-            expect(reads).toBe(2);
+            // The horizon before, the count read, the horizon after.
+            expect(reads).toBe(3);
             expect(read.value).toBe(3);
             expect(
                read.seen.filter((t) => FALLBACK("rc_race", "inl_rc").test(t)),
             ).toHaveLength(1);
+         });
+
+         it("counts the rows when inlined deletes are flushed into a delete file while the metadata is read", async () => {
+            await admin.createCatalog({
+               name: "inl_del",
+               dataPath: join(root, "inl_del"),
+               encrypted: false,
+               dataInliningRowLimit: 100,
+               schemas: ["s"],
+            });
+            const w = await attached("loads_inl_del", "write", "inl_del");
+            const flush =
+               "CALL ducklake_flush_inlined_data('inl_del', schema_name => 's', table_name => 't')";
+            await sql(w, "CREATE TABLE inl_del.s.t (id INTEGER, v VARCHAR)");
+            await sql(
+               w,
+               "INSERT INTO inl_del.s.t VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+            );
+            // File A, then an inlined delete of one of its rows, then file B.
+            await sql(w, flush);
+            await sql(w, "DELETE FROM inl_del.s.t WHERE id = 1");
+            await sql(w, "SET ducklake_default_data_inlining_row_limit = 0");
+            await sql(w, "INSERT INTO inl_del.s.t VALUES (4, 'd'), (5, 'e')");
+            expect(
+               await superuser(
+                  "select table_name from information_schema.tables where table_schema = 'inl_del' and table_name like 'ducklake_inlined_delete_%'",
+                  DB,
+               ),
+            ).toHaveLength(1);
+            // At the counting read's inlined deletes (after the horizon's): they become a delete file.
+            let reads = 0;
+            const read = await unreadable(
+               async () => (await admin.getTable("inl_del", "s", "t")).rowCount,
+               async (statement) => {
+                  if (
+                     statement.includes("ducklake_inlined_delete_") &&
+                     ++reads === 2
+                  ) {
+                     await sql(w, flush);
+                  }
+               },
+               false,
+            );
+            // The horizon before, the count read, the horizon after.
+            expect(reads).toBe(3);
+            expect(read.value).toBe(4);
+            expect(
+               read.seen.filter((t) => FALLBACK("t", "inl_del").test(t)),
+            ).toHaveLength(1);
+         });
+
+         it("refuses with 404 a table dropped while its scan waited for the slot", async () => {
+            await seeded("rc_drop");
+            let dropped = false;
+            const error = await unreadable(
+               () => refusal(countOf("rc_drop")),
+               async (statement) => {
+                  if (!dropped && statement.includes("uncounted_files")) {
+                     dropped = true;
+                     await sql(writer, `DROP TABLE ${CATALOG}.s.rc_drop`);
+                  }
+               },
+            );
+            expect([error.value.status, error.value.reason]).toEqual([
+               404,
+               "TABLE_NOT_FOUND",
+            ]);
          });
       });
    });
