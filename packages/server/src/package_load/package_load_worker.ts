@@ -80,6 +80,7 @@ import {
    PackageScope,
    materializationWithQueryMetadata,
    parsePackageMaterialization,
+   materializationKeyFindings,
    queryBoundaryActive,
    assertQueryMetadataStrings,
    resolveExplores,
@@ -1311,7 +1312,11 @@ async function readPackageMetadata(
       // the load by name, and a prompt edit takes effect on reload.
       retrieval: await readPackageRetrieval(packagePath, parsed.retrieval),
       // Findings with a code, which a manifestWarning has none of.
-      manifestFindings: agentsNotReadFindings(parsed),
+      manifestFindings: [
+         ...agentsNotReadFindings(parsed),
+         // Keys under `materialization` nothing reads (freshness v1).
+         ...materializationKeyFindings(parsed.materialization),
+      ],
       workflowsRead,
       walked,
    };
