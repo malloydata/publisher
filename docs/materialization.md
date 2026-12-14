@@ -2192,9 +2192,12 @@ order and makes the run's own decisions, with the run's functions, for each:
   result, the table is left out (`pair_leaf`);
 - a `#(materialize)` table's inlined `join_one` must match at most one row, its key types must
   compare exactly and its string keys under one collation; the run's own check is made, with each
-  check's rows counted rather than read, and a table it fails is left out (`inline_join`). A check
-  that could not be read leaves the table predicted, since the run's verdict is then not knowable
-  locally;
+  check's rows counted rather than read, and a table it fails is left out (`inline_join`). It checks
+  the joined source as compiled, even where a run whose build reads the joined source's stored table
+  checks that table. A failed key-type read or collation read refuses the table, as it fails a run.
+  A row count that fails or runs out of time leaves the table predicted, its verdict not knowable
+  locally; that includes a count that fails on an error the run would fail on too, such as one in
+  the check's SQL;
 - the build SQL is rendered strictly over the tables predicted before it, as a run renders over the
   tables it built, so a table whose build reads an upstream that was left out is left out too
   (`upstream_not_built`), and a chain loses every table past the first refusal. An upstream counts
