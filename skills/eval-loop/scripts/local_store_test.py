@@ -156,5 +156,53 @@ class StoreLock(unittest.TestCase):
         self.assertEqual(self.stored(), ["a"])
 
 
+class OlderStore(unittest.TestCase):
+    """A local store written before a column was added to a table: a push into it adds the column, empty on
+    the rows it held, and says so. It failed with a DuckDB binder error, and nothing could be stored."""
+    ADDED = ("signoff_by", "signoff_turned_on_by", "start_tree", "budget_usd", "conductor")
+
+    def setUp(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI: the local store is Parquet")
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.store, self.out, self.set = self.tmp / "store", self.tmp / "out", self.tmp / "set"
+        self.store.mkdir()
+        self.set.mkdir()
+        (self.set / "eval.toml").write_text(f'[storage]\nkind = "local"\ndir = "{self.store}"\n')
+        # The store as an older R wrote it: every table of today, the workflow table without the new columns.
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            record.local_load(self.store, [])
+        old = [c for c in record.columns("workflow") if c not in self.ADDED]
+        cast = {"started_at": "timestamp", "harness_dirty": "boolean"}
+        cols = ", ".join(f"'w0'::varchar as \"{c}\"" if c in ("key", "workflow_run_id") else
+                         f"null::{cast.get(c, 'varchar')} as \"{c}\"" for c in old)
+        record.duckdb(f"copy (select {cols}) to {record.sql_text(self.store / 'workflow.parquet')} (format parquet);")
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.out, "workflow", "w1", [{"workflow_run_id": "w1", "target": "t", "origin": "local",
+                                                       "started_at": record.now(), "signoff_by": "person"}])
+
+    def test_r_push_adds_the_columns_the_store_lacks_and_says_which(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = record.main(["push", "--out", str(self.out), "--set", str(self.set)])
+        self.assertEqual(rc, 0, err.getvalue())
+        rows = {r["workflow_run_id"]: r for r in record.parquet_rows(self.store / "workflow.parquet")}
+        self.assertEqual(list(rows["w0"]), record.columns("workflow"))
+        self.assertEqual((rows["w0"]["signoff_by"], rows["w1"]["signoff_by"]), ("", "person"))
+        self.assertIn("the stored table workflow was written before these columns existed: "
+                      + ", ".join(self.ADDED), err.getvalue())
+        self.assertIn("They are added, empty on the rows it held", err.getvalue())
+        self.assertTrue((self.out / ".loaded").read_text().strip())
+        # The next push finds every column: nothing more to say.
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.out, "workflow", "w2", [{"workflow_run_id": "w2", "target": "t", "origin": "local"}])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(record.main(["push", "--out", str(self.out), "--set", str(self.set)]), 0)
+        self.assertNotIn("written before these columns existed", err.getvalue())
+        self.assertEqual(len(record.parquet_rows(self.store / "workflow.parquet")), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

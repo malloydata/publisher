@@ -45,6 +45,9 @@ asked. The comment above `storage()` in `record.py` lists every placeholder.
 DuckDB writes the Parquet: the `duckdb` command, or `uv`, which runs it from
 Python; `R push` refuses when neither is there.
 
+A local store written before a column was added still takes a push: the
+push adds the column, empty on the rows the store held, and says which.
+
 A local store has one writer at a time. `R push` and `R flush` take the
 store's lock (`.writer.lock` in its folder, with the holder and the time)
 while they read, merge and replace its files, so two runs that push to one

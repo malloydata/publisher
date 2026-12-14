@@ -13261,13 +13261,16 @@ def sql_text(s: str) -> str:
     return "'" + str(s).replace("'", "''") + "'"
 
 
-def typed_columns(table: str, raw: bool) -> str:
+def typed_columns(table: str, raw: bool, lacks: frozenset[str] | set[str] = frozenset()) -> str:
     """The table's columns in their SCHEMA types: cast from a CSV batch's
     text (`raw`), or as stored. A timestamp's offset is applied: it is stored
-    as UTC."""
+    as UTC. A column the stored file `lacks` (it was written before the
+    column existed) is read as null."""
     out = ['"key"::varchar as "key"']
     for c, t, _ in SCHEMA[table][1]:
-        if not raw or t == "varchar":
+        if c in lacks:
+            out.append(f'null::{t} as "{c}"')
+        elif not raw or t == "varchar":
             out.append(f'"{c}"::{t} as "{c}"')
         elif t == "timestamp":
             out.append(f'"{c}"::timestamptz::timestamp as "{c}"')
@@ -13276,13 +13279,15 @@ def typed_columns(table: str, raw: bool) -> str:
     return ", ".join(out)
 
 
-def merge_sql(table: str, inputs: list[pathlib.Path], old: pathlib.Path | None, dst: pathlib.Path) -> str:
+def merge_sql(table: str, inputs: list[pathlib.Path], old: pathlib.Path | None, dst: pathlib.Path,
+              lacks: frozenset[str] | set[str] = frozenset()) -> str:
     """One statement: `old` (a stored Parquet file, or None) and each CSV
     batch in `inputs` after it, typed, merged by LOAD_KEYS (the last read
-    wins), written as Parquet to `dst`."""
+    wins), written as Parquet to `dst`. `lacks`: the table's columns `old`
+    does not have, which its rows get empty."""
     parts = []
     if old is not None and old.is_file():
-        parts.append(f"select {typed_columns(table, False)}, 0 as __o, row_number() over () as __n "
+        parts.append(f"select {typed_columns(table, False, lacks)}, 0 as __o, row_number() over () as __n "
                      f"from read_parquet({sql_text(old)})")
     for i, f in enumerate(inputs, 1):
         parts.append(f"select {typed_columns(table, True)}, {i} as __o, row_number() over () as __n "
@@ -13305,14 +13310,43 @@ def write_parquet(jobs: list[tuple[str, list[pathlib.Path], pathlib.Path | None,
     if not jobs:
         return
     tmps = [dst.with_name(f".{dst.name}.{os.getpid()}.tmp") for _, _, _, dst in jobs]
+    lacks = missing_columns([(t, old) for t, _, old, _ in jobs if old is not None and old.is_file()])
+    for t, cols in lacks.items():
+        print(f"# the stored table {t} was written before these columns existed: {', '.join(cols)}. They are "
+              f"added, empty on the rows it held.", file=sys.stderr)
     try:
-        duckdb("set TimeZone = 'UTC';\n" + "".join(merge_sql(t, ins, old, tmp)
+        duckdb("set TimeZone = 'UTC';\n" + "".join(merge_sql(t, ins, old, tmp, set(lacks.get(t) or ()))
                                                    for (t, ins, old, _), tmp in zip(jobs, tmps)))
         for (_, _, _, dst), tmp in zip(jobs, tmps):
             os.replace(tmp, dst)
     finally:
         for tmp in tmps:
             tmp.unlink(missing_ok=True)
+
+
+def missing_columns(stored: list[tuple[str, pathlib.Path]]) -> dict[str, list[str]]:
+    """{table: the columns record.SCHEMA names that its stored Parquet file does not have}, for the files
+    that lack one: a store written before a column was added. One DuckDB run reads every file's own
+    schema; the merge then adds the columns (merge_sql), so a push into an older store still lands."""
+    if not stored:
+        return {}
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        out = pathlib.Path(d) / "columns.json"
+        files = ", ".join(sql_text(f) for _, f in stored)
+        duckdb(f"copy (select file_name, name from parquet_schema([{files}])) to {sql_text(out)} (format json);\n")
+        have: dict[str, set[str]] = {}
+        for line in out.read_text().splitlines() if out.is_file() else []:
+            if line.strip():
+                r = json.loads(line)
+                have.setdefault(str(r.get("file_name")), set()).add(str(r.get("name")))
+    lacks = {}
+    for table, f in stored:
+        got = have.get(str(f))
+        cols = [c for c in columns(table) if c != "key" and got is not None and c not in got]
+        if cols:
+            lacks[table] = cols
+    return lacks
 
 
 # Rows read back from a Parquet file, by (path, its change time and size): R
