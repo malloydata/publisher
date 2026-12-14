@@ -112,6 +112,30 @@ describe("the binding store's handles", () => {
          "lake.x",
       ]);
    });
+
+   it("never lets an extract whose address is a stored handle replace that table's refusal", () => {
+      const refusals = new Map([["r1", refusing("r", false)]]);
+      const clash = extract("lake.x", storedHandle("r1"));
+      const bound = makeSnapshot(
+         [],
+         {},
+         undefined,
+         undefined,
+         undefined,
+         [clash],
+         refusals,
+      );
+      expect(refusingAt(bound, "r1")?.sourceName).toBe("r");
+      // The commit-time swap holds it apart too.
+      const swapped = withExtracts(
+         makeSnapshot([], {}, undefined, undefined, undefined, [], refusals),
+         [clash],
+      );
+      expect(refusingAt(swapped, "r1")?.sourceName).toBe("r");
+      // The extract resolver still reads the entry, and refuses it.
+      expect(extractEntriesOf(bound)).toEqual([clash]);
+      expect(extractEntriesOf(swapped)).toEqual([clash]);
+   });
 });
 
 describe("one resolution per handle at the pin", () => {

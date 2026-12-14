@@ -237,6 +237,14 @@ export function storedHandle(address: string): StoredHandle {
    return `${STORED}${address}`;
 }
 
+/**
+ * An extract's handle: its address, unless that address falls under the
+ * reserved prefix, which only a stored table's handle uses.
+ */
+function extractHandle(address: string): Handle {
+   return address.startsWith(STORED) ? `extract:${address}` : address;
+}
+
 /** One handle's facts in the binding store. */
 export type HandleEntry =
    | {
@@ -348,8 +356,13 @@ function handlesOf(
          sourceEntityId?: unknown;
       };
       const address = String(e.extract?.address ?? e.sourceEntityId ?? "");
-      const known = handles.get(address);
-      handles.set(address, {
+      // An address under the reserved prefix is no valid extract address,
+      // and must never replace a stored table's handle (its refusal with
+      // it), so it is held apart; the extract resolver still reads it,
+      // and refuses it, as before.
+      const handle = extractHandle(address);
+      const known = handles.get(handle);
+      handles.set(handle, {
          kind: "extract",
          address,
          entries:
