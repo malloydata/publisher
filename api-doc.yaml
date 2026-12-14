@@ -13408,8 +13408,10 @@ components:
             package-load worker job stopped, a cancel sent to the database
             for each of its Postgres statements, which can fail to arrive; a
             GCS download is only no longer waited on, and a statement on a
-            database other than Postgres runs to its end) and nothing was committed: the package serves
-            what it served before. The message
+            database other than Postgres runs to its end) and nothing was committed, save what the
+            message names (a same-version publish's new manifest location, or the input contract a
+            published version's first load captured and stored before the deadline passed): the
+            package serves what it served before. The message
             names the phase the load was in and the setting, and ends
             `[package-load-timeout]`. Do not retry at once in a loop: the same
             load usually meets the same bound. A retry later can succeed when

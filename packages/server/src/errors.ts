@@ -3518,7 +3518,8 @@ export type PackageLoadTimeoutSetting =
    | "packageLoad.jobTimeoutMs";
 
 /**
- * A package load ran out of time and was cancelled, with nothing committed:
+ * A package load ran out of time and was cancelled, with nothing committed
+ * beyond what `retained` names:
  * the load's deadline (`packageLoad.timeoutMs`) passed, or its compile ran
  * past twice `packageLoad.jobTimeoutMs`. A 504, as a query timeout is: a
  * retry meets the same bound unless the database or the package changes.
@@ -3536,8 +3537,9 @@ export class PackageLoadTimeoutError extends Error {
       readonly limitMs: number,
       /**
        * What the request committed before the load that ran out of time
-       * (a same-version publish's new manifest location), which stays.
-       * Absent: nothing was committed.
+       * (a same-version publish's new manifest location), or the load wrote
+       * before its deadline refused it (a published version's captured
+       * contract, stored), which stays. Absent: nothing was committed.
        */
       readonly retained?: string,
       /**

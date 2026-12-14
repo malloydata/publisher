@@ -86,6 +86,15 @@ export interface VersionHost<P> {
    /** Release a loaded version's connections; it is no longer served. */
    releaseVersion(packageName: string, versionId: string, loaded: P): void;
    /**
+    * What the load of `loaded`, refused by its deadline after it produced
+    * the copy, wrote that stays (see VersionCacheHooks.retainedOnRefusal).
+    */
+   retainedOnRefusal?(
+      packageName: string,
+      versionId: string,
+      loaded: P,
+   ): string | undefined;
+   /**
     * Bind a loaded version to a build manifest, or to none (live). With
     * `refuseOnFailure`, a manifest that cannot be fetched or bound throws
     * ManifestBindFailedError and leaves the version serving what it served
@@ -436,6 +445,8 @@ export class VersionService<P = unknown> {
          // instead, and must not report itself served.
          loaded: (packageName, versionId, loaded) =>
             this.reportLoaded(packageName, versionId, loaded),
+         retainedOnRefusal: (packageName, versionId, loaded) =>
+            this.host?.retainedOnRefusal?.(packageName, versionId, loaded),
       });
    }
 

@@ -156,7 +156,7 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **504 with `reason: PACKAGE_LOAD_TIMEOUT`:** a package load (a publish, a dry run, a reload) did not finish
   within `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`, or its compile ran past twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`.
   It was cancelled (its git clone or S3 request, its worker job, its Postgres statements; a GCS download is
-  only no longer waited on, and a statement on a database other than Postgres runs to its end) and nothing was committed, so the package serves what it served before. The message names the phase it was in and the
+  only no longer waited on, and a statement on a database other than Postgres runs to its end) and nothing was committed, save what the message names (a same-version publish's new manifest location, or the input contract a published version's first load captured and stored before the deadline passed), so the package serves what it served before. The message names the phase it was in and the
   setting. No `Retry-After`: do not retry at once in a loop, since the same load usually meets the same bound; a
   retry later can succeed when the time went to waiting (another operation held the package, a database was slow).
 - **400 with `reason: CONNECTION_CRASHED_BY_QUERY`:** the request crashed its connection's DuckDB instance. The

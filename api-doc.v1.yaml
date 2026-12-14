@@ -6108,8 +6108,9 @@ components:
         ADMISSION_REFUSED is for server-wide causes only. PACKAGE_LOAD_TIMEOUT (504, no `Retry-After`) means a package
         load (a publish, a reload) ran past `packageLoad.timeoutMs`, or its compile past twice
         `packageLoad.jobTimeoutMs`, and was cancelled with nothing committed (save a same-version publish's new
-        `manifestLocation`, recorded before its load, which the message names); the message names the phase and the
-        setting. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
+        `manifestLocation`, recorded before its load, and the input contract a published version's first load
+        captured and stored before the deadline passed, each of which the message names); the message names the
+        phase and the setting. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
         route on a managed connection was refused because the version's `#(extract)` declarations could not be read; a
         retry fails the same way until the version reloads (`:reload`) with models that load.
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model

@@ -651,6 +651,12 @@ export class Environment {
     */
    private readonly bindRetryAttempts = new Map<string, string>();
    /**
+    * Copies whose load stored the contract it captured
+    * (keepVersionContract): a write a load the deadline then refuses does
+    * not undo, which its timeout names (retainedOnRefusal).
+    */
+   private readonly storedCaptures = new WeakSet<Package>();
+   /**
     * Changes to a manifest bind's retry record that an unversioned copy not
     * serving yet made (a reload's replacement, whose bind runs before it is
     * accepted), applied once it is accepted ({@link commitLoadedPackage}).
@@ -3734,6 +3740,10 @@ export class Environment {
                this.trackPackageLoad(packageName, fn),
             releaseVersion: (packageName, versionId, loaded) =>
                this.releaseVersionCopy(packageName, versionId, loaded),
+            retainedOnRefusal: (_packageName, versionId, loaded) =>
+               this.storedCaptures.has(loaded)
+                  ? `version ${versionId}'s input contract, captured by this load, was stored before the deadline passed, and stays`
+                  : undefined,
             bindVersionManifest: (loaded, manifestPath, options) =>
                this.bindVersionManifest(loaded, manifestPath, options),
             downloaderFor: hooks.downloaderFor,
@@ -5225,6 +5235,7 @@ export class Environment {
                capturedAt: contract.capturedAt,
             },
          );
+         this.storedCaptures.add(loaded);
       } catch (error) {
          if (strict) throw error;
          logger.warn("Could not keep a version's contract", {
