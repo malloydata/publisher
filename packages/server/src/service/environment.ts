@@ -3879,9 +3879,12 @@ export class Environment {
                }
             },
             packageRemoved: (packageName, purgeAttempted) => {
-               for (const key of this.hostOwnedVersionKeys) {
-                  if (key.startsWith(`${packageName}@`)) {
-                     this.hostOwnedVersionKeys.delete(key);
+               for (const keys of [
+                  this.hostOwnedVersionKeys,
+                  this.hostOwnedUnrecorded,
+               ]) {
+                  for (const key of keys) {
+                     if (key.startsWith(`${packageName}@`)) keys.delete(key);
                   }
                }
                this.clearPackageLoadFailure(packageName);

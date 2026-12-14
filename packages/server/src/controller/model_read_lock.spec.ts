@@ -64,10 +64,12 @@ source: payroll is duckdb.sql("select 'PAYROLL_SQL_MARKER' as marker, 100 as sal
 source: open_src is duckdb.sql("select 1 as visible_col")
 `;
 
-/** A file with no locked source, whose open source has a field named like one. */
-const OPEN_ONLY = `##! experimental.givens
-#(secure)
-given: ROLES :: string[]
+/**
+ * A file that imports the gated `payroll` (so it is in scope, and locked for
+ * an analyst) and never names it as a source: its own source has a field
+ * named `payroll`.
+ */
+const OPEN_ONLY = `import "m.malloy"
 
 source: other is duckdb.sql("select 1 as payroll") extend {
   dimension: payroll_copy is payroll
@@ -240,6 +242,11 @@ describe("GET …/models/{path} and the file's text", () => {
          { givens: { ROLES: ["analyst"] } },
          "denied",
       );
+      // The gated source is in scope, and withheld from this caller.
+      expect(answer.sources?.map((x) => x.name)).toContain("other");
+      expect(answer.sources?.map((x) => x.name)).not.toContain("payroll");
+      expect(JSON.stringify(answer)).not.toContain("'admin' in $ROLES");
+      // A field that only shares its name does not withhold the text.
       expect(answer.sourceText).toBe(OPEN_ONLY);
    });
 });
