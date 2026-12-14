@@ -2019,11 +2019,13 @@ paths:
             degrades its sources there rather than refusing the version; a
             host that wants it refused on drift sends `strict=true`. Any
             other request follows the `strictPublish` setting (on by
-            default), including a host's placement or re-placement of a
+            default), including a host's publish or re-publish of a
             version with no `contractLocation`, which answers 424 on drift
             unless it sends `strict=false`. The recommended host pattern:
             the user's first publish strict (the default), and every
-            placement, re-placement and reload with `strict=false`.
+            placement, host publish or re-publish and reload with
+            `strict=false`, except the one-time capture load
+            (`strict=true`).
           schema:
             type: boolean
       requestBody:

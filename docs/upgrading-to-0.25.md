@@ -54,8 +54,9 @@ named for any owned route in a view's or query's stage (a renderer tag there, su
 `# column { width=3 }`, still loads)
 ([below](#dbt-and-ingest-are-retired-for-pipeline-2498)). On the operator side, a DuckDB
 connection whose attached Postgres database does not fit its database's session cap is refused at
-load ([Postgres sessions](#postgres-sessions-2461)). 0.25.1 fails the load of model text that reads
-another package's extracts or a storage destination's tables by name. An environment whose storage
+load ([Postgres sessions](#postgres-sessions-2461)). 0.25.1 refuses model text that reads another
+package's extracts or a storage destination's tables by name: a `.table()` fails the load, a
+`.sql()` its compile, and a `sql_*` expression each query. An environment whose storage
 destination builds into a managed connection's `main` warns in 0.25.1
 (`destination-builds-into-main`): that destination's tables in `main`, its extracts and stored
 tables, are not protected from other packages' model text. It fails to load from 0.26.0
@@ -306,7 +307,7 @@ a connection away from packages.
 | A query on a `freshness.fallback="refuse"` source, or one a `refuse` rollup, persisted view or named query covers, after its table is taken out of serving for drift or an incompatibility | Answered live | `409`, `reason: SOURCE_REFUSED`, `finding.code` `load-table-withdrawn` | Rebuild the table | #2503 |
 | A query against a model file a published version's load refused (section 1) | The version had failed to load | `409`, `reason: MODEL_REFUSED`, with `finding` (the compile error in `why`) | Query another model of the version, or publish one that compiles | #2503 |
 | A load of a published version whose `index.malloy` does not compile (section 1) | The load failed with the compile error | `422`, `reason: VERSION_LOAD_REFUSED`, with the `load-curation-refused` finding in `inputFindings`; over MCP, the same refusal and findings, not an internal error | Publish a version whose `index.malloy` compiles | #2503 |
-| `POST …/packages` with `strict` (default: the `strictPublish` setting, on) | No `strict` | A strict publish whose inputs fail their binding check answers `424`, `reason: INPUTS_REFUSED`, with every finding in `inputFindings`; a warning never refuses. `strict=false` publishes anyway, with those sources refused. From 0.25.1 a publish that carries a `contractLocation` is a placement, strict only with `strict=true` ([below](#a-placement-is-not-strict-under-strictpublish-0251)) | Send `strict=false` to publish anyway, with those sources refused | #2501 |
+| `POST …/packages` with `strict` (default: the `strictPublish` setting, on) | No `strict` | A strict publish whose inputs fail their binding check answers `424`, `reason: INPUTS_REFUSED`, with every finding in `inputFindings`; a warning never refuses. `strict=false` publishes anyway, with those sources refused. **(0.25.1)** A publish that carries a `contractLocation` is a placement, strict only with `strict=true` ([below](#a-placement-is-not-strict-under-strictpublish-0251)) | Send `strict=false` to publish anyway, with those sources refused | #2501, #2559 (0.25.1) |
 | `GET …/versions/{v}/inputs` | Not served | One row per input, with `verdict` (`bound` or `refused`) and the check's findings | Nothing | #2501 |
 | `POST …/versions/{v}/checks` with `{"mode": "refused"}` | Not served | Checks the version's inputs again, reading each fresh; a refused input that passes heals with no reload. `mode: gates` answers 400 in this release | Call it from a host's sweep or a cron job | #2501 |
 | `PUT …/versions/{v}/inputs` with `{generation, handles}` | Not served | A host's push of the version's binding record: each handle refused or healed as a flag, with no reload. A `generation` not newer than the applied one answers `409 INPUTS_GENERATION_STALE` with `appliedGeneration` and applies nothing; a handle the version does not read, or a binding-target change (a `target` other than the handle's current one), answers 400. A push to a version archived while it waited answers `410 VERSION_ARCHIVED`, and to one deleted and published again under the same id `409 VERSION_CONFLICT`; neither applies anything. A finding's `detectedAt` must be an RFC 3339 date-time. Admit it at the gateway on the host's path only | A host may push records; branch on `409 INPUTS_GENERATION_STALE` and send the record as it stands | #2503 |
@@ -316,7 +317,7 @@ a connection away from packages.
 | A `BuildInstructions.ledger` entry whose `storageDestinationName` is empty or not a string | Dropped as malformed; its source seeded | `400 BUILD_INSTRUCTIONS_INVALID`, as for any value of the retired field | Leave the field out | #2528 |
 | A query or `/compile` (append scope) from a caller an `#(authorize)` lock refuses, whose text names the locked source only in a string literal or a comment (`where: name = 'species'`, `// species`), or only as the head of a path through a join its run target declares (`species.species_name`) | 0.23.x: `403` (`404` when the package does not export the source), from the name scan run before the compile. 0.24.0 and later: as in the next column | `200`: the scan reads the text with literals and comments blanked, and skips a declared join's name at the head of a path. The compiled gate still decides the rows; a bare mention of the name in code, a join the caller writes, or the source as the run target is still refused | Nothing | #2428 (already in 0.24.0) |
 | `/compile` with `includeSql` in a package that serves no model yet | 0.25.0 and earlier: returned the `sql`, with no model's gates decided for it | **(0.25.1)** No `sql`, and a `warn` problem with code `compile-sql-withheld`: the SQL is made only from what governance admitted, and there is no model to govern with. A package that serves a model is unchanged | Publish or reload a model in the package, then compile again | #2518 (0.25.1) |
-| **(0.25.1)** A package load that runs out of time: a publish, a dry run or a reload (REST, the legacy `/projects` routes, MCP `reload_package`) whose compile ran past twice `packageLoad.jobTimeoutMs`, or now one that runs past the new `packageLoad.timeoutMs` | 0.25.0 and earlier: 503 `ADMISSION_REFUSED`, `Retry-After: 5` | **(0.25.1)** 504 `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`; the message names the phase the load was in and the setting. A boot or watch load's `/status` `loadErrors` entry carries the code `package-load-timeout`. Nothing is committed, so the package serves what it served before, with one exception: publishing a version the server already holds with a new `manifestLocation` records the location before the version loads, and a load that then runs out of time leaves it recorded (the message says so). If that version is already loaded, a bind that runs out of time is not a 504: as any bind failure, the publish answers 200 with `manifestBindingStatus: bind_failed`. A manifest bind (`PUT …/versions/{v}/manifest`) whose load runs out of time answers the 504: the copy loaded before keeps serving, and the version's manifest and contract location are put back. Treat a 504 as a failure of that request, and do not retry it automatically or at once: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation held the package, a database was slow). If loads legitimately take longer, raise `packageLoad.timeoutMs` (or `packageLoad.jobTimeoutMs` when the message names the compile) | #2473 (0.25.1) |
+| **(0.25.1)** A package load that runs out of time: a publish, a dry run or a reload (REST, the legacy `/projects` routes, MCP `reload_package`) whose compile ran past twice `packageLoad.jobTimeoutMs`, or now one that runs past the new `packageLoad.timeoutMs` | 0.25.0 and earlier: 503 `ADMISSION_REFUSED`, `Retry-After: 5` | **(0.25.1)** 504 `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`; the message names the phase the load was in and the setting. A boot or watch load's `/status` `loadErrors` entry carries the code `package-load-timeout`. Nothing is committed, so the package serves what it served before, with one exception: publishing a version the server already holds with a new `manifestLocation` records the location before the version loads, and a load that then runs out of time leaves it recorded (the message says so). If that version is already loaded, a bind that runs out of time is not a 504: as any bind failure, the publish answers 200 with `manifestBindingStatus: bind_failed`. A report write (`PUT …/models/{path}`) whose reload runs out of time answers the 504 too, where it answered `500`, and its previous text is restored. A manifest bind (`PUT …/versions/{v}/manifest`) whose load runs out of time answers the 504: the copy loaded before keeps serving, and the version's manifest and contract location are put back. Treat a 504 as a failure of that request, and do not retry it automatically or at once: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation held the package, a database was slow). If loads legitimately take longer, raise `packageLoad.timeoutMs` (or `packageLoad.jobTimeoutMs` when the message names the compile) | #2473 (0.25.1) |
 
 ### A placement is not strict under `strictPublish` (0.25.1)
 
@@ -326,17 +327,18 @@ no row for it yet. 0.25.0 ran it there as a first publish, strict under `strictP
 replacement or scale-out worker refused the whole version over an input that had drifted since,
 while the workers already holding it served it degraded.
 
-Here a **placement** means a publish that carries a `contractLocation`, and only that. A host that
-places or re-places a version **without** a contract sends an ordinary publish: it follows
+Here a **placement** means a publish that carries a `contractLocation`, and only that. A host's
+publish or re-publish of a version **without** a contract is an ordinary publish: it follows
 `strictPublish` (strict by default) and answers `424 INPUTS_REFUSED` on drift, so it must send
 `strict=false`. The recommended host pattern: the user's first publish strict (the default), and
-every placement, re-placement and reload with `strict=false`
+every placement, host publish or re-publish and reload with `strict=false`, except the one-time
+capture load (`strict=true`)
 ([inputs.md](inputs.md#4-the-binding-check), "Strict loads").
 
 | Request | 0.25.0 | 0.25.1 | What to do |
 | --- | --- | --- | --- |
 | `POST …/packages` with a `contractLocation` and no `strict`, on a worker with no row for the version, when an input has drifted from that contract | `424 INPUTS_REFUSED` under `strictPublish` (on by default) | Placed and served degraded, the drifted input's sources refused (`409 SOURCE_REFUSED`), as on a worker that holds the version | Send `strict=true` on a publish that must be refused over drift |
-| `POST …/packages` with no `contractLocation`, a host's placement or re-placement of a version without a contract included | Strict under `strictPublish` | Unchanged: strict under `strictPublish`, `424 INPUTS_REFUSED` on drift | A host placing or re-placing a version without a contract sends `strict=false` |
+| `POST …/packages` with no `contractLocation`, a host's publish or re-publish of a version without a contract included | Strict under `strictPublish` | Unchanged: strict under `strictPublish`, `424 INPUTS_REFUSED` on drift | A host publishing or re-publishing a version without a contract sends `strict=false` |
 
 ### A host's capture load and `contractLocation` (0.25.1)
 
@@ -586,9 +588,9 @@ file); with it unset or `0` nothing here changes.
   misbehaves. **`strictPublish`** (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`, default on): a
   publish, and its dry run, refuse on an error finding; a request's `strict` overrides it. One
   exception from 0.25.1: a publish (or its dry run) that carries a `contractLocation` is a placement
-  of a version its host accepted, and is not strict unless it sends `strict=true`. A host that
-  places or re-places a version without a `contractLocation` still gets `strictPublish`, so it
-  sends `strict=false` ([section 2](#a-placement-is-not-strict-under-strictpublish-0251)).
+  of a version its host accepted, and is not strict unless it sends `strict=true`. A host's
+  publish or re-publish of a version without a `contractLocation` still gets `strictPublish`, so
+  it sends `strict=false` ([section 2](#a-placement-is-not-strict-under-strictpublish-0251)).
 - **A contract that cannot be read is never captured again on its own.** It reports
   `load-contract-unreadable` and the version compiles live, unchecked; a reload with `strict=true`
   captures it again, a recorded `contractLocation` that cannot be read included.
@@ -596,9 +598,11 @@ file); with it unset or `0` nothing here changes.
   is gone or not permitted** (an unreachable connection, a busy or rate-limited database, a timeout,
   an error Publisher does not know), reports `load-check-incomplete` and keeps the input's verdict: a
   refused source stays refused until a check completes. A failed read refuses only when the table is
-  missing (`load-table-missing`) or the read is denied (`load-table-unreadable`).
+  missing (`load-table-missing`) or the read is denied (`load-table-unreadable`). (Changed in
+  0.25.1: see [Input refusals that heal on their own](#input-refusals-that-heal-on-their-own-0251).)
 - **A query the warehouse rejects** because a column or table it read is gone starts a re-check of
-  the version in the background, at most once a minute per version.
+  the version in the background, at most once a minute per version. (Changed in 0.25.1: see
+  [Input refusals that heal on their own](#input-refusals-that-heal-on-their-own-0251).)
 - **New metrics:** `publisher_source_refused_total` (label `queryClass`),
   `publisher_input_refused_handles`, `publisher_input_check_duration_seconds` (label `trigger`) and
   `publisher_input_check_incomplete_total`. Alert on `publisher_input_refused_handles` above 0.
@@ -755,9 +759,10 @@ they run. No setting, route or field is added. See [inputs.md](inputs.md#4-the-b
 25. **(0.25.1) Find hosts that rely on a placement being refused over drift**: a publish that
     carries a `contractLocation` and no `strict` is no longer strict under `strictPublish`, so a
     worker places the version degraded where it answered `424 INPUTS_REFUSED`. Send `strict=true`
-    on a publish that must be refused. A host that places or re-places a version without a
+    on a publish that must be refused. A host's publish or re-publish of a version without a
     `contractLocation` still gets `strictPublish`, so it sends `strict=false`: the user's first
-    publish strict, every placement, re-placement and reload `strict=false`
+    publish strict; every placement, host publish or re-publish and reload `strict=false`, except
+    the one-time capture load (`strict=true`)
     ([section 2](#a-placement-is-not-strict-under-strictpublish-0251)).
 26. **(0.25.1) Find clients that show a package data file's `rowCount`**, and read it as optional:
     it is absent in a package with a gated model or one that did not compile. Find callers of
