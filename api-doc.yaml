@@ -5805,7 +5805,9 @@ components:
             (`manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest`,
             the last what confirms a bind a host sent); an unloaded one (an
             archived version, or one not loaded since the server started) carries only
-            its name and version. An orchestrator reconciles what a server holds
+            its name and version, and why it is not loaded (`notLoadedReason`).
+            Where `versionsUnread` names an environment or package, its list may
+            be incomplete. An orchestrator reconciles what a server holds
             from this list, so it names every version rather than only `latest`
             or only what is in memory; `resource` keeps its shape. Each entry
             carries what a reconcile reads (`PackageStatusEntry`); the rest of a
@@ -5931,6 +5933,29 @@ components:
                   (`PUT …/versions/{versionId}/inputs`); absent when none has
                   been applied since the server started. The version's entry
                   under `environments` carries it too.
+        versionsUnread:
+          type: array
+          readOnly: true
+          description: >-
+            Where `environments` may leave out versions this server holds
+            because their rows could not be read from its own database (the
+            read is retried in the background, backing off to every 30 s,
+            until it lands). An entry with no `package`: no read of the
+            environment's version rows has landed since it started, so only
+            its loaded versions are listed. An entry with a `package`: the
+            last re-read of that package's rows, after a write to them,
+            failed, so its listed versions are as last read. While an entry
+            names a version's environment or package, a version absent from
+            `environments` is unknown, not deleted. Absent when every row is
+            read.
+          items:
+            type: object
+            required: [environment]
+            properties:
+              environment:
+                type: string
+              package:
+                type: string
         inputFindings:
           type: array
           description: >-
@@ -5973,7 +5998,8 @@ components:
             still listed and still serving, but not from its current state. This is
             the only place either difference is reported, so check it before
             treating a serving server as complete or current. At most one
-            stale entry per package, with its causes' messages joined. Present
+            stale entry per package, and one per version of it (with
+            `versionId`), with its causes' messages joined. Present
             only when something failed, so a healthy server omits the field.
           items:
             type: object
@@ -5989,6 +6015,15 @@ components:
                   package location cannot be mounted at all; in that case no
                   package in the environment loads, including ones that would
                   otherwise have succeeded.
+              versionId:
+                type: string
+                description: >-
+                  The published version the entry is about: a version whose
+                  rebind from the store or manifest bind a transient error
+                  stopped. With `stale`, the version still serves; without
+                  it, the version has stopped serving since, and the entry
+                  stays until the version loads or binds again. Absent on a
+                  failure of the package itself.
               message:
                 type: string
                 description: Why it did not load.
@@ -6437,12 +6472,15 @@ components:
         `loadingSince` is when the in-progress load began, so a caller can
         bound one that never completes. Which tables a serving copy answers
         from is a separate question, answered by `manifestBindingStatus`.
-        A publish of a package version is a load from its download until
-        it settles, and while it runs every entry of that package reports
-        `loading`. With `includeLoading=true`, once its tree has named the
-        version, a version the package does not hold yet is listed as its
-        own entry, with its `versionId`, `loaded: false` and `loading`,
-        unless an unversioned copy of the package still serves.
+        A version's entry reports `loading` only for a load of that version
+        (its first load, a reload, a bind, a rebind, or its publish once the
+        publish's tree has named it) or of the package as a whole: a load or
+        publish of another version of the same package does not mark it.
+        A package without versions reports every load of the package. With
+        `includeLoading=true`, once its tree has named the version, a
+        version the package does not hold yet is listed as its own entry,
+        with its `versionId`, `loaded: false` and `loading`, unless an
+        unversioned copy of the package still serves.
 
         A package that is loading for the first time, so is not yet
         serving, is listed only where a caller asks for it:
@@ -7360,9 +7398,18 @@ components:
             version that is not loaded (an archived one, or one not loaded since
             the server started) loads when a request next names it. Absent for a
             package without versions, whose `status.serving` says the same.
+            `notLoadedReason` says why a version is not loaded.
         archived:
           type: boolean
           description: For a version, whether it is archived. Absent otherwise.
+        notLoadedReason:
+          $ref: "#/components/schemas/VersionNotLoadedReason"
+        notLoadedMessage:
+          type: string
+          description: >-
+            Present with `notLoadedReason`: why the version is not loaded, in
+            words, with the failure's own message for `load_failed` and
+            `bind_failed`.
         status:
           $ref: "#/components/schemas/PackageStatus"
         servedRevision:
@@ -7537,6 +7584,34 @@ components:
             when the package materializes nothing or no copy is loaded.
             `malloy-pub materialize --wait` prints it when a run settles.
 
+    VersionNotLoadedReason:
+      type: string
+      enum:
+        - not_requested
+        - memory_unloaded
+        - load_failed
+        - bind_failed
+        - archived
+      description: >-
+        Set only on a published version that is not loaded (`loaded: false`),
+        except one still being published: why. `not_requested`, nothing has
+        asked for it since the server started (or since a change that unloads
+        a copy to load it afresh), and it loads when a request next names it.
+        `memory_unloaded`, memory pressure unloaded it, and it loads again
+        when a request next names it. `load_failed`, its last load failed
+        (its files are missing, a model does not compile, its inputs refused
+        the load with `VERSION_LOAD_REFUSED`, the load ran out of time, or
+        another error), and `notLoadedMessage` carries the error; a request
+        that names it tries the load again. `bind_failed`, a rebind of its
+        serve bindings from the store failed and took it out of service; a
+        request that names it loads it again. `archived`, it is archived and
+        never loads. A load refused under memory back-pressure (503
+        `ADMISSION_REFUSED`) records nothing: the server reports `throttled`
+        instead. Held in memory, so a restart starts every version at
+        `not_requested`. A host reads `not_requested` and `memory_unloaded`
+        as loadable on demand, and treats any other value, or one it does not
+        know, as not loadable.
+
     PackageStatusEntry:
       description: |
         A package's entry in `GET /status`, carrying what an orchestrator reconciles
@@ -7591,16 +7666,33 @@ components:
             in memory. A published version that is not loaded (an archived one, or
             one not loaded since the server started) is still held, so it is still
             listed, with `loaded: false` and only its `resource`, name, version,
-            `latestVersion`, `archived` and `status`. It loads when a request
-            next names it. A version still being published is listed only under
-            `includeLoading`, with `loaded: false`, no `archived`, and
-            `status.loading`.
+            `latestVersion`, `archived`, `status`, `notLoadedReason` and
+            `notLoadedMessage`. Whether it loads when a request next names it
+            is what `notLoadedReason` says. A version still being published is
+            listed only under `includeLoading`, with `loaded: false`, no
+            `archived`, no `notLoadedReason`, and `status.loading`.
         archived:
           deprecated: false
           type: boolean
           description: >-
             Set only on a version's entry, except one still being published:
             whether the version is archived.
+        notLoadedReason:
+          $ref: "#/components/schemas/VersionNotLoadedReason"
+        notLoadedMessage:
+          type: string
+          description: >-
+            Present with `notLoadedReason`: why the version is not loaded, in
+            words, with the failure's own message for `load_failed` and
+            `bind_failed`.
+        describeError:
+          type: string
+          description: >-
+            Present only when this entry could not be built: why. The entry
+            then carries only its name, `resource`, its version's fields and
+            `status`, so a host reads the package or version as present, its
+            serving state unknown, rather than as gone. The server log has
+            the detail.
         status:
           deprecated: false
           $ref: "#/components/schemas/PackageStatus"

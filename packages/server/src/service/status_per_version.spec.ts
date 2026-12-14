@@ -1,0 +1,389 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import sinon from "sinon";
+import { PackageAdmissionRefusedError } from "../errors";
+import { installSettings } from "../test_helpers/settings_env";
+import { startedStore } from "../test_helpers/started_store";
+import { writePackageFiles } from "../test_helpers/temp_package";
+import type { Environment } from "./environment";
+import { EnvironmentStore } from "./environment_store";
+import { parseEnvironmentName, VersionRef } from "./identity";
+import { Package } from "./package";
+import { setTransientRetryPolicyForTesting } from "./transient_retry";
+import {
+   type VersionService,
+   VersionService as VersionServiceClass,
+} from "./versions/version_service";
+
+/**
+ * `/status` tells a host the truth about each version: why one is not loaded
+ * (`notLoadedReason`), which version a load is of (`status.loading`), which
+ * version a `loadErrors` entry is about, and where the version list itself
+ * may be incomplete (`versionsUnread`, `describeError`).
+ */
+
+const GOOD = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
+
+let root: string;
+let store: EnvironmentStore | undefined;
+let restoreSettings: (() => void) | undefined;
+
+async function closeStore(): Promise<void> {
+   if (!store) return;
+   for (const environment of store.getLoadedEnvironments()) {
+      await environment.closeAllConnections();
+   }
+   await (
+      store as unknown as { storageManager: { close(): Promise<void> } }
+   ).storageManager.close();
+   store = undefined;
+}
+
+async function restart(): Promise<void> {
+   await closeStore();
+   store = startedStore(new EnvironmentStore(path.join(root, "server")));
+   await store.finishedInitialization;
+}
+
+afterEach(async () => {
+   sinon.restore();
+   setTransientRetryPolicyForTesting(undefined);
+   await closeStore();
+   restoreSettings?.();
+   restoreSettings = undefined;
+   if (root) fs.rmSync(root, { recursive: true, force: true });
+});
+
+function source(name: string, version: string): string {
+   const dir = path.join(root, "sources", `${name}-${version}`);
+   fs.rmSync(dir, { recursive: true, force: true });
+   writePackageFiles(
+      dir,
+      { "model.malloy": GOOD },
+      { manifest: { name, description: `${name} package`, version } },
+   );
+   return dir;
+}
+
+async function boot(): Promise<Environment> {
+   root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "status-per-version-")),
+   );
+   const serverRoot = path.join(root, "server");
+   fs.mkdirSync(serverRoot);
+   fs.writeFileSync(
+      path.join(serverRoot, "publisher.config.json"),
+      JSON.stringify({
+         frozenConfig: false,
+         // An environment needs a package to resolve to a path.
+         environments: [
+            {
+               name: "org",
+               packages: [
+                  { name: "anchor", location: source("anchor", "1.0.0") },
+               ],
+               connections: [],
+            },
+         ],
+      }),
+   );
+   restoreSettings = installSettings({ env: {}, cwd: serverRoot }).restore;
+   store = startedStore(new EnvironmentStore(serverRoot));
+   await store.finishedInitialization;
+   return org();
+}
+
+function org(): Promise<Environment> {
+   return store!.getEnvironment(parseEnvironmentName("org"), false);
+}
+
+function versionsOf(environment: Environment): VersionService<Package> {
+   return environment.getVersionService() as VersionService<Package>;
+}
+
+async function publish(
+   environment: Environment,
+   version: string,
+): Promise<void> {
+   const dir = source("sales", version);
+   await versionsOf(environment).publish(
+      "sales",
+      (staging) => fs.promises.cp(dir, staging, { recursive: true }),
+      { sourceLocation: dir, promotion: "on-publish" },
+   );
+}
+
+/** The `/status` entry of one version of `sales`. */
+async function entryOf(
+   versionId: string,
+   includeLoading = false,
+): Promise<Record<string, unknown> | undefined> {
+   const status = await store!.getStatus({ includeLoading });
+   return status.environments[0].packages?.find(
+      (p) => p.name === "sales" && p.versionId === versionId,
+   ) as Record<string, unknown> | undefined;
+}
+
+/** Hold every `Package.create` open until `release`. */
+function holdCompile(): { entered: Promise<void>; release: () => void } {
+   let entered!: () => void;
+   const enteredP = new Promise<void>((r) => (entered = r));
+   let release!: () => void;
+   const gate = new Promise<void>((r) => (release = r));
+   const original = Package.create.bind(Package);
+   const stub = sinon
+      .stub(Package, "create")
+      .callsFake(async (...args: Parameters<typeof Package.create>) => {
+         entered();
+         await gate;
+         return original(...args);
+      });
+   return {
+      entered: enteredP,
+      release: () => {
+         stub.restore();
+         release();
+      },
+   };
+}
+
+describe("/status: why a version is not loaded", () => {
+   it("names each reason, and drops it once the version loads", async () => {
+      await boot();
+      await publish(await org(), "1.0.0");
+      await publish(await org(), "2.0.0");
+      await restart();
+      const environment = await org();
+      const versions = versionsOf(environment);
+
+      // Held, never asked for since the restart.
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: false,
+         notLoadedReason: "not_requested",
+      });
+
+      // Its load fails: a host must not read it as loadable.
+      const create = sinon
+         .stub(Package, "create")
+         .rejects(new Error("model.malloy does not compile"));
+      await expect(versions.getLoaded("sales", "1.0.0")).rejects.toThrow(
+         "does not compile",
+      );
+      create.restore();
+      const failed = await entryOf("1.0.0");
+      expect(failed).toMatchObject({
+         loaded: false,
+         notLoadedReason: "load_failed",
+      });
+      expect(failed?.notLoadedMessage).toContain("does not compile");
+      // The status read says the same.
+      expect(
+         await environment.describeServingState(
+            "sales",
+            VersionRef.parse("1.0.0"),
+         ),
+      ).toMatchObject({ loaded: false, notLoadedReason: "load_failed" });
+
+      // A load that succeeds clears it.
+      await versions.getLoaded("sales", "1.0.0");
+      const loaded = await entryOf("1.0.0");
+      expect(loaded).toMatchObject({ loaded: true });
+      expect(loaded).not.toHaveProperty("notLoadedReason");
+      expect(loaded).not.toHaveProperty("notLoadedMessage");
+
+      // Memory pressure unloads it: loadable on demand.
+      environment.unloadVersionForMemory("sales", "1.0.0");
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: false,
+         notLoadedReason: "memory_unloaded",
+      });
+
+      // A load refused under back-pressure says nothing about the version.
+      const admit = sinon
+         .stub(
+            environment as unknown as {
+               assertCanAdmitNewPackage(...args: unknown[]): void;
+            },
+            "assertCanAdmitNewPackage",
+         )
+         .throws(new PackageAdmissionRefusedError("under memory pressure"));
+      await expect(versions.getLoaded("sales", "1.0.0")).rejects.toThrow(
+         "memory pressure",
+      );
+      admit.restore();
+      expect(await entryOf("1.0.0")).toMatchObject({
+         notLoadedReason: "memory_unloaded",
+      });
+
+      // A failed rebind takes it out of service.
+      await versions.getLoaded("sales", "1.0.0");
+      expect(
+         await environment.rebindVersionFromStore("sales", "1.0.0", () =>
+            Promise.reject(new Error("store unreadable")),
+         ),
+      ).toBe(true);
+      const unbound = await entryOf("1.0.0");
+      expect(unbound).toMatchObject({
+         loaded: false,
+         notLoadedReason: "bind_failed",
+      });
+      expect(unbound?.notLoadedMessage).toContain("store unreadable");
+
+      // Archived wins over anything the cache saw.
+      await versions.setArchived("sales", "1.0.0", true);
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: false,
+         archived: true,
+         notLoadedReason: "archived",
+      });
+   });
+});
+
+describe("/status: loading is per version", () => {
+   it("does not mark a version loading while another version publishes", async () => {
+      const environment = await boot();
+      await publish(environment, "1.0.0");
+      const compile = holdCompile();
+      const publishing = publish(environment, "2.0.0");
+      await compile.entered;
+      try {
+         expect(await entryOf("1.0.0", true)).toMatchObject({
+            loaded: true,
+            status: { serving: true, loading: false },
+         });
+         const v2 = await entryOf("2.0.0", true);
+         expect(v2).toMatchObject({ loaded: false, status: { loading: true } });
+         expect(v2).not.toHaveProperty("notLoadedReason");
+      } finally {
+         compile.release();
+         await publishing;
+      }
+      // The publish's follow-up work (its bindings) settles after it answers.
+      await environment.awaitPackageLoads("sales");
+      expect(await entryOf("2.0.0")).toMatchObject({
+         loaded: true,
+         status: { loading: false },
+      });
+   });
+
+   it("does not mark a version loading while another version loads", async () => {
+      await boot();
+      await publish(await org(), "1.0.0");
+      await publish(await org(), "2.0.0");
+      await restart();
+      const versions = versionsOf(await org());
+      const compile = holdCompile();
+      const loading = versions.getLoaded("sales", "1.0.0");
+      await compile.entered;
+      try {
+         expect(await entryOf("1.0.0")).toMatchObject({
+            status: { loading: true },
+         });
+         expect(await entryOf("2.0.0")).toMatchObject({
+            status: { loading: false },
+         });
+      } finally {
+         compile.release();
+         await loading;
+      }
+   });
+});
+
+describe("/status: loadErrors per version", () => {
+   it("names the version, and keeps its failed rebind until it loads again", async () => {
+      const environment = await boot();
+      await publish(environment, "1.0.0");
+      // Every transient failure is final at once.
+      setTransientRetryPolicyForTesting({ windowMs: 0 });
+      (
+         environment as unknown as {
+            transientRetries: {
+               failed(key: string, error: unknown, retry: () => void): void;
+            };
+         }
+      ).transientRetries.failed(
+         JSON.stringify(["rebind", "sales", "1.0.0"]),
+         new Error("too many clients already"),
+         () => {},
+      );
+      const errorsOf = async () =>
+         ((await store!.getStatus()).loadErrors ?? []).filter(
+            (e) => e.package === "sales",
+         );
+      expect(await errorsOf()).toEqual([
+         expect.objectContaining({
+            versionId: "1.0.0",
+            stale: true,
+            transient: true,
+         }),
+      ]);
+
+      // Its copy gone, the failure is still the version's.
+      environment.unloadVersionForMemory("sales", "1.0.0");
+      const gone = await errorsOf();
+      expect(gone).toHaveLength(1);
+      expect(gone[0]).toMatchObject({ versionId: "1.0.0", transient: true });
+      expect(gone[0]).not.toHaveProperty("stale");
+      expect(gone[0].message).toContain("stopped serving");
+
+      // A load of the version clears it.
+      await versionsOf(environment).getLoaded("sales", "1.0.0");
+      expect(await errorsOf()).toEqual([]);
+   });
+});
+
+describe("/status: where the version list may be incomplete", () => {
+   it("says so while the boot read of the rows fails, and stops once one lands", async () => {
+      await boot();
+      await publish(await org(), "1.0.0");
+      // Latest, so loaded at boot; 1.0.0 is held and not loaded.
+      await publish(await org(), "2.0.0");
+      const listAll = sinon
+         .stub(VersionServiceClass.prototype, "listAllVersions")
+         .rejects(new Error("database busy"));
+      await restart();
+      // The held version is missing from the list: the host must read that
+      // as unknown.
+      expect(await entryOf("1.0.0")).toBeUndefined();
+      expect((await store!.getStatus()).versionsUnread).toEqual([
+         { environment: "org" },
+      ]);
+      listAll.restore();
+      await (await org()).primeStatusVersions();
+      expect(await entryOf("1.0.0")).toMatchObject({
+         notLoadedReason: "not_requested",
+      });
+      expect((await store!.getStatus()).versionsUnread).toBeUndefined();
+   });
+
+   it("names a package whose rows' re-read failed", async () => {
+      const environment = await boot();
+      const versions = versionsOf(environment);
+      sinon
+         .stub(versions, "versionRecords")
+         .rejects(new Error("database busy"));
+      await publish(environment, "1.0.0");
+      expect((await store!.getStatus()).versionsUnread).toEqual([
+         { environment: "org", package: "sales" },
+      ]);
+   });
+
+   it("lists an entry that could not be described, rather than leaving it out", async () => {
+      const environment = await boot();
+      await publish(environment, "1.0.0");
+      sinon
+         .stub(Package.prototype, "getOperationalFields")
+         .throws(new Error("binding unreadable"));
+      expect(await entryOf("1.0.0")).toMatchObject({
+         name: "sales",
+         versionId: "1.0.0",
+         loaded: true,
+         describeError: "binding unreadable",
+      });
+   });
+});

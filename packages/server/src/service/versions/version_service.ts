@@ -5,6 +5,7 @@ import { Mutex } from "async-mutex";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
+   PackageAdmissionRefusedError,
    PackageNotFoundError,
    PackageVersionError,
    refuseVersionDelete,
@@ -379,6 +380,15 @@ export class VersionService<P = unknown> {
             this.loadFromRegistry(packageName, versionId),
          release: (packageName, versionId, loaded) =>
             this.requireHost().releaseVersion(packageName, versionId, loaded),
+         // Memory pressure refusing the load says nothing about the version;
+         // nor does its archive or delete, which its row reports.
+         isVersionFault: (error) =>
+            !(error instanceof PackageAdmissionRefusedError) &&
+            !(
+               error instanceof PackageVersionError &&
+               (error.reason === "VERSION_ARCHIVED" ||
+                  error.reason === "VERSION_NOT_FOUND")
+            ),
          // After the cache has kept it: a load an evict overtook is released
          // instead, and must not report itself served.
          loaded: (packageName, versionId, loaded) => {
@@ -685,6 +695,14 @@ export class VersionService<P = unknown> {
       );
    }
 
+   /**
+    * When a publish of this version, in flight now, named it (see
+    * publishingVersions); undefined when none is.
+    */
+   publishingSince(packageName: string, versionId: string): number | undefined {
+      return this.versionsPublishing.get(`${packageName}@${versionId}`)?.since;
+   }
+
    /** Publish a staged version; the stage is consumed. */
    private async publishStagedVersion(
       staged: StagedVersion,
@@ -706,6 +724,7 @@ export class VersionService<P = unknown> {
          packageName,
          versionId: staged.versionId,
          count: (publishing?.count ?? 0) + 1,
+         since: publishing?.since ?? Date.now(),
       });
       try {
          await this.refuseWatchMounted(packageName);
@@ -1489,6 +1508,7 @@ export class VersionService<P = unknown> {
             // Again after the row: a load that read it before is overtaken by
             // this evict and released, and one that reads it now finds none.
             this.cache.evict(packageName, versionId);
+            this.cache.forgetNotLoaded(packageName, versionId);
             this.restoreFailedAt.delete(
                `${packageName}@${versionId}@${current.contentHash}`,
             );
@@ -1647,7 +1667,7 @@ export class VersionService<P = unknown> {
    /** The same publishes by `package@version` (see publishingVersions). */
    private readonly versionsPublishing = new Map<
       string,
-      { packageName: string; versionId: string; count: number }
+      { packageName: string; versionId: string; count: number; since: number }
    >();
    /** Packages whose last version was deleted while a publish of them ran. */
    private readonly packagesToRemove = new Set<string>();

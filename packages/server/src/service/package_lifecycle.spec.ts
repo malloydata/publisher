@@ -158,4 +158,29 @@ describe("PackageLoadTracker", () => {
       expect([...tracker.names()]).toEqual([]);
       expect(tracker.size).toBe(0);
    });
+
+   it("marks a version loading only for its own loads and the package's", async () => {
+      const tracker = new PackageLoadTracker();
+      const gates: Array<() => void> = [];
+      const held = () =>
+         new Promise<void>((resolve) => {
+            gates.push(resolve);
+         });
+      // A load of v1 and a publish (of a version not named yet).
+      const v1 = tracker.track("p", held, { versionId: "1.0.0" });
+      const publish = tracker.track("p", held, "publish");
+      expect(tracker.has("p")).toBe(true);
+      expect(tracker.since("p")).toBeNumber();
+      expect(tracker.sinceForVersion("p", "1.0.0")).toBeNumber();
+      // Neither is a load of v2.
+      expect(tracker.sinceForVersion("p", "2.0.0")).toBeUndefined();
+      // A load of the whole package is one of every version's.
+      const whole = tracker.track("p", held);
+      expect(tracker.sinceForVersion("p", "2.0.0")).toBeNumber();
+      for (const open of gates) open();
+      await Promise.all([v1, publish, whole]);
+      expect(tracker.sinceForVersion("p", "1.0.0")).toBeUndefined();
+      expect(tracker.sinceForVersion("p", "2.0.0")).toBeUndefined();
+      expect(tracker.has("p")).toBe(false);
+   });
 });

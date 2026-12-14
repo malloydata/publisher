@@ -233,3 +233,56 @@ describe("VersionCache.leastRecentlyUsed", () => {
       expect(cache.leastRecentlyUsed()[0].lastUsedAt).toBe(1);
    });
 });
+
+describe("VersionCache.notLoadedCause", () => {
+   it("keeps why a version is not loaded until it next loads", async () => {
+      const { cache, open, fail } = harness();
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+      const failing = cache.get("p", "1.0.0");
+      await fail("p@1.0.0", new Error("model does not compile"));
+      await expect(failing).rejects.toThrow("model does not compile");
+      expect(cache.notLoadedCause("p", "1.0.0")).toMatchObject({
+         kind: "load_failed",
+      });
+      const loading = cache.get("p", "1.0.0");
+      await open("p@1.0.0");
+      await loading;
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+      cache.evict("p", "1.0.0", { kind: "memory_unloaded" });
+      expect(cache.notLoadedCause("p", "1.0.0")).toEqual({
+         kind: "memory_unloaded",
+      });
+      // A plain evict of a version not loaded leaves the cause.
+      cache.evict("p", "1.0.0");
+      expect(cache.notLoadedCause("p", "1.0.0")?.kind).toBe("memory_unloaded");
+      cache.evictPackage("p");
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+   });
+
+   it("records no failure the version is not at fault for, nor one an evict overtook", async () => {
+      let gate!: { reject: (e: Error) => void };
+      const cache = new VersionCache<Loaded>({
+         load: () =>
+            new Promise<Loaded>((_resolve, reject) => {
+               gate = { reject };
+            }),
+         release: () => {},
+         isVersionFault: (error) =>
+            !(error instanceof Error && error.message === "busy"),
+      });
+      const refused = cache.get("p", "1.0.0");
+      await Promise.resolve();
+      await Promise.resolve();
+      gate.reject(new Error("busy"));
+      await expect(refused).rejects.toThrow("busy");
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+
+      const overtaken = cache.get("p", "1.0.0");
+      await Promise.resolve();
+      await Promise.resolve();
+      cache.evict("p", "1.0.0");
+      gate.reject(new Error("files gone"));
+      await expect(overtaken).rejects.toThrow("files gone");
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+   });
+});

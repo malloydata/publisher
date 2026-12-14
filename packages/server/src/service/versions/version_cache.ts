@@ -15,6 +15,21 @@ export class VersionEvictedDuringLoadError extends Error {
    }
 }
 
+/**
+ * Why a version this cache does not hold is not loaded, when something other
+ * than "never asked for" explains it: its last load failed, or it was taken
+ * out of the cache under memory pressure, or because a rebind of its binding
+ * failed. Held until the version next loads (or is put), so `/status` can
+ * tell a version that will load on demand from one that cannot.
+ */
+export type NotLoadedCause =
+   | { kind: "load_failed"; error: unknown }
+   | { kind: "memory_unloaded" }
+   | { kind: "bind_failed"; error: unknown };
+
+/** An unload's cause, for {@link VersionCache.evict} and {@link VersionCache.detach}. */
+export type UnloadCause = Exclude<NotLoadedCause, { kind: "load_failed" }>;
+
 export interface VersionCacheHooks<T> {
    /** Load one version. Runs at most once at a time per version. */
    load(packageName: string, versionId: string): Promise<T>;
@@ -25,6 +40,11 @@ export interface VersionCacheHooks<T> {
     * a load whose result was released instead.
     */
    loaded?(packageName: string, versionId: string, value: T): void;
+   /**
+    * Whether a failed load says something about the version, so it is kept
+    * as its {@link NotLoadedCause}. Every failure is, when absent.
+    */
+   isVersionFault?(error: unknown): boolean;
 }
 
 /**
@@ -45,6 +65,8 @@ export class VersionCache<T> {
    private readonly generations = new Map<string, number>();
    /** When each loaded version was last served from the cache ({@link get}), or cached. */
    private readonly lastUsed = new Map<string, number>();
+   /** Why each version not held here is not, when it is known (see NotLoadedCause). */
+   private readonly notLoaded = new Map<string, NotLoadedCause>();
 
    constructor(
       private readonly hooks: VersionCacheHooks<T>,
@@ -78,12 +100,26 @@ export class VersionCache<T> {
          // here can settle, even a load that throws synchronously.
          await Promise.resolve();
          try {
-            const value = await this.hooks.load(packageName, versionId);
+            let value: T;
+            try {
+               value = await this.hooks.load(packageName, versionId);
+            } catch (error) {
+               // Only a load still current speaks for the version: an evict
+               // overtook any other, and says why itself.
+               if (
+                  (this.generations.get(k) ?? 0) === generation &&
+                  (this.hooks.isVersionFault?.(error) ?? true)
+               ) {
+                  this.notLoaded.set(k, { kind: "load_failed", error });
+               }
+               throw error;
+            }
             if ((this.generations.get(k) ?? 0) !== generation) {
                this.hooks.release(packageName, versionId, value);
                throw new VersionEvictedDuringLoadError(packageName, versionId);
             }
             this.loaded.set(k, value);
+            this.notLoaded.delete(k);
             this.lastUsed.set(k, this.now());
             this.hooks.loaded?.(packageName, versionId, value);
             return value;
@@ -108,14 +144,17 @@ export class VersionCache<T> {
          return;
       }
       this.loaded.set(k, value);
+      this.notLoaded.delete(k);
       this.lastUsed.set(k, this.now());
    }
 
    /**
     * Take a version out of the cache and release it. A load in flight for it
-    * releases its result instead of caching it.
+    * releases its result instead of caching it. `cause`, when the version
+    * leaves for a reason `/status` reports (memory pressure, a failed
+    * rebind), is kept as why it is not loaded.
     */
-   evict(packageName: string, versionId: string): void {
+   evict(packageName: string, versionId: string, cause?: UnloadCause): void {
       const k = key(packageName, versionId);
       this.generations.set(k, (this.generations.get(k) ?? 0) + 1);
       // A read after the evict starts a fresh load rather than joining the
@@ -123,6 +162,7 @@ export class VersionCache<T> {
       this.loading.delete(k);
       const value = this.loaded.get(k);
       if (value === undefined) return;
+      if (cause !== undefined) this.notLoaded.set(k, cause);
       this.loaded.delete(k);
       this.lastUsed.delete(k);
       this.hooks.release(packageName, versionId, value);
@@ -134,11 +174,18 @@ export class VersionCache<T> {
     * goes on using it. The caller releases what this returns. A load in
     * flight for it is overtaken, as by an evict.
     */
-   detach(packageName: string, versionId: string): T | undefined {
+   detach(
+      packageName: string,
+      versionId: string,
+      cause?: UnloadCause,
+   ): T | undefined {
       const k = key(packageName, versionId);
       this.generations.set(k, (this.generations.get(k) ?? 0) + 1);
       this.loading.delete(k);
       const value = this.loaded.get(k);
+      if (value !== undefined && cause !== undefined) {
+         this.notLoaded.set(k, cause);
+      }
       this.loaded.delete(k);
       this.lastUsed.delete(k);
       return value;
@@ -153,9 +200,30 @@ export class VersionCache<T> {
       }
    }
 
+   /**
+    * Why a version this cache does not hold is not loaded, when known;
+    * undefined while it is loaded, or when nothing explains it (never
+    * asked for since the server started).
+    */
+   notLoadedCause(
+      packageName: string,
+      versionId: string,
+   ): NotLoadedCause | undefined {
+      const k = key(packageName, versionId);
+      return this.loaded.has(k) ? undefined : this.notLoaded.get(k);
+   }
+
+   /** Forget why a version is not loaded: it was deleted. */
+   forgetNotLoaded(packageName: string, versionId: string): void {
+      this.notLoaded.delete(key(packageName, versionId));
+   }
+
    /** Evict every version of a package, loaded or loading. */
    evictPackage(packageName: string): void {
       const prefix = `${packageName}@`;
+      for (const k of [...this.notLoaded.keys()]) {
+         if (k.startsWith(prefix)) this.notLoaded.delete(k);
+      }
       const keys = new Set([...this.loaded.keys(), ...this.loading.keys()]);
       for (const k of keys) {
          if (k.startsWith(prefix))

@@ -154,6 +154,16 @@ export class StatusSnapshot {
       return this.versionRecords.has(packageName);
    }
 
+   /** Whether the version's row is among those last read. */
+   hasVersion(packageName: string, versionId: string): boolean {
+      return (
+         this.versionRecords
+            .get(packageName)
+            ?.versions.some((version) => version.versionId === versionId) ??
+         false
+      );
+   }
+
    /**
     * Every version row with its package's `latest`, in the registry's order
     * (package name, then publish order).

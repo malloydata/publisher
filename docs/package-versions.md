@@ -65,7 +65,19 @@ A query takes `versionId` in its body; one in the URL's query string is read too
 
 The package resource says which version answered: `versionId` is the version described, and `latestVersion` is the package's `latest`. A package listing names every package once, as its `latest`, and refuses a `versionId` other than empty or `latest` with 400.
 
-`GET /api/v0/status` lists every version each package holds, loaded or not, each with its `versionId`, `archived` and whether it is loaded, so a reconcile never mistakes a version that is not in memory for one that is missing. A publish counts as a load from its download until it settles, so each of the package's entries reports `loading` meanwhile, and `GET /api/v0/status?includeLoading=true` lists a version new to the package as its own `loading` entry once its tree has named it. It also reports `versionPromotion`.
+`GET /api/v0/status` lists every version each package holds, loaded or not, each with its `versionId`, `archived` and whether it is loaded, so a reconcile never mistakes a version that is not in memory for one that is missing. A version that is not loaded also says why, in `notLoadedReason` (with `notLoadedMessage`):
+
+| `notLoadedReason` | Meaning | Loads on its next request |
+| --- | --- | --- |
+| `not_requested` | Nothing has asked for it since the server started | Yes |
+| `memory_unloaded` | The memory governor unloaded it | Yes, once loads are admitted |
+| `load_failed` | Its last load failed: its files are missing, a model does not compile, `VERSION_LOAD_REFUSED`, the load ran out of time; the message carries the error | It tries again, and fails again until the cause is fixed |
+| `bind_failed` | A rebind of its serve bindings from the store failed and took it out of service | It tries again |
+| `archived` | It is archived | No |
+
+A host treats `not_requested` and `memory_unloaded` as loadable and anything else, including a value it does not know, as not. A load refused under memory back-pressure records nothing (the server reports `throttled`), and a restart starts every version at `not_requested`.
+
+A version's `status.loading` reports only a load of that version (its first load, a reload, a bind or rebind, or its publish once the publish's tree has named it) or of the whole package, so publishing or loading one version never marks its siblings `loading`. `GET /api/v0/status?includeLoading=true` lists a version new to the package as its own `loading` entry once its tree has named it. Where the server could not read its own version rows (a database hiccup at boot, or after a write), `versionsUnread` names the environment or package, and a version missing from the list there is unknown, not deleted. It also reports `versionPromotion`.
 
 `GET …/packages/{pkg}/versions` lists the versions, highest first, each with its `latest` flag, `archived`, content hash, location, description, manifest binding and the times it was promoted to and demoted from `latest`. `GET …/versions/{version}` reads one.
 
