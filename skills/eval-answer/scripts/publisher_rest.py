@@ -250,9 +250,12 @@ def timed_query(base: str, environment: str, package: str, model: str,
     which REST can do and the MCP tools cannot.
 
     A refused query also carries `httpStatus` and, when the error body names
-    one, its `errorReason` (`SOURCE_REFUSED`, ...) and, for an extract's
-    refusal on Publisher 0.25.0, `errorLegacyReason` (`EXTRACT_AWAITING_BUILD`,
-    ...): a caller branches on those, never on the message.
+    them, its `errorReason` (`SOURCE_REFUSED`, ...), its finding's code
+    (`errorFindingCode`, `load-table-unbuilt`, ...), `errorExtract` (True when
+    the body carries an `extract` object, so an extract refused the query)
+    and, on Publisher 0.25.0, `errorLegacyReason` (`EXTRACT_AWAITING_BUILD`,
+    ..., kept by the server for one minor only): a caller branches on the
+    reason, the finding's code and `errorExtract`, never on the message.
     """
     body: dict[str, Any] = {"query": malloy, "compactJson": True}
     if givens:
@@ -278,13 +281,21 @@ def timed_query(base: str, environment: str, package: str, model: str,
             parsed = json.loads(text)
             reason = parsed.get("reason")
             # Publisher 0.25.0 answers an extract's refusal as SOURCE_REFUSED,
-            # with the reason 0.24.x answered on `detail.legacyReason`.
+            # with its `finding` and an `extract` object; the reason 0.24.x
+            # answered rides on `detail.legacyReason` for one minor only.
+            finding = parsed.get("finding")
+            code = finding.get("code") if isinstance(finding, dict) else None
+            extract = isinstance(parsed.get("extract"), dict)
             detail = parsed.get("detail")
             legacy = detail.get("legacyReason") if isinstance(detail, dict) else None
         except (ValueError, AttributeError):
-            reason, legacy = None, None
+            reason, code, extract, legacy = None, None, False, None
         if isinstance(reason, str) and reason:
             out["errorReason"] = reason
+        if isinstance(code, str) and code:
+            out["errorFindingCode"] = code
+        if extract:
+            out["errorExtract"] = True
         if isinstance(legacy, str) and legacy:
             out["errorLegacyReason"] = legacy
         return out
