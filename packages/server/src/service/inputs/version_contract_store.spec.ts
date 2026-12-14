@@ -1690,6 +1690,78 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
       expect(answered(error).status).toBe(404);
    });
 
+   it("never answers a stored capture for a host's version, host-owned or bound to a manifest: 404 with no reason", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contract,
+      ).toBeTruthy();
+      await repo.markVersionHostOwned(ENV_ID, PKG, "1.0.0");
+      const owned = answered(
+         await controllerOf(await newEnvironment())
+            .getContract("testEnv", PKG, "1.0.0")
+            .catch((e) => e),
+      );
+      expect(owned.status).toBe(404);
+      expect(owned.json.reason).toBeUndefined();
+
+      // Bound to a manifest, with host_owned not set: a host's too.
+      await db.run(
+         `UPDATE versions SET host_owned = false, manifest_path = 'gs://host/m.json'
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [ENV_ID, PKG, "1.0.0"],
+      );
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      expect(row.hostOwned).toBe(false);
+      expect(row.manifestPath).toBe("gs://host/m.json");
+      const bound = answered(
+         await controllerOf(await newEnvironment())
+            .getContract("testEnv", PKG, "1.0.0")
+            .catch((e) => e),
+      );
+      expect(bound.status).toBe(404);
+   });
+
+   it("answers 500 when a recorded location's read fails other than holding no contract, never the stored capture", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const env = await newEnvironment();
+      const hosted = path.join(envPath, "host-timeout.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      await env.recordVersionContractLocation(PKG, row, hosted);
+      const read = spyOn(env, "readContractLocationFor").mockRejectedValueOnce(
+         new Error("Timed out after 30000ms reading the location"),
+      );
+      let error: unknown;
+      try {
+         error = await controllerOf(env)
+            .getContract("testEnv", PKG, "1.0.0")
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+      } finally {
+         read.mockRestore();
+      }
+      expect(error).toBeInstanceOf(Error);
+      expect(answered(error).status).toBe(500);
+   });
+
+   it("answers an archived version's contract", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      const env = await newEnvironment();
+      await publish(env, source("1.1.0"));
+      await env.getVersionService()!.setArchived(PKG, "1.0.0", true);
+      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.archived).toBe(
+         true,
+      );
+      const answer = await controllerOf(env).getContract(
+         "testEnv",
+         PKG,
+         "1.0.0",
+      );
+      expect(answer.origin).toBe("captured");
+   });
+
    it("loads, compiles and writes nothing: a version not loaded stays unloaded", async () => {
       await publish(await newEnvironment(), source("1.0.0"));
       const env = await newEnvironment();

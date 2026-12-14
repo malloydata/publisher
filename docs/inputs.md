@@ -200,10 +200,14 @@ captures one from the same files and returns it, and publishes nothing.
 **Reading the contract a version holds.** `GET …/packages/{pkg}/versions/{versionId}/contract`
 answers the contract this server holds for a published version, in both forms, with its `origin`:
 `host` when a host recorded a `contractLocation` for this content (read now, so a changed location
-answers the new contract), `captured` when it is the version's own capture, stored here. As for the
-capture load, a recorded location that cannot be read is no contract, so the stored capture of this
-content answers in its place; a location or capture stored for other content is none. With none, it
-answers 404 with no `reason`. It loads nothing, compiles nothing and writes nothing, so it never
+answers the new contract), `captured` when it is the version's own capture, stored here, for a
+version no host owns. A host's version (host-owned, or bound to a build manifest) answers `host` or
+404, never a stored capture: its contract is the host's. As for the capture load, a recorded
+location that holds no contract is none, so a version no host owns answers its stored capture of
+this content in its place; that answer, while a location is recorded, means the copy served
+compiles live, unchecked. A read of the location that fails otherwise (a timeout, the network)
+answers 500. A location or capture stored for other content is none. With none, it answers 404
+with no `reason`. It loads nothing, compiles nothing and writes nothing, so it never
 captures: the capture load stays the one explicit way to capture a version's contract.
 
 **The type binds every provider, in Malloy types alone.** A provider whose own types differ fails

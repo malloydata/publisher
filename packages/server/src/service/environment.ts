@@ -4462,16 +4462,25 @@ export class Environment {
    /**
     * The input contract this server holds for a published version (docs/
     * inputs.md, §2, `GET …/versions/{v}/contract`): the one at the location
-    * its host recorded for this content, while that reads (`host`); else
-    * the one this server captured and stored for this content (`captured`);
-    * else null. As a capture load counts them, a recorded location that
-    * cannot be read is no contract (item 26), and nor is a row for other
-    * content or a stored contract that does not decode. Loads, compiles and
-    * writes nothing: a recorded location is read as a bind reads one.
+    * its host recorded for this content, while that reads (`host`); else,
+    * for a version no host owns, the one this server captured and stored
+    * for this content (`captured`); else null. A host's version (host-owned,
+    * or bound to a manifest) never answers a stored capture: its contract is
+    * the host's. As a capture load counts them, a recorded location that
+    * holds no contract, or one no longer allowed, is none (item 26); a read
+    * that failed otherwise (a timeout, the network) throws. A row for other
+    * content, or a stored contract that does not decode, is none. Loads,
+    * compiles and writes nothing: a recorded location is read as a bind
+    * reads one.
     */
    public async storedVersionContract(
       packageName: string,
-      version: { versionId: string; contentHash: string },
+      version: {
+         versionId: string;
+         contentHash: string;
+         hostOwned: boolean;
+         manifestPath: string | null;
+      },
    ): Promise<{
       origin: "host" | "captured";
       contract: VersionContract;
@@ -4493,12 +4502,17 @@ export class Environment {
                ),
             };
          } catch (error) {
+            // Nothing there, not a contract, or a location no longer
+            // allowed (a BadRequestError, CONTRACT_UNREADABLE included) is
+            // no contract; any other failure is the server's, answered 500.
+            if (!(error instanceof BadRequestError)) throw error;
             logger.warn(
-               "A version's recorded contract location could not be read; its stored capture, if any, is answered",
+               "A version's recorded contract location holds no contract",
                { packageName, versionId, code: errorCodeOf(error) },
             );
          }
       }
+      if (version.hostOwned || version.manifestPath !== null) return null;
       if (!stored.contract) return null;
       try {
          return {

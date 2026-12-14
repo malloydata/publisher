@@ -2646,12 +2646,17 @@ paths:
             placement, a manifest bind or a reload). It is read now, so a changed location
             answers the contract at the new one.
           * `captured`: the version's own capture, which this server stored when a load of
-            it captured one (standalone).
+            it captured one. Only for a version no host owns: a host's version (host-owned,
+            or bound to a build manifest) answers `host` or 404, never a stored capture.
 
-        A recorded location that cannot be read is no contract, as for the capture load: the
-        version's stored capture of this content is answered if there is one. A location or
-        capture stored for other content (a version deleted and published again under its
-        id), or a stored contract that does not decode, is none.
+        A recorded location that holds no contract (nothing there, not a contract) or is no
+        longer allowed is no contract, as for the capture load: a version no host owns
+        answers its stored capture of this content if there is one. That `captured` answer,
+        while a location is recorded, means the copy served compiles live, unchecked, until
+        the location reads again or a new one is named. A read of the location that fails
+        otherwise (a timeout, the network, credentials) answers 500. A location or capture
+        stored for other content (a version deleted and published again under its id), or
+        a stored contract that does not decode, is none.
 
         Loads nothing, compiles nothing and writes nothing: a version that is not loaded
         stays unloaded, and an archived version answers too. To capture a contract, run the
@@ -6833,7 +6838,7 @@ components:
               description: >-
                 `host`: read from the `contractLocation` a host recorded for
                 this content. `captured`: the version's own capture, stored by
-                this server.
+                this server, for a version no host owns.
     VersionInputs:
       type: object
       description: >-
