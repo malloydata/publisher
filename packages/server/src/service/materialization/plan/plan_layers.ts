@@ -25,18 +25,15 @@ type QueryMetadata = components["schemas"]["QueryMetadata"];
 export type WirePackageMaterialization =
    components["schemas"]["PackageMaterializationConfig"];
 
-/** One layer's contribution to the resolved freshness (all optional). */
 type FreshnessLayer = DeclaredFreshness;
 
-/** A layer's tag; a group in it is read through `routeGroup`. */
 export type ReadableTag = Tag;
 
 /**
- * Read `freshness.window` / `freshness.fallback` from one tag layer, keeping only
- * recognized values. Nested keys, so {@link deriveAnnotationFields} misses them.
- * Per-source `sharing`/`schedule` are retired keys that fail every load
- * (`<route>-retired-key`, `PUBLISHER_ROUTES` in annotation_reader.ts), not
- * resolved here.
+ * One tag layer's `freshness.*`, keeping only recognized values. Nested keys,
+ * so {@link deriveAnnotationFields} misses them. Per-source `sharing`/`schedule`
+ * are retired keys that fail every load (`<route>-retired-key`,
+ * `PUBLISHER_ROUTES` in annotation_reader.ts), not resolved here.
  */
 export function tagFreshnessLayer(
    tag: ReadableTag | undefined,
@@ -74,9 +71,9 @@ function safeSourceTag(source: PersistSource): ReadableTag | undefined {
 }
 
 /**
- * The model-file-level (`##`) tag resolved for the source, or undefined on a
- * parse failure. The model-file layer sits between the source annotation and
- * the package default in most-specific-wins resolution.
+ * The model-file-level (`##`) tag, or undefined on a parse failure. The
+ * model-file layer sits between the source annotation and the package default
+ * in most-specific-wins resolution.
  */
 function safeModelTag(source: PersistSource): ReadableTag | undefined {
    try {
@@ -203,9 +200,8 @@ export function composeDeclaredQueryMetadata(layers: {
 }
 
 /**
- * Author-declared bags (package, model file, source), least specific first,
- * composed into the one `model` layer a merge takes: each later bag
- * overwrites property by property. Null when none declares anything.
+ * Author-declared bags, least specific first: each later bag overwrites
+ * property by property. Null when none declares anything.
  */
 export function layerDeclaredQueryMetadata(
    ...layers: (QueryMetadata | null | undefined)[]

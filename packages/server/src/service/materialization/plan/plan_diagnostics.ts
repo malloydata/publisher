@@ -6,9 +6,7 @@
  * (`domain/plan_diagnostic.ts`). A derivation runs inside
  * {@link collectPlanDiagnostics}, which gathers every finding reported in it,
  * across awaits, into the caller's list; the caller logs and counts them once
- * the derivation returns (the facade's load, the run's plan in
- * `run/run_plan.ts`, the package-load worker, which returns them with its
- * plan). A finding reported outside any derivation, from a per-source
+ * the derivation returns. A finding reported outside any derivation, from a per-source
  * reader a run calls directly, goes to the observer the run installs.
  */
 

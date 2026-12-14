@@ -154,9 +154,9 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * Each source served through another's stored table rather than
     * planned (an extension or rename that only inherits `#@ persist`), by
     * its sourceID: the source whose table it reads, and the freshness keys
-    * it writes of its own. It follows that table's freshness, so its own
-    * keys are never folded into the table (docs/freshness.md, §3.5); the
-    * plan reports them (`freshness-key-on-follower`). Absent: none.
+    * it writes of its own. It follows that table's freshness; for one
+    * release its own keys still fold into the table, and the plan reports
+    * them (`freshness-key-on-follower`). Absent: none.
     */
    servedThroughFreshness?: Readonly<Record<string, ServedThroughFreshness>>;
 }

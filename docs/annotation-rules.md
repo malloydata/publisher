@@ -123,8 +123,8 @@ which spelling the Console's given control renders today.
 
 - Model-file tags that change behaviour are bare: `## query_metadata.*`, read by `model.ts`
   ([query-metadata.md](query-metadata.md)); `## queryMetadata.*` is an old key form. A model
-  file's `## freshness.*` (and `## materialization.freshness.*`) is no longer read since 0.27.0,
-  and warns `freshness-key-unknown` ([freshness.md](freshness.md#freshness-v1-resolution-and-checks)).
+  file's `## freshness.*` (and `## materialization.freshness.*`) is no longer read since 0.26.0,
+  and warns `freshness-key-unknown` ([freshness.md](freshness.md#22-where-a-window-comes-from)).
 - Route names mix casing: `access_filter` is snake_case and `agent-hidden` is kebab-case.
 - `#(agent-hidden)` is deprecated, warns, and has no effect: nothing reads it, so a marked source
   appears in agent retrieval and the agent catalog like any other (`ignored` in its registry entry).

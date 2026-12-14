@@ -31,11 +31,7 @@ type FreshnessGroupRead =
 
 /**
  * The `freshness` group at `path` (`["freshness"]`): nothing when it is
- * not written; its unknown keys; or why a value is unusable (a window that is
- * not a whole number greater than zero and one unit of `s`, `m`, `h`, `d`,
- * `w`, a max that is not one or is shorter than the window, a fallback
- * outside `live`, `refuse` (the retired `stale_ok` still reads), or a
- * group written as a plain value).
+ * not written; its unknown keys; or why a value is unusable.
  */
 export function readFreshnessGroup(
    tag: RouteTag,

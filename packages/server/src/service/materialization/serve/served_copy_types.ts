@@ -198,8 +198,8 @@ export interface Compiled {
     * Queries this compiled copy declined for their shape (they read no
     * re-rooted table, or read an opted-out source), by query text, with the
     * reason. Neither depends on the givens or the clock, only on the query and
-    * this compile, so a repeat is declined without compiling it again
-    * (decision 6). Dropped with the compile: a rebind or reload starts empty.
+    * this compile, so a repeat is declined without compiling it again.
+    * Dropped with the compile: a rebind or reload starts empty.
     */
    declined?: Map<string, LegDecline>;
    /**

@@ -1337,6 +1337,13 @@ and the recorded failures stand.
 
 ## Freshness: a window and a fallback
 
+> **Freshness design v1.** 0.26.0 builds its declaration half: the model file's `##` layer goes,
+> a table takes only its own declaration or the package default, sources sharing a table no
+> longer fold, a rollup over a stored table follows that table, and the new rules warn (from
+> 0.27.0 they fail the load). This section describes that, and notes what 0.25.0 did. See
+> [freshness §3](freshness.md#3-planned-freshness-design-v1) for the design and
+> [§4](freshness.md#4-0250-as-built-vs-v1) for each difference.
+
 A stored table can say how old its data may be before a query stops reading it:
 
 ```malloy
@@ -1357,10 +1364,8 @@ answer, so past its bound its readers are refused.
   still fresh.
 - **`freshness.max`** is the table's bound: past it the table loses its binding. The declaration
   owns it, for every kind, read from the table's own declaration only (never from the package).
-  A control plane
-  may tighten it with a manifest entry's `freshnessMaxSeconds`, never loosen it: a larger value is
-  clamped to the declaration's. With no `freshness.max`, the bound is twice the declared window, which a host's wider window, or a manifest entry with none, never loosens. One shorter
-  than the window fails the load.
+  With no `freshness.max`, the bound is twice the declared window. No manifest entry changes it.
+  One shorter than the window fails the load.
 - **Within the bound** the table serves, whatever its fallback: past its window it is marked
   `stale: true` on the path report's `servedBy` and in the access record. A table with no window
   and no `freshness.max` never expires.
@@ -1368,18 +1373,16 @@ answer, so past its bound its readers are refused.
   (none built, or past its bound): `live` (the default) answers from the warehouse, provided its
   upstream input is bound (one refused by its binding check refuses the source too), and the path
   report names the table with `STALE`; `refuse` answers `409 SOURCE_REFUSED` with
-  `load-table-expired`, for a source whose live query costs too much. Like `freshness.max`, a
-  declared `refuse` is tighten-only: a control plane's manifest entry can never loosen it to `live`,
-  and may tighten a declared `live` to `refuse`. A `refuse` table whose `dataAsOf` is missing or
+  `load-table-expired`, for a source whose live query costs too much. Like `freshness.max`, the
+  declared fallback alone decides: no manifest entry changes it. A `refuse` table whose `dataAsOf` is missing or
   unreadable is expired, never fresh. `stale_ok` is retired in
   0.25.0: it is read as `refuse`, with the load warning `freshness-stale-ok-retired` telling the
   author to write `refuse`. `fail` is retired: a package that declares
   `freshness.fallback="fail"` anywhere (a source's `#@ persist`, `#(materialize)` or `#(rollup)`
   line, the model file's `##`, or `publisher.json`) fails to load with
-  "`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"", and a
-  build manifest at a `manifestLocation` whose entry carries `freshnessFallback: "fail"` is refused
-  with 422 `MANIFEST_UNAVAILABLE`. Any other value outside `live` and `refuse` fails the same way
-  (see "One grammar, checked at load" below).
+  "`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"". Any
+  other value outside `live` and `refuse` fails the same way (see "One grammar, checked at load"
+  below). A `freshnessFallback` on a build manifest entry, `fail` included, is ignored.
 - A table whose DuckLake catalog the worker cannot reach (a catalog missing from the worker's
   DuckDB instance) answers live unless its fallback is `refuse` (then the error is returned and
   nothing is read from the warehouse), and the path report names it `READ_FAILED`. The worker logs it at error level with code `ducklake_catalog_unavailable` and
@@ -1405,7 +1408,7 @@ and its source answered live (`upstream_altered`, `upstream_unread`).
 
 A table's freshness is its own declaration, else `materialization.freshness` in
 `publisher.json`, per key; `freshness.max` is the declaration's alone. Nothing else is consulted
-(since 0.27.0, [freshness v1](freshness.md#freshness-v1-resolution-and-checks)): a model file's
+(since 0.26.0, [freshness v1](freshness.md#22-where-a-window-comes-from)): a model file's
 `## freshness` (or `## materialization.freshness`) is no longer read, and warns
 `freshness-key-unknown`. A rollup over a stored base follows that base's table for every key it
 does not write; one over a live source takes its own keys, else the package default (see
@@ -1414,19 +1417,21 @@ does not write; one over a live source takes its own keys, else the package defa
 **One table, one freshness.** Several sources can read one table: two that build the same SQL
 into it, or an extension (or a parameter application) that only inherits its base's
 `#(materialize)` (or `#@ persist`), which has no table of its own and is served through its
-base's. Since 0.27.0 nothing folds their declarations together. An extension with no table of its
-own follows its base's table and that table's freshness: freshness keys it writes of its own are
-not read, and warn `freshness-key-on-follower`. Sources that build the same SQL into one table
-must declare the same freshness, compared after resolution (`24h` equals `1d`); when they do not,
-the package warns `freshness-shared-table-mismatch`, each keeps its own declaration in the build
-plan, and a standalone run stamps the table with the declaration of the source whose `sourceID`
-sorts first. (Before 0.27.0 the table took the narrowest window and bound and the strictest
-fallback of every source it served.)
+base's. An extension with no table of its own follows its base's table and that table's
+freshness. In 0.26.0 freshness keys it writes of its own still fold into that table, as before
+(the narrowest window and bound, and the strictest fallback, each completed by the package
+default), and warn `freshness-key-on-follower`; from 0.27.0 they fail the load. Sources that build
+the same SQL into one table must declare the same freshness, compared after resolution (`24h`
+equals `1d`); since 0.26.0 nothing folds them together. When they disagree, the package warns
+`freshness-shared-table-mismatch`, each keeps its own declaration in the build plan, and the table
+is held to the declaration of the source whose `sourceID` sorts first.
 
-**A standalone run stamps the declared window.** Each entry of the manifest it commits carries
-`freshnessWindowSeconds`, `freshnessFallback` and `dataAsOf`, the same three fields a control plane
-stamps on the manifest it distributes, so the serve path ages the table the same way. A table that
-declares no window carries `dataAsOf` alone, as every database entry does.
+**The declaration alone decides a table's freshness.** A run, standalone or a control plane's,
+stamps each entry of the manifest it commits with `dataAsOf` and nothing else about its
+freshness; the bind holds every table to its declarations' window, fallback and bound, whoever
+built it. A window, fallback or max an entry carries (a control plane's manifest written for a
+Publisher before 0.25.0, or this server's own store from then) is ignored, neither obeyed nor
+refused.
 
 **A table is never fresher than what it read.** A table built from another stored table (a chained
 build, or a rollup over its base's table) is anchored at that table's `dataAsOf` when it is older. A
@@ -1446,12 +1451,13 @@ package's `schedule` cron cannot be declared beside a freshness policy
 with a window serves stale once its window passes, and past its bound answers live (or is refused,
 under `refuse`), until a run started on demand or by a scheduler of your own rebuilds it.
 
-**Under a control plane, the control plane's manifest decides.** A run with `buildInstructions`
-stamps nothing, and the manifest the package binds from `manifestLocation` is read as the control
-plane wrote it: its `freshnessWindowSeconds`, `freshnessFallback` and `dataAsOf` apply whatever the
-model declares. A reference the run fills in from this server's own records takes no freshness
-fields from them. The plan reports each source's resolved declaration under `freshness` for the
-control plane to stamp from.
+**Under a control plane, the control plane decides when to build, and the declaration decides
+freshness.** A run with `buildInstructions` stamps each entry's `dataAsOf` only, and the manifest
+the package binds from `manifestLocation` gives each table its `dataAsOf`: the window, fallback and
+bound are the model's declaration, whatever the manifest says. A reference the run fills in from
+this server's own records takes no `dataAsOf` from them. The plan reports each source's resolved
+declaration under `freshness`, and its `freshnessMaxSeconds`, for the control plane to schedule
+builds by.
 
 **One grammar, checked at load.** On every mechanism (`#(materialize)` on a source, a view or a
 named query, `#(rollup)`, and the v1 source annotations), a window that is not a whole
@@ -1465,10 +1471,9 @@ base's table that writes its own `#@ freshness` group fails with `persist-invali
 declaration's fallback fails on its route (`persist-invalid`, `materialize-invalid`) before it is
 rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load,
 and a publish answers 400, as for the same mistake on an annotation (every other unusable
-`publisher.json` key answers 424);
-and a build manifest at a `manifestLocation` whose entry carries any other `freshnessFallback`, or a
-`freshnessWindowSeconds` that is not a whole number greater than zero, is refused with 422
-`MANIFEST_UNAVAILABLE`. An invalid value is never dropped or read as another one.
+`publisher.json` key answers 424). An invalid value is never dropped or read as another one. A
+build manifest entry's `freshnessWindowSeconds` or `freshnessFallback` is not a declaration: it is
+ignored, whatever its value.
 
 ## The persistence policy (the publish gate)
 
@@ -1498,6 +1503,20 @@ Publisher enforces these rules identically at **publish** (strict — rejected),
 2. **A `schedule` cron requires `scope: version`.** A package-scoped lineage is reused across versions, so a single per-version cadence is meaningless.
 3. **`schedule` and `freshness` are mutually exclusive.** Declare either a `schedule` (the power tier) or a `freshness` policy (the objective tier), never both.
 4. **`schedule` must be a valid 5-field UNIX cron** (`minute hour day-of-month month day-of-week`), evaluated in **UTC**. Extensions (`L`, `W`, `#`, `?`) are rejected, so a garbage cron can't pass publish and then silently never fire.
+
+`materialization.freshness` reads `window` and `fallback`. Any other key in it, `max` included, and
+any key in `materialization` other than `scope`, `schedule`, `freshness` and `queryMetadata`, is
+not read and not reported.
+
+> **Planned (freshness design v1).** A schedule no longer requires `scope: version`. A schedule
+> beside any window (the package default, or a window on any source, rollup or index) fails the
+> load, not only the publish. Any key under `materialization` other than `scope`, `schedule`,
+> `freshness` (with `window` and `fallback`) and the deprecated `queryMetadata` fails the load,
+> `freshness.max` with its own message pointing to the table's annotation. Under a schedule, a table built only from the package's stored tables is skipped when
+> none has new data. In 0.26.0 the schedule and key rules warn (`freshness-schedule-with-window`,
+> `materialization-key-unknown`, `freshness-key-unknown`), and a fallback beside a schedule is
+> allowed; the rest is not built; see [freshness §2](freshness.md#2-as-built) and
+> [§3](freshness.md#3-planned-freshness-design-v1).
 
 ## Build a materialization
 

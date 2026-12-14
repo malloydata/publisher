@@ -119,6 +119,16 @@ function windowText(window: string | null | undefined): string {
 
 const PACKAGE_FILE = "publisher.json";
 
+/** What every check reads. */
+interface CheckContext {
+   sources: Readonly<Record<string, Entry>>;
+   facts: FreshnessFacts;
+   schedule: string | null;
+   packageWindow: string | undefined;
+   indexes: readonly IndexFreshnessFact[];
+   scheduleGap: ScheduleGap | undefined;
+}
+
 /**
  * Every finding of checks 1 to 6, 8 (on an index) and 9 over a derived plan.
  * A source the plan omits or refuses is not checked, nor is a package whose
@@ -127,12 +137,29 @@ const PACKAGE_FILE = "publisher.json";
 export function freshnessCheckFindings(
    input: CheckInput,
 ): FreshnessCheckFinding[] {
-   const out: FreshnessCheckFinding[] = [];
-   const sources = input.plan?.sources ?? {};
-   const facts = input.facts ?? noFreshnessFacts();
-   const schedule = input.materialization?.schedule ?? null;
-   const packageWindow = input.materialization?.freshness?.window;
+   const ctx: CheckContext = {
+      sources: input.plan?.sources ?? {},
+      facts: input.facts ?? noFreshnessFacts(),
+      schedule: input.materialization?.schedule ?? null,
+      packageWindow: input.materialization?.freshness?.window,
+      indexes: input.indexes ?? [],
+      scheduleGap: input.scheduleGap,
+   };
+   return [
+      ...scheduleWithWindow(ctx),
+      ...readerFresherThanInput(ctx),
+      ...keysOnFollowers(ctx),
+      ...indexKeys(ctx),
+      ...sharedTableMismatch(ctx),
+      ...maxBelowWindow(ctx),
+      ...maxBelowScheduleGap(ctx),
+   ];
+}
 
+/** Check 1: a schedule with any window. */
+function scheduleWithWindow(ctx: CheckContext): FreshnessCheckFinding[] {
+   const { sources, facts, schedule, packageWindow } = ctx;
+   const out: FreshnessCheckFinding[] = [];
    // 1. A schedule with any window.
    if (schedule !== null) {
       const fix = `a package refreshes on a schedule or on windows, never both`;
@@ -160,7 +187,7 @@ export function freshnessCheckFindings(
             enforceable: true,
          });
       }
-      for (const index of input.indexes ?? []) {
+      for (const index of ctx.indexes ?? []) {
          if (!index.window) continue;
          out.push({
             code: FRESHNESS_SCHEDULE_WITH_WINDOW_CODE,
@@ -175,7 +202,13 @@ export function freshnessCheckFindings(
          });
       }
    }
+   return out;
+}
 
+/** Check 2: the chain rule. */
+function readerFresherThanInput(ctx: CheckContext): FreshnessCheckFinding[] {
+   const { sources, facts } = ctx;
+   const out: FreshnessCheckFinding[] = [];
    // 2. The chain rule.
    for (const [readerId, links] of Object.entries(facts.links)) {
       const reader = sources[readerId];
@@ -216,7 +249,13 @@ export function freshnessCheckFindings(
          });
       }
    }
+   return out;
+}
 
+/** Check 3 on rollups and extensions. */
+function keysOnFollowers(ctx: CheckContext): FreshnessCheckFinding[] {
+   const { sources, facts } = ctx;
+   const out: FreshnessCheckFinding[] = [];
    // 3. A freshness key on a follower.
    for (const [rollupId, baseId] of Object.entries(facts.follows)) {
       const rollup = sources[rollupId];
@@ -246,14 +285,22 @@ export function freshnessCheckFindings(
          message:
             `"${ext.name}" declares ${ext.keys.join(", ")}, but has no table ` +
             `of its own: it is served from the stored table of "${ext.table}" ` +
-            `and takes that table's freshness, so its own keys are not read. ` +
-            `Remove them, or declare the freshness on "${ext.table}".`,
+            `and takes that table's freshness. This release still folds its ` +
+            `keys into that table; the next fails the load. Remove them, or ` +
+            `declare the freshness on "${ext.table}".`,
          subject: ext.name,
          ...(ext.model ? { model: ext.model } : {}),
          enforceable: true,
       });
    }
-   for (const index of input.indexes ?? []) {
+   return out;
+}
+
+/** Checks 3, 6 and 8 on `#(index)`. */
+function indexKeys(ctx: CheckContext): FreshnessCheckFinding[] {
+   const { schedule, packageWindow } = ctx;
+   const out: FreshnessCheckFinding[] = [];
+   for (const index of ctx.indexes ?? []) {
       const keys = [
          ...(index.window ? ["freshness.window"] : []),
          ...(index.fallback ? ["freshness.fallback"] : []),
@@ -264,7 +311,13 @@ export function freshnessCheckFindings(
          ...(index.model ? { model: index.model } : {}),
       };
       const on = `#(index) on "${index.source}.${index.field}"`;
-      if (index.stored) {
+      const resolved = resolveIndexFreshness({
+         stored: index.stored,
+         ...(index.window ? { window: index.window } : {}),
+         ...(packageWindow ? { packageWindow } : {}),
+         schedule,
+      });
+      if (resolved && "follows" in resolved) {
          if (keys.length === 0) continue;
          out.push({
             code: FRESHNESS_KEY_ON_FOLLOWER_CODE,
@@ -303,7 +356,13 @@ export function freshnessCheckFindings(
          });
       }
    }
+   return out;
+}
 
+/** Check 4: one table, one freshness. */
+function sharedTableMismatch(ctx: CheckContext): FreshnessCheckFinding[] {
+   const { sources } = ctx;
+   const out: FreshnessCheckFinding[] = [];
    // 4. One table, one freshness.
    const byAddress = new Map<string, [string, Entry][]>();
    for (const [id, entry] of Object.entries(sources)) {
@@ -336,7 +395,13 @@ export function freshnessCheckFindings(
          enforceable: true,
       });
    }
+   return out;
+}
 
+/** Check 5: `freshness.max` below the resolved window. */
+function maxBelowWindow(ctx: CheckContext): FreshnessCheckFinding[] {
+   const { sources, facts } = ctx;
+   const out: FreshnessCheckFinding[] = [];
    // 5. `freshness.max` shorter than the resolved window, where the window
    // is not the declaration's own (that pair is the route's own
    // `*-invalid` finding, which already fails the load).
@@ -364,15 +429,21 @@ export function freshnessCheckFindings(
          enforceable: true,
       });
    }
+   return out;
+}
 
+/** Check 9: `freshness.max` below a schedule's gap. */
+function maxBelowScheduleGap(ctx: CheckContext): FreshnessCheckFinding[] {
+   const { sources, facts, schedule } = ctx;
+   const out: FreshnessCheckFinding[] = [];
    // 9. Under a schedule, `freshness.max` at least the longest gap.
-   if (schedule !== null && input.scheduleGap) {
+   if (schedule !== null && ctx.scheduleGap) {
       const maxes = Object.entries(sources).filter(
          ([, e]) => e.freshnessMaxSeconds !== undefined,
       );
       if (maxes.length > 0) {
          // Scanning stops once a gap exceeds every declared max.
-         const gap = input.scheduleGap(
+         const gap = ctx.scheduleGap(
             schedule,
             Math.max(...maxes.map(([, e]) => e.freshnessMaxSeconds!)),
          );

@@ -12,14 +12,13 @@ import {
    declaredFreshnessIndex,
    pastDeclaredWindow,
    stampDataAsOf,
-   stampDeclaredFreshness,
 } from "./freshness_stamp";
 import { deriveSelfInstructions } from "./run_instructions";
 
 /**
- * A standalone run's freshness stamping: each table's declared window and
- * fallback on its entry, anchored at the instant its data is as of, so a
- * standalone server ages a table as a host's manifest would have it aged.
+ * A run's freshness stamping: each entry anchored at the instant its data
+ * is as of, and nothing else about its freshness. The declarations alone
+ * decide its window, fallback and max (the index the bind reads).
  */
 
 const STARTED = new Date("2026-11-16T12:00:00.000Z");
@@ -143,12 +142,12 @@ describe("pastDeclaredWindow", () => {
    });
 });
 
-describe("stampDeclaredFreshness", () => {
-   it("stamps a built table with its declaration, anchored at the run's start", () => {
+describe("stampDataAsOf, on a standalone run", () => {
+   it("anchors a built table at the run's start, and stamps nothing of its declaration", () => {
       const index = declaredFreshnessIndex(
          planOf({ a: { address: "A", freshness: { window: "24h" } } }),
       );
-      const stamped = stampDeclaredFreshness(
+      const stamped = stampDataAsOf(
          { A: entry("A") },
          index,
          new Set(),
@@ -157,11 +156,10 @@ describe("stampDeclaredFreshness", () => {
       expect(stamped.A).toEqual({
          ...entry("A"),
          dataAsOf: STARTED.toISOString(),
-         freshnessWindowSeconds: 86_400,
       });
    });
 
-   it("keeps a carried table's anchor and gives it the window declared now", () => {
+   it("keeps a carried table's anchor and drops the window and fallback it carried", () => {
       const earlier = "2026-11-16T10:00:00.000Z";
       const index = declaredFreshnessIndex(
          planOf({
@@ -171,7 +169,7 @@ describe("stampDeclaredFreshness", () => {
             },
          }),
       );
-      const stamped = stampDeclaredFreshness(
+      const stamped = stampDataAsOf(
          {
             A: entry("A", {
                dataAsOf: earlier,
@@ -183,11 +181,7 @@ describe("stampDeclaredFreshness", () => {
          new Set(["A"]),
          STARTED,
       );
-      expect(stamped.A).toMatchObject({
-         dataAsOf: earlier,
-         freshnessWindowSeconds: 10_800,
-         freshnessFallback: "refuse",
-      });
+      expect(stamped.A).toEqual(entry("A", { dataAsOf: earlier }));
    });
 
    it("anchors a table built over a carried one at the older anchor", () => {
@@ -203,7 +197,7 @@ describe("stampDeclaredFreshness", () => {
             },
          }),
       );
-      const stamped = stampDeclaredFreshness(
+      const stamped = stampDataAsOf(
          {
             A: entry("A", {
                dataAsOf: earlier,
@@ -233,7 +227,7 @@ describe("stampDeclaredFreshness", () => {
             },
          }),
       );
-      const stamped = stampDeclaredFreshness(
+      const stamped = stampDataAsOf(
          { A: entry("A"), B: entry("B") },
          index,
          new Set(["A"]),
@@ -250,7 +244,7 @@ describe("stampDeclaredFreshness", () => {
             rollup: { address: "R", freshness: { window: "2h" } },
          }),
       );
-      const stamped = stampDeclaredFreshness(
+      const stamped = stampDataAsOf(
          { A: entry("A", { dataAsOf: earlier }), R: entry("R") },
          index,
          new Set(["A"]),
@@ -260,9 +254,9 @@ describe("stampDeclaredFreshness", () => {
       expect(stamped.R.dataAsOf).toBe(earlier);
    });
 
-   it("clears the facts of a table that no longer declares any", () => {
+   it("clears the freshness facts a carried entry holds", () => {
       const index = declaredFreshnessIndex(planOf({ a: { address: "A" } }));
-      const stamped = stampDeclaredFreshness(
+      const stamped = stampDataAsOf(
          {
             A: entry("A", {
                dataAsOf: "2026-11-16T10:00:00.000Z",
@@ -283,7 +277,7 @@ describe("stampDeclaredFreshness", () => {
       const index = declaredFreshnessIndex(
          planOf({ a: { address: "A" }, b: { address: "B" } }),
       );
-      const stamped = stampDeclaredFreshness(
+      const stamped = stampDataAsOf(
          {
             A: entry("A"),
             B: entry("B", { dataAsOf: "2026-11-16T10:00:00.000Z" }),
@@ -304,20 +298,15 @@ describe("stampDeclaredFreshness", () => {
       // The first run builds A, which declares nothing and no extract reads
       // yet; the next run carries it unchanged.
       const index = declaredFreshnessIndex(planOf({ a: { address: "A" } }));
-      const first = stampDeclaredFreshness(
-         { A: entry("A") },
-         index,
-         new Set(),
-         STARTED,
-      );
+      const first = stampDataAsOf({ A: entry("A") }, index, new Set(), STARTED);
       const later = new Date("2026-11-17T12:00:00.000Z");
-      const next = stampDeclaredFreshness(first, index, new Set(["A"]), later);
+      const next = stampDataAsOf(first, index, new Set(["A"]), later);
       expect(next.A.dataAsOf).toBe(STARTED.toISOString());
    });
 
    it("anchors a carried entry with no anchor at the epoch, never newer than its data", () => {
       const index = declaredFreshnessIndex(planOf({ a: { address: "A" } }));
-      const stamped = stampDeclaredFreshness(
+      const stamped = stampDataAsOf(
          { A: entry("A") },
          index,
          new Set(["A"]),
@@ -458,8 +447,8 @@ describe("a standalone run's carry-forward", () => {
    });
 });
 
-describe("an extract's entry, stamped by the one rule (divergence 5)", () => {
-   it("carries its window, its fixed refuse fallback and its declared max, and keeps its own dataAsOf", () => {
+describe("an extract's entry (divergence 5)", () => {
+   it("keeps its own dataAsOf, and carries none of its declared window, fallback or max", () => {
       const index = declaredFreshnessIndex(planOf({}), [
          {
             sourceEntityId: "X",
@@ -477,14 +466,10 @@ describe("an extract's entry, stamped by the one rule (divergence 5)", () => {
          },
          dataAsOf: "2026-11-15T00:00:00.000Z",
       } as ManifestEntry;
-      const stamped = stampDeclaredFreshness(
-         { X: built },
-         index,
-         new Set(),
-         STARTED,
-      );
-      expect(stamped.X).toEqual({
-         ...built,
+      const stamped = stampDataAsOf({ X: built }, index, new Set(), STARTED);
+      expect(stamped.X).toEqual(built);
+      // The declaration is the index's, which the bind reads.
+      expect(index.factsAt("X")).toEqual({
          freshnessWindowSeconds: 3600,
          freshnessFallback: "refuse",
          freshnessMaxSeconds: 7200,
@@ -492,7 +477,7 @@ describe("an extract's entry, stamped by the one rule (divergence 5)", () => {
    });
 });
 
-describe("stampDataAsOf", () => {
+describe("stampDataAsOf, on a host's run", () => {
    it("stamps a host's run's database entries with their anchor and nothing else", () => {
       const index = declaredFreshnessIndex(
          planOf({
@@ -526,7 +511,7 @@ describe("stampDataAsOf", () => {
       expect(stamped.B).toEqual(
          entry("B", { dataAsOf: "2026-11-16T10:00:00.000Z" }),
       );
-      expect(stamped.X).toBe(extract);
+      expect(stamped.X).toEqual(extract);
    });
 
    it("anchors a carried entry whose host reference names no anchor at the epoch", () => {

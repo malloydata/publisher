@@ -23,9 +23,11 @@
  *
  * One model for every mechanism and mode: a `#@ persist`, `#(materialize)` or
  * rollup table, database or `storage=`, built by a standalone run or a host,
- * carries the same facts on its manifest entry, and they mean the same
- * thing. A host stamps them on the manifest it distributes; a standalone run
- * stamps them from the declarations ({@link declaredFreshnessFacts}).
+ * is held to the facts its declarations give ({@link declaredFreshnessFacts}),
+ * and they mean the same thing. The declaration alone decides them: a
+ * manifest carries a table's `dataAsOf` and nothing else about its
+ * freshness, and the bind stamps the rest from the declarations
+ * ({@link withDeclaredFreshness}).
  */
 
 /**
@@ -40,9 +42,8 @@ interface FreshnessFacts {
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
    /**
-    * The effective `freshness.max` ({@link effectiveFreshnessMax}), when one
-    * is declared or a host tightened it; otherwise the bound is twice the
-    * window.
+    * The declared `freshness.max`, when one is declared; otherwise the bound
+    * is twice the window.
     */
    freshnessMaxSeconds?: number;
    /**
@@ -54,103 +55,51 @@ interface FreshnessFacts {
 }
 
 /**
- * The one rule for the `freshness.max` a stored table is held to, for every
- * kind (`#(materialize)`, `#@ persist`, a rollup, a persisted view or named
- * query, an extract): the declaration owns it, and a host may tighten it
- * (send a smaller one) but never loosen it, so a looser host value is
- * clamped to the declaration's. With no declared max, a host's value
- * tightens the default bound, twice the window, and is clamped to it.
- * Undefined when neither gives one (the bound is then the default,
- * {@link freshnessBoundSeconds}).
+ * `facts` held to its table's declarations alone: its window, fallback and
+ * max replaced by the declared ones (`declared`, {@link
+ * declaredFreshnessFacts}), and left out where the declarations give none.
+ * Whatever `facts` carried for them before (a host's manifest entry, say)
+ * is never read. The one stamping step every kind's table passes through
+ * when a snapshot is made. Unchanged (the same object) when it already
+ * carries exactly the declared facts.
  */
-export function effectiveFreshnessMax(
-   declared: number | undefined,
-   host: number | undefined,
-   windowSeconds: number | undefined,
-): number | undefined {
-   if (host === undefined) return declared;
-   const ceiling =
-      declared ?? (windowSeconds === undefined ? undefined : windowSeconds * 2);
-   return ceiling === undefined ? host : Math.min(ceiling, host);
-}
-
-/**
- * The one rule for the fallback a stored table is held to, as for its max
- * ({@link effectiveFreshnessMax}): a declared `refuse` (or the retired
- * `stale_ok`) is tighten-only, so a host's manifest can never loosen it to
- * `live`; a host may tighten a declared `live` (or none) to `refuse`.
- * Otherwise the host's value stands, as the manifest entry owns it for a
- * stored table.
- */
-export function effectiveFreshnessFallback(
-   declared: FreshnessFallback | undefined,
-   host: FreshnessFallback | undefined,
-): FreshnessFallback | undefined {
-   if (refusesPastBound(declared)) return "refuse";
-   if (refusesPastBound(host)) return "refuse";
-   return host;
-}
-
-/**
- * `facts` stamped with the fallback it is held to
- * ({@link effectiveFreshnessFallback}): unchanged (the same object) when it
- * already carries it.
- */
-export function stampFreshnessFallback<
-   T extends { freshnessFallback?: FreshnessFallback },
->(facts: T, declared: FreshnessFallback | undefined): T {
-   const fallback = effectiveFreshnessFallback(
-      declared,
-      facts.freshnessFallback,
-   );
-   if (fallback === undefined || fallback === facts.freshnessFallback) {
+export function withDeclaredFreshness<
+   T extends {
+      freshnessWindowSeconds?: number;
+      freshnessFallback?: FreshnessFallback;
+      freshnessMaxSeconds?: number;
+   },
+>(facts: T, declared: DeclaredFreshnessFacts | undefined): T {
+   if (
+      facts.freshnessWindowSeconds === declared?.freshnessWindowSeconds &&
+      facts.freshnessFallback === declared?.freshnessFallback &&
+      facts.freshnessMaxSeconds === declared?.freshnessMaxSeconds
+   ) {
       return facts;
    }
-   return { ...facts, freshnessFallback: fallback };
+   const {
+      freshnessWindowSeconds: _window,
+      freshnessFallback: _fallback,
+      freshnessMaxSeconds: _max,
+      ...rest
+   } = facts;
+   return {
+      ...rest,
+      ...(declared?.freshnessWindowSeconds !== undefined
+         ? { freshnessWindowSeconds: declared.freshnessWindowSeconds }
+         : {}),
+      ...(declared?.freshnessFallback !== undefined
+         ? { freshnessFallback: declared.freshnessFallback }
+         : {}),
+      ...(declared?.freshnessMaxSeconds !== undefined
+         ? { freshnessMaxSeconds: declared.freshnessMaxSeconds }
+         : {}),
+   } as T;
 }
 
 /**
- * `facts` stamped with the bound it is held to: its `freshnessMaxSeconds`
- * replaced by {@link effectiveFreshnessMax} of the declaration's max
- * (`declared`) and the host's (the value `facts` carries). The one stamping
- * step every kind's table passes through when a snapshot is made.
- *
- * With no declared max, the declaration's bound is twice its DECLARED
- * window (`declaredWindowSeconds`), which a host may only tighten: neither a
- * host's max nor a host's wider window (whose default bound is twice it), nor
- * a host that sends no window, loosens it. Unchanged (the same object) when
- * nothing tightens what `facts` already carry.
- */
-export function stampFreshnessMax<
-   T extends { freshnessWindowSeconds?: number; freshnessMaxSeconds?: number },
->(facts: T, declared: number | undefined, declaredWindowSeconds?: number): T {
-   let max = effectiveFreshnessMax(
-      declared,
-      facts.freshnessMaxSeconds,
-      declaredWindowSeconds ?? facts.freshnessWindowSeconds,
-   );
-   if (max === undefined && declaredWindowSeconds !== undefined) {
-      // No max anywhere: the default bound would read the entry's window,
-      // the host's. Held to the declared one unless the host's is tighter.
-      const ceiling = declaredWindowSeconds * 2;
-      const hostDefault =
-         facts.freshnessWindowSeconds === undefined
-            ? undefined
-            : facts.freshnessWindowSeconds * 2;
-      if (hostDefault === undefined || hostDefault > ceiling) max = ceiling;
-   }
-   if (max === facts.freshnessMaxSeconds) return facts;
-   if (max === undefined) {
-      const { freshnessMaxSeconds: _host, ...rest } = facts;
-      return rest as T;
-   }
-   return { ...facts, freshnessMaxSeconds: max };
-}
-
-/**
- * The bound of a table with `facts`, in seconds: its effective
- * `freshness.max` ({@link effectiveFreshnessMax}), or twice its window when
- * it has none (docs/freshness.md, Decision 12). Undefined with neither.
+ * The bound of a table with `facts`, in seconds: its declared
+ * `freshness.max`, or twice its window when it has none (docs/freshness.md, Decision 12). Undefined with neither.
  */
 export function freshnessBoundSeconds(
    facts: Pick<

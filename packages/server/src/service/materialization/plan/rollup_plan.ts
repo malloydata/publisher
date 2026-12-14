@@ -1134,7 +1134,7 @@ function declarationRefusal(
          `the source reads a row-level gate (\`${gateKindName(gate.reason.base)}\`) declared on a composite source, which live refuses every caller, so no rollup of it is read`,
       );
    }
-   // Row 21: a gated base's rollup is built only where a query can read
+   // A gated base's rollup is built only where a query can read
    // it past the gate; elsewhere its table would cost a build no query
    // reads.
    if (

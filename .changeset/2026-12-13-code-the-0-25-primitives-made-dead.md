@@ -14,8 +14,8 @@ Code the 0.25 primitives made dead is deleted, with three removals a client can 
 
 Also in this change:
 
-- An extract that declares a window and no `freshness.max=`, or whose host tightened its max, reads `awaiting_build` in `serveVerdicts` and the materialization summary once past its bound, as its readers are answered (`409 SOURCE_REFUSED`, `load-table-expired`). Before, it read `serves`.
-- A stored table several sources share is held to the strictest of their declarations when the manifest binds: the smallest `freshness.max=` and `refuse` over `live`, as a standalone run already stamped it.
+- An extract that declares a window and no `freshness.max=` reads `awaiting_build` in `serveVerdicts` and the materialization summary once past its bound, as its readers are answered (`409 SOURCE_REFUSED`, `load-table-expired`). Before, it read `serves`.
+- A stored table several sources share is held to the strictest of their declarations when the manifest binds: the smallest `freshness.max=` and `refuse` over `live`.
 - The stored-read drift trigger recognizes a missing table or column on every dialect the input re-check does (MySQL, SQL Server, Databricks and Trino included).
 - A `BuildInstructions.ledger` entry with an empty or non-string `storageDestinationName` answers `400 BUILD_INSTRUCTIONS_INVALID`, as any value of that retired field does, where it was dropped as malformed.
 - A `PATCH` of a versioned package that echoes a non-empty `storageServeBindings` answers `400`; an empty list is still ignored.

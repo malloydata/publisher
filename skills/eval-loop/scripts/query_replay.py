@@ -486,24 +486,53 @@ def served_by(path: Any) -> dict[str, Any]:
 # The reasons a query on an extract is refused, never answered live
 # (docs/extracts.md, "The EXTRACT_* errors"): 409 for the first three, 400
 # for the last two. Publisher 0.25.0 answers the first three as 409
-# SOURCE_REFUSED with the old reason on `detail.legacyReason`, which is read
-# in their place (`errorLegacyReason`). Each is a failed query with that reason, never a slow
-# one. EXTRACT_RETRY_ONCE is worth one retry (a first generation may have
-# landed); the others, an expired copy included (it answers again only once a
-# newer build binds, which a retry moments later does not wait for), belong
-# to the build, the version or the query, and no retry answers them.
+# SOURCE_REFUSED with an `extract` object and the finding's code, which name
+# the reason in their place (`detail.legacyReason` is read only when a body
+# carries no finding; the server keeps it for one minor). Each is a failed
+# query with that reason, never a slow one. Only an extract not built here is
+# worth one retry (another replica may hold a newer generation; see
+# retry_once); the others, an expired copy included (every replica computes
+# the same instant), belong to the build, the version or the query, and no
+# retry answers them.
 EXTRACT_REASONS = ("EXTRACT_AWAITING_BUILD", "EXTRACT_REFUSED", "EXTRACT_EXPIRED",
                    "EXTRACT_REFINEMENT_REFUSED", "EXTRACT_TIMEZONE_REFUSED")
-EXTRACT_RETRY_ONCE = ("EXTRACT_AWAITING_BUILD",)
 
 
 def extract_refusal(got: dict[str, Any]) -> str | None:
     """The EXTRACT_* reason a call was refused with, or None: the reason
-    itself (Publisher before 0.25.0), or a SOURCE_REFUSED's legacy reason."""
+    itself (Publisher before 0.25.0), or, for a SOURCE_REFUSED that carries an
+    `extract` object, the one its finding's code names (`load-table-unbuilt`
+    awaiting a build, `load-table-expired` expired, an `extract-*` code
+    refused). A SOURCE_REFUSED with no `extract` object is a stored table's,
+    and names none."""
     reason = got.get("errorReason")
     if reason == "SOURCE_REFUSED":
-        reason = got.get("errorLegacyReason")
+        code = got.get("errorFindingCode")
+        if not got.get("errorExtract"):
+            # A body with no finding predates `extract` on SOURCE_REFUSED.
+            reason = None if code else got.get("errorLegacyReason")
+        elif code == "load-table-unbuilt":
+            reason = "EXTRACT_AWAITING_BUILD"
+        elif code == "load-table-expired":
+            reason = "EXTRACT_EXPIRED"
+        elif code:
+            reason = "EXTRACT_REFUSED"
+        else:
+            reason = got.get("errorLegacyReason")
     return reason if reason in EXTRACT_REASONS else None
+
+
+def retry_once(got: dict[str, Any]) -> bool:
+    """Whether a refused call is worth one retry: only a SOURCE_REFUSED whose
+    finding's code is `load-table-unbuilt` and that carries an `extract`
+    object (an extract with no generation bound or visible on the replica
+    that answered), or, before Publisher 0.25.0, `EXTRACT_AWAITING_BUILD`
+    itself. Nothing else: not expiry, not a stored `refuse` table's
+    `load-table-unbuilt`, which carries no `extract` object."""
+    reason = got.get("errorReason")
+    if reason == "SOURCE_REFUSED":
+        return got.get("errorFindingCode") == "load-table-unbuilt" and bool(got.get("errorExtract"))
+    return reason == "EXTRACT_AWAITING_BUILD"
 
 
 def table_time(sb: dict[str, Any]) -> bool | None:
@@ -585,7 +614,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
         sent = q.get("sent") or q["query"]
         text = buster(sent, f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}") if buster else sent
         got = send(text)
-        if extract_refusal(got) in EXTRACT_RETRY_ONCE:
+        if retry_once(got):
             # One retry, never more: the first attempt stays in the log as
             # `other`, and the retry's answer is the call's.
             got = send(text)

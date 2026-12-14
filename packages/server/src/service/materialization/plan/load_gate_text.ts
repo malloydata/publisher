@@ -8,10 +8,9 @@
  * the three never disagree on what is invalid.
  *
  * It carries the `#@ persist name=` values the raw model text refuses, every
- * `malformed` finding, two sources an author's `name=` puts on one table
- * the invalid incremental
- * declarations, and each model's invalid annotations and misspelled routes,
- * each line with its code.
+ * `malformed` finding, two sources an author's `name=` puts on one table,
+ * the invalid incremental declarations, and each model's invalid
+ * annotations and misspelled routes, each line with its code.
  */
 
 import type { AnnotationFields } from "../domain/types";
@@ -109,7 +108,6 @@ export function invalidFindingLines(
       );
 }
 
-/** The names and spellings of a plan's persisted views and named queries. */
 export interface PersistedResultNames {
    persistedViews?: Readonly<Record<string, { spelling?: "materialize" }>>;
    persistedQueries?: Readonly<Record<string, { spelling?: "materialize" }>>;
@@ -150,8 +148,8 @@ export function refusalCodeOf(
  * `sourceEntityId`) an author's `name=` puts on one physical table in one
  * destination (persistTableTarget, tableNamesMeet), where each build would
  * overwrite the other. Imports of the same source are not flagged. Each
- * carries the not-built code its sources are
- * refused under when the deployment opts out.
+ * carries the not-built code its sources are refused under when the
+ * deployment opts out.
  */
 export function planCollisions(
    plan: BuildPlan | null,
@@ -282,7 +280,6 @@ function refusedPolicySourcesOf(
    );
 }
 
-/** {@link IncrementalPolicySource} of each of `sources` that declares one. */
 function policySourcesOf(
    sources: Readonly<
       Record<
@@ -342,7 +339,6 @@ function incrementalGateLines(
    ];
 }
 
-/** The collisions as load-failure lines, each ending with its code. */
 export function collisionGateLines(
    collisions: readonly { enforced: string }[],
 ): string[] {
@@ -374,10 +370,8 @@ export function freshnessGateFindings(
 }
 
 /**
- * The load-failure text of a derived plan, or "" when it is valid: the raw
- * text's `name=` problems, its invalid findings, its collisions and its invalid incremental declarations, then the models'
- * invalid annotations and near misses. The one text the
- * load, a run's guard, a re-derivation and a package compile read.
+ * The load-failure text of a derived plan, or "" when it is valid. The one
+ * text the load, a run's guard, a re-derivation and a package compile read.
  */
 export function loadGateText(
    gated: GatedPlan,

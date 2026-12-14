@@ -461,7 +461,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       ).rejects.toThrow(BOGUS);
    });
 
-   it("no longer folds a served-through source's own fallback into its base's table", async () => {
+   it("still folds a served-through source's own fallback into its base's table for one release, and warns", async () => {
       const pkg = await load(`${HEAD}
 #@ persist freshness.window="1h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
@@ -471,8 +471,8 @@ source: ext is daily extend { dimension: z is 1 }
       const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
          (s) => s.name === "daily",
       );
-      // The extension follows the table; its own refuse is reported, not read.
-      expect(daily?.freshness).toEqual({ window: "1h" });
+      // Its own refuse still folds in (the strictest), and is reported.
+      expect(daily?.freshness).toEqual({ window: "1h", fallback: "refuse" });
       expect(
          (pkg.getPackageMetadata().warnings ?? []).some(
             (w) => w.code === "freshness-key-on-follower",
@@ -529,8 +529,9 @@ source: ext is daily extend { dimension: z is 1 }
       const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
          (s) => s.name === "daily",
       );
-      // The extension's 30m and the model file's 12h are not read.
-      expect(daily?.freshness?.window).toBe("1h");
+      // The extension's 30m still folds in for one release; the model
+      // file's 12h is not read.
+      expect(daily?.freshness?.window).toBe("30m");
    });
 
    it("reports, but no longer fails on, an invalid model-file ## freshness", async () => {

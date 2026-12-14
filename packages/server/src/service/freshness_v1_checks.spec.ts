@@ -147,15 +147,20 @@ source: hourly is ${OTHER} -> { group_by: category; aggregate: total is amount.s
       });
    });
 
-   it("leaves an extension with no table of its own following its base's table: its own keys are not folded in", async () => {
+   it("folds an extension's own keys into the table it follows for one release, and warns", async () => {
       const pkg = await load(`${HEAD}
 #@ persist freshness.window="1h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #@ freshness.window="30m" freshness.fallback="refuse"
 source: ext is daily extend { dimension: z is 1 }
 `);
-      // Before v1 the extension's 30m and refuse folded into the base's table.
-      expect(entry(pkg, "daily")?.freshness).toEqual({ window: "1h" });
+      // The one release of grace: the extension's 30m and refuse still fold
+      // into its base's table, and freshness-key-on-follower warns. From
+      // the next release the warning fails the load.
+      expect(entry(pkg, "daily")?.freshness).toEqual({
+         window: "30m",
+         fallback: "refuse",
+      });
       expect(entry(pkg, "ext")).toBeUndefined();
       const [w] = warnings(pkg, KEY_ON_FOLLOWER);
       expect(w?.subject).toBe("ext");

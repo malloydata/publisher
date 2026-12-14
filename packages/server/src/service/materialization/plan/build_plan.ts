@@ -254,7 +254,10 @@ import {
    FRESHNESS_STALE_OK_RETIRED_MESSAGE,
    freshnessValueProblem,
    freshnessWindowSeconds,
+   isFreshnessFallback,
+   refusesPastBound,
    RETIRED_STALE_OK,
+   type FreshnessFallback,
 } from "../domain/freshness";
 import {
    databaseRefusalsByAddress,
@@ -1718,7 +1721,8 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
  * (`tableOwnerOf` is `none`), and a source the materialize leg owns is
  * reached along its chain (an own `#@ -persist` opts out). It follows that
  * table's freshness; the keys it writes of its own are recorded for the
- * freshness checks, never folded into the table.
+ * freshness checks, and fold into the table for one release
+ * ({@link foldFollowingExtensionKeys}).
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
@@ -1755,8 +1759,9 @@ function recordServedThroughFreshness(
          name,
          args.modelPath,
       );
-      // Its own keys, which the table it follows does not read: reported
-      // by the freshness checks (`freshness-key-on-follower`). An
+      // Its own keys, folded into the table it follows for one release
+      // (`foldFollowingExtensionKeys`) and reported by the freshness
+      // checks (`freshness-key-on-follower`). An
       // extension's annotations carry its base's notes too, which are the
       // base's declaration, not its own.
       const ownerDef = SourceMap.of(authorDef).node(owner)?.def as
@@ -1771,6 +1776,19 @@ function recordServedThroughFreshness(
             | ReadableTag
             | undefined,
       );
+      // Its own retired `stale_ok`, which folds into its owner's table as
+      // `refuse` for one release: warned here, as a planned source's is.
+      if (own.fallback === RETIRED_STALE_OK) {
+         addAnnotationFinding(parts, {
+            route: "materialize",
+            outcome: "deprecated",
+            code: FRESHNESS_STALE_OK_RETIRED_CODE,
+            message: `${name}: ${FRESHNESS_STALE_OK_RETIRED_MESSAGE}`,
+            rewrite: 'freshness.fallback="refuse"',
+            subject: name,
+            model: args.modelPath,
+         });
+      }
       parts.servedThroughFreshness[sourceID] = {
          owner,
          freshness: Object.keys(own).length > 0 ? own : null,
@@ -1849,6 +1867,77 @@ function ownNotes(annotations: unknown): readonly unknown[] {
       blockNotes?: readonly unknown[];
    };
    return [...blockNotes, ...notes];
+}
+
+/**
+ * The one release of grace for an extension that follows a stored base's
+ * table and writes freshness keys of its own (docs/freshness.md, §2.2):
+ * they still fold into that table, as before freshness v1, each completed
+ * by the package default: the narrowest window, the narrowest bound (a
+ * declared max, else twice a window) when either declares a max, and the
+ * strictest fallback, `refuse` when either refuses. The checks warn
+ * `freshness-key-on-follower`; once that fails the load, nothing reaches
+ * here. An extension that writes no key of its own follows the table and
+ * folds nothing.
+ */
+function foldFollowingExtensionKeys(
+   wireSources: Record<string, WirePersistSourcePlan>,
+   served: Readonly<Record<string, ServedThroughFreshness>> | undefined,
+   packageMaterialization: WirePackageMaterialization | null | undefined,
+): void {
+   const pkg = packageMaterialization?.freshness;
+   const pkgFallback = isFreshnessFallback(pkg?.fallback)
+      ? pkg?.fallback
+      : undefined;
+   for (const { owner, freshness: own } of Object.values(served ?? {})) {
+      const table = wireSources[owner];
+      if (!table || !own || Object.keys(own).length === 0) continue;
+      const tableWindow = table.freshness?.window ?? undefined;
+      const extWindow = own.window ?? pkg?.window ?? undefined;
+      const seconds = (w: string | undefined) =>
+         w === undefined ? undefined : freshnessWindowSeconds(w);
+      const window =
+         extWindow === undefined
+            ? tableWindow
+            : tableWindow === undefined ||
+                (seconds(extWindow) ?? Infinity) <
+                   (seconds(tableWindow) ?? Infinity)
+              ? extWindow
+              : tableWindow;
+      const fallbacks = [
+         table.freshness?.fallback ?? undefined,
+         own.fallback ?? pkgFallback,
+      ].filter((f): f is FreshnessFallback => f !== undefined);
+      const fallback = fallbacks.some((f) => refusesPastBound(f))
+         ? "refuse"
+         : fallbacks.length > 0
+           ? "live"
+           : undefined;
+      const extMax = own.max === undefined ? undefined : seconds(own.max);
+      const boundOf = (max: number | undefined, w: string | undefined) =>
+         max ?? (seconds(w) === undefined ? undefined : seconds(w)! * 2);
+      const max =
+         table.freshnessMaxSeconds === undefined && extMax === undefined
+            ? undefined
+            : Math.min(
+                 ...[
+                    boundOf(table.freshnessMaxSeconds, tableWindow),
+                    boundOf(extMax, extWindow),
+                 ].filter((b): b is number => b !== undefined),
+              );
+      const { freshnessMaxSeconds: _max, ...rest } = table;
+      wireSources[owner] = {
+         ...rest,
+         freshness:
+            window === undefined && fallback === undefined
+               ? null
+               : {
+                    ...(window !== undefined ? { window } : {}),
+                    ...(fallback !== undefined ? { fallback } : {}),
+                 },
+         ...maxField(max),
+      };
+   }
 }
 
 /**
@@ -2441,6 +2530,11 @@ export function deriveBuildPlan(
       }
    }
 
+   foldFollowingExtensionKeys(
+      wireSources,
+      compiled.servedThroughFreshness,
+      packageMaterialization,
+   );
    refuseDatabaseTablesSharedWithARefusal(
       compiled,
       verdicts,
