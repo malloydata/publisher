@@ -2481,7 +2481,7 @@ test('the search headline compares the first and latest check made the same way,
   // No line counts fields or "things", and none sets two units side by side.
   for (const t of [head.title, ...head.lines]) assert.doesNotMatch(t, /things|whole route/)
   // A try that never got a field may have read its name in a description that came back: said, when any did.
-  assert.match(searchSentence({ ...sentences[0], named_in_description: 2 }), /6 a listing, 5 never got it from a call \(2 of them read the field’?'?s name in a description that came back\)\. 10 questions/)
+  assert.match(searchSentence({ ...sentences[0], named_in_description: 2 }), /6 a listing, 5 never got it from a search or a listing \(2 of them read the field’?'?s name in a description or a package guide that came back\)\. 10 questions/)
   // A check converted from an older record says so wherever its sentence shows, and is never on the comparing line.
   const old = sentences.map((x) => ({ ...x, converted_tries: 53 }))
   assert.match(searchSentence(old[0]), /Searches were ranked by: lexical\. Converted from an older record: one merged request a question, so it cannot show a second search or a listing\.$/)

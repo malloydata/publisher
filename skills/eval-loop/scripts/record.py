@@ -1389,8 +1389,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("fell_short_returned", "varchar", V), ("why", "varchar", V),
         # For a question with no route: what it lacks, `definition` (a gap in the model) or `data`.
         ("lacks", "varchar", (*golden_rules.MISSING_LACKS, "")),
-        # The missing fields a description that came back names: the agent could read of them without any
-        # call returning them, which the measure cannot count as returned.
+        # The missing fields a description that came back names, or a guide the answerer fetched: the
+        # agent could read of them without any search or listing returning them, which the measure cannot
+        # count as returned.
         ("named_in_docs", "varchar", V),
         # True on a try convert_record.py made from a search check stored before this measure: the old
         # check sent ONE merged request a question, so the try cannot show a second search or a listing.

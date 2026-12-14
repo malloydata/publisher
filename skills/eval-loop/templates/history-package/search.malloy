@@ -345,7 +345,7 @@ source: search_tries is search_try extend {
   measure: by_listing_only is count() { where: ladder = 'listing' }
   #(doc) Questions no call ever returned a field for.
   measure: never_returned is count() { where: ladder = 'never' }
-  #(doc) Of those, the ones that read the missing field's name in a description that came back: no call returned the field, and the agent could still use it.
+  #(doc) Of those, the ones that read the missing field's name in a description that came back, or in a package guide the answerer fetched: no search or listing returned the field, and the agent could still use it.
   measure: named_in_description is count() { where: ladder = 'never' and (named_in_docs ?? '') != '' }
   #(doc) Tries made by convert_record.py from a search check stored before this measure. Such a check sent one merged request a question, so it cannot show a second search or a listing, and it is not compared with a check made by the measure.
   measure: converted_tries is count() { where: converted = true }

@@ -1033,6 +1033,11 @@ class RouteAndSearch(unittest.TestCase):
         blind = {"source": "order_items", "fields": ["delivered_customer_count", "region"], "final": True}
         got, _ = sa.retrieval({"qid": "q"}, att, self.ROUTES, blind, "right")
         self.assertEqual((got["ladder"], got["missing"]), ("never", ["field:order_items:region"]))
+        # The name came from a guide the answerer fetched (the package's own skill): said beside the miss.
+        self.assertEqual(got["named"], [])
+        guided = {**att, "guide_tokens": ["region"]}
+        got, _ = sa.retrieval({"qid": "q"}, guided, self.ROUTES, blind, "right")
+        self.assertEqual((got["ladder"], got["named"]), ("never", ["field:order_items:region"]))
         # A question the model lacks a definition for, answered right: on the ladder for this try.
         gap = {**self.ROUTES, "routes": [], "missing": [{"term": "customer", "why": "x"}]}
         self.assertEqual(sa.retrieval({"qid": "q"}, att, gap, final, "right")[0]["ladder"], "first_search")

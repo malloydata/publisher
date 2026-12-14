@@ -46,7 +46,7 @@ headline's numbers over the working questions and over every question
 from __future__ import annotations
 
 import pathlib
-from typing import Any
+from typing import Any, Iterable
 
 from boxes import score_rules, values
 
@@ -98,20 +98,25 @@ def search_words(e: dict[str, Any]) -> str:
     return f"a listing of {src}" if src else "a listing"
 
 
-def reading(events: list[dict[str, Any]], routes: dict[str, Any] | None) -> dict[str, Any]:
+def reading(events: list[dict[str, Any]], routes: dict[str, Any] | None,
+            guides: Iterable[str] = ()) -> dict[str, Any]:
     """ONE try's search reading, for the search check and the answer run
     alike: score_rules.search_ladder over the try's calls, with the words of
     the first search, and, when a later search or a listing was needed, the
-    search that fell short just before it and the first fields it returned."""
+    search that fell short just before it and the first fields it returned.
+    `guides` are the field names of the guides an answerer fetched
+    (measure_answer.guide_tokens): a field no call returned may be named there."""
     calls = calls_of(events)
     got = score_rules.search_ladder(calls, routes)
     ranked = [(k, c) for k, c in enumerate(calls) if c["mode"] == score_rules.RANKED_CALL]
-    docs = {d for c in calls for d in c["docs"]}
+    docs = {d for c in calls for d in c["docs"]} | set(guides)
     out = {**got, "first_search": ranked[0][1]["searched"] if ranked else "", "fell_short": None,
            "hazards": hazards(got.get("first_missing") or [], calls, routes),
-           # The missing fields a description that came back names: no call returned the field itself, and
-           # an agent that read the description could still use it. A joined field is named by its last part.
-           "named": [n for n in got.get("missing") or [] if score_rules.split_id(n)[2].split(".")[-1] in docs]}
+           # The missing fields a description that came back names, or a guide the answerer fetched: no
+           # search or listing returned the field itself, and an agent that read its name could still use
+           # it. A joined field is named by its whole path or by its last part.
+           "named": [n for n in got.get("missing") or []
+                     if {score_rules.split_id(n)[2], score_rules.split_id(n)[2].split(".")[-1]} & docs]}
     if got["ladder"] in ("later_search", "listing", "never") and ranked:
         # The last ranked call before the call that completed the route (for `never`, the last one made).
         before = [c for k, c in ranked if got["call"] is None or k < got["call"]] or [ranked[0][1]]

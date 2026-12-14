@@ -707,14 +707,15 @@ SEARCH_RANKED_WORDS = {"lexical": "lexical", "semantic": "embeddings",
 RANKED_CALL = "ranked"
 # The one sentence every search number is said in, in questions. `of` leaves out the questions with no route.
 # `{never_said}` is SEARCH_SENTENCE_NEVER, or SEARCH_SENTENCE_NEVER_NAMED when a try that never got a field
-# read its name in a description that came back: no call returned the field, and the agent could still use it.
+# read its name in a description that came back, or in a guide the answerer fetched (a package's own
+# skill): no search or listing returned the field, and the agent could still use it.
 SEARCH_SENTENCE = ("The first search put everything a right answer reads on one source for {first_search} of {of} "
                    "question{s} ({rank1} on the first source returned). {later_search} more needed a second "
                    "search, {listing} a listing, {never_said}. {no_route} question{s_no} "
                    "{have} no field to search for.")
 SEARCH_SENTENCE_NEVER = "{never} never got it"
-SEARCH_SENTENCE_NEVER_NAMED = ("{never} never got it from a call ({named} of them read the field's name in a "
-                               "description that came back)")
+SEARCH_SENTENCE_NEVER_NAMED = ("{never} never got it from a search or a listing ({named} of them read the "
+                               "field's name in a description or a package guide that came back)")
 SEARCH_SENTENCE_UNDECIDED = " {undecided} could not be judged."
 # Said beside the sentence of a check convert_record.py made from one stored before this measure.
 SEARCH_CONVERTED = ("converted from an older record: one merged request a question, so it cannot show a second "

@@ -353,6 +353,31 @@ class TheQueryAnAnswerRestsOn(unittest.TestCase):
         self.assertIsNone(ma.result_rows(None))
 
 
+class GuidesTheAnswererFetched(unittest.TestCase):
+    """Paid run 8, storefront: all 15 answerers fetched the package's guide with get_skill, and it names
+    `total_sales`. No search returned that field, and 8 right answers read it. The ledger kept only searches
+    and queries, so the search measure read those tries as "never got it" with nothing to say how."""
+
+    def test_the_field_names_a_fetched_guide_spells_out_are_kept(self):
+        import tempfile
+        lines = [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "t1", "name": "mcp__publisher__get_skill",
+                 "input": {"skill_name": "storefront-conventions"}},
+                {"type": "tool_use", "id": "t2", "name": "mcp__publisher__get_context", "input": {}}]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text":
+                    "## total_sales includes cancelled lines\nUse `status` to leave them out, and `order_count` for orders."}]},
+                {"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "text", "text": "gross_margin is elsewhere"}]}]}},
+            "not json at all"]
+        with tempfile.TemporaryDirectory() as t:
+            f = pathlib.Path(t) / "answerer.jsonl"
+            f.write_text("".join((json.dumps(x) if isinstance(x, dict) else x) + "\n" for x in lines))
+            # Snake-case words and backticked names of the guide's text, and nothing of another tool's result.
+            self.assertEqual(ma.guide_tokens(f), ["total_sales", "order_count", "status"])
+            self.assertEqual(ma.guide_tokens(pathlib.Path(t) / "none.jsonl"), [])
+
+
 class UsageFields(unittest.TestCase):
     """The ledger must be able to reprice a run from its own token columns."""
 

@@ -160,12 +160,13 @@ def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] 
     only when its own final query read a field no call returned."""
     from boxes import score_search
     events = call_events(case["qid"], att)
-    got = score_search.reading(events, routes)
+    guides = att.get("guide_tokens") or []
+    got = score_search.reading(events, routes, guides)
     own = own_route(final, try_out)
     if own and got["ladder"] != "first_search" and score_rules.no_route(routes) != "data":
         with_own = {"qid": case["qid"], "missing": (routes or {}).get("missing") or [],
                     "routes": [*((routes or {}).get("routes") or []), own]}
-        mine = score_search.reading(events, with_own)
+        mine = score_search.reading(events, with_own, guides)
         order = (*score_rules.SEARCH_LADDER, score_rules.NO_ROUTE, score_rules.SEARCH_UNDECIDED)
         if order.index(mine["ladder"]) < order.index(got["ladder"]) or (
                 mine["ladder"] == got["ladder"] == "never" and mine["route"] == len(with_own["routes"]) - 1):

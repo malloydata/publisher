@@ -211,9 +211,9 @@ class TheHeadline(unittest.TestCase):
         self.assertEqual(R.search_sentence(counts),
                          "The first search put everything a right answer reads on one source for 3 of 8 "
                          "questions (3 on the first source returned). 0 more needed a second search, 0 a "
-                         "listing, 5 never got it from a call (3 of them read the field's name in a "
-                         "description that came back). 0 questions have no field to search for. Searches "
-                         "were ranked by: lexical.")
+                         "listing, 5 never got it from a search or a listing (3 of them read the field's "
+                         "name in a description or a package guide that came back). 0 questions have no field "
+                         "to search for. Searches were ranked by: lexical.")
         # With none, the sentence is as it was.
         self.assertIn("2 never got it. ", R.search_sentence(R.search_counts(rows[:3] + rows[-2:])))
 

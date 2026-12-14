@@ -61,6 +61,39 @@ def _sum(*xs: Any) -> float | None:
     return sum(have) if have else None
 
 
+# A name in backticks, as a guide writes a field: `status`, `customers.full_name`.
+_BACKTICKED = re.compile(r"`([A-Za-z_][\w.]*)`")
+
+
+def guide_tokens(transcript: pathlib.Path) -> list[str]:
+    """The field-shaped words in every guide the answerer fetched: the text of each `get_skill` result
+    in its transcript. A package can ship a guide that names its fields (a package skill), and an
+    answerer that read `total_sales` there never has to search for it. The ledger keeps searches and
+    queries only, so these words are kept beside them: snake_case words, as a description's are
+    (mcp_payload.doc_tokens), and names in backticks. In the order first seen; [] with no transcript."""
+    from mcp_payload import _IDENT  # noqa: E402
+    if not transcript.is_file():
+        return []
+    asked: set[str] = set()
+    out: dict[str, None] = {}
+    for line in transcript.read_text(errors="replace").splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        content = ((e.get("message") or {}).get("content") if isinstance(e, dict) else None) or []
+        for c in content if isinstance(content, list) else []:
+            if not isinstance(c, dict):
+                continue
+            if c.get("type") == "tool_use" and str(c.get("name") or "").endswith("get_skill"):
+                asked.add(c.get("id"))
+            elif c.get("type") == "tool_result" and c.get("tool_use_id") in asked:
+                text = result_text(c)
+                for m in [*_IDENT.findall(text), *_BACKTICKED.findall(text)]:
+                    out.setdefault(m, None)
+    return list(out)
+
+
 def item_summary(event: dict[str, Any] | None) -> dict[str, Any]:
     """One answer as the history app shows it, stored beside its item: the
     final query and answer, how long it took in seconds and turns, its tool
@@ -234,6 +267,9 @@ def measure_run(run_dir: pathlib.Path, items: list[dict[str, Any]], subject: val
         att["query_records"] = query_records(att, subject, d, None if unserved == "not asked yet" else unserved)
         # Where the transcript was read from: the judge's saved replies sit beside it.
         att["artifacts"] = str(art)
+        # The field names of every guide the answerer fetched: Score says when a field no search
+        # returned was named there.
+        att["guide_tokens"] = guide_tokens(d / "answerer.jsonl")
         out.append({"qid": qid, "request": request, "event": att, "latency_s": att["wall_seconds"],
                     "error": att.get("error")})
     return values.Measurement(

@@ -53,7 +53,11 @@ is free. Then convert an unconverted copy of the record once:
 Each old search check of a model version FRESH holds is scored from the
 fresh sends, and each stored Routes value of that version takes today's
 routes, under the ids they had. A version FRESH does not hold is converted
-as before. Decisions keep what the rule of their day decided.
+as before. Decisions keep what the rule of their day decided. Add --runs
+DIR, a COPY of the folder of the record's run folders (it is converted in
+place), when they are at hand: an answer's transcript says which package
+guide it fetched, and a field no search returned that the guide named is
+then said as that.
 
 WHAT IT CONVERTS, AND HOW IT READS WHAT AN OLD ROW CANNOT SAY
 
@@ -819,7 +823,8 @@ OLD_SEARCH_STATUSES = ("ready", "shaky", "copy", "nothing_to_find", "miss")
 
 def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
                        new_files: dict[pathlib.Path, tuple[str, list[dict]]],
-                       fresh: dict[str, dict[str, Any]] | None = None) -> None:
+                       fresh: dict[str, dict[str, Any]] | None = None,
+                       runs_dir: pathlib.Path | None = None) -> None:
     """A search check stored before the one search measure (score_rules, "the
     search ladder") is read again by it, from what the record holds. The old
     check sent ONE request per question: every target of the first try, under
@@ -844,7 +849,12 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
     merged request (its measurement_item, tool_call, search_target and
     search_hit rows), and is scored from them. Its tries are then a check's
     of today, and are not marked. An answer run's verdicts of that version
-    are read again from its own stored calls against today's routes."""
+    are read again from its own stored calls against today's routes.
+
+    `runs_dir` is the folder of the record's run folders, when they are still
+    at hand: an answer's transcript there says which guides it fetched, so a
+    field no search returned that a guide named is said as that
+    (measure_answer.guide_tokens). Without it only a description counts."""
     from boxes import compare, score_search, store as box_store
     fresh = fresh or {}
     if fresh:
@@ -966,6 +976,10 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
                "target": c.get("target") or "", "workflow_run_id": c.get("workflow_run_id") or ""}
         for v in mine:
             att = events[run].get(v["qid"]) or {}
+            if runs_dir is not None and run and "guide_tokens" not in att:
+                from boxes import measure_answer
+                att = {**att, "guide_tokens": measure_answer.guide_tokens(
+                    runs_dir / run / "artifacts" / v["qid"] / "answerer.jsonl")}
             d = json.loads(v.get("detail_json") or "{}") or {}
             # A try the judges called right is also read by the fields its own final query read.
             final = measure_rules.final_record(att.get("query_records") or [])
@@ -1724,7 +1738,7 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool,
         if made:
             new_files.setdefault(sibling(f, "finding_item"), ("finding_item", []))[1].extend(made)
     fill_route_origins(out)
-    fill_search_ladder(out, new_files, fresh)
+    fill_search_ladder(out, new_files, fresh, runs)
     fill_check_values(out, new_files)
     fill_answer_values(out, new_files)
     fill_replay_values(out, new_files)
