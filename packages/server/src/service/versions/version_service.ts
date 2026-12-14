@@ -1975,7 +1975,14 @@ export class VersionService<P = unknown> {
          // cache (its connections drain before release) and the next read
          // loads against the restored one (docs/inputs.md, decided
          // 2026-12-12).
-         const loadedHere = resident === undefined || residentLeft;
+         // Or `resident` is no longer the copy cached: a memory unload let
+         // a read load the version, after this bind's writes, against what
+         // it proposed. That copy, or its load in flight, is treated as this
+         // request's own.
+         const loadedHere =
+            resident === undefined ||
+            residentLeft ||
+            this.cache.peek(packageName, versionId) !== resident;
          if (
             loadedHere &&
             loaded !== undefined &&

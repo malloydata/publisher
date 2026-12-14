@@ -181,9 +181,12 @@ return the contracts as `inferredContracts` (handle, columns, types, kinds), nev
   the new one takes its place, and a load that fails keeps the old copy serving and answers the
   load's error, with nothing bound. For that moment the version holds two copies in memory, so under
   memory back-pressure the bind answers 503 (`ADMISSION_REFUSED`), keeps the old copy serving, and
-  puts the row back. The bind's binding record applies to the new copy once it serves, so a bind
-  that fails leaves the old copy's verdicts and the applied generation as they were. A placement unloads the old copy before its load, so a placement
-  whose load fails leaves the version unloaded until its next request.
+  puts the row back. When a bind loads a new copy, its binding record applies to that copy once it
+  serves, so a bind that fails leaves the old copy's verdicts and the applied generation as they
+  were; a bind that keeps the copy it serves (an equal contract, or the same location) applies its
+  record before the manifest binds, and the record's flags stand if the bind then fails. A placement
+  unloads the old copy before its load, so a placement whose load fails leaves the version unloaded
+  until a request that needs it.
 - **Standalone,** with no host, Publisher keeps the contract in its own `publisher.db`, per version.
 
 **A contract changes only on republish, and per draft checkpoint.** Refreshing a contract is a

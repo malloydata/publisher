@@ -47,6 +47,16 @@ let loads: number;
 /** Every copy loaded, in order. */
 let copies: Loaded[];
 let servedReports: Loaded[];
+/** Resolves on the next served report. */
+let nextServed: Promise<void>;
+let onServed: () => void;
+/** The next load fails, after `duringNextLoad` has run. */
+let failNextLoad: boolean;
+function armServed(): void {
+   nextServed = new Promise((resolve) => {
+      onServed = resolve;
+   });
+}
 /** Runs inside the next load, before it returns. */
 let duringNextLoad: (() => Promise<void>) | undefined;
 
@@ -64,7 +74,10 @@ function host(): VersionHost<Loaded> {
          copies.push(copy);
          const during = duringNextLoad;
          duringNextLoad = undefined;
+         const fail = failNextLoad;
+         failNextLoad = false;
          await during?.();
+         if (fail) throw new Error("the load failed");
          return copy;
       },
       releaseVersion: (_packageName, _versionId, loaded) => {
@@ -92,6 +105,7 @@ function host(): VersionHost<Loaded> {
       },
       onVersionLoaded: (_packageName, loaded) => {
          servedReports.push(loaded);
+         onServed();
       },
       downloaderFor: (_packageName, location) => copyFrom(location),
       admit: () => {},
@@ -126,7 +140,7 @@ async function published(): Promise<{
    return { svc, first: loaded };
 }
 
-/** Let the reports a swap queues (after a read of `latest`) settle. */
+/** Let reports already queued (after a read of `latest`) arrive. */
 async function settled(): Promise<void> {
    await new Promise((resolve) => setTimeout(resolve, 20));
 }
@@ -147,6 +161,8 @@ beforeEach(async () => {
    copies = [];
    servedReports = [];
    duringNextLoad = undefined;
+   failNextLoad = false;
+   armServed();
 });
 
 afterEach(async () => {
@@ -158,7 +174,10 @@ describe("a bind that loads a copy in place of the one served", () => {
       const { svc, first } = await published();
       await settled();
       servedReports = [];
+      armServed();
       const bound = await svc.setManifest(PKG, V, null, "gs://host/other.json");
+      await nextServed;
+      // A second report, if one came, would have arrived by now.
       await settled();
       expect(bound).not.toBe(first);
       expect(first.released).toBe(true);
@@ -191,6 +210,23 @@ describe("a bind that loads a copy in place of the one served", () => {
       expect(first.released).toBe(true);
       expect(svc.cache.peek(PKG, V)).toBe(bound);
       expect(bound.released).toBe(false);
+   });
+   it("drops a copy a read loaded against the proposed contract when the bind's own load fails", async () => {
+      const { svc } = await published();
+      duringNextLoad = async () => {
+         // A memory unload, then a read that loads the version against the
+         // location this bind recorded.
+         svc.cache.evict(PKG, V);
+         const read = await svc.cache.get(PKG, V);
+         expect(read.location).toBe("gs://host/other.json");
+      };
+      failNextLoad = true;
+      await expect(
+         svc.setManifest(PKG, V, null, "gs://host/other.json"),
+      ).rejects.toThrow(/the load failed/);
+      expect(recorded).toBeUndefined();
+      const now = svc.cache.peek(PKG, V);
+      expect(now === undefined || now.location === undefined).toBe(true);
    });
 });
 

@@ -7609,12 +7609,13 @@ components:
             one not loaded since the server started) is still held, so it is still
             listed, with `loaded: false` and only its `resource`, name, version,
             `latestVersion`, `archived` and `status`. It loads when a request
-            next names it. A version listed with `loaded: false` and
-            `archived: false` is held, not lost: it loads on its next request,
-            for example after a memory unload, and needs no placement again.
-            A version still being published is listed only under
-            `includeLoading`, with `loaded: false`, no `archived`, and
-            `status.loading`. `status.loading` is per package: it says a load
+            that needs its compiled copy (a query, say) next names it; reading
+            the version's own resource does not load it. A version listed with
+            `loaded: false` and `archived: false` is held, not lost: it loads
+            on such a request, for example after a memory unload, and needs no
+            placement again. A new version still being published (one this
+            server does not hold yet) is listed only under `includeLoading`,
+            with `loaded: false`, no `archived`, and `status.loading`. `status.loading` is per package: it says a load
             of the package is running here, not which version it is loading.
         archived:
           deprecated: false
