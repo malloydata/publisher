@@ -137,7 +137,8 @@ generation is no rebind ([inputs §3](inputs.md#3-resolution-and-binding)). The 
 snapshot as the relation; a host's push sends no `target` for it ([the binding record](inputs.md#the-binding-record)).
 
 **One package owns a sync's pull,** decided by the marks on its tables ([inputs](inputs.md#ownership)). A second
-package's `#(pipeline) dlt=` over a stream another package owns is refused alone at load, `ingest-handle-duplicate`.
+package's `#(pipeline) dlt=` over a stream another package owns is refused alone at load, `pipeline-not-built`: the
+package loads, the source is refused, and a `refusedSources` record carries the reason.
 Any package may still read the table by path, as a plain `lake.table('<sync>.<stream>')::T` with no note: it reads
 the head, unpinned, like any table.
 
@@ -283,7 +284,7 @@ unset, ingests fail `ingest-child-unavailable`. Behind a host, a build runner is
 | D12 | Stop and cadence | §5: `retryable: false` stops a scheduler; `freshness.window` is the cadence in windows mode |
 | D13 | Execution | Publisher starts the child by `sync.command`, as an external-pipelines child; whether it runs only in a build runner is [build runner](build-runner.md#9-open-decisions) Decision 4 |
 | D15 | Where a sync lives | A field of its environment, pushed with it; no routes, no revision counter |
-| D17 | One stream in two packages | One owning package, decided by the marks on its tables; a second package's declaration is refused alone, `ingest-handle-duplicate`; any package reads the table by path, at its head |
+| D17 | One stream in two packages | One owning package, decided by the marks on its tables; a second package's declaration is refused alone, `pipeline-not-built`; any package reads the table by path, at its head |
 | D19 | What inputs needs | Nothing new: the handle is the table path, which inputs' resolution already reads; an unbuilt reader answers `load-table-unbuilt` |
 
 ## Appendix B. The skill's `run` driver
@@ -315,7 +316,7 @@ route reader finds in the note takes the route's code word ([annotation rules](a
 |---|---|
 | Tool key | exactly one: no `dlt=`, or `dbt=` too, is `pipeline-invalid` ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)); so is a `dlt=` that is not `<sync>.<stream>`, names a stream outside `^[a-z_][a-z0-9_]{0,62}$`, or differs from the root's path |
 | Root | `table('<sync>.<stream>')::<T>` or `virtual('<sync>.<stream>')::<T>`; another root, or one with no `::<T>`, is `pipeline-invalid` |
-| One declaration per handle | a second source of one package declaring the same handle fails the load, `ingest-handle-duplicate`; a declaration over a table another package owns is refused alone, under the same code (§3) |
+| One declaration per handle | a second source of one package declaring the same handle fails the load, `pipeline-invalid`; a declaration over a table another package owns is refused alone, `pipeline-not-built`, with a `refusedSources` record (§3) |
 | Landing | a `managed` DuckLake connection listing `<sync>` in `readableSchemas`, with a storage destination over the same catalog; otherwise `ingest-landing-invalid`, naming what is missing |
 | Keys | `freshness.window=` and `freshness.max=` (§2); one that is not a duration is `pipeline-invalid`; any other key, `freshness.fallback` included, is `pipeline-unknown-key` |
 | The sync | a sync the environment lacks is `ingest-sync-unknown`; a sync's name is `^[a-z][a-z0-9_]{0,62}$`, not a schema name the catalog reserves, and checked when the sync is written |
@@ -486,7 +487,7 @@ from binding ([testing design](testing-design.md#decided), D8).
 asserts that `revenue` is 42.5 and `daily_revenue` has two rows. It also asserts: the first build creates the schema
 and the table; a merge resumes at `max(cursor)` after a snapshot expiry; a replace past `maxDeletedRows` is refused and
 a run with `maxDroppedRows` commits it; a prefix commit carries `dlt.retryable`; a second package's declaration is refused
-alone, `ingest-handle-duplicate`; a cancel commits nothing; an admin load waits for a running build's lock; `load-table-unbuilt` before
+alone, `pipeline-not-built`; a cancel commits nothing; an admin load waits for a running build's lock; `load-table-unbuilt` before
 the first build and `load-table-expired` two hours after it.
 
 ## Appendix I. Test tiers
