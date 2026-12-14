@@ -118,7 +118,8 @@ stands in front of Publisher and does all of the following:
 **Headers a gateway must strip.** `x-publisher-bypass-authorize` is the one request header that
 changes what Publisher enforces: carrying the value of `PUBLISHER_AUTHORIZE_BYPASS_SECRET` (or, during a
 rotation, of `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS`), it skips
-`#(authorize)` and `#(access_filter)` on a query or a compile check. Remove it from every inbound
+`#(authorize)` and `#(access_filter)` on a query. A compile check, and every MCP tool, ignores it.
+Remove it from every inbound
 request at the gateway, so only an internal service behind the gateway (an indexer) can set it. The
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
 so no generated client offers it.
