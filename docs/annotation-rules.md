@@ -205,7 +205,7 @@ A code's suffix (or prefix) tells its outcome:
 | Code | Outcome | Severity |
 |---|---|---|
 | ends `-invalid`, `-unknown-key`, `-unparseable` or `-retired-key` | fails the load; never a warning on a serving package | appears in the load error, not as a warning |
-| ends `-not-built` | refused alone: that item is not built, its queries answer live, the package loads, and a `refusedSources` record carries its reason | `warn`, never `error` |
+| ends `-not-built` | refused alone: that item is not built, its queries answer live (a never-live source's are refused), the package loads, and a `refusedSources` record carries its reason | `warn`, never `error` |
 | starts `deprecated-` | warns: the old spelling is still read as before, and the message names the rewrite | `warn` |
 
 Where it is enforced: the taxonomy is written down beside the codes in `annotation_reader.ts`
