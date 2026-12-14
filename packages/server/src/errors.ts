@@ -144,6 +144,10 @@ export type ErrorReason =
    // (its memory limit, its concurrency or dry-run slots); the request itself
    // is fine, so retry it later or elsewhere.
    | "ADMISSION_REFUSED"
+   // 503 (no Retry-After): a part of this server is unavailable for now (the
+   // package-load worker pool failed, the theme store is initializing); not
+   // a limit, so nothing to raise. The message says which part.
+   | "UNAVAILABLE"
    // 503 (with Retry-After): every database session one connection may open
    // from this server was busy for the whole wait. Scoped to that connection,
    // which the message names: the server's other connections have room.
@@ -3061,6 +3065,17 @@ export class ServiceUnavailableError extends Error {
 }
 
 /**
+ * This server has no room for the request now: its memory limit, its query
+ * concurrency cap, or its live-reload connections. The request is fine: a
+ * 503 `ADMISSION_REFUSED` to retry later, here or elsewhere.
+ */
+export class AdmissionRefusedError extends ServiceUnavailableError {
+   override get kind(): "admission_refused" {
+      return "admission_refused";
+   }
+}
+
+/**
  * A query read an extract whose destination's catalog could not be read
  * here, with no generation served here before to keep serving: what the
  * catalog holds is not known, so the query is neither answered nor told
@@ -3616,6 +3631,7 @@ type NotQueryableKind = "not_queryable" | "off_surface";
 type PackageAdmissionKind = "package_admission_refused" | "dry_run_capacity";
 type ServiceUnavailableKind =
    | "service_unavailable"
+   | "admission_refused"
    | "database_busy"
    | "duckdb_instance_replacing"
    | "duckdb_stream_stalled"
@@ -3714,6 +3730,7 @@ interface ErrorByKind {
    write_verify: WriteVerifyError;
    invalid_state_transition: InvalidStateTransitionError;
    service_unavailable: ServiceUnavailableError;
+   admission_refused: AdmissionRefusedError;
    database_busy: DatabaseBusyError;
    duckdb_instance_replacing: DuckDBInstanceReplacingError;
    duckdb_stream_stalled: DuckDBStreamStalledError;
@@ -3846,6 +3863,7 @@ const ERROR_CLASSES: {
    write_verify: WriteVerifyError,
    invalid_state_transition: InvalidStateTransitionError,
    service_unavailable: ServiceUnavailableError,
+   admission_refused: AdmissionRefusedError,
    database_busy: DatabaseBusyError,
    duckdb_instance_replacing: DuckDBInstanceReplacingError,
    duckdb_stream_stalled: DuckDBStreamStalledError,
@@ -3994,7 +4012,7 @@ const NOT_TRANSIENT_CHANGE_QUERY =
    "This is not transient. The same query will fail the same way, so change the query rather than retrying it.";
 
 /**
- * Remediation for a ServiceUnavailableError. It covers both the memory governor
+ * Remediation for an admission refusal. It covers both the memory governor
  * and the concurrency slots, so the wording names both.
  */
 export const BACK_PRESSURE_SUGGESTIONS: readonly string[] = [
@@ -4752,7 +4770,21 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       // Never raised on an MCP path; internal, so a path in it is redacted.
       mcp: { advice: "internal" },
    },
-   service_unavailable: BACK_PRESSURE,
+   // A part of the server is unavailable, not out of room: no limit to
+   // raise, and no Retry-After, since how long it lasts is not known.
+   service_unavailable: {
+      status: 503,
+      reason: "UNAVAILABLE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The request is fine: a part of this server is unavailable for now, and the message says which.",
+            "Retry shortly. If it persists, the operator should check the server's log.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   admission_refused: BACK_PRESSURE,
    // A 503 like the others, but the room that ran out is the connection's:
    // this server's session cap for it (CONNECTION_POOL_EXHAUSTED), or the
    // database's own (DATABASE_BUSY). Its message names the connection and the

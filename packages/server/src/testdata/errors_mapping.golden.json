@@ -5389,6 +5389,42 @@
       "status": 503,
       "json": {
         "code": 503,
+        "message": "Theme storage is still initializing. Retry shortly.",
+        "reason": "UNAVAILABLE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Theme storage is still initializing. Retry shortly.",
+      "suggestions": [
+        "The request is fine: a part of this server is unavailable for now, and the message says which.",
+        "Retry shortly. If it persists, the operator should check the server's log."
+      ],
+      "reason": "UNAVAILABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Theme storage is still initializing. Retry shortly.",
+      "suggestions": [
+        "The request is fine: a part of this server is unavailable for now, and the message says which.",
+        "Retry shortly. If it persists, the operator should check the server's log."
+      ],
+      "reason": "UNAVAILABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "AdmissionRefusedError": {
+    "class": "AdmissionRefusedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
         "message": "memory limit reached",
         "reason": "ADMISSION_REFUSED"
       },

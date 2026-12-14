@@ -38,9 +38,11 @@ import {
    ResponseUnserializableError,
    QueryTimeoutError,
    ServiceUnavailableError,
+   AdmissionRefusedError,
    SkillNotFoundError,
 } from "./errors";
 import { snowflakeServerError } from "./test_helpers/fake_snowflake";
+import { classifyToolError } from "./mcp/handler_utils";
 
 describe("internalErrorToHttpError", () => {
    // The control plane that routes to this server matches a
@@ -375,9 +377,9 @@ describe("internalErrorToHttpError", () => {
       );
    });
 
-   it("maps ServiceUnavailableError to 503 (load shedding / back-pressure)", () => {
-      const { status, json } = internalErrorToHttpError(
-         new ServiceUnavailableError(
+   it("maps AdmissionRefusedError to 503 ADMISSION_REFUSED (load shedding / back-pressure)", () => {
+      const { status, json, headers } = internalErrorToHttpError(
+         new AdmissionRefusedError(
             "Pod at max concurrent queries (32); retry later.",
          ),
       );
@@ -387,6 +389,21 @@ describe("internalErrorToHttpError", () => {
          message: "Pod at max concurrent queries (32); retry later.",
          reason: "ADMISSION_REFUSED",
       });
+      expect(headers?.["Retry-After"]).toBeDefined();
+   });
+
+   it("maps a plain ServiceUnavailableError to 503 UNAVAILABLE, not an admission refusal", () => {
+      const error = new ServiceUnavailableError(
+         "Package-load worker pool unavailable: worker exited",
+      );
+      const { status, json, headers } = internalErrorToHttpError(error);
+      expect(status).toBe(503);
+      expect(json.reason).toBe("UNAVAILABLE");
+      // Not a limit: no Retry-After, and no advice to raise one.
+      expect(headers?.["Retry-After"]).toBeUndefined();
+      expect(
+         JSON.stringify(classifyToolError("op", "env/pkg", error).suggestions),
+      ).not.toContain("raise the limit");
    });
 
    it("maps QueryTimeoutError to 504 (gateway timeout, distinct from 503 back-pressure)", () => {

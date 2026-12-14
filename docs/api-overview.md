@@ -236,6 +236,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `CONNECTION_UNRECOVERABLE`        | 503                | This server does not reopen the connection until it restarts. No `Retry-After`; another replica can answer. |
 | `STORE_UNRECOVERABLE`             | 503                | This server's own database (`publisher.db`) cannot be reopened. `Retry-After: 30`. |
 | `ADMISSION_REFUSED`               | 503                | This server has no room for the request now. `Retry-After: 5`; retry here or elsewhere. |
+| `UNAVAILABLE`                     | 503                | A part of this server is unavailable for now (the package-load worker pool failed, or the theme store is still initializing); the message says which. Not a limit, so nothing to raise. No `Retry-After`; retry shortly. |
 | `CONNECTION_POOL_EXHAUSTED`       | 503                | Every session this server may open to one connection's database was busy for the whole wait; the message names the connection. `Retry-After: 5`. |
 | `DATABASE_BUSY`                   | 503                | A package load's schema read found one connection's database out of room, or lost its session; the message names the connection. `Retry-After: 5`. |
 | `PACKAGE_LOAD_TIMEOUT`            | 504                | A package load ran past `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS` (or its compile past twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`) and was cancelled, nothing committed; the message names the phase and the setting. No `Retry-After`. |

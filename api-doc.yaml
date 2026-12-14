@@ -13367,6 +13367,12 @@ components:
             or the package-load memory governor. The request is fine; retry
             it later, here or on another server.
 
+            UNAVAILABLE, on a 503 with no `Retry-After`, means a part
+            of this server is unavailable for now, and the message says which:
+            the package-load worker pool failed, or the theme store is still
+            initializing. It is not a limit, so there is nothing to raise;
+            retry shortly, and if it persists the server's log says why.
+
             CONNECTION_POOL_EXHAUSTED, on a 503 with `Retry-After: 5`, means
             every session this server may open to one connection's database
             was busy for the whole wait. The message names the connection;
@@ -13710,7 +13716,7 @@ components:
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
-            STORED_DATA_MISSING, ADMISSION_REFUSED,
+            STORED_DATA_MISSING, ADMISSION_REFUSED, UNAVAILABLE,
             CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY,
             PACKAGE_LOAD_TIMEOUT, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,

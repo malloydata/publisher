@@ -95,6 +95,7 @@ import {
    ResponseUnserializableError,
    ServerConfigurationError,
    ServiceUnavailableError,
+   AdmissionRefusedError,
    SkillNotFoundError,
    StorageCatalogNotFoundError,
    StorageAccessDeniedError,
@@ -974,7 +975,14 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    [
       "ServiceUnavailableError",
-      () => new ServiceUnavailableError("memory limit reached"),
+      () =>
+         new ServiceUnavailableError(
+            "Theme storage is still initializing. Retry shortly.",
+         ),
+   ],
+   [
+      "AdmissionRefusedError",
+      () => new AdmissionRefusedError("memory limit reached"),
    ],
    [
       "PackageAdmissionRefusedError",

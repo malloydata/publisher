@@ -77,6 +77,7 @@ import {
    InputsGenerationStaleError,
    InputsRefusedError,
    InvalidModelPathError,
+   AdmissionRefusedError,
    ManifestBindFailedError,
    PackageAdmissionRefusedError,
    PackageNotFoundError,
@@ -3111,7 +3112,7 @@ export class Environment {
       getQueryAdmissionRejectionsCounter().add(1, {
          environment: this.environmentName,
       });
-      throw new ServiceUnavailableError(
+      throw new AdmissionRefusedError(
          `Publisher is under memory pressure and cannot accept new queries (environment "${this.environmentName}"). Retry after the server's memory usage drops below the low-water mark (PUBLISHER_MEMORY_LOW_WATER_FRACTION of PUBLISHER_MEMORY_MAX_BYTES), or raise PUBLISHER_MEMORY_MAX_BYTES if you have headroom.`,
       );
    }

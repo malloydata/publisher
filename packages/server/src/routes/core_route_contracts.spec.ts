@@ -7,10 +7,14 @@
  * a stub only where it would reach storage or a database.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { EventEmitter } from "events";
+import * as http from "http";
+import type { AddressInfo } from "net";
 import request from "supertest";
 import { ConnectionController } from "../controller/connection.controller";
 import { ReportController } from "../controller/report.controller";
+import { setMaxSseConnectionsForTests } from "./api";
 import {
    startClosingListener,
    type ClosingListener,
@@ -204,5 +208,61 @@ describe("POST /environments with a connection that lists a destination's schema
       expect(res.status).toBe(400);
       expect(res.body.message).toContain("readableSchemas");
       expect(added).toBe(0);
+   });
+});
+
+describe("the plain 503s", () => {
+   it("GET /theme before theme storage is ready answers UNAVAILABLE, with no Retry-After", async () => {
+      const res = await request(
+         buildRouteApp({ themeStore: { isReady: () => false } }),
+      ).get(`${API_PREFIX}/theme`);
+      expect(res.status).toBe(503);
+      expect(res.body.reason).toBe("UNAVAILABLE");
+      expect(res.headers["retry-after"]).toBeUndefined();
+   });
+
+   describe("a live-reload stream past the cap", () => {
+      let server: http.Server | undefined;
+      const sockets: http.ClientRequest[] = [];
+      afterAll(() => setMaxSseConnectionsForTests(undefined));
+      afterEach(async () => {
+         for (const s of sockets.splice(0)) s.destroy();
+         server?.closeAllConnections();
+         await new Promise((resolve) => server?.close(resolve));
+         server = undefined;
+      });
+
+      it("answers ADMISSION_REFUSED with Retry-After: the server has no room for it now", async () => {
+         setMaxSseConnectionsForTests(1);
+         const app = buildRouteApp({
+            environmentStore: {
+               getEnvironment: async () =>
+                  ({ getPackage: async () => ({}) }) as never,
+            },
+            watchModeController: {
+               isWatching: () => false,
+               changeCount: () => 0,
+               events: new EventEmitter(),
+            } as never,
+         });
+         server = await new Promise<http.Server>((resolve) => {
+            const s = app.listen(0, "127.0.0.1", () => resolve(s));
+         });
+         const { port } = server.address() as AddressInfo;
+         const path = `${API_PREFIX}/environments/env/packages/pkg/events`;
+         // The first stream holds the one slot open.
+         await new Promise<void>((resolve, reject) => {
+            const held = http.get({ host: "127.0.0.1", port, path }, (res) => {
+               expect(res.statusCode).toBe(200);
+               res.once("data", () => resolve());
+            });
+            held.on("error", reject);
+            sockets.push(held);
+         });
+         const res = await request(`http://127.0.0.1:${port}`).get(path);
+         expect(res.status).toBe(503);
+         expect(res.body.reason).toBe("ADMISSION_REFUSED");
+         expect(res.headers["retry-after"]).toBeDefined();
+      });
    });
 });
