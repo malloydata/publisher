@@ -352,9 +352,11 @@ def reach_refusal(reach: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
     return refusal(SEARCH_REACH_GATE,
                    f"{UNREACHED_WORDS}. {each}. An answerer that searches the same way will not see it, so the answer run would "
                    f"be paid to fail for that reason.",
-                   "make those words reach the field: add them to its #(doc), or tag it #(index) when a value "
-                   "names it; or say in the package's search guide what to search for. Then reload and R "
-                   "measure again: the check is free",
+                   "make those words reach the field. For a field the edit added: add the words to its #(doc), or "
+                   "tag it #(index) when a value names it. For a field the model already had: the edit moved "
+                   "another field above it for those words, so take the words out of that field's #(doc), or "
+                   "name the field in a description that does come back. Or say in the package's search guide "
+                   "what to search for. Then reload and R measure again: the check is free",
                    passable=True, qid=missed[0]["qid"])
 
 

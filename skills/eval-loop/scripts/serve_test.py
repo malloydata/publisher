@@ -603,6 +603,20 @@ class WatchNote(unittest.TestCase):
     def test_no_watch_env_is_not(self):
         self.assertIsNone(serve.watch_note(None, seed=False))
 
+    def test_a_root_first_served_watching_gets_no_warning(self):
+        """Paid run 9b: the warning told a conductor to pass --reinit on a root whose package was already
+        mounted in place, a link to its folder. A copied package still warns."""
+        root = pathlib.Path(tempfile.mkdtemp(prefix="serve-root-"))
+        src = root / "src"
+        src.mkdir()
+        env = root / "publisher_data" / "evals"
+        env.mkdir(parents=True)
+        self.assertIsNotNone(serve.watch_note("evals", seed=False, root=root))  # no package yet
+        (env / "pkg").symlink_to(src)
+        self.assertIsNone(serve.watch_note("evals", seed=False, root=root))
+        (env / "copied").mkdir()
+        self.assertIsNotNone(serve.watch_note("evals", seed=False, root=root))
+
 
 class WarmByDefault(unittest.TestCase):
     def test_the_model_role_warms_when_there_is_a_key(self):

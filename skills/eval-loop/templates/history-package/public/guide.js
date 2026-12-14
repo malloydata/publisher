@@ -215,7 +215,9 @@ export function qualitySteps(p) {
       say: `${p.change} aimed to fix this question, and the loop kept it. Click it to see what it changed in the model.` },
     p.addition
       ? { at: ['candidate', p.candidateId], find: { diff: p.addition },
-        say: `This change added a new field, \`${p.addition.name}\`${p.addition.doc ? `, with a description that says what it ${p.addition.kind === 'measure' ? 'counts' : 'means'}` : ''}. The later answer used it.` }
+        // The field search missed and the field the change added can be two fields: say so, or the
+        // reader expects the change to have made search return the first.
+        say: `${p.missed && p.missed.name !== p.addition.name ? `This change did not make search return \`${p.missed.name}\`. It` : 'This change'} added a new field, \`${p.addition.name}\`${p.addition.doc ? `, with a description that says what it ${p.addition.kind === 'measure' ? 'counts' : 'means'}` : ''}. The later answer used ${p.missed && p.missed.name !== p.addition.name ? 'that instead' : 'it'}.` }
       : { at: ['candidate', p.candidateId], find: { guide: 'change-lead', title: true },
         say: `This is what ${p.change} did. What it changed in the model’s files is below.` },
     { at: ['answer', p.latestKey], find: { guide: 'answer-verdict', title: true },

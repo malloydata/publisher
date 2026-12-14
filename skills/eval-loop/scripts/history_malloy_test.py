@@ -187,6 +187,7 @@ def setUpModule():
         DECIDED = decided.make(TMP / "out-decided")
         DECIDED_R = DECIDED
         repaired_golden(TMP / "out-decided", TMP / "out-repaired")
+        repaired_golden(TMP / "out-decided", TMP / "out-stored-late", revision=1)
     finally:
         decided.tearDown()
     search_again(TMP / "out-done", TMP / "out-again")
@@ -200,6 +201,7 @@ def setUpModule():
                 "two": package(TMP / "out-two", TMP / "two"), "lost": package(TMP / "out-lost", TMP / "lost"),
                 "decided": package(TMP / "out-decided", TMP / "decided"),
                 "again": package(TMP / "out-again", TMP / "again"),
+                "stored_late": package(TMP / "out-stored-late", TMP / "stored_late"),
                 "repaired": package(TMP / "out-repaired", TMP / "repaired")}
     for name, writers in FIXTURES.items():
         fixtures[name] = package(fixture(name, *writers), TMP / name)
@@ -311,9 +313,11 @@ class _Decided(record_test.Base):
         return self.state()["candidates"]["1"]["id"]
 
 
-def repaired_golden(src: pathlib.Path, dest: pathlib.Path) -> None:
+def repaired_golden(src: pathlib.Path, dest: pathlib.Path, revision: int = 2) -> None:
     """The decided record, with q1's golden repaired by an agent a second before the last decision: after the
-    base's first run, which started a minute before it (the fake answerer records no start)."""
+    base's first run, which started a minute before it (the fake answerer records no start). With
+    `revision` 1, the stored row is the revision the base's own tries read: a golden repaired before the
+    run, which the record first stored during it."""
     import csv
     import datetime
     shutil.copytree(src, dest)
@@ -325,7 +329,13 @@ def repaired_golden(src: pathlib.Path, dest: pathlib.Path) -> None:
         rows = list(csv.DictReader(f.open()))
         record.write_csv(f, list(rows[0]), [{**r, "started_at": r["started_at"] or started} for r in rows])
     with contextlib.redirect_stdout(io.StringIO()):
-        record.write(dest, "golden", "repaired", [{"target": last["target"], "qid": "q1", "revision": 2,
+        if revision == 1:
+            # Every try read revision 1, as a real answer run records it (the fake answerer records none).
+            for f in dest.glob(f"{record.PREFIX}verdict__*.csv"):
+                rows = list(csv.DictReader(f.open()))
+                if rows and "golden_revision" in rows[0]:
+                    record.write_csv(f, list(rows[0]), [{**r, "golden_revision": "1"} for r in rows])
+        record.write(dest, "golden", "repaired", [{"target": last["target"], "qid": "q1", "revision": revision,
                                                    "status": "repaired", "at": at.isoformat(), "kind": "value",
                                                    "value_json": "{}"}], strict=False)
 
@@ -1752,6 +1762,14 @@ class ChangeFamily(Served):
         self.assertEqual(q1["golden_revision_decided"], 2)
         others = [r for r in self.run_view("decided", "candidate_evidence", "by_question", f"candidate_id = '{DECIDED}'")]
         self.assertTrue(all(r["golden_repaired_at"] is None for r in others))
+
+    def test_a_golden_repaired_before_the_run_and_stored_during_it_is_not_named(self):
+        """paid run 9b: five goldens repaired before the run were first stored at the end of its first answer
+        run, after the base had started, and a change's page said they were repaired after the base was
+        measured. The base's tries read that same revision, so no try was judged under an earlier golden."""
+        late = self.run_view("stored_late", "candidate_evidence", "by_question", f"candidate_id = '{DECIDED_R}'")
+        self.assertTrue(late)
+        self.assertTrue(all(r["golden_repaired_at"] is None for r in late), [r for r in late if r["golden_repaired_at"]])
 
     def test_decisions_are_the_answer_rule_s_and_the_search_check_s(self):
         """A latency confirm's decision is read through its Comparison (query_pairs), never here."""

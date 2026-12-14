@@ -31,24 +31,39 @@ source: failed_answer is candidate_run extend {
   select: candidate_id, qid, failed_answer_key, failed_judge_reason
 }
 
-#(doc) Each question of a candidate's latest decided round, with the decision's time and the base's.
+#(doc) The oldest golden revision each candidate's base tries were judged under, per question: what its baseline runs' answers recorded (`golden_revision`). Null when they recorded none.
+source: base_try_revision is candidate_run extend {
+  join_many: a is answer on a.run_id = run_id
+} -> {
+  where: role = 'baseline' and a.qid is not null
+  group_by: candidate_id, qid is a.qid
+  aggregate: base_revision is min(a.golden_revision::number)
+} extend {
+  primary_key: base_key
+  dimension: base_key is concat(candidate_id, '|', qid)
+}
+
+#(doc) Each question of a candidate's latest decided round, with the decision's time and the base's, and the golden revision the base's tries read.
 source: decided_question is decision_item extend {
   join_one: lr is latest_decided_round on lr.candidate_id = candidate_id
   join_one: k is decision on k.candidate_id = candidate_id and k.`round` = `round` and k.instrument = 'answer'
   join_one: bm is base_measured on bm.candidate_id = candidate_id
+  join_one: br is base_try_revision on br.base_key = concat(candidate_id, '|', qid)
 } -> {
   where: `round` = lr.last_round
-  select: candidate_id, `round`, qid, target, decided_at is k.`at`, base_measured_at is bm.base_measured_at
+  select: candidate_id, `round`, qid, target, decided_at is k.`at`, base_measured_at is bm.base_measured_at,
+    base_revision is br.base_revision
 }
 
-#(doc) Each decided question's golden as the decision read it: the newest revision stored no later than the decision (`golden_revision_decided`), and when a revision repaired by an agent was stored after the base was first measured and no later than the decision (`golden_repaired_at`): then some of the base's tries were judged under an earlier golden than the candidate's.
+#(doc) Each decided question's golden as the decision read it: the newest revision stored no later than the decision (`golden_revision_decided`), and when a revision repaired by an agent was stored after the base was first measured and no later than the decision (`golden_repaired_at`): then some of the base's tries were judged under an earlier golden than the candidate's. A repaired revision the base's own tries already read is not one: a record first stores a set's goldens during its first run, so a golden repaired before the run began is stored after the base started, and no try was judged under an earlier one (paid run 9b: five such goldens were named as repaired during the run).
 source: decided_golden is decided_question extend {
   join_many: g is golden on g.target = target and g.qid = qid
 } -> {
   group_by: candidate_id, qid
   aggregate:
     golden_revision_decided is max(g.revision) { where: g.`at` <= decided_at }
-    golden_repaired_at is max(g.`at`) { where: g.status = 'repaired' and g.`at` > base_measured_at and g.`at` <= decided_at }
+    golden_repaired_at is max(g.`at`) { where: g.status = 'repaired' and g.`at` > base_measured_at and g.`at` <= decided_at
+      and (base_revision is null or g.revision > base_revision) }
 }
 
 #(doc) For each candidate and question of its latest decided round: the keep rule's evidence as R decide stored it: failures out of tries on the base and with the candidate (`*_failed` every try that did not pass, `*_fails` the tries that failed; judges not sure is neither), the question's role (DECISION_ROLES), what it did in the score (`moved`), the earlier kept edit it undoes (`flip`), how it changed (`change`, compare_rules.question_change, decided with the decision), that round's decision, and the candidate's newest wrong answer to it with its judge's reason.

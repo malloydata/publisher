@@ -1942,8 +1942,9 @@ def show_report(a, st: State) -> dict:
             i["working"].add(r.get("qid"))
         else:
             i["held_out"] += 1
-    rep["clusters"] = sorted(({**i, "working": sorted(i["working"])} for i in issues.values()),
-                             key=lambda i: -len(i["working"]))
+    said = cluster_words(a, sorted(runs), {q for q, s in splits.items() if s not in WORKING_SPLITS})
+    rep["clusters"] = sorted(({**i, "working": sorted(i["working"]), **(said.get(i["issue"]) or {})}
+                              for i in issues.values()), key=lambda i: -len(i["working"]))
     for k, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
         r = read_result(a.out / "accept" / f"{c['id']}_{int(c.get('rounds') or 0)}.json") if c.get("kind") == "quality" else {}
         sc = r.get("score") or {}
@@ -2076,6 +2077,34 @@ def waiting_for(st: State, steps: list[str], phase: str = "") -> list[str]:
     return steps or (["nothing: open a candidate, or R end"] if st.get("step") else ["nothing: the step is ended"])
 
 
+def cluster_words(a, labels: list[str], held_out: set[str]) -> dict[str, dict]:
+    """What diagnose wrote about each failure cluster of these runs: {issue id: {"diagnosis", "evidence"}},
+    read from each run's findings.jsonl. R show prints it under the cluster, for a cluster that names a
+    working question: the conductor never opens a run's folder, and the stored issue row keeps only the
+    cluster's name, code and owner (paid run 9b: the only place to read the cause was the one the workflow
+    forbids). A sentence that names a held-out question is left out. Diagnose writes no golden's value in
+    it (it writes "[golden]")."""
+    import ledger
+    out: dict[str, dict] = {}
+    for label in labels:
+        try:
+            events = ledger.read_findings(run_dir(a, label))
+        except (OSError, ValueError):
+            continue
+        for e in events:
+            if e.get("kind") == "issue" and e.get("issue_id"):
+                out[e["issue_id"]] = {k: without_held_out(str(e.get(k) or ""), held_out)
+                                      for k in ("diagnosis", "evidence")}
+    return out
+
+
+def without_held_out(text: str, held_out: set[str]) -> str:
+    """`text` without each sentence that names a held-out question, by its id or the id less the set's prefix."""
+    names = {n for q in held_out for n in (q, q.split("-", 1)[-1]) if len(n) > 3}
+    keep = [s for s in re.split(r"(?<=[.!?])\s+", " ".join(text.split())) if not any(n in s for n in names)]
+    return " ".join(keep)
+
+
 def routes_words(a, r: dict | None) -> str:
     """What R show says of the routes the golden agent wrote again on an edit (routes_on_edit): how many,
     and the questions whose routes it did not write, whose route check reads "not checked" until it does."""
@@ -2083,8 +2112,10 @@ def routes_words(a, r: dict | None) -> str:
         return ""
     out = f"; the golden agent wrote the routes of {len(r.get('written') or {})} aimed question(s) again"
     if r.get("not_written"):
-        out += (f", and NOT those of {', '.join(r['not_written'])} (route check \"not checked\"; the next "
-                f"R measure of the edit asks again, or R exec -- SCRIPT golden_routes.py rewrite --set "
+        out += (f", and NOT those of {', '.join(r['not_written'])} (route check \"not checked\". R measure asks "
+                f"the golden agent again only when the edit's fields change; with the same fields it runs the "
+                f"routes it has and asks nobody. To have them written: R exec -- SCRIPT golden_routes.py "
+                f"rewrite --set "
                 f"{shlex.quote(str(a.set_dir))} " + " ".join(f"--qid {q}" for q in r["not_written"]) + ")")
     return out
 
@@ -2165,6 +2196,10 @@ def cmd_show(a) -> int:
             out.append(f"  {i['issue']} {i['code']}" + (f" ({group})" if group else "")
                        + f" owner {i['owner']}: {', '.join(i['working']) or 'no working question'}"
                        + (f" and {i['held_out']} held out" if i["held_out"] else ""))
+            # What diagnose wrote, for a cluster with a working question: the cause, then the evidence.
+            if i["working"]:
+                out += [f"    {name}: {i[k]}" for name, k in (("cause", "diagnosis"), ("evidence", "evidence"))
+                        if i.get(k)]
     for c in rep["candidates"]:
         out.append(f"{c['id']}: {c['status']}" + (f", {c['edit']}" if c.get("edit") else "")
                    + f", targets {', '.join(c['targets'])}"
@@ -3571,6 +3606,10 @@ def overfit_notes(a, st: State) -> list[dict]:
     return out
 
 
+# How many sibling questions an overfit note names before it counts the rest.
+OVERFIT_NAMED = 6
+
+
 def overfit_words(a, st: State) -> str:
     """The overfit note of each kept quality edit (overfit_notes), as `R end` closes with it. A held-out
     sibling is counted, never named."""
@@ -3579,7 +3618,13 @@ def overfit_words(a, st: State) -> str:
     for x in overfit_notes(a, st):
         work = [q for q in x["siblings"] if splits.get(q, "") in WORKING_SPLITS]
         held = len(x["siblings"]) - len(work)
-        named = ", ".join([*work, *([f"{held} held out"] if held else [])])
+        # A definition most of the set rests on makes most of the set a sibling (paid run 9b: 51 named): a few
+        # are named, the rest counted, and what they rest on is said.
+        shown = work[:OVERFIT_NAMED]
+        named = ", ".join([*shown, *([f"{len(work) - len(shown)} more working"] if len(work) > len(shown) else []),
+                           *([f"{held} held out"] if held else [])])
+        if len(work) > len(shown) and x.get("touched"):
+            named += f"; they rest on {', '.join(x['touched'])}"
         said = compare_rules.OVERFIT_WORDS[x["note"]]
         if x["note"] == "not_checked":
             said += f": {x['why']}"
@@ -6499,7 +6544,9 @@ def reach_gate(a, st: State, c: dict, got: dict) -> None:
         print(f"# {said} It went past this with a reason, which still holds: "
               f"{(c.get('reach_why') or 'stored on its row')}", file=sys.stderr)
         return
-    past_gate(a, r["check"], said, r["fix"])
+    past_gate(a, r["check"], said, r["fix"],
+              kept="The search check it just made is recorded, and the app lists it as a check made before "
+                   "the answer run. No answer run was started and nothing was paid.")
     c["kind_gates"] = sorted({*(c.get("kind_gates") or []), r["check"]})
     c["reach_why"] = why_given(a)
     st.save()
@@ -6689,8 +6736,10 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
         if got["not_written"]:
             print(f"#   NOT written again: {', '.join(got['not_written'])}"
                   + (f" ({got['error']})" if got.get("error") else "")
-                  + ". Their route check reads \"not checked\" on this edit. The next R measure asks again; "
-                    f"or R exec -- SCRIPT golden_routes.py rewrite --set {shlex.quote(str(a.set_dir))} "
+                  + ". Their route check reads \"not checked\" on this edit. R measure asks the golden agent "
+                    "again only when the edit's fields change; with the same fields it runs the routes it has "
+                    "and asks nobody. To have them written: "
+                    f"R exec -- SCRIPT golden_routes.py rewrite --set {shlex.quote(str(a.set_dir))} "
                     + " ".join(f"--qid {q}" for q in got["not_written"]), file=sys.stderr)
         for f in got["flagged"]:
             print(f"#   {f}", file=sys.stderr)
@@ -7593,7 +7642,7 @@ def cmd_check(a) -> int:
         for side in ("a", "b"):
             vs = [v for r in p[side] for q, v in r["verdicts"].items() if q not in repaired]
             if vs:
-                print(f"# run {side} without the {len(repaired)} key(s) repaired and not reviewed "
+                print(f"# run {side} without the {len(repaired)} golden(s) repaired and not reviewed "
                       f"({', '.join(repaired)}): passed {sum(flip_table.passed(v) is True for v in vs)} of "
                       f"{sum(v is not None for v in vs)}", file=sys.stderr)
     return 0
@@ -11654,13 +11703,21 @@ def why_given(a) -> str:
     return " ".join((getattr(a, "why", "") or "").split())
 
 
-def past_gate(a, gate: str, said: str, fix: str) -> None:
-    """Refuse without a reason; with one, print what the gate found and go on."""
+def past_gate(a, gate: str, said: str, fix: str, kept: str = "") -> None:
+    """Refuse without a reason; with one, print what the gate found and go on. `kept` says what the
+    command had already recorded when the gate refused it (default: nothing). One command takes one
+    `--why`: when it goes past a second gate, the line says the same reason is stored for both, so the
+    conductor knows to give a reason for each in it (paid run 9b: each gate's stored reason held the
+    other's, and nothing said so)."""
     if not why_given(a):
-        raise Refused(f"{said} Nothing is recorded.",
+        raise Refused(f"{said} {kept or 'Nothing is recorded.'}",
                       f'{fix}; or, with a strong reason to go ahead, --why "<the reason>", stored on the row')
-    print(f"# going past a gate ({GATE_WORDS[gate]}): {said} Your reason is stored: {why_given(a)}",
-          file=sys.stderr)
+    earlier = list(getattr(a, "gates_passed", None) or [])
+    a.gates_passed = [*earlier, gate]
+    print(f"# going past a gate ({GATE_WORDS[gate]}): {said} Your reason is stored: {why_given(a)}"
+          + (f" (This command went past {len(earlier) + 1} gates on one --why, so the same words are stored "
+             f"for each: {', '.join(GATE_WORDS[g] for g in a.gates_passed)}. Each gate needs its own reason in "
+             f"them.)" if earlier else ""), file=sys.stderr)
 
 
 # The repair limits and derivation counts are Golden's rules (boxes/golden_rules.py).

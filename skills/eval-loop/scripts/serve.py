@@ -193,15 +193,32 @@ def init_decision(root: pathlib.Path, reinit: bool,
                    f"publisher.config.json")
 
 
-def watch_note(watch_env: str | None, seed: bool) -> str | None:
+def mounted_in_place(root: pathlib.Path | None, watch_env: str) -> bool:
+    """Whether the server root already mounts the environment's packages in
+    place: each is a link to its folder, which is how Publisher leaves a
+    package it first loaded under --watch-env. A root with a copied package,
+    or with none yet, is not."""
+    if root is None:
+        return False
+    d = pathlib.Path(root) / "publisher_data" / watch_env
+    try:
+        packages = [p for p in d.iterdir() if not p.name.startswith(".")]
+    except OSError:
+        return False
+    return bool(packages) and all(p.is_symlink() for p in packages)
+
+
+def watch_note(watch_env: str | None, seed: bool, root: pathlib.Path | None = None) -> str | None:
     """The warning for --watch-env on a start that does not seed, or None.
 
     An environment is mounted in place only when it is first loaded from the
     config, so on a preserved root a package already published stays a
     version: the flag sets PUBLISHER_WATCH_ENVIRONMENTS and changes nothing an edit
-    reaches.
+    reaches. A root that was first served watching already mounts its
+    packages in place (`mounted_in_place`): an edit reaches them, and there is
+    nothing to warn about.
     """
-    if not watch_env or seed:
+    if not watch_env or seed or mounted_in_place(root, watch_env):
         return None
     return (f"  ! --watch-env {watch_env} on a preserved server root: a package "
             f"this root already published stays an immutable version, so an "
@@ -799,7 +816,7 @@ def main(argv: list[str] | None = None) -> int:
         env["PUBLISHER_WATCH_ENVIRONMENTS" if derived else "PUBLISHER_WATCH"] = a.watch_env
     seed, why = init_decision(root, a.reinit, changed)
     print(why)
-    stale_watch = watch_note(a.watch_env, seed)
+    stale_watch = watch_note(a.watch_env, seed, root)
     if stale_watch:
         print(stale_watch)
     note = retrieval_note(env) if a.role != "truth" else None

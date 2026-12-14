@@ -6,7 +6,7 @@ import { setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
 // The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
 const RULES_FILE = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
 setRules(RULES_FILE)
-import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, replacedWords, answersRightWords, searchSplit, searchStatusOf, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
+import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -1557,7 +1557,10 @@ test('the quality guide\'s steps say what really happened', () => {
   assert.equal(steps[0].say, 'This is the first measurement: 77.5 of 88 answers right, the average of two tries. Click the point to open it.')
   assert.deepEqual(steps[1].find, { guide: 'not-right', qid: 'cats' })
   assert.match(steps[3].say, /`site_count`, a measure on observations\. Search did not return it/)
-  assert.equal(steps[5].say, 'This change added a new field, `sites_with_cats`, with a description that says what it counts. The later answer used it.')
+  // The field search missed is not the one the change added: the step says so, and that the answer used the new one.
+  assert.equal(steps[5].say, 'This change did not make search return `site_count`. It added a new field, `sites_with_cats`, with a description that says what it counts. The later answer used that instead.')
+  // The change added the very field search missed.
+  assert.equal(qualitySteps({ ...pick, missed: { ...pick.missed, name: 'sites_with_cats' } })[5].say, 'This change added a new field, `sites_with_cats`, with a description that says what it counts. The later answer used it.')
   assert.deepEqual(steps[5].find, { diff: pick.addition })
   assert.equal(steps.at(-1).say, 'The loop does this for every question, and keeps a change only when more answers come out right: 77.5 → 86.5 of 88 here.')
   // No missed field and no addition the later answer used: the steps say so, and point at the change's summary.
@@ -2502,4 +2505,12 @@ test('a question that cannot be answered in full is one of three cases, each in 
   assert.deepEqual(short.map((r) => [r.term, r.labels[0]]), [['The data does not include seasons before 2020-21', said.data_short]])
   // An unanswerable golden with no route says nothing of the kind.
   assert.deepEqual(restsOnOf({ kind: 'unanswerable', mustState: 'x' }, [{ query: '', missing_json: '[]' }]), [])
+})
+
+test('a dropped change is never said to be waiting for a commit', () => {
+  const edit = { base_commit: 'f2e76c2' }
+  assert.equal(editCommitWords(edit, { status: 'dropped' }), 'None: the change was dropped and undone, so it was never committed')
+  assert.equal(editCommitWords(edit, { status: 'kept' }), 'Not committed yet: the commit is stored when the next candidate opens or the run ends')
+  assert.equal(editCommitWords(edit), 'Not committed yet: the commit is stored when the next candidate opens or the run ends')
+  assert.equal(editCommitWords({}, { status: 'dropped' }), null)
 })

@@ -2923,6 +2923,16 @@ export function keptMarkLabel(ms) {
   const same = parts.every((p) => p && p[1] === parts[0][1])
   return same ? `${parts[0][1]}s ${andList(parts.map((p) => p[2]))} kept` : `${andList(names)} kept`
 }
+/**
+ * What a change's page says of its commit when its edit names none. `e` is its model_edits row, `c` its candidate
+ * row. A change that was dropped is undone and never committed: it will not get one. A kept or open change gets
+ * its commit when the next candidate opens or the run ends. Null for an edit that names no commit it started from.
+ */
+export function editCommitWords(e, c = {}) {
+  if (!e?.base_commit) return null
+  if (c?.status === 'dropped') return 'None: the change was dropped and undone, so it was never committed'
+  return 'Not committed yet: the commit is stored when the next candidate opens or the run ends'
+}
 /** What a point of the quality chart says on hover, after its time: which model, the number, the splits. */
 export function qualityPointTip(p) {
   const n = p.answers

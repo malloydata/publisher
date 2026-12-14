@@ -74,6 +74,14 @@ host's question logs.
 
 `--reinit` is for the first start only.
 
+A paid step runs for minutes: an answer run of 88 questions took about four.
+Give its command a timeout longer than that. Some hosts move a foreground
+command to the background after a few minutes, or cut it. There, start the
+step so it does not depend on the shell that started it (`nohup <the R
+command> > step.log 2>&1 &`), and read its log in short commands until it
+ends. Do not start it a second time while the first is alive. `R show` says
+what a step that was cut left behind.
+
 ## What you need
 
 - Node.js 24 or newer for Publisher, and Python 3.11 or newer.

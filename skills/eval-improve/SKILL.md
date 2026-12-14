@@ -244,7 +244,13 @@ length trades against the entity's own rank. Keep a description edit to a few
 words: a longer one can push other questions' fields down, and the search check
 drops it. Put added words in a second sentence: a field computed from another
 is searched with the first sentence of that field's description, so words
-added there lift every field computed from it too. Search drops common words
+added there lift every field computed from it too. A description of two or
+more sentences is split into parts, and search does not index a sentence that
+reads as an instruction: one with "only", "never", "always", "must", "should",
+"do not", "exclude", "unless", "avoid", "instead of", "note that" or
+"filter by". So "Valid rows only." takes its whole sentence out of search.
+Put the words people search with in a sentence that has none of these. Search
+drops common words
 such as "total", "count" and "number", so they tell no two fields apart. A
 declared join is invisible to
 retrieval: put the rule on the entities agents search for. A joined field

@@ -33,7 +33,9 @@ names them: `../reference/framework.md`.
 - Each edit states its kind (step 2.2).
 - `R end` closes with the overfit note for each kept edit (step 5).
 Never open a run's folder, `held-out/`, or the stored golden or answer rows
-(`concepts.md`, "Who reads which golden").
+(`concepts.md`, "Who reads which golden"). What diagnose wrote is in `R show`:
+under each failure cluster that names a working question it prints the cause
+and the evidence, so no file of a run needs opening to read them.
 
 **The golden audit, before you begin.** From `R begin` on, a free script
 reads your own tool calls. A shell command, a file read or a search that

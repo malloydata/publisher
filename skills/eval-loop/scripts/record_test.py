@@ -10321,5 +10321,69 @@ class SetIntegrityTest(Base):
         self.assertEqual(got, {"q1": (f"{wf}_c1", "Send species totals to the species code"), "q2": ("", "")})
 
 
+class WhatTheCommandsSay(unittest.TestCase):
+    """Messages paid run 9b found untrue or missing, each held to what the command does."""
+
+    def test_r_show_prints_what_diagnose_wrote_under_each_cluster_and_names_no_held_out_question(self):
+        """The cause and the evidence were only in the run's folder, which the workflow forbids the conductor
+        to open. R reads them there and prints them, less any sentence that names a held-out question."""
+        import ledger
+        with tempfile.TemporaryDirectory() as d:
+            run = pathlib.Path(d) / "q-1a"
+            run.mkdir()
+            ledger.append_findings(run, [{"kind": "issue", "issue_id": "q-1a:species", "qids": ["set-mallard"],
+                                          "primary_code": "WRONG-PICK", "owner": "model",
+                                          "diagnosis": "common_name has one name per code. The model names no full species.",
+                                          "evidence": "Mallard is short 1,948 birds. The pass on set-held-one shows it."}])
+            with mock.patch.object(record, "run_dir", lambda a, label: pathlib.Path(d) / label):
+                got = record.cluster_words(None, ["q-1a", "q-absent"], {"set-held-one"})
+        self.assertEqual(got, {"q-1a:species": {"diagnosis": "common_name has one name per code. The model names no full species.",
+                                                "evidence": "Mallard is short 1,948 birds."}})
+        # By its id less the set's prefix too.
+        self.assertEqual(record.without_held_out("Fine. The pass on held-one shows it. Also fine.", {"set-held-one"}),
+                         "Fine. Also fine.")
+
+    def test_one_why_for_two_gates_says_the_same_words_are_stored_for_each(self):
+        a = argparse.Namespace(why="the city is in no table")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            record.past_gate(a, "search_open", "two findings are open.", "try them first")
+            record.past_gate(a, "max_tries", "ten were tried.", "end the run")
+        first, second = err.getvalue().strip().splitlines()
+        self.assertNotIn("went past", first)
+        self.assertIn("This command went past 2 gates on one --why, so the same words are stored for each", second)
+        self.assertIn(record.GATE_WORDS["search_open"], second)
+        self.assertIn("Each gate needs its own reason", second)
+
+    def test_a_refused_gate_says_what_was_recorded(self):
+        a = argparse.Namespace(why="")
+        with self.assertRaises(record.Refused) as e:
+            record.past_gate(a, "search_open", "two findings are open.", "try them first")
+        self.assertIn("Nothing is recorded.", str(e.exception))
+        with self.assertRaises(record.Refused) as e:
+            record.past_gate(a, "search_open", "the searches do not reach it.", "fix",
+                        kept="The search check it just made is recorded. No answer run was started.")
+        self.assertNotIn("Nothing is recorded", str(e.exception))
+        self.assertIn("The search check it just made is recorded", str(e.exception))
+
+    def test_the_routes_line_promises_only_what_r_measure_does(self):
+        said = record.routes_words(argparse.Namespace(set_dir=pathlib.Path("/s")), {"written": {"a": "reproduces"},
+                                                                                "not_written": ["b"]})
+        self.assertNotIn("the next R measure of the edit asks again", said)
+        self.assertIn("asks the golden agent again only when the edit's fields change", said)
+        self.assertIn("golden_routes.py rewrite --set /s --qid b", said)
+
+    def test_an_overfit_note_names_a_few_siblings_and_counts_the_rest(self):
+        """A definition most of the set rests on made 51 questions siblings, and R end named them all."""
+        work = [f"w{i:02d}" for i in range(51)]
+        note = {"id": "c4", "kind": "define", "note": "held", "siblings": [*work, "h1", "h2"], "kept_at": "answer",
+                "touched": ["the definition season"], "why": ""}
+        with mock.patch.object(record, "overfit_notes", lambda a, st: [note]), \
+                mock.patch.object(record, "case_splits", lambda d: {**{q: "dev" for q in work}, "h1": "holdout", "h2": "holdout"}):
+            said = record.overfit_words(argparse.Namespace(set_dir=None), None)
+        self.assertIn("w00, w01, w02, w03, w04, w05, 45 more working, 2 held out; they rest on the definition season", said)
+        self.assertNotIn("w06", said)
+
+
 if __name__ == "__main__":
     unittest.main()
