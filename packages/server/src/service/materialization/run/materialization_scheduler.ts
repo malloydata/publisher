@@ -39,8 +39,6 @@ interface ScheduleState {
    schedule: string;
    /** Epoch ms of the next due fire (`cron.nextAfter`, strictly future when armed). */
    nextFireAtMs: number;
-   /** Epoch ms of the last fire attempt, or null if never fired. */
-   lastFiredAtMs: number | null;
 }
 
 /**
@@ -144,10 +142,6 @@ export class MaterializationScheduler {
     * stalls only its own schedule.
     */
    public async tick(nowMs: number = Date.now()): Promise<void> {
-      await this.sweep(nowMs);
-   }
-
-   private async sweep(nowMs: number): Promise<void> {
       const seen = new Set<string>();
       const sweep = { fired: 0 };
 
@@ -307,7 +301,6 @@ export class MaterializationScheduler {
          armed.nextFireAtMs = this.cron
             .nextAfter(schedule, new Date(nowMs))
             .getTime();
-         armed.lastFiredAtMs = nowMs;
       } catch (err) {
          logger.warn("materialization.schedule.sweep_failed", {
             stage: "package",
@@ -467,7 +460,6 @@ export class MaterializationScheduler {
       const armed: ScheduleState = {
          schedule,
          nextFireAtMs: this.cron.nextAfter(schedule, anchor).getTime(),
-         lastFiredAtMs: existing?.lastFiredAtMs ?? null,
       };
       this.state.set(key, armed);
       return armed;
