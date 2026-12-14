@@ -3,9 +3,11 @@
 
 [test]
 # Each DuckDB instance a test opens gets a capped thread pool
-# (duckdb_test_threads.ts says why).
+# (duckdb_test_threads.ts says why), and every model read checks its kept
+# read against a fresh one (model_read_verify.ts says why).
 preload = [
    "./src/test_helpers/duckdb_test_threads.ts",
+   "./src/test_helpers/model_read_verify.ts",
 ]
 # The coverage settings are read only when a run asks for coverage (`bun run
 # test:coverage`); a plain `bun test` collects none. Reported, not enforced:

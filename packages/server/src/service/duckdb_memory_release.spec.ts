@@ -184,6 +184,7 @@ describe("a pass's bounded squeeze", () => {
       );
       const outcome = await releaseDuckDBMemory(
          {
+            dropModelReads: () => 0,
             flush: async () => {},
             squeezeTargets: () => targets,
             unloadCandidates: () => [],
@@ -255,8 +256,14 @@ describe("releaseDuckDBMemory", () => {
    function deps(overrides: Partial<MemoryReleaseDeps> = {}) {
       const unloaded: string[] = [];
       let flushes = 0;
+      const steps: string[] = [];
       const d: MemoryReleaseDeps = {
+         dropModelReads: () => {
+            steps.push("model_reads");
+            return 2;
+         },
          flush: async () => {
+            steps.push("flush");
             flushes++;
          },
          squeezeTargets: () => [target({ freed: 5 })],
@@ -274,7 +281,7 @@ describe("releaseDuckDBMemory", () => {
          now: () => UNLOAD_IDLE_MS,
          ...overrides,
       };
-      return { d, unloaded, flushes: () => flushes };
+      return { d, unloaded, steps, flushes: () => flushes };
    }
 
    it("flushes and squeezes, and unloads nothing until pressure is sustained", async () => {
@@ -296,6 +303,25 @@ describe("releaseDuckDBMemory", () => {
          versionId: "1.0.0",
       });
       expect(h.unloaded).toEqual(["pkg@1.0.0"]);
+   });
+
+   it("drops the kept model reads first, before it flushes", async () => {
+      const h = deps();
+      const outcome = await releaseDuckDBMemory(h.d, { unload: () => false });
+      expect(outcome.droppedModelReads).toBe(2);
+      expect(h.steps).toEqual(["model_reads", "flush"]);
+   });
+
+   it("goes on past a failed drop of the kept model reads", async () => {
+      const h = deps({
+         dropModelReads: () => {
+            throw new Error("boom");
+         },
+      });
+      const outcome = await releaseDuckDBMemory(h.d, { unload: () => false });
+      expect(outcome.droppedModelReads).toBe(0);
+      expect(outcome.flushed).toBe(true);
+      expect(outcome.squeeze.squeezed).toBe(1);
    });
 
    it("goes on past a failed flush", async () => {

@@ -104,6 +104,7 @@ import {
    openSqueezeTargets,
    releaseDuckDBMemory,
 } from "./service/duckdb_memory_release";
+import { dropModelReadCaches } from "./service/model_read_cache";
 import {
    backgroundWorkInFlight,
    trackBackgroundWork,
@@ -463,11 +464,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
    // Under pressure the governor gives memory back before its refusals have
-   // to hold: flush, squeeze idle DuckDB instances, and, when it lasts,
-   // unload an idle version no statement or build holds.
+   // to hold: drop the kept model reads, flush, squeeze idle DuckDB
+   // instances, and, when it lasts, unload an idle version no statement or
+   // build holds.
    memoryGovernor?.setReleaser(({ unload }) =>
       releaseDuckDBMemory(
          {
+            dropModelReads: dropModelReadCaches,
             flush: flushDuckDBAllocator,
             squeezeTargets: openSqueezeTargets,
             unloadCandidates: () => environmentStore.versionUnloadCandidates(),

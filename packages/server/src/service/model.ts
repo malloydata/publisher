@@ -217,6 +217,7 @@ import {
 } from "./author_sql_inventory";
 import { extractBinderOf } from "./extracts/extract_binding";
 import { scrubPhysicalNames } from "./extracts/extract_name";
+import { ModelReadCache } from "./model_read_cache";
 import {
    physicalTableReads,
    type PhysicalTableRead,
@@ -513,6 +514,8 @@ export class Model {
    private servedCopyContext:
       | Parameters<ServedCopyServe["setContext"]>
       | undefined;
+   /** {@link getStandardModel}'s last read, kept while its inputs stay the same. */
+   private readonly readCache = new ModelReadCache<ApiCompiledModel>();
    /**
     * The rollup leg: a router candidate when this model sees a `#(rollup)`
     * rollup.
@@ -4118,8 +4121,38 @@ export class Model {
       }
    }
 
+   /**
+    * The served read, kept while every input that can change on a loaded
+    * model stays the same: the names it publishes (the package's curation,
+    * which a reload can change for a model it keeps), and this package's
+    * extracts as its binder names them and re-roots its views on (a bind
+    * can change them). The rest is fixed when the model is built. The inputs
+    * are gathered and used in one synchronous turn.
+    */
    private getStandardModel(): ApiCompiledModel {
       const published = this.publishedNames();
+      const binder = extractBinderOf(this.servedCopyContext?.[1]);
+      const own = binder?.ownTargetNames() ?? [];
+      const views = (binder?.viewTargets() ?? []).map((t) => ({
+         generatedQuery: t.generatedQuery,
+         shownAs: `${t.sourceName}.${t.viewName}`,
+      }));
+      const key = JSON.stringify([
+         published === undefined ? null : [...published].sort(),
+         own,
+         views,
+      ]);
+      return this.readCache.read(key, () =>
+         this.buildStandardModel(published, own, views),
+      );
+   }
+
+   /** {@link getStandardModel}'s read, built from its inputs. */
+   private buildStandardModel(
+      published: Set<string> | undefined,
+      own: readonly { address: string; declared: string }[],
+      views: readonly { generatedQuery: string; shownAs: string }[],
+   ): ApiCompiledModel {
       const keep = <T extends { name?: string }>(items: T[] | undefined) =>
          published && items
             ? items.filter((item) => item.name && published.has(item.name))
@@ -4132,8 +4165,10 @@ export class Model {
          modelPath: this.modelPath,
          malloyVersion: MALLOY_VERSION,
          dataStyles: JSON.stringify(this.dataStyles),
-         modelDef: this.withoutExtractInternals(
+         modelDef: withoutExtractInternals(
             JSON.stringify(this.publishedModelDef(published)),
+            own,
+            views,
          ),
          // Precomputed and export-curated by Malloy; `keep` adds a dashboard's
          // surface rule.
@@ -4191,44 +4226,6 @@ export class Model {
          if (source && readable(source)) admitted.add(name);
       }
       return admitted;
-   }
-
-   /**
-    * `json` (a served modelDef) naming no physical extract table and no
-    * generated query: this package's extracts by their targets, any other
-    * package's by no name ({@link ExtractBinder.scrubbed}), each generated
-    * query as the view it re-roots, and no generated definition of its own.
-    */
-   private withoutExtractInternals<T extends string | undefined>(json: T): T {
-      if (
-         json === undefined ||
-         (!json.includes("__x") && !json.includes(GENERATED_PREFIX))
-      ) {
-         return json;
-      }
-      const parsed = JSON.parse(json) as {
-         contents?: Record<string, unknown>;
-         exports?: string[];
-      } | null;
-      if (parsed?.contents) {
-         for (const name of Object.keys(parsed.contents)) {
-            if (isGeneratedExtractName(name)) delete parsed.contents[name];
-         }
-      }
-      if (parsed?.exports) {
-         parsed.exports = parsed.exports.filter(
-            (name) => !isGeneratedExtractName(name),
-         );
-      }
-      const binder = extractBinderOf(this.servedCopyContext?.[1]);
-      let out = JSON.stringify(parsed);
-      for (const t of binder?.viewTargets() ?? []) {
-         out = out.replaceAll(
-            t.generatedQuery,
-            `${t.sourceName}.${t.viewName}`,
-         );
-      }
-      return (binder ? binder.scrubbed(out) : scrubPhysicalNames(out, [])) as T;
    }
 
    /**
@@ -4622,4 +4619,41 @@ function withoutGeneratedEntries(
       ...info,
       entries: info.entries.filter((e) => !isGeneratedExtractName(e.name)),
    };
+}
+
+/**
+ * `json` (a served modelDef) naming no physical extract table and no
+ * generated query: this package's extracts (`own`, as its binder names them)
+ * by their targets, any other package's by no name ({@link scrubPhysicalNames}),
+ * each generated query (`views`) as the view it re-roots, and no generated
+ * definition of its own.
+ */
+function withoutExtractInternals<T extends string | undefined>(
+   json: T,
+   own: readonly { address: string; declared: string }[],
+   views: readonly { generatedQuery: string; shownAs: string }[],
+): T {
+   if (
+      json === undefined ||
+      (!json.includes("__x") && !json.includes(GENERATED_PREFIX))
+   ) {
+      return json;
+   }
+   const parsed = JSON.parse(json) as {
+      contents?: Record<string, unknown>;
+      exports?: string[];
+   } | null;
+   if (parsed?.contents) {
+      for (const name of Object.keys(parsed.contents)) {
+         if (isGeneratedExtractName(name)) delete parsed.contents[name];
+      }
+   }
+   if (parsed?.exports) {
+      parsed.exports = parsed.exports.filter(
+         (name) => !isGeneratedExtractName(name),
+      );
+   }
+   let out = JSON.stringify(parsed);
+   for (const v of views) out = out.replaceAll(v.generatedQuery, v.shownAs);
+   return scrubPhysicalNames(out, own) as T;
 }

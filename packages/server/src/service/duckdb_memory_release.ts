@@ -79,10 +79,10 @@ export const UNLOAD_IDLE_MS = 5 * 60_000;
 /** The janitor's own `memory_limit`: it holds nothing. */
 const JANITOR_MEMORY_LIMIT = "32MB";
 
-/** Label: action ('flush'|'squeeze'|'unload'). */
+/** Label: action ('model_reads'|'flush'|'squeeze'|'unload'). */
 const releases = lazyCounter(
    "publisher_memory_releases_total",
-   "Memory releases the memory governor made under pressure. Label: action ('flush': the process's allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored; 'unload': a least recently used package version unloaded).",
+   "Memory releases the memory governor made under pressure. Label: action ('model_reads': kept model reads dropped, counted per model; 'flush': the process's allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored; 'unload': a least recently used package version unloaded).",
 );
 
 /** DuckDB's own accounting before and after a squeeze; `partial` when it could not reach its target. */
@@ -526,6 +526,8 @@ export function rotatedPast(
 
 /** What one release pass did. */
 export interface MemoryReleaseOutcome {
+   /** Kept model reads dropped (model_read_cache.ts). */
+   droppedModelReads: number;
    flushed: boolean;
    squeeze: SqueezeOutcome;
    unloaded?: Pick<
@@ -536,6 +538,8 @@ export interface MemoryReleaseOutcome {
 
 /** What a release pass reaches; injectable for tests. */
 export interface MemoryReleaseDeps {
+   /** Drop every kept model read; how many. */
+   dropModelReads(): number;
    flush(): Promise<void>;
    squeezeTargets(): Iterable<SqueezeTarget>;
    /** The loaded versions, with what pins them. */
@@ -545,7 +549,8 @@ export interface MemoryReleaseDeps {
 }
 
 /**
- * One release pass: flush, squeeze the idle unlocked instances, and, when
+ * One release pass: drop the kept model reads, flush, squeeze the idle
+ * unlocked instances, and, when
  * `unload()` answers true after those (pressure still sustained, sampled
  * afresh), unload one least recently used version.
  * Counts each release, logs what was released, and never throws.
@@ -554,6 +559,17 @@ export async function releaseDuckDBMemory(
    deps: MemoryReleaseDeps,
    { unload }: { unload: () => boolean },
 ): Promise<MemoryReleaseOutcome> {
+   let droppedModelReads = 0;
+   try {
+      droppedModelReads = deps.dropModelReads();
+      if (droppedModelReads > 0) {
+         releases().add(droppedModelReads, { action: "model_reads" });
+      }
+   } catch (error) {
+      logger.warn("Could not drop the kept model reads", {
+         errorCode: errorCodeOf(error),
+      });
+   }
    let flushed = false;
    try {
       await deps.flush();
@@ -583,7 +599,11 @@ export async function releaseDuckDBMemory(
    if (squeeze.squeezed > 0) {
       releases().add(squeeze.squeezed, { action: "squeeze" });
    }
-   const outcome: MemoryReleaseOutcome = { flushed, squeeze };
+   const outcome: MemoryReleaseOutcome = {
+      droppedModelReads,
+      flushed,
+      squeeze,
+   };
    let mayUnload = false;
    try {
       mayUnload = unload();
@@ -615,6 +635,7 @@ export async function releaseDuckDBMemory(
       }
    }
    logger.info("Released memory under pressure", {
+      droppedModelReads,
       flushed,
       squeezedInstances: squeeze.squeezed,
       partiallySqueezedInstances: squeeze.partial,

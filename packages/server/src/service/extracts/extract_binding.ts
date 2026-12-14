@@ -3577,17 +3577,15 @@ export class ExtractBinder {
    }
 
    /**
-    * `text` naming no physical extract table ({@link scrubPhysicalNames}):
-    * this package's extracts, as the served scan bound them, by their
-    * targets, and any other package's by no name.
+    * This package's extracts as the served scan bound them, each address
+    * with its declared target: what a model read names them by
+    * ({@link scrubPhysicalNames}), and part of the key it keeps its text
+    * under, so the list it scrubs with and the list it keys on are one.
     */
-   scrubbed(text: string): string {
+   ownTargetNames(): { address: string; declared: string }[] {
       const byName = this.adopted ? this.resolved.get(this.adopted) : undefined;
-      return scrubPhysicalNames(
-         text,
-         [...(byName?.values() ?? [])].flatMap(({ bound }) =>
-            bound instanceof ExtractBoundConnection ? bound.targetNames : [],
-         ),
+      return [...(byName?.values() ?? [])].flatMap(({ bound }) =>
+         bound instanceof ExtractBoundConnection ? bound.targetNames : [],
       );
    }
 

@@ -27,6 +27,7 @@ import {
    setSystemTime,
    spyOn,
 } from "bun:test";
+import { scrubPhysicalNames } from "./extract_name";
 import { withPinnedExtracts } from "./extract_pin";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
@@ -434,15 +435,19 @@ describe("a package's extract-bound connection", () => {
          ...((await other.lookup("credible")) as ExtractBoundConnection)
             .addresses,
       ][0];
-      const shown = sales.scrubbed(
+      const shown = scrubPhysicalNames(
          `{"tablePath":"credible.extracts.${address}__g2","other":"credible.extracts.${theirs}"}`,
+         sales.ownTargetNames(),
       );
       expect(shown).toBe(
          `{"tablePath":"credible.orders","other":"a table that is not one of this package's extracts"}`,
       );
-      expect(other.scrubbed(`credible.extracts.${address}`)).toBe(
-         "a table that is not one of this package's extracts",
-      );
+      expect(
+         scrubPhysicalNames(
+            `credible.extracts.${address}`,
+            other.ownTargetNames(),
+         ),
+      ).toBe("a table that is not one of this package's extracts");
    });
 
    it("is undefined for a connection the package declares no extract into", async () => {
