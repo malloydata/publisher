@@ -10560,8 +10560,7 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     budget_refusal(a, st, sum(len(qs) for qs in plan) * answer_cost(a),
                    f"the reruns confirm check {cf['check']} needs")
     if not top.get("cand_tree"):
-        top["cand_tree"] = snapshot_tree(a)  # the kept edits as they are now, to serve again afterwards
-        st.save()
+        record_tree(a, st, top)  # the kept edits as they are now, to serve again afterwards: on its row too
     if not serve_for_confirm(a, st, "baseline", top):
         return False
     print(f"# confirm check {cf['check']}: rerunning {len(want)} held-out question(s) on the model before the "

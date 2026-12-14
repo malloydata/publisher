@@ -721,20 +721,45 @@ class UnconfirmedEditsTest(SearchRetryOptimizeTest):
         return [w[2].split()[1] for w in self.fake.calls if w[:2] == ["sh", "-c"] and w[2].startswith("serve ")]
 
     def test_a_confirm_check_that_stays_undecided_serves_the_model_before_the_edits(self):
-        """Round 1 made an unread held-out condition undecided at the confirm check: neither kept nor dropped."""
-        def undecided(a, st, cf):
-            cf["undecided"] = {"reason": "more_runs", "detail": "a held-out question had too few tries", "rounds": 2}
-            st.save()
-            return 0
-        with mock.patch.object(record, "decide_confirm", undecided):
-            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        """An unread held-out condition leaves the confirm check undecided (decide_rules.confirm_quality): R
+        reruns the question on the base for its two rounds, it is still unread, and nothing is decided. Only
+        the keep rule's reading is planted here, as accept.py writes it; R decides with its own code."""
+        self.fake.real_accept = False
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"},
+                                  "no held-out question broke": {"ok": None, "detail": "undecided: too few base tries: q5"}}
+        self.fake.accept_extra = {"heldOutShort": {"q5": 1}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": [], "net": 2}
+        world = self.fake
+
+        def call(words, env_file, capture=False):
+            got = world(words, env_file, capture)
+            if words[:2] == ["EVAL", "run"] and words[words.index("--label") + 1].endswith("-k"):
+                # A run says when it started, which the fake leaves out: the confirm check came after the keeps.
+                run = pathlib.Path(words[words.index("--out") + 1]) / "run.json"
+                later = (record.utcnow() + datetime.timedelta(hours=1)).isoformat(timespec="seconds")
+                run.write_text(json.dumps({**json.loads(run.read_text()), "started": later}))
+            return got
+        record.call = call
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         st = self.state()
-        self.assertIsNone(st["confirm"]["decided"])
+        wf, cf = st["workflow"], st["confirm"]
+        n = cf["check"]
+        self.assertEqual((cf["decided"], cf["undecided"]["reason"], cf["rounds"], cf["reruns"]),
+                         (None, "held_out_short", 2, [f"q-{wf}-k{n}r1b1", f"q-{wf}-k{n}r2b1"]))
+        self.assertIn(f"confirm check {n}: undecided", self.err)
         self.assertEqual(st.get("confirmed") or [], [])
         self.assertEqual((self.fake.serving, self.served()[-1]), ("baseline", "baseline"), self.err)
         self.assertIn("not confirmed, so the model is back to the one before them", self.err)
-        # The edits are still the record's: R can serve them again to confirm them.
-        self.assertEqual([st["candidates"][n]["last"] for n in "24"], ["kept", "kept"])
+        # The edits are still the record's, with their own files, so R can serve them again to confirm them.
+        self.assertEqual([st["candidates"][k]["last"] for k in "24"], ["kept", "kept"])
+        # The rerun rows are the ones a resume reads: the same reruns and rounds come back, and nothing is paid again.
+        runs = len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        again = self.state()["confirm"]
+        self.assertEqual((again["check"], again["decided"], again["rounds"], again["reruns"]),
+                         (n, None, 2, cf["reruns"]))
+        self.assertEqual(len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]), runs)
 
     def test_a_budget_stop_at_the_confirm_check_serves_the_model_before_the_edits(self):
         real = optimize.Run.afford

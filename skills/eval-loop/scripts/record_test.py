@@ -1266,7 +1266,7 @@ class ResumeKeepsLatencyTest(LatencyRetryTest):
         self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
         self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
         wf = self.state()["workflow"]
-        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"]}}
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"], "median_ms": 4.0}}
         self.R("measure", "--confirm", f"{wf}_c1")
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
         self.fake.replay_extra = {}
@@ -1322,7 +1322,7 @@ class ResumeKeepsLatencyTest(LatencyRetryTest):
         self.assertEqual((c0["baseline"], c0["noise_runs"]), (f"l-{wf}-3", [f"l-{wf}-1", f"l-{wf}-2"]))
         for k in ("baseline", "noise_runs", "option", "simulation", "base_tree", "base_commit", "targets"):
             self.assertEqual(c.get(k), c0.get(k), k)
-        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"]}}
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"], "median_ms": 4.0}}
         self.assertEqual(self.R("measure", "--confirm", f"{wf}_c1")[0], 0)
         call = [x for x in self.fake.calls if x[:2] == ["EVAL", "query-replay"]][-1]
         self.assertEqual(pathlib.Path(call[call.index("--baseline") + 1]).name, f"l-{wf}-3")
@@ -1342,7 +1342,7 @@ class ResumeKeepsLatencyTest(LatencyRetryTest):
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.assertNotEqual(self.state()["workflow"], wf1)
         self.resume()
-        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"]}}
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"], "median_ms": 4.0}}
         self.assertEqual(self.R("measure", "--confirm", f"{wf1}_c1")[0], 0)
         call = [x for x in self.fake.calls if x[:2] == ["EVAL", "query-replay"]][-1]
         self.assertEqual(pathlib.Path(call[call.index("--baseline") + 1]).name, f"l-{wf1}-2")
@@ -3939,29 +3939,6 @@ class SearchFirstTest(Base):
         self.assertEqual(before["base_candidate"], f"{wf}_c3")
         self.assertEqual(self.state()["base_candidate"], f"{wf}_c3")
 
-    def test_a_resume_keeps_the_reruns_a_confirm_check_already_paid_for(self):
-        """R decide reruns a confirm check's unread held-out questions on the base, a round at a time. Their
-        runs are measurements that name the check, so a resume finds them and no round is paid for twice."""
-        # Seconds apart, as a run's steps are: a resume reads what a check decided from the order of its rows.
-        t0, ticks = record.utcnow(), itertools.count()
-        record.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
-        wf = self.kept_at_search()
-        for side in "ab":  # a run says when it started, which the fake leaves out
-            self.fake.run_meta[f"q-{wf}-2{side}-k"] = {"started": record.now()}
-        self.R("measure"), self.R("measure"), self.R("check")  # the confirm check, not yet decided
-        n = self.state()["confirm"]["check"]
-        for i, status in ((1, "complete"), (2, "complete"), (3, "incomplete")):
-            label = f"q-{wf}-k{n}r1b{i}"
-            record.write(self.out, "measurement", label, [{
-                "run_id": label, "workflow_run_id": wf, "target": TARGET, "seq": 90 + i, "kind": "quality",
-                "role": "baseline", "candidate_id": "", "status": status, "selection": "rerun", "rerun": 1,
-                "started_at": record.now(), "selection_params": json.dumps({
-                    "requested": "rerun", "members": 2, "confirm_check": n})}])
-        self.resume()
-        cf = self.state()["confirm"]
-        self.assertEqual((cf["check"], cf["decided"]), (n, None))
-        self.assertEqual((cf["reruns"], cf["rounds"]), ([f"q-{wf}-k{n}r1b1", f"q-{wf}-k{n}r1b2"], 1))
-
     def answer_edit_checked(self, wf: str, lost=(), kept=True) -> dict:
         """An answer-phase edit opened on the edits kept at search, its one answer check and R decide."""
         self.R("candidate", "--targets", "q4", "--title", "a definition")
@@ -4530,6 +4507,65 @@ class SelectionTest(SelectionBase):
         self.assertIn("No pull request carries them until a confirm check keeps them: report them as not "
                       "confirmed.", self.err)
         self.assertNotIn("open one and run R pr", self.err)
+
+    def test_a_resume_keeps_the_reruns_a_confirm_check_already_paid_for(self):
+        """The reruns a confirm check ran on its base are measurements that name the check (confirm_reruns).
+        A resume reads them back with their rounds, so R decide pays for no round a second time."""
+        wf = self.kept_on_focus()
+        later = (record.utcnow() + datetime.timedelta(hours=1)).isoformat(timespec="seconds")
+        for side in "ab":  # a run says when it started, which the fake leaves out: after the keep
+            self.fake.run_meta[f"q-{wf}-3{side}-k"] = {"started": later}
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rules = dict(self.UNREAD)
+        self.fake.accept_extra = {"heldOutShort": {"s07": 1}}
+        self.serving()
+        before = len(self.runs())
+        self.R("decide")
+        labels = [f"q-{wf}-k3r1b1", f"q-{wf}-k3r2b1"]
+        cf = self.state()["confirm"]
+        self.assertEqual((cf["decided"], cf["rounds"], cf["reruns"]), (None, 2, labels))
+        self.resume()
+        cf = self.state()["confirm"]
+        self.assertEqual((cf["check"], cf["decided"], cf["rounds"], cf["reruns"]), (3, None, 2, labels))
+        # Deciding again reads both reruns beside the baseline check, and runs nothing more.
+        self.R("decide")
+        self.assertEqual(len(self.runs()), before + 2)
+        accept = [c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]][-1]
+        bases = [pathlib.Path(accept[i + 1]).name for i, w in enumerate(accept) if w == "--baseline"]
+        self.assertEqual(bases, [f"q-{wf}-1a", f"q-{wf}-1b", *labels])
+        self.assertEqual(self.state()["confirm"]["undecided"]["reason"], "held_out_short")
+
+    def test_a_resume_after_one_round_of_a_confirm_checks_reruns_goes_on_to_the_second(self):
+        wf = self.kept_on_focus()
+        later = (record.utcnow() + datetime.timedelta(hours=1)).isoformat(timespec="seconds")
+        for side in "ab":
+            self.fake.run_meta[f"q-{wf}-3{side}-k"] = {"started": later}
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rules = dict(self.UNREAD)
+        self.fake.accept_extra = {"heldOutShort": {"s07": 1}}
+        self.serving()
+        world, real = self.fake, record.call
+
+        def call(words, env_file, capture=False):
+            got = world(words, env_file, capture)
+            if words[:2] == ["EVAL", "run"] and words[words.index("--label") + 1].endswith("k3r2b1"):
+                run = pathlib.Path(words[words.index("--out") + 1]) / "run.json"
+                run.write_text(json.dumps({**json.loads(run.read_text()), "status": "incomplete"}))
+            return got
+        record.call = call
+        self.assertIn("a rerun for confirm check 3 stopped", self.refused("decide"))
+        record.call = real
+        self.assertEqual((self.state()["confirm"]["rounds"], self.state()["confirm"]["reruns"]), (1, [f"q-{wf}-k3r1b1"]))
+        self.resume()
+        self.serving()
+        cf = self.state()["confirm"]
+        self.assertEqual((cf["rounds"], cf["reruns"]), (1, [f"q-{wf}-k3r1b1"]))
+        before = len(self.runs())
+        self.R("decide")
+        # Round two again, under a new name: round one is not run a second time, and there is no third.
+        labels = [c[c.index("--label") + 1] for c in self.runs()[before:]]
+        self.assertEqual(labels, [f"q-{wf}-k3r2b1-2"])
+        self.assertEqual(self.state()["confirm"]["rounds"], 2)
 
     def test_when_r_cannot_serve_the_base_nothing_is_rerun_and_it_is_undecided(self):
         self.confirm_measured()
