@@ -100,6 +100,20 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
   checks, staging and result-download endpoints). Each kind's page says which hosts those are. The runner's
   isolation is the [build runner's Decision 4](build-runner.md#9-open-decisions).
 
+  *Proposed (by the [ingest](ingest-design.md) design's authors), a hosted realization:* a host that runs the child
+  in its own container, rather than switching users, keeps [§2](#2-the-child-contract) by a relay.
+  - **The relay:** Publisher runs it as the child, writes the request to its stdin, closes it, reads its stdout, and
+    sets each secret in its environment.
+  - **The supervisor:** the relay reaches a supervisor in the child's container over a socket the two containers
+    share, sending the named secrets in one frame ahead of the request. The supervisor starts the child with those
+    secrets in its environment and the request on its stdin.
+  - **Cancel:** the relay passes the signal on as a half-close, after which the supervisor signals the child and its
+    `cancelled` comes back. When the relay is killed, the supervisor kills every process in the container before it
+    closes the socket.
+
+  §2's "no socket" then covers the channel between Publisher and what it starts, and the socket is between two host
+  processes. Publisher ships both halves: the relay in its image, the supervisor in the kind's variant.
+
 ## 6. The kinds
 
 | Kind | Tool | Page | What it adds |
