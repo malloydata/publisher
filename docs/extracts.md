@@ -174,9 +174,12 @@ only ways Publisher itself gives model text to a destination's catalog. A connec
 destination's catalog any other way (a DuckLake or DuckDB connection an operator configures over
 it, or a `setupSQL` that attaches it) is not held to it: it reads the destination's tables as any
 reader of the database may, so keeping such a connection away from packages is the operator's job.
-A destination that shares its catalog with a managed connection builds into a `destinationSchema`
-of its own, never `main` ([ducklake.md](ducklake.md)); one that does not fails the environment's
-load.
+A destination that shares its catalog with a managed connection must build into a
+`destinationSchema` of its own, never `main` ([ducklake.md](ducklake.md)). One that builds into
+`main` leaves its tables in `main` (extracts and stored tables) unprotected from other packages' model text, since `main`
+is the database's own schema, which model text reads: 0.25.1 warns `destination-builds-into-main` at the
+environment's load and on each connection or destination update, and from 0.26.0 the load
+fails.
 
 Everything else in a destination's schema is refused, with the code `extract-read-out-of-scope`:
 
