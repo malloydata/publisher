@@ -25,19 +25,20 @@ The rules come down to four habits:
 reads nothing from the database and never starts a load. Packages that are still loading for the
 first time are listed only with `?includeLoading=true`.
 
-**Stable fields.** These fields are present on every `200` from 0.23 to 0.25, except on a
-first-time load listed under `?includeLoading=true`: that entry carries only `name` and `status`
-until the load finishes, so read every other entry field as possibly absent there:
+**Stable fields.** From 0.23 to 0.25, every `200` carries the top-level fields below, and every
+entry carries `name`, `resource` and `status`. The other entry fields are present where the table
+says. A first-time load listed under `?includeLoading=true` carries only `name` and `status` until
+the load finishes:
 
-| Field                                                                    | Meaning                                                                                                                                                                          |
-| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `timestamp`, `initialized`, `version`                                    | When the status was read, whether startup finished, and the server's release                                                                                                     |
-| `operationalState`                                                       | `initializing`, `serving`, `draining` or `throttled` (memory back-pressure). Act on nothing until `serving`. `draining` and `throttled` mean: send no new work here              |
-| `environments[].packages[]`                                              | One entry per package, and for a versioned package one entry per version this worker holds                                                                                       |
-| entry `name`, `resource`, `versionId`, `latestVersion`                   | Which package and version the entry describes, and the package's `latest` (`null` while it has none)                                                                             |
-| entry `loaded`, `archived`                                               | Whether the version is in memory, and whether it is archived. A `loaded: false` version that is not archived is still held: it loads when a request next names it                |
-| entry `status.serving`, `status.loading`                                 | Whether a compiled copy serves, and whether a load is running. `loading` is per package today: while one version of a package loads, every version of it reports `loading: true` |
-| entry `manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest` | Present only on a loaded copy. `bound` plus a digest equal to the sha256 of the bytes you wrote confirms a bind                                                                  |
+| Field                                                                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `timestamp`, `initialized`, `version`                                    | When the status was read, whether startup finished, and the server's release                                                                                                                                                                                                                                                                                                                   |
+| `operationalState`                                                       | `initializing`, `serving`, `draining` or `throttled` (memory back-pressure). Act on nothing until `serving`. `draining` and `throttled` mean: send no new work here                                                                                                                                                                                                                            |
+| `environments[].packages[]`                                              | One entry per package, and for a versioned package one entry per version this worker holds                                                                                                                                                                                                                                                                                                     |
+| entry `name`, `resource`                                                 | Which package the entry describes                                                                                                                                                                                                                                                                                                                                                              |
+| entry `versionId`, `latestVersion`, `loaded`, `archived`                 | On a version's entry only (absent on an unversioned package's): the version, the package's `latest` (`null` while it has none), whether the version is in memory, and whether it is archived. A `loaded: false` version that is not archived is still held: it loads when a request next names it. A version still being published, listed under `?includeLoading=true`, has no `archived` yet |
+| entry `status.serving`, `status.loading`                                 | Whether a compiled copy serves, and whether a load is running. `loading` is per package today: while one version of a package loads, every version of it reports `loading: true`                                                                                                                                                                                                               |
+| entry `manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest` | Present only on a loaded copy. `bound` plus a digest equal to the sha256 of the bytes you wrote confirms a bind                                                                                                                                                                                                                                                                                |
 
 **Optional fields.** These are present only when non-empty, and absent means "none":
 `loadErrors`, `unrecoverable`, `databases`, `inputFindings`, `degraded`, `emptyReason`,
@@ -75,7 +76,9 @@ tables or delete it, confirm with the per-package call:
 GET /api/v0/environments/{env}/packages/{pkg}/status?versionId={version}
 ```
 
-That call never loads anything. It answers `404` for a package this environment does not know. A
+That call never loads anything. It answers `404` for a package this environment does not know, and
+for a named version the package does not hold: a `404` confirms that version is absent, not
+necessarily the package. A
 5xx or a timeout from it means the version is still unknown: try again later, and never act on it
 as gone.
 
@@ -100,7 +103,8 @@ carry none. `MANIFEST_UNAVAILABLE` alone appears on 400, 422, 500 and 503. The r
      `BUILD_PLAN_REFRESHING`. Another replica meets the same wall, and moving the request spreads
      the load. Backing off and retrying the same target is fine. `CONNECTION_POOL_EXHAUSTED` with
      any other `pool.cause` (`queue_full`, `cap`) is this worker's own session cap: one retry on
-     another replica, after its `Retry-After`, is fine, but do not re-place the package (below);
+     another replica, after its `Retry-After`, is fine, but do not re-place the package (below). With
+     no `pool`, or a `pool.cause` you do not know, back off and retry the same target;
    - `QUERY_RESOURCES_EXHAUSTED` with `cause: spill_refused`, which fails the same way everywhere;
    - any 4xx (`SOURCE_REFUSED` has one exception, below).
 4. **Never retry a 504 on your own.** A 504 is a timeout. The work may have completed, and a raw
@@ -126,6 +130,10 @@ body is retried once on another replica, which may hold a newer generation
     for that reason opens the breaker on every worker, for every tenant of that database.
   - Size `sessions.perDatabase` × workers below the role's limit
     ([connections.md](connections.md#sizing-the-session-budget)).
+- **Do not retry a package load on another replica after `503 ADMISSION_REFUSED` on 0.25.0 or
+  earlier.** On those releases a publish, dry run or reload that ran out of time answered this, with
+  `Retry-After: 5`. Treat it as a load timeout: retry later on the same target, with jitter. Rule 2
+  still holds for other `ADMISSION_REFUSED` answers, such as a query refused under memory pressure.
 - **Do not auto-retry a `504 PACKAGE_LOAD_TIMEOUT`** (from 0.25.1, a patch that carries this
   breaking change). It means a load waited out its deadline, often behind another package's slow load in the
   same queue. Back off, and if it repeats for one package, raise that package's timeout or isolate
@@ -162,8 +170,9 @@ worker serves what it has bound until a time-based expiry, and then several thin
   the database's host, port and name. One package's live fallback can leave a
   tenant whose own tables are fresh with `503 CONNECTION_POOL_EXHAUSTED`.
 - **Recovery needs the host.** It comes when a new build binds.
-- **Before you take the host down,** build within the bound, or declare a `freshness.max` that
-  covers the outage you plan for.
+- **Before you take the host down,** rebuild, or make sure each table's bound covers its age at
+  shutdown plus the outage you plan for: a table already one hour old under a two-hour
+  `freshness.max` expires one hour into the outage.
 
 ## Bindings, generations and restarts
 
