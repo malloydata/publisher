@@ -6,9 +6,12 @@ import { type BindingRecord, recordVerdicts } from "./inputs/binding_record";
 import { recordInputCheckDuration } from "./inputs/inputs_metrics";
 import { settings } from "../settings";
 import {
+   contractForms,
    contractsMalloyText,
    ContractTypeUncheckedError,
    decodeContract,
+   inferredContractsOf,
+   inputRowsOf,
    type PackageLoadInputs,
    type VersionContract,
 } from "./inputs/contract";
@@ -71,6 +74,7 @@ import {
    type ExtractDeclarationFinding,
    ExtractDeclarationsRefusedError,
    InputsGenerationStaleError,
+   InputsRefusedError,
    InvalidModelPathError,
    ManifestBindFailedError,
    PackageAdmissionRefusedError,
@@ -160,7 +164,7 @@ import {
    ownedDuckDBCallsInFlight,
    ownsUnopenedDuckDBConnection,
 } from "./duckdb_hard_close";
-import { Package, upstreamWithdrawalSentences } from "./package";
+import { Package } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
 import { declaredPackageScope, readPackageManifest } from "./package_manifest";
@@ -4463,8 +4467,10 @@ export class Environment {
     * load of a published version that has no contract yet, from its own
     * folder, which captures the contract and returns it, in both forms, for
     * the host to keep and name as `contractLocation` from then on. The
-    * version being served is left as it is. Refused for a version that has a
-    * readable contract, stored or at a location.
+    * version being served is left as it is. A standalone version that
+    * stored its own contract, with no location that reads, answers that
+    * one, writing nothing. Refused for a version whose location reads, and for a
+    * standalone one whose stored contract is for other content.
     */
    public async captureVersionContract(
       packageName: string,
@@ -4526,10 +4532,45 @@ export class Environment {
               () => false,
            )
          : false;
+      // A standalone version that captured its own contract, with no
+      // location named or one that cannot be read now: the capture load
+      // answers the contract it stored, as a host's capture answers its own,
+      // so a host can backfill it or recover a lost location. Nothing is
+      // written, recompiled or re-baselined (item 26): it answers the same
+      // until a location that reads is named.
+      if (
+         !version.hostOwned &&
+         !locationReadable &&
+         storedReadable &&
+         stored!.contentHash === version.contentHash
+      ) {
+         const contract = decodeContract(JSON.parse(stored!.contract!));
+         return {
+            inferredContracts: inferredContractsOf(contract),
+            inputs: inputRowsOf(contract),
+            contract: contractForms(contract),
+         };
+      }
+      // Once a location is recorded it is the version's contract, as a load
+      // reads it (`versionContractFor`): a copy loaded does not count, so an
+      // unreadable location with no stored capture is captured again.
       const hasContract =
          locationReadable ||
          (!version.hostOwned &&
+            !stored?.contractLocation &&
             (storedReadable || resident?.getInputContract() !== undefined));
+      // A stored contract captured from other content is not this
+      // version's, and is never captured over (item 26).
+      if (
+         !locationReadable &&
+         !version.hostOwned &&
+         storedReadable &&
+         stored!.contentHash !== version.contentHash
+      ) {
+         throw new BadRequestError(
+            `Version ${versionId} of package ${packageName} has a stored contract captured from other content, which is not this version's. Load the version once (any read of it captures this content's contract in its place) and send the capture load again, or name the version's contract with contractLocation.`,
+         );
+      }
       if (hasContract) {
          throw new BadRequestError(
             `Version ${versionId} of package ${packageName} already has a contract; strict=true reloads only a version with none.`,
@@ -4592,6 +4633,23 @@ export class Environment {
       );
       try {
          const answer = capture.inputsAnswer();
+         // A capture its findings refused (a declared type the check cannot
+         // declare): the author's to fix, answered with them, never as a
+         // server failure.
+         const findings = capture
+            .getInputFindings()
+            .filter((f) => f.code === "load-input-type-unchecked");
+         if (!answer.contract && findings.length > 0) {
+            throw new InputsRefusedError(findings.map(statusFinding), {
+               message: `Version ${versionId} of package ${packageName} loaded, but no contract could be captured: ${findings
+                  .map((f) => `${f.message} ${f.why}`)
+                  .join(" ")}`,
+               suggestions: [
+                  "The model declares a type for an input that the binding check cannot verify, so no contract could be captured. The findings name the input and its columns.",
+                  "The package author must change that declaration to types the check can verify, then publish a new version. Sending the capture load again answers the same.",
+               ],
+            });
+         }
          if (!answer.contract) {
             throw new Error(
                `Version ${versionId} of package ${packageName} loaded, but no contract was captured.`,
@@ -5827,31 +5885,15 @@ export class Environment {
                // only on success) rather than evicting the package. Recorded
                // here so every reload caller (watcher, MCP, REST) reports the
                // staleness to /status; cleared on the next successful load.
-               // An explicit refresh that found an upstream table changed
-               // stops serving the stored tables built from it: the kept
-               // model would answer from them as if nothing moved. One it
-               // could not read (most often the database had no session
-               // for the read) keeps serving, and is read again in the
-               // background: withdrawing it would send its queries to the
-               // database that just refused a read.
-               const withdrawn = refreshSchemas
-                  ? await existingPackage.withdrawChangedUpstreams({
-                       hold: true,
-                       keepUnread: true,
-                    })
-                  : undefined;
+               // Its stored tables keep serving within their bound
+               // (docs/inputs.md, §5).
                const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
                );
                this.transition(packageName, {
                   type: "reloadFailed",
                   stale: {
-                     message: [
-                        message,
-                        ...(withdrawn
-                           ? upstreamWithdrawalSentences(withdrawn)
-                           : []),
-                     ].join(" "),
+                     message,
                      failedAt: new Date().toISOString(),
                      ...extractFindingsOf(error),
                   },
@@ -6397,50 +6439,8 @@ export class Environment {
                stagingPath,
                oldPackage,
             });
-            // The package it would have replaced keeps serving: like a failed
-            // reload, it stops serving the stored tables built from an
-            // upstream table that changed (the publish refetched them).
-            if (
-               oldPackage !== undefined &&
-               this.packages.get(packageName) === oldPackage
-            ) {
-               // One it could not read keeps serving, read again in the
-               // background (see the failed reload above).
-               const withdrawn = await oldPackage.withdrawChangedUpstreams({
-                  hold: true,
-                  keepUnread: true,
-               });
-               if (withdrawn.sources.length > 0) {
-                  logger.warn(
-                     "A failed publish found upstream tables changed; their stored tables keep serving within their bound",
-                     {
-                        environmentName: this.environmentName,
-                        packageName,
-                        sources: withdrawn.sources,
-                     },
-                  );
-               }
-               if (withdrawn.unread.sources.length > 0) {
-                  logger.warn(
-                     "A failed publish could not read upstream tables; their stored tables keep serving within their bound",
-                     {
-                        environmentName: this.environmentName,
-                        packageName,
-                        sources: withdrawn.unread.sources,
-                     },
-                  );
-               }
-               if ((withdrawn.keptUnread?.sources.length ?? 0) > 0) {
-                  logger.warn(
-                     "A failed publish could not read upstream tables; their stored tables keep serving while they are read again",
-                     {
-                        environmentName: this.environmentName,
-                        packageName,
-                        sources: withdrawn.keptUnread!.sources,
-                     },
-                  );
-               }
-            }
+            // The package it would have replaced keeps serving, its stored
+            // tables within their bound (docs/inputs.md, §5).
             throw err;
          }
 
@@ -7023,11 +7023,6 @@ export class Environment {
                ifChanged: recompile === "if-changed",
                refuseTransientlyUnread: keepServed,
             }));
-         // No recompile, so read again here what a rebind reads again: the
-         // upstream of a stored table withdrawn while it was unread.
-         if (!(hasDatabase || hadDatabase))
-            await pkg.rereadWithdrawnUpstreams();
-
          if (hasStorage || hadStorage) {
             await pkg.materialization().bindCompiled({
                extracts: extractEntries,
@@ -8247,39 +8242,6 @@ export class Environment {
     * is not here: until its last attempt it is a load not yet done, not a
     * failure.
     */
-   /**
-    * Each serving copy (a package, or a loaded version) whose sources serve
-    * their stored tables over an upstream a transient error left unread
-    * (`Package.keptUnreadStatus`), until a read of it succeeds: what
-    * `/status` reports with `transient: true` and the `sources`.
-    */
-   public getKeptUnreadUpstreams(): {
-      packageName: string;
-      versionId?: string;
-      sources: string[];
-      lastError?: string;
-      since: string;
-   }[] {
-      const copies: Package[] = [
-         ...this.packages.values(),
-         ...(this.versionService?.cache.entries() ?? []).map(
-            ([, , version]) => version,
-         ),
-      ];
-      return copies.flatMap((pkg) => {
-         const status = pkg.keptUnreadStatus();
-         if (!status) return [];
-         const versionId = pkg.getVersionId();
-         return [
-            {
-               packageName: pkg.getPackageName(),
-               ...(versionId !== undefined ? { versionId } : {}),
-               ...status,
-            },
-         ];
-      });
-   }
-
    public getExhaustedTransientFailures(): ExhaustedTransientFailure[] {
       const out: ExhaustedTransientFailure[] = [];
       for (const [key, failure] of this.transientRetries.exhausted()) {

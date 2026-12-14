@@ -2098,10 +2098,38 @@ paths:
             contract captured and returned on the response as `contract` (both
             forms), with `inferredContracts` and `inputs`, for a host to keep
             and name as `contractLocation` from then on. The version being
-            served is left as it is. Refused with 400 for a version that has a
-            contract it can read (a recorded `contractLocation` that cannot be
-            read is no contract), for a package with no published versions, and
-            without `reload=true`. `true` and `false` only, as `reload`.
+            served is left as it is.
+
+            A version this server owns that captured and stored its own
+            contract (a standalone version's first load), with no
+            `contractLocation` recorded or one that cannot be read now,
+            answers that stored contract in the
+            same shape: nothing is captured, compiled for the capture, written
+            or re-baselined. The response's package metadata is the copy this
+            server serves, loaded as any reload of the version loads it. It
+            answers the same until a location is named, so a host can backfill
+            a version published before contracts. Each copy answers its OWN
+            stored capture, and two copies' captures can differ (at least in
+            `capturedAt`): a host keeps one of them and sends that one to every
+            copy as `contractLocation`.
+
+            A capture the load's own findings refused (a declared type the
+            check cannot declare, `load-input-type-unchecked`) answers 424
+            `INPUTS_REFUSED` with those findings, with their codes, in
+            `inputFindings`: the author must fix the model, and sending it
+            again answers the same. A model that does not compile answers its
+            compile problems, as any load does.
+
+            Refused with 400 ("already has a contract") for a version whose
+            recorded `contractLocation` reads. Refused with 400 too for a
+            version this server owns whose stored contract was captured from
+            other content: load the version once (any read of it captures this
+            content's contract in its place) and send the capture load again,
+            or name the version's contract with `contractLocation`. A recorded
+            location that cannot be read is no contract, so its capture load
+            runs, answering a stored capture as above when there is one. Refused with 400 too
+            for a package with no published versions, and without
+            `reload=true`. `true` and `false` only, as `reload`.
           required: false
           schema:
             type: boolean
@@ -2114,7 +2142,10 @@ paths:
             `contractLocationRoots` setting (a gs:// or s3:// prefix, or an
             absolute path), matched by whole path segments. Anything else, a
             `.` or `..` segment, percent-encoding, or a symlink leading out, is
-            refused with 400. It is read now, so one that holds no contract is refused with 400, and
+            refused with 400. It is read now, so one that holds no contract,
+            or one that cannot be read (nothing there, over the size limit, or
+            not a contract; any other read failure, such as a permission
+            denial or a timeout, is a 500), is refused with 400 `CONTRACT_UNREADABLE`, and
             read in place of a capture at the version's next load
             (docs/inputs.md, §2). Only an absent parameter names none: an
             empty value is refused with 400.
@@ -5626,8 +5657,11 @@ components:
             (docs/inputs.md, §2), holding the `contract` a publish returned:
             under this server's package storage or a root of the
             `contractLocationRoots` setting (anything else is refused with
-            400). It is read before anything is bound, so one that holds no contract is refused
-            with 400 and binds nothing; the version's next load reads it in
+            400). It is read before anything is bound, so one that holds no
+            contract, or one that cannot be read (nothing there, over the size
+            limit, or not a contract; any other read failure, such as a
+            permission denial or a timeout, is a 500), is refused with 400
+            `CONTRACT_UNREADABLE` and binds nothing; the version's next load reads it in
             place of capturing its own.
 
             A copy of the version already loaded against another location (or
@@ -5994,9 +6028,8 @@ components:
                   reads was dropped), so that file serves the model it last
                   compiled (the `model-recompile-failed` warning); or, with
                   transient = true, the database refused what would bring it
-                  current (a version's rebind from the store, a manifest
-                  bind, or the read of an upstream table its stored tables
-                  were built from). Absent on ordinary load failures. This
+                  current (a version's rebind from the store, or a manifest
+                  bind). Absent on ordinary load failures. This
                   array is the only place staleness is reported, because the
                   package's entry under environments, and its own package
                   resource, both read SERVING; join on the package name here to
@@ -6020,9 +6053,7 @@ components:
                   serving (the next request for it tries again). With stale =
                   true, the package still serves: a version's rebind from the
                   store or a manifest bind failed that way for the whole
-                  window, so it serves what it served before; or its stored
-                  tables (`sources`) serve over an upstream table a transient
-                  error left unread, until a read succeeds. A first load, a
+                  window, so it serves what it served before. A first load, a
                   rebind and a bind are reported only once the window passes;
                   until then a first load is a load not yet done. A wrong host
                   or port reads as transient too, so a lasting entry whose
@@ -6035,15 +6066,6 @@ components:
                   How many attempts the transient error stopped. Present
                   alongside transient = true for a first load, a rebind or a
                   bind.
-              sources:
-                type: array
-                items:
-                  type: string
-                description:
-                  The sources serving their stored tables over an upstream
-                  table a transient error left unread, whether it changed
-                  unknown. Present alongside transient = true, until a read of
-                  that upstream succeeds.
               lastError:
                 type: string
                 description:
@@ -7138,21 +7160,18 @@ components:
             table unread (answered live, read again), never `incompatible`.
             Both are non-terminal and never a plan-time refusal: a rebuild
             fixes them, and a source with either counts as stale, so the next
-            build rebuilds it in full. `upstream_unread` (bound, but withdrawn
-            after a recompile, reload or publish failed, and the read of a
-            warehouse table it was built from failed, then or at any read
-            since, so whether that table changed is not known: answered live
-            until a read of it succeeds and finds it unchanged, at the
-            package's next manifest bind or rebind, or a reload plans it
-            again; it judges nothing about the table and never counts it
-            stale). Each names the generation it judged in
+            build rebuilds it in full. `upstream_unread` is no longer
+            produced since 0.25.0: a table whose upstream could not be read
+            keeps serving within its freshness bound. It stays in the enum
+            for older servers. Each names the generation it judged in
             `table`, so a consumer drops a verdict about a table it has since
             replaced. An open set.
         table:
           type: object
           required: [physicalTableName]
           description: >-
-            With `contract_missing`, `incompatible` or `upstream_unread`: the
+            With `contract_missing` or `incompatible` (or, from an older
+            server, `upstream_unread`): the
             table generation the verdict judged, its `physicalTableName` and the `builtAt` its
             entry carried (absent when the entry carried none).
           properties:
@@ -8160,7 +8179,11 @@ components:
             request names (a `manifestLocation` included) never widens where it
             may be. The load
             reads it in place of capturing its own, so every replica checks
-            against the same capture. Anything else is refused with 400.
+            against the same capture. Anything else is refused with 400. One
+            that holds no contract, or one that cannot be read (nothing there,
+            over the size limit, or not a contract; any other read failure,
+            such as a permission denial or a timeout, is a 500), is refused with 400
+            `CONTRACT_UNREADABLE`, and nothing is published.
         bindingRecord:
           allOf:
             - $ref: "#/components/schemas/BindingRecord"
@@ -13091,7 +13114,8 @@ components:
           type: array
           description: >-
             With `reason: INPUTS_REFUSED` (a 424): every finding of the strict
-            load, in the caller's form. With `reason: VERSION_LOAD_REFUSED` (a
+            load, or of a capture load whose findings refused its capture, in
+            the caller's form. With `reason: VERSION_LOAD_REFUSED` (a
             422): the `load-curation-refused` finding of a version whose
             `index.malloy` did not compile. Absent otherwise.
           items:
@@ -13406,6 +13430,20 @@ components:
             table. Delete or replace that run, rebind that copy, or drop
             those objects first.
 
+            CONTRACT_UNREADABLE, on a 400 from a placement (publish), a
+            manifest bind or a reload that names a `contractLocation`, means
+            the location holds no contract this server can read: nothing is
+            there, it is over the size limit, or what is there is not a
+            contract; the message says which. Any other read failure (a
+            permission denial, a timeout) is a 500, and a malformed location,
+            or one outside the allowed roots, a 400 with no reason. Nothing
+            the request names is recorded, so a location recorded before
+            stays in force: fix the location named (it must hold a contract a
+            publish or capture load returned) and send again. When the
+            recorded location can no longer be read either, run the capture
+            load (`reload=true&strict=true`) and name the location of the
+            contract it returns.
+
             BUILD_INSTRUCTIONS_INVALID, on a 400 from creating a
             materialization, means its body or build instructions are not a
             run this package can take (a field of the wrong shape, an unknown
@@ -13530,7 +13568,7 @@ components:
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
-            MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
+            CONTRACT_UNREADABLE, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,

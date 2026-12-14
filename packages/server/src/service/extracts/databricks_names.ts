@@ -2,40 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Databricks names, as an extract reads them: a table path
- * (`catalog.schema.table`) read strictly by Databricks' identifier rules
- * (`quoting.ts`: a backticked part may hold a dot, so `` `my.cat`.s.t ``
- * names three parts), and a connection's workspace host, default catalog and
- * default schema as the dataset they name. Unity Catalog (and the Hive
- * metastore) store names lower-cased and compare them case-insensitively,
- * quoted or not, so every part is lower-cased.
+ * A Databricks connection's workspace host as the workspace it names, for an
+ * extract's connection identity. Its table paths and default catalog and
+ * schema are read by `quoting.ts`'s `TablePath` (`catalogParse`,
+ * `settingName`).
  */
-
-import { TablePath } from "../quoting";
-
-/** The parts of `path`, lower-cased; undefined when it is not a well-formed dotted name. */
-export function databricksNameParts(path: string): string[] | undefined {
-   return TablePath.parse(path, "databricks", { strict: true })?.map((p) =>
-      p.value.toLowerCase(),
-   );
-}
-
-/**
- * A connection's `defaultCatalog` or `defaultSchema` as the catalog stores
- * the name: one identifier, lower-cased (`Sales` and `` `sales` `` are
- * `sales`). A value that is not one identifier is kept as written, as
- * `{ raw: value }`, so no identifier can equal it. Undefined for an unset or
- * blank setting.
- */
-export function databricksSettingName(
-   value: string | null | undefined,
-): string | { readonly raw: string } | undefined {
-   if (value === undefined || value === null || value.trim() === "") {
-      return undefined;
-   }
-   const parts = databricksNameParts(value);
-   return parts && parts.length === 1 ? parts[0] : { raw: value.trim() };
-}
 
 /**
  * A workspace host as the workspace it names: lower-cased, with any scheme,

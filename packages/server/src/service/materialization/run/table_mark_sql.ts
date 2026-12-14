@@ -76,8 +76,3 @@ export function parseOwnedTableMark(
 export function parseOwnedTableComment(comment: unknown): string | undefined {
    return parseOwnedTableMark(comment)?.owner;
 }
-
-/** The unquoted segments of a dotted table path. */
-export function pathSegments(path: string): string[] {
-   return path.split(".");
-}
