@@ -3952,13 +3952,22 @@ export const BACK_PRESSURE_SUGGESTIONS: readonly string[] = [
    "If this persists, raise the limit or scale up the pod.",
 ];
 
-/** Seconds an `ADMISSION_REFUSED` 503 asks a caller to wait, sent as Retry-After. */
+/** Seconds a busy database's 503 asks a caller to wait, sent as Retry-After. */
 const ADMISSION_RETRY_AFTER = { "Retry-After": "5" } as const;
+
+/**
+ * The Retry-After an `ADMISSION_REFUSED` 503 sends, in whole seconds: from
+ * 5 to 10, uniformly. One back-pressure episode refuses every caller at
+ * once, so a fixed wait would bring them all back in the same second.
+ */
+export function admissionRetryAfterSeconds(): number {
+   return 5 + Math.floor(Math.random() * 6);
+}
 
 const BACK_PRESSURE = {
    status: 503,
    reason: "ADMISSION_REFUSED",
-   headers: () => ADMISSION_RETRY_AFTER,
+   headers: () => ({ "Retry-After": String(admissionRetryAfterSeconds()) }),
    mcp: { advice: "fixed", suggestions: BACK_PRESSURE_SUGGESTIONS },
    mcpSetup: "resource",
 } as const satisfies ErrorMapping<ServiceUnavailableError>;

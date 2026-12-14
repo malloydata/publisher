@@ -1350,3 +1350,23 @@ describe("databaseRefusedRead", () => {
       ).toBeUndefined();
    });
 });
+
+describe("ADMISSION_REFUSED's Retry-After", () => {
+   it("is jittered from 5 to 10 seconds, so the callers one episode refused do not retry in lockstep", () => {
+      const seen = new Set<string>();
+      for (let i = 0; i < 400; i++) {
+         const { status, json, headers } = internalErrorToHttpError(
+            new ServiceUnavailableError("memory limit reached"),
+         );
+         expect(status).toBe(503);
+         expect(json.reason).toBe("ADMISSION_REFUSED");
+         const after = Number(headers?.["Retry-After"]);
+         expect(Number.isInteger(after)).toBe(true);
+         expect(after).toBeGreaterThanOrEqual(5);
+         expect(after).toBeLessThanOrEqual(10);
+         seen.add(String(after));
+      }
+      // Spread over the range, not one fixed value.
+      expect(seen.size).toBeGreaterThan(3);
+   });
+});

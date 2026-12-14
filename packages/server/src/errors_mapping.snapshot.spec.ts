@@ -1106,9 +1106,16 @@ describe("error mapping snapshot", () => {
 
    beforeAll(async () => {
       snapshot = {};
-      for (const [name, make] of CASES) {
-         expect(snapshot[name]).toBeUndefined();
-         snapshot[name] = await mapError(make);
+      // ADMISSION_REFUSED's Retry-After is jittered from 5 to 10 seconds
+      // (admissionRetryAfterSeconds); the golden records its floor.
+      const random = spyOn(Math, "random").mockReturnValue(0);
+      try {
+         for (const [name, make] of CASES) {
+            expect(snapshot[name]).toBeUndefined();
+            snapshot[name] = await mapError(make);
+         }
+      } finally {
+         random.mockRestore();
       }
       rendered = `${JSON.stringify(snapshot, null, 2)}\n`;
       if (process.env.UPDATE_GOLDEN === "1") {

@@ -13226,7 +13226,7 @@ components:
             fatal error. `/health/liveness` answers 503, so the server
             restarts; retry after that.
 
-            ADMISSION_REFUSED, on a 503 with `Retry-After: 5`, means this
+            ADMISSION_REFUSED, on a 503 with a `Retry-After` from 5 to 10, means this
             server has no room for the request now: its memory limit, its
             query concurrency or dry-run slots, its live-reload connections,
             or the package-load memory governor. The request is fine; retry

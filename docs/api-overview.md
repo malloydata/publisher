@@ -140,7 +140,7 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: STORE_UNRECOVERABLE` and `Retry-After: 30`:** the server's own database (`publisher.db`)
   could not be reopened after a fatal error. `/health/liveness` answers `503`, so a supervised server restarts;
   retry after that.
-- **503 with `reason: ADMISSION_REFUSED` and `Retry-After: 5`:** this server has no room for the request now:
+- **503 with `reason: ADMISSION_REFUSED` and a `Retry-After` from 5 to 10 seconds:** this server has no room for the request now:
   its memory limit or its query concurrency or dry-run slots. The request is fine; retry it later, here or on
   another server. Every 503 carries a `reason`, the drain's below included,
   except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (with `loadErrors` under
@@ -235,7 +235,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `DUCKDB_STREAM_STALLED`           | 503                | A DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`, so its statement was interrupted; the connection serves the next one. `Retry-After: 5`; retry, and if it repeats ask the operator to raise the bound. |
 | `CONNECTION_UNRECOVERABLE`        | 503                | This server does not reopen the connection until it restarts. No `Retry-After`; another replica can answer. |
 | `STORE_UNRECOVERABLE`             | 503                | This server's own database (`publisher.db`) cannot be reopened. `Retry-After: 30`. |
-| `ADMISSION_REFUSED`               | 503                | This server has no room for the request now. `Retry-After: 5`; retry here or elsewhere. |
+| `ADMISSION_REFUSED`               | 503                | This server has no room for the request now. `Retry-After` from 5 to 10 (jittered from 0.26.0); retry here or elsewhere. |
 | `CONNECTION_POOL_EXHAUSTED`       | 503                | Every session this server may open to one connection's database was busy for the whole wait; the message names the connection. `Retry-After: 5`. |
 | `DATABASE_BUSY`                   | 503                | A package load's schema read found one connection's database out of room, or lost its session; the message names the connection. `Retry-After: 5`. |
 | `EXTRACT_CATALOG_UNREADABLE`      | 503                | An extract's destination catalog could not be read here, with nothing served from it before. `Retry-After: 5`. |
