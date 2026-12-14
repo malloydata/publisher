@@ -7781,6 +7781,63 @@ export class Environment {
    }
 
    /**
+    * The host manifest each unversioned slot of the environment binds,
+    * loaded or not: a loaded copy's `manifestLocation`, else the one its
+    * publisher.json on disk names (what its next load binds). A slot with no
+    * publisher.json, or one its load would refuse, binds none. Rejects when
+    * a publisher.json cannot be read: a reclaim then keeps everything
+    * (Reclaimer.reclaimSupersededGenerations).
+    */
+   public async unversionedManifestLocations(): Promise<
+      { packageName: string; location: string }[]
+   > {
+      const out: { packageName: string; location: string }[] = [];
+      const names = new Set<string>([
+         ...this.lifecycle.registeredNames(),
+         ...this.packages.keys(),
+      ]);
+      for (const packageName of names) {
+         const loaded = this.packages.get(packageName);
+         let location: unknown;
+         if (loaded) {
+            location = loaded.getManifestLocation();
+         } else {
+            try {
+               const read = await readPackageManifest(
+                  safeJoinUnderRoot(this.environmentPath, packageName),
+               );
+               location =
+                  "manifest" in read
+                     ? read.manifest.manifestLocation
+                     : undefined;
+            } catch (error) {
+               if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+               throw error;
+            }
+         }
+         if (typeof location === "string" && location !== "") {
+            out.push({ packageName, location });
+         }
+      }
+      return out;
+   }
+
+   /**
+    * The storage-destination entries (extract generations) of the manifest
+    * at `location`, read now, as a registered version's or the unversioned
+    * slot's next load would bind them: what the superseded-generation
+    * reclaim keeps (Reclaimer.reclaimSupersededGenerations). Rejects when
+    * the manifest cannot be read, after {@link MANIFEST_FETCH_TIMEOUT_MS}.
+    */
+   public async readRegisteredManifest(
+      location: string,
+   ): Promise<ManifestEntry[]> {
+      const { extractEntries } =
+         await this.fetchManifestEntriesWithTimeout(location);
+      return Object.values(extractEntries);
+   }
+
+   /**
     * Fetch manifest entries, rejecting after {@link MANIFEST_FETCH_TIMEOUT_MS};
     * once per location inside {@link shareManifestFetches}.
     */

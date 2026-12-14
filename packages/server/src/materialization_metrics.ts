@@ -356,7 +356,8 @@ export const SERVED_COPY_OUTCOMES = ["partial", "declined"] as const;
 /**
  * Why a table was dropped (`publisher_materialization_drop_tables_total`):
  * `reclaim`, Publisher dropped a table on its own (a failed run's tables, a
- * table a readable name replaced, an archived or deleted version's tables);
+ * table a readable name replaced, an archived or deleted version's tables,
+ * a superseded extract generation);
  * `caller`, a caller dropped a package's materialized table
  * (`drop-materialized-table`, or `drop-storage-materialized-table` for an
  * extract's generation), after Publisher's checks passed.
@@ -532,7 +533,7 @@ const dropTablesCounter = lazyCounter(
       "extract's generation, or a table an older release recorded there), " +
       "occasion ('reclaim' when Publisher dropped it on its own: " +
       "a table a readable name replaced, an archived " +
-      "or deleted version's tables; 'caller' when a caller dropped a " +
+      "or deleted version's tables, a superseded extract generation; 'caller' when a caller dropped a " +
       "package's materialized table through " +
       "DELETE .../materializedTables/{tableName}).",
 );

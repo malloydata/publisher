@@ -264,6 +264,12 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * Required, as {@link boundTableNames} is.
     */
    boundStorageTableNames(destination?: string): string[];
+   /**
+    * The host manifest the copy binds (`publisher.json`'s
+    * `manifestLocation`, or a version's), if any: a registered manifest a
+    * superseded-generation reclaim keeps every table of.
+    */
+   getManifestLocation?(): string | null | undefined;
 }
 
 /** The part of an environment's version registry a run consults. */
@@ -339,6 +345,21 @@ export interface MaterializationEnvironment {
     * package's tables are the host's to build and bind.
     */
    isHostOwned(pkg: MaterializationPackage): boolean;
+   /**
+    * The storage-destination entries of the manifest at `location`, read now
+    * with the bind's timeout (see Environment.readRegisteredManifest);
+    * rejects when it cannot be read. What a registered manifest, loaded or
+    * not, would bind on its next load.
+    */
+   readRegisteredManifest?(location: string): Promise<ManifestEntry[]>;
+   /**
+    * The host manifest each unversioned slot binds, loaded or not (see
+    * Environment.unversionedManifestLocations); rejects when one cannot be
+    * told.
+    */
+   unversionedManifestLocations?(): Promise<
+      { packageName: string; location: string }[]
+   >;
    /** A host's instructed run of the version committed (see isHostOwned). */
    markVersionHostOwned(packageName: string, versionId: string): Promise<void>;
    peekVersion(

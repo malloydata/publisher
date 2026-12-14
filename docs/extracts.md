@@ -397,8 +397,9 @@ stored holds its rows:
   reads gets a new generation, and does not re-address one. That is why it refuses to store one.
 - **A read by physical name is not followed.** A reader that names an extract's generation
   table by its physical name (the `physical-table-read-by-name` warning) reads that one table.
-  A refresh writes a new generation under a new name, which it does not read, and reclaiming
-  drops the old one.
+  A refresh writes a new generation under a new name, which it does not read, and once the
+  generation it names is older than the previous one, `auto` mode's retention rule drops it
+  ([Garbage collection](#manifest-entries)), as a host may.
 
 The other direction, an extract over another extract or over a stored table, is built from
 what it reads ([Chained extracts](#targets-and-running-them), [An extract over a stored
@@ -1387,12 +1388,39 @@ never byte for byte, so the same instant echoed at another precision or offset i
 
 **Garbage collection.** A host never drops a `*__head` table, which its listing of the destination shows beside the generation tables. A host may drop `<address>__g<n>` only when no stored manifest bound to a
 loaded version names it AND no serving replica's `/status` reports it as an extract's `generation`,
-any generation on that table included (an incremental generation shares its base's table). Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off, which would pin expiry for every table on a shared catalog.
-Publisher drops an extract's tables only (a) a failed build's tables it created itself, and (b) in
+any generation on that table included (an incremental generation shares its base's table). Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off, which would pin expiry for every table on a shared catalog.
+Publisher drops an extract's tables only (a) a failed build's tables it created itself, (b) in
 `auto` mode, an auto run's tables once their version is archived or deleted and no other run and no
-stored or bound manifest names them; it then expires the snapshots of the generations it dropped.
-In `auto` mode every generation of a loaded (not archived) version is kept, without bound, deltas
-superseded within its table included. Deleting a run is record-only. Every other generation,
+stored or bound manifest names them, and (c) in `auto` mode, the generations a newer run superseded
+(the retention rule below); it then expires the snapshots of the generations it dropped.
+
+**Retention in `auto` mode.** Once a standalone run commits and its package binds it, Publisher
+keeps, for each extract, the generation that run bound and the one before it (so deleting the newest
+run rolls back one generation), and drops every older generation table of the same serving line (the
+unversioned slot and the `scope: package` versions share one; a `scope: version` version has its
+own). It keeps, whatever their age, a generation that any of these names:
+
+- a committed run off that line: another version's own runs, and any orchestrated run, so a
+  generation a host built is never dropped this way;
+- an active run, or a loaded copy of any package on this server;
+- a registered manifest, loaded or not: every unarchived version's manifest in the environment, a
+  host-owned version's included, and every unversioned slot's `manifestLocation`, loaded or not. A
+  manifest that cannot be read drops nothing, and nothing is dropped when the registered manifests
+  change while they are read.
+
+A table holding a kept generation stays, so an incremental chain's base table stays while any
+generation on it is kept, and its superseded deltas keep their snapshots. A generation is dropped
+only once the run that first superseded it committed longer ago than the longest a query may run,
+and never sooner than an hour: the larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour,
+where a 0 (no limit) leaves the hour. So a statement that began on it has ended. Each generation dropped logs `Reclaimed a superseded extract generation`
+and counts in `publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}`, and
+its snapshots are expired; the files go at the next storage file cleanup, whose cut-off protects a
+read of a just-expired snapshot. Rolling back further than one generation, by deleting more runs,
+names a generation that may be gone: a loaded copy then keeps serving the newer generation it served
+last, while that table exists, and logs that the named one is not in the destination; the next run
+builds a new one. A full rebuild of an incremental extract supersedes its whole chain, so the old
+chain's table is dropped once its last generation is older than the previous one. A version a host owns, and a slot bound to a host manifest, is never reclaimed this way:
+its superseded generations are only logged, for the host to drop. Deleting a run is record-only. Every other generation,
 including one a host instructed and never bound, is the host's to drop, under the rule above. In
 v1, drop it with `drop-table`, which refuses `TABLE_IN_USE` while a run or a loaded copy still names
 it. In v0, drop it with `drop-storage-materialized-table` (`DELETE
