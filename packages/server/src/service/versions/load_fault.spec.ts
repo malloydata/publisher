@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import {
    PackageAdmissionRefusedError,
+   PackageLoadTimeoutError,
    VersionFilesMissingError,
 } from "../../errors";
 import { isVersionFault } from "./load_fault";
@@ -17,6 +18,12 @@ describe("isVersionFault", () => {
             code: "ECONNREFUSED",
          }),
          new VersionFilesMissingError("could not be fetched again", true),
+         new PackageLoadTimeoutError(
+            "p",
+            "compiling",
+            "packageLoad.timeoutMs",
+            60_000,
+         ),
       ]) {
          expect({ error: error.message, fault: isVersionFault(error) }).toEqual(
             { error: error.message, fault: false },
