@@ -1446,6 +1446,55 @@ describe("what a version's binding check reports", () => {
       );
    });
 
+   it("re-checks on its timer a version that loaded unchecked because the store could not be read", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      // The warehouse drifts after publish: a contract column goes.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\n1,a\n",
+      );
+      const env = await newEnvironment();
+      Object.assign(env as unknown as Record<string, number>, {
+         refusedRecheckBaseMs: 50,
+         refusedRecheckMaxMs: 50,
+      });
+      const timers = (
+         env as unknown as { refusedRechecks: Map<string, unknown> }
+      ).refusedRechecks;
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      // One transient read error at load.
+      const get = spyOn(store, "getVersionContract").mockImplementationOnce(
+         async () => {
+            throw new Error("injected: IO Error: database is locked");
+         },
+      );
+      let unchecked: Package;
+      try {
+         unchecked = await version(env, "1.0.0");
+      } finally {
+         get.mockRestore();
+      }
+      expect(unchecked.refusedInputCount()).toBe(0);
+      expect(unchecked.getInputFindings().map((f) => f.code)).toContain(
+         "load-contract-unreadable",
+      );
+      expect(timers.has(key)).toBe(true);
+      // The store reads again: the timer's re-check checks the version
+      // against its stored contract and refuses the drift, then stops.
+      const deadline = Date.now() + 30_000;
+      let served = unchecked;
+      while (served === unchecked && Date.now() < deadline) {
+         await new Promise((r) => setTimeout(r, 50));
+         served = env.getVersionService()!.cache.peek(PKG, "1.0.0") ?? served;
+      }
+      expect(served).not.toBe(unchecked);
+      expect(served.refusedInputCount()).toBe(1);
+      expect(served.getInputFindings().map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
+      expect(timers.has(key)).toBe(false);
+   }, 60_000);
+
    it("refuses a table still missing on a second read, a few seconds after the first", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       const env = await newEnvironment();

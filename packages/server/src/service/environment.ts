@@ -4212,6 +4212,20 @@ export class Environment {
     * replaces.
     */
    private readonly refusedRecheckCarried = new Map<string, number>();
+   /**
+    * The copies that loaded unchecked because the contract store could not
+    * be read: each is re-checked on the timer, as a missing table's refusal
+    * is, until a load reads the store.
+    */
+   private readonly storeUnreadCopies = new WeakSet<Package>();
+   /**
+    * Whether `loaded` is re-checked on the timer: it holds a refusal a
+    * missing table made, found by this server's own check, or it loaded
+    * unchecked because the contract store could not be read.
+    */
+   private needsTimedRecheck(loaded: Package): boolean {
+      return holdsTableRefusal(loaded) || this.storeUnreadCopies.has(loaded);
+   }
    /** The timed re-checks running now: at most {@link REFUSED_RECHECK_CONCURRENCY}. */
    private timedRechecksRunning = 0;
    /** The first re-check's delay, doubled each time one finds the table still refused. */
@@ -4222,7 +4236,8 @@ export class Environment {
    /**
     * Re-check `loaded`, a version's copy now served, on a timer while it
     * holds a refusal a missing table made, so the version
-    * heals with no host action once the table is back. Backed off: each
+    * heals with no host action once the table is back, or while it loaded
+    * unchecked because the contract store could not be read. Backed off: each
     * re-check that finds it still refused doubles the wait, up to
     * {@link REFUSED_RECHECK_MAX_MS}. A copy with no such refusal stops it.
     */
@@ -4241,7 +4256,7 @@ export class Environment {
       if (
          this.closed ||
          this.planRefreshesClosed ||
-         !holdsTableRefusal(loaded)
+         !this.needsTimedRecheck(loaded)
       ) {
          this.refusedRechecks.delete(key);
          return;
@@ -4338,7 +4353,7 @@ export class Environment {
       const entry = this.refusedRechecks.get(
          versionInputsKey(packageName, versionId),
       );
-      if (!holdsTableRefusal(loaded)) {
+      if (!this.needsTimedRecheck(loaded)) {
          this.stopRefusedRecheck(packageName, versionId, loaded);
          this.refusedRecheckCarried.delete(
             versionInputsKey(packageName, versionId),
@@ -5096,7 +5111,12 @@ export class Environment {
          manifestPath: string | null;
       },
       contractLocation: string | undefined,
-   ): Promise<{ load: PackageLoadInputs; location?: string }> {
+   ): Promise<{
+      load: PackageLoadInputs;
+      location?: string;
+      /** The store could not be read: the copy compiles unchecked, and is re-checked on a timer. */
+      storeUnread?: true;
+   }> {
       // One the request names is the caller's: refused (400) when it is not
       // allowed or holds no contract, whatever the store holds.
       if (contractLocation !== undefined) {
@@ -5116,6 +5136,7 @@ export class Environment {
                capture: false,
                unreadable: "the server's store could not be read",
             },
+            storeUnread: true,
          };
       }
       const stored = read;
@@ -5403,6 +5424,10 @@ export class Environment {
             );
          }
          loaded.setLoadedContractLocation(inputs.location);
+         // Unchecked only until the store reads again: the timed re-check
+         // loads it again, with its backoff, rather than serving it
+         // unchecked until its next load.
+         if (inputs.storeUnread) this.storeUnreadCopies.add(loaded);
          // A host's refusal stands over this load's own check until a newer
          // record heals it (an eviction's reload never heals it).
          this.reapplyHostRefusals(packageName, version, loaded);

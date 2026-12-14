@@ -1055,7 +1055,10 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     the store) reports the warning `load-contract-unreadable` (cause `contract`) and the version
     compiles live, unchecked. It is captured again only by a reload with `strict=true`, which is
     allowed for it. A readable stored contract this server captured itself is never captured over: the
-    capture load answers it as it is.
+    capture load answers it as it is. When the store itself could not be read (a transient error,
+    not a stored contract that does not decode), the version is re-checked on Publisher's own timer,
+    with its backoff, until a load reads the store (0.25.2; before, it served unchecked until its
+    next load).
 27. **`MODEL_REFUSED` applies only where there is no previous model.** A reload whose file fails to
     compile keeps serving the model it compiled before, stale, as today.
 28. **I8's breaking changes ship in 0.25.0:** `stale_ok` retired, `EXTRACT_EXPIRED` replaced by
