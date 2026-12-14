@@ -2011,10 +2011,12 @@ export class Reclaimer {
       if (holder.state === "unmarked" && !evidence.namedRecordsIt) {
          throw unverified(
             materializationId === undefined
-               ? `it carries no Publisher ownership mark. Pass the ` +
+               ? `it carries no Publisher ownership mark this route can ` +
+                    `match to where the table is. Pass the ` +
                     `materializationId of the run that built it, while that ` +
                     `run's record exists`
-               : `it carries no Publisher ownership mark, and run ` +
+               : `it carries no Publisher ownership mark this route can ` +
+                    `match to where the table is, and run ` +
                     `${materializationId} does not record it on this connection`,
          );
       }

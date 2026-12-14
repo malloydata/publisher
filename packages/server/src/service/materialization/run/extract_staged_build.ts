@@ -69,6 +69,7 @@ export async function buildStagedGeneration(
    origin: StagedOrigin,
    type: string,
    nonce: string,
+   owner: string,
    describe: OriginDescribe,
    options: {
       signal?: AbortSignal;
@@ -135,6 +136,7 @@ export async function buildStagedGeneration(
                read,
                async (deltaSQL) => (await stage(deltaSQL)).select,
                nonce,
+               owner,
             ),
          );
          return await confirmDelta(site, order, committed);
@@ -142,7 +144,16 @@ export async function buildStagedGeneration(
       const readStarted = new Date();
       const { select } = await stage(read.wrap(planned.sql));
       const schema = await onSession((session) =>
-         writeFull(order, site, session, select, read, nonce, readStarted),
+         writeFull(
+            order,
+            site,
+            session,
+            select,
+            read,
+            nonce,
+            owner,
+            readStarted,
+         ),
       );
       return { ...(await confirmedWithRowCount(site, order)), schema };
    } finally {
@@ -162,9 +173,17 @@ async function writeFull(
    select: string,
    read: ExtractOriginRead,
    nonce: string,
+   owner: string,
    readStarted: Date,
 ): Promise<{ name: string; type: string }[]> {
-   const commit = fullGenerationCommit(order, site, nonce, read, readStarted);
+   const commit = fullGenerationCommit(
+      order,
+      site,
+      nonce,
+      owner,
+      read,
+      readStarted,
+   );
    const schema = await createTableAndDescribe(session, commit.target, select, {
       writeOnce: true,
       beforeCommit: () => commit.beforeCommit(session),

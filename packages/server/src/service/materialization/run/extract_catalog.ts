@@ -58,6 +58,7 @@ import {
 } from "./extract_origin_read";
 import { withDestinationSession } from "./materialization_build_session";
 import { readStoredTableFactsOn } from "./stored_table_facts";
+import { ownedTableMarkStatement } from "./table_ownership";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -344,10 +345,10 @@ export function withClaimCheck<T>(
 /**
  * In a build's transaction, before it commits: run the build's claim check
  * ({@link withClaimCheck}), refuse a generation already
- * written, rewrite the address's head table, so a concurrent build of the
- * address cannot also commit, and tag the commit with the generation it
- * writes and this build's `nonce`. Write-once is decided inside the commit,
- * not only before it.
+ * written, rewrite the address's head table (refusing one with no row) and
+ * mark it `owner`'s, so a concurrent build of the address cannot also commit,
+ * and tag the commit with the generation it writes and this build's `nonce`.
+ * Write-once is decided inside the commit, not only before it.
  */
 export async function claimGeneration(
    session: DuckDBConnection,
@@ -355,6 +356,7 @@ export async function claimGeneration(
    address: string,
    generation: number,
    nonce: string,
+   owner: string,
    /** A generated extract's decision digest, recorded in the tag. */
    decision?: string,
    /** An incremental extract's boundary, recorded in the tag. */
@@ -367,12 +369,18 @@ export async function claimGeneration(
       [address],
    );
    refuseWritten(tags(tagged, generation), generation);
-   await session.runSQL(
-      claimHeadSql(
-         quoted(site.destinationName, site.schema, headTableName(address)),
-         generation,
-      ),
+   const head = headTableName(address);
+   const claimed = await rowsOf(
+      session,
+      claimHeadSql(quoted(site.destinationName, site.schema, head), generation),
    );
+   // A head without its one row was written by hand: refuse rather than build over it.
+   if (Number(claimed[0]?.Count) !== 1) {
+      throw new ExtractBuildRefusedError(
+         `the head table of ${address} does not hold its one row: drop ${head} with the admin API's table DELETE, and the next build recreates it`,
+      );
+   }
+   await session.runSQL(ownedTableMarkStatement(site, head, owner));
    await session.runSQL(
       tagCommitSql(
          site.destinationName,
@@ -674,6 +682,7 @@ export function fullGenerationCommit(
    order: ExtractBuildOrder,
    site: Site,
    nonce: string,
+   owner: string,
    read: ExtractOriginRead,
    /** When the generation's read started: its boundary's clock. */
    readStarted: Date = new Date(),
@@ -691,12 +700,16 @@ export function fullGenerationCommit(
                `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(column, STORAGE_DIALECT)}`,
             );
          }
+         await session.runSQL(
+            ownedTableMarkStatement(site, order.table, owner),
+         );
          await claimGeneration(
             session,
             site,
             order.planned.address,
             order.generation,
             nonce,
+            owner,
             order.planned.decision,
             watermark
                ? await boundaryOf(session, target, watermark)

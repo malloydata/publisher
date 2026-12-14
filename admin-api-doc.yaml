@@ -1860,8 +1860,9 @@ components:
             write leaves the package serving the new rows. The message names
             the package that built the table, because this API is the
             operator's surface; the serving API's reason of the same name does
-            not. It does not cover an extract's generation tables, which carry
-            no mark, a build whose mark write failed, or a compaction or a
+            not. It does not cover an extract generation or head table an
+            earlier release built, which carries no mark until a build writes
+            one, a build whose mark write failed, or a compaction or a
             schema DELETE. It is not atomic with the write, in two ways: the
             check is its own query before the write's transaction begins, with
             the session's setup between them, so a build that replaces the table
