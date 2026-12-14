@@ -642,7 +642,7 @@ class Rest(unittest.TestCase):
         self.assertEqual((r["httpStatus"], r["errorReason"]), (409, "EXTRACT_AWAITING_BUILD"))
         self.assertTrue(r["error"].startswith("HTTP 409: "))
 
-    def test_a_source_refused_extract_keeps_its_legacy_reason(self):
+    def test_a_source_refused_extract_is_named_by_its_finding_not_a_legacy_reason(self):
         srv = http.server.HTTPServer(("127.0.0.1", 0), StubPublisher)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         StubPublisher.fail = 409
@@ -659,8 +659,10 @@ class Rest(unittest.TestCase):
             StubPublisher.fail, StubPublisher.fail_body = False, b'{"message": "down"}'
             srv.shutdown()
             srv.server_close()
-        self.assertEqual((r["errorReason"], r["errorFindingCode"], r["errorExtract"], r["errorLegacyReason"]),
-                         ("SOURCE_REFUSED", "load-table-expired", True, "EXTRACT_EXPIRED"))
+        # A stray detail.legacyReason (0.25.x) is not read.
+        self.assertEqual((r["errorReason"], r["errorFindingCode"], r["errorExtract"]),
+                         ("SOURCE_REFUSED", "load-table-expired", True))
+        self.assertNotIn("errorLegacyReason", r)
         self.assertEqual(qr.extract_refusal(r), "EXTRACT_EXPIRED")
         self.assertFalse(qr.retry_once(r))
 
@@ -715,12 +717,13 @@ class Extracts(unittest.TestCase):
     def test_a_source_refused_extract_is_read_by_its_finding_and_extract(self):
         # Publisher 0.25.0: SOURCE_REFUSED, the finding's code and an extract object.
         got = {"errorReason": "SOURCE_REFUSED", "errorFindingCode": "load-table-unbuilt",
-               "errorExtract": True, "errorLegacyReason": "EXTRACT_AWAITING_BUILD"}
+               "errorExtract": True}
         self.assertEqual(qr.extract_refusal(got), "EXTRACT_AWAITING_BUILD")
         self.assertTrue(qr.retry_once(got))
-        # The legacy reason alone decides nothing once the finding is there.
-        self.assertFalse(qr.retry_once({"errorReason": "SOURCE_REFUSED",
-                                        "errorLegacyReason": "EXTRACT_AWAITING_BUILD"}))
+        # A legacy reason is never read: with no finding or extract it names nothing.
+        legacy = {"errorReason": "SOURCE_REFUSED", "errorLegacyReason": "EXTRACT_AWAITING_BUILD"}
+        self.assertIsNone(qr.extract_refusal(legacy))
+        self.assertFalse(qr.retry_once(legacy))
         # A stored refuse table's unbuilt carries no extract object: no retry, no extract reason.
         stored = {"errorReason": "SOURCE_REFUSED", "errorFindingCode": "load-table-unbuilt"}
         self.assertIsNone(qr.extract_refusal(stored))

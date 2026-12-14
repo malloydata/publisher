@@ -103,8 +103,8 @@ Whether a query is answered from a built table, and why not. Defined today by:
 - [the serve verdict](materialization.md#will-it-serve-the-serve-verdict) (`serves`,
   `awaiting_build`, `live`, and each reason), and
   [the path report](materialization.md#which-table-answered-a-query-the-path-report);
-- [extracts](extracts.md#the-extract_-errors): an extract's `SOURCE_REFUSED` answers, its 0.24.x
-  `EXTRACT_*` code on `detail.legacyReason`;
+- [extracts](extracts.md#the-extract_-errors): an extract's `SOURCE_REFUSED` answers, told apart by
+  their finding code;
 - [inputs §5](inputs.md#5-serving-and-refusal): the proposed rule that a source answers from its
   stored table within its bound, stale past its window, and, with no stored table satisfying its
   contract, live (a warehouse-backed source under `live`, with a healthy upstream) or refused (a

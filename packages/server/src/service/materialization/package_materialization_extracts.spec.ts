@@ -123,7 +123,7 @@ describe("a package whose only stored sources are extracts", () => {
             state: "awaiting_build",
             serves: "after_build",
             message:
-               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.",
+               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.",
          },
          {
             name: "geo_extract",
@@ -153,7 +153,7 @@ describe("a package whose only stored sources are extracts", () => {
             tier: "extract",
             verdict: "awaiting_build",
             message:
-               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.",
+               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.",
          },
       ]);
    });

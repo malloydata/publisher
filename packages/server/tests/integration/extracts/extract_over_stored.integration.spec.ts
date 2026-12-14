@@ -41,12 +41,25 @@ import {
 } from "../../harness/spawn_server";
 
 /**
- * A 409's reason as 0.24.x named it: an extract's refusal answers
- * SOURCE_REFUSED since 0.25.0, its old reason kept on detail.legacyReason.
+ * A 409's reason as 0.24.x named it, from the body: an extract's refusal
+ * answers SOURCE_REFUSED since 0.25.0, told apart by its finding
+ * (`load-table-unbuilt`, `load-table-expired`, or the extract's own code),
+ * and carries no `detail` since 0.26.0.
  */
-function legacyOr(body: unknown): unknown {
-   const b = body as { reason?: unknown; detail?: { legacyReason?: unknown } };
-   return b?.detail?.legacyReason ?? b?.reason;
+function extractReasonOf(body: unknown): unknown {
+   const b = body as {
+      reason?: unknown;
+      finding?: { code?: string };
+      extract?: unknown;
+   };
+   expect(b ?? {}).not.toHaveProperty("detail");
+   if (b?.reason !== "SOURCE_REFUSED") return b?.reason;
+   const code = b.finding?.code;
+   if (code === "load-table-expired") return "EXTRACT_EXPIRED";
+   if (!b.extract) return b.reason;
+   return code === "load-table-unbuilt"
+      ? "EXTRACT_AWAITING_BUILD"
+      : "EXTRACT_REFUSED";
 }
 
 setDefaultTimeout(600_000);
@@ -920,9 +933,9 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       expect(refusal?.extractFinding?.code).toBe("extract-upstream-refused");
       const answer = await query("refused", "run: e_gone -> { aggregate: n }");
       expect(answer.status).toBe(409);
-      expect(legacyOr((answer as { body: Record<string, unknown> }).body)).toBe(
-         "EXTRACT_REFUSED",
-      );
+      expect(
+         extractReasonOf((answer as { body: Record<string, unknown> }).body),
+      ).toBe("EXTRACT_REFUSED");
       expect(
          String((answer as { body: Record<string, unknown> }).body.message),
       ).toContain("reads g, a stored source the build plan refused");

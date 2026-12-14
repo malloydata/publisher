@@ -95,9 +95,7 @@ function inV0Words(schema: Schema, name: string): Schema {
       .replaceAll("tableName", "physicalTableName")
       .replaceAll("destinationName", "destination")
       .replaceAll("RunManifest", "BuildManifest")
-      .replaceAll("target's `BuildPlanEntry`", "target's `PersistSourcePlan`")
-      // v1's error body names the field `details`, v0's `detail`.
-      .replaceAll("details.legacyReason", "detail.legacyReason");
+      .replaceAll("target's `BuildPlanEntry`", "target's `PersistSourcePlan`");
    return JSON.parse(text) as Schema;
 }
 
@@ -607,9 +605,9 @@ describe("the extracts contract", () => {
       });
 
       it(`${name}: an extract's refusal body carries ExtractUnavailableDetails`, () => {
-         // Since 0.25.0 a reader an extract cannot answer gets SOURCE_REFUSED,
-         // the 0.24.x reason on detail.legacyReason (v1 details.legacyReason);
-         // the two refinement refusals keep their own reasons (400s).
+         // Since 0.25.0 a reader an extract cannot answer gets SOURCE_REFUSED;
+         // 0.26.0 removed detail.legacyReason (v1 details.legacyReason). The
+         // two refinement refusals keep their own reasons (400s).
          const reasons = [
             "SOURCE_REFUSED",
             "EXTRACT_REFINEMENT_REFUSED",
@@ -620,13 +618,7 @@ describe("the extracts contract", () => {
                expect(schemas.ErrorReason.enum).not.toContain(gone);
             }
          } else {
-            expect(
-               schemas.Error.properties?.detail?.properties?.legacyReason?.enum,
-            ).toEqual([
-               "EXTRACT_AWAITING_BUILD",
-               "EXTRACT_REFUSED",
-               "EXTRACT_EXPIRED",
-            ]);
+            expect(schemas.Error.properties).not.toHaveProperty("detail");
          }
          if (name === "v0") {
             expect(schemas.Error.properties?.extract?.$ref).toBe(
@@ -880,12 +872,23 @@ describe("the extracts contract", () => {
          expect(badRequest).toContain(`\`${reason}\``);
          expect(conflict).not.toContain(reason);
       }
+      // An extract that cannot answer is SOURCE_REFUSED, told apart by its
+      // finding; since 0.26.0 the 0.24.x reasons are not named beside it.
+      expect(conflict).toContain("`SOURCE_REFUSED`");
+      for (const code of [
+         "load-table-unbuilt",
+         "extract-*",
+         "load-table-expired",
+      ]) {
+         expect(conflict).toContain(`\`${code}\``);
+      }
       for (const reason of [
          "EXTRACT_AWAITING_BUILD",
          "EXTRACT_REFUSED",
          "EXTRACT_EXPIRED",
+         "legacyReason",
       ]) {
-         expect(conflict).toContain(`\`${reason}\``);
+         expect(conflict).not.toContain(reason);
          expect(badRequest).not.toContain(reason);
       }
    });
@@ -1127,12 +1130,12 @@ describe("the extracts contract", () => {
          "**In a future release `storage=` will fail the load**",
          "A declaration the rewrite cannot convert for what its text says **fails the whole package's load**",
          "A hand-written `#(extract)` follows the same outcome rule for the findings both can raise",
-         "A finding the origin's state raises refuses that extract alone, never the package's load: its readers answer 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`), `/status` reports it `refused` with its `finding`, and the rest of the package loads and serves.",
+         "A finding the origin's state raises refuses that extract alone, never the package's load: its readers answer 409 `SOURCE_REFUSED` (its own `extract-*` finding), `/status` reports it `refused` with its `finding`, and the rest of the package loads and serves.",
          "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails.",
-         "Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`)) while a load still finds the finding, and awaits its build (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`)) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails. Findings from the text alone always fail the load.",
+         "Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `SOURCE_REFUSED` (its own `extract-*` finding)) while a load still finds the finding, and awaits its build (409 `SOURCE_REFUSED` (`load-table-unbuilt`)) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails. Findings from the text alone always fail the load.",
          "A rollup (`#(rollup)`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
-         "each rewritten declaration answers 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`) until its first generation binds. There is no pre-build.",
+         "each rewritten declaration answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`) until its first generation binds. There is no pre-build.",
          "`<dest> has no managed DuckLake connection over its catalog: add one`",
       ]) {
          expect(d).toContain(phrase);
@@ -1253,7 +1256,7 @@ describe("the extracts contract", () => {
       const d = flat(docs);
       for (const phrase of [
          "Every finding is decided at load, the same way on a standalone server (whose bound generations are its own run store's) and a host (whose are its manifest's), for a hand-written extract and a generated one alike",
-         "| the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`), `/status` reports it `refused` with its `finding`, and the rest of the package serves |",
+         "| the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `SOURCE_REFUSED` (its own `extract-*` finding), `/status` reports it `refused` with its `finding`, and the rest of the package serves |",
          "Every code is in exactly one row: none is decided by default.",
          "A hand-written extract names every part itself. A rewritten `storage=` declaration fills only a BigQuery table's missing project",
          "fails 400 `EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field",
@@ -1388,7 +1391,7 @@ describe("the extracts contract", () => {
          "A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract_finding` with this message as `reason`; v1 `reason` `EXTRACT_FINDING` with it as `message`), with the finding as `extractFinding`.",
       );
       expect(row("| `extract-precision-lost`")).toContain(
-         "once the run commits the extract stops serving its previous generation and awaits a build (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`))",
+         "once the run commits the extract stops serving its previous generation and awaits a build (409 `SOURCE_REFUSED` (`load-table-unbuilt`))",
       );
       for (const schemas of [v0, v1]) {
          expect(

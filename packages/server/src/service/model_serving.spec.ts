@@ -560,18 +560,18 @@ describe("the query pipeline over a fake leg list", () => {
       await expect(ran).rejects.toBe(refused);
    });
 
-   for (const [legacy, code, finding] of [
+   for (const [reason, code, finding] of [
       ["EXTRACT_REFUSED", "extract-type-unmapped", "extract-type-unmapped"],
       ["EXTRACT_AWAITING_BUILD", undefined, "load-table-unbuilt"],
    ] as const) {
-      it(`run: an extract whose reader is refused (${legacy}) answers 409 SOURCE_REFUSED through the query path, the old reason on detail.legacyReason`, async () => {
+      it(`run: an extract whose reader is refused (${reason}) answers 409 SOURCE_REFUSED through the query path, with its finding and no detail`, async () => {
          // As ExtractBoundConnection's admit throws it from inside the run.
          const refused = extractUnavailable(
-            legacy,
+            reason,
             "duckdb.orders",
             { modelPath: "m.malloy", queryName: "orders_extract" },
             extractUnavailableFinding(
-               legacy,
+               reason,
                "duckdb.orders",
                code,
                { environment: "e", package: "p" },
@@ -613,7 +613,7 @@ describe("the query pipeline over a fake leg list", () => {
             409,
             "SOURCE_REFUSED",
          ]);
-         expect(http.json.detail?.legacyReason).toBe(legacy);
+         expect(http.json).not.toHaveProperty("detail");
          expect(http.json.finding?.code).toBe(finding);
          // The MCP advice still says not to rewrite the query.
          expect(

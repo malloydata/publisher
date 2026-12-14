@@ -487,8 +487,7 @@ def served_by(path: Any) -> dict[str, Any]:
 # (docs/extracts.md, "The EXTRACT_* errors"): 409 for the first three, 400
 # for the last two. Publisher 0.25.0 answers the first three as 409
 # SOURCE_REFUSED with an `extract` object and the finding's code, which name
-# the reason in their place (`detail.legacyReason` is read only when a body
-# carries no finding; the server keeps it for one minor). Each is a failed
+# the reason in their place. Each is a failed
 # query with that reason, never a slow one. Only an extract not built here is
 # worth one retry (another replica may hold a newer generation; see
 # retry_once); the others, an expired copy included (every replica computes
@@ -509,8 +508,7 @@ def extract_refusal(got: dict[str, Any]) -> str | None:
     if reason == "SOURCE_REFUSED":
         code = got.get("errorFindingCode")
         if not got.get("errorExtract"):
-            # A body with no finding predates `extract` on SOURCE_REFUSED.
-            reason = None if code else got.get("errorLegacyReason")
+            reason = None
         elif code == "load-table-unbuilt":
             reason = "EXTRACT_AWAITING_BUILD"
         elif code == "load-table-expired":
@@ -518,7 +516,7 @@ def extract_refusal(got: dict[str, Any]) -> str | None:
         elif code:
             reason = "EXTRACT_REFUSED"
         else:
-            reason = got.get("errorLegacyReason")
+            reason = None
     return reason if reason in EXTRACT_REASONS else None
 
 

@@ -3948,9 +3948,6 @@
           "why": "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
           "phase": "query",
           "detectedAt": "1970-01-01T00:00:00.000Z"
-        },
-        "detail": {
-          "legacyReason": "EXTRACT_AWAITING_BUILD"
         }
       },
       "logged": false,
@@ -3979,9 +3976,6 @@
           "why": "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
           "phase": "query",
           "detectedAt": "1970-01-01T00:00:00.000Z"
-        },
-        "detail": {
-          "legacyReason": "EXTRACT_AWAITING_BUILD"
         }
       },
       "logs": []
@@ -4009,9 +4003,6 @@
           "why": "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
           "phase": "query",
           "detectedAt": "1970-01-01T00:00:00.000Z"
-        },
-        "detail": {
-          "legacyReason": "EXTRACT_AWAITING_BUILD"
         }
       },
       "logs": [
@@ -4046,9 +4037,6 @@
           "why": "The finding's code says why; it answers once the package or its origin is fixed.",
           "phase": "query",
           "detectedAt": "1970-01-01T00:00:00.000Z"
-        },
-        "detail": {
-          "legacyReason": "EXTRACT_REFUSED"
         }
       },
       "logged": false,
@@ -4078,9 +4066,6 @@
           "why": "The finding's code says why; it answers once the package or its origin is fixed.",
           "phase": "query",
           "detectedAt": "1970-01-01T00:00:00.000Z"
-        },
-        "detail": {
-          "legacyReason": "EXTRACT_REFUSED"
         }
       },
       "logs": []
@@ -4109,9 +4094,6 @@
           "why": "The finding's code says why; it answers once the package or its origin is fixed.",
           "phase": "query",
           "detectedAt": "1970-01-01T00:00:00.000Z"
-        },
-        "detail": {
-          "legacyReason": "EXTRACT_REFUSED"
         }
       },
       "logs": [
@@ -4765,88 +4747,6 @@
           "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
           "phase": "load",
           "detectedAt": "2026-12-12T00:00:00.000Z"
-        }
-      },
-      "logs": [
-        [
-          "warn",
-          "[MCP Tool executeQuery] model setup refused"
-        ]
-      ]
-    }
-  },
-  "SourceRefusedError load-table-expired, an extract's": {
-    "class": "SourceRefusedError",
-    "http": {
-      "status": 409,
-      "json": {
-        "code": 409,
-        "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
-        "reason": "SOURCE_REFUSED",
-        "finding": {
-          "id": "5d25e5d780fd8bc7",
-          "scope": "source",
-          "cause": "origin",
-          "code": "load-table-expired",
-          "severity": "error",
-          "message": "The stored table of a source is past its freshness bound.",
-          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
-          "phase": "load",
-          "detectedAt": "2026-12-12T00:00:00.000Z"
-        },
-        "detail": {
-          "legacyReason": "EXTRACT_EXPIRED"
-        }
-      },
-      "logged": false,
-      "logs": []
-    },
-    "mcp": {
-      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
-      "suggestions": [
-        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness bound, and its freshness.fallback refuses a live answer.",
-        "It answers again once a build of the table is bound. The rest of the package still answers."
-      ],
-      "reason": "SOURCE_REFUSED",
-      "details": {
-        "finding": {
-          "id": "5d25e5d780fd8bc7",
-          "scope": "source",
-          "cause": "origin",
-          "code": "load-table-expired",
-          "severity": "error",
-          "message": "The stored table of a source is past its freshness bound.",
-          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
-          "phase": "load",
-          "detectedAt": "2026-12-12T00:00:00.000Z"
-        },
-        "detail": {
-          "legacyReason": "EXTRACT_EXPIRED"
-        }
-      },
-      "logs": []
-    },
-    "mcpSetup": {
-      "message": "Source credible.orders is refused: The stored table of a source is past its freshness bound. Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
-      "suggestions": [
-        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness bound, and its freshness.fallback refuses a live answer.",
-        "It answers again once a build of the table is bound. The rest of the package still answers."
-      ],
-      "reason": "SOURCE_REFUSED",
-      "details": {
-        "finding": {
-          "id": "5d25e5d780fd8bc7",
-          "scope": "source",
-          "cause": "origin",
-          "code": "load-table-expired",
-          "severity": "error",
-          "message": "The stored table of a source is past its freshness bound.",
-          "why": "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
-          "phase": "load",
-          "detectedAt": "2026-12-12T00:00:00.000Z"
-        },
-        "detail": {
-          "legacyReason": "EXTRACT_EXPIRED"
         }
       },
       "logs": [

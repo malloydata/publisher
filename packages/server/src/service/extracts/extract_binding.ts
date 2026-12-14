@@ -32,9 +32,9 @@
  * made only of files its storage scope reaches, same_catalog_tables.ts), or
  * a base table of the extract schema (this package's own extracts, and any
  * other read by name), never a declared target's name in `main`. An extract it
- * reads must not have been refused at load (`SOURCE_REFUSED`, legacy reason `EXTRACT_REFUSED`), must have a
+ * reads must not have been refused at load (`SOURCE_REFUSED`, its own `extract-*` finding), must have a
  * generation its manifest entry names and the destination holds
- * (legacy reason `EXTRACT_AWAITING_BUILD`), and that entry's `dataAsOf` must be within its
+ * (`load-table-unbuilt`), and that entry's `dataAsOf` must be within its
  * `freshness.max=` (409 `SOURCE_REFUSED`, `load-table-expired`); none of these is ever answered from
  * anywhere else.
  *
@@ -330,7 +330,7 @@ export interface ExtractEnvironment {
     * and the target's qualified path. A target whose origin cannot be
     * described now answers its readers' compile with it, so a definition
     * naming one of its columns still compiles and only its readers are
-    * refused (`SOURCE_REFUSED`, legacy reason `EXTRACT_REFUSED`), while the rest of the file serves. Absent,
+    * refused (`SOURCE_REFUSED`, its own `extract-*` finding), while the rest of the file serves. Absent,
     * or undefined for a target, the readers' compile fails as before.
     */
    contractSchemaOf?(
@@ -655,7 +655,7 @@ interface BoundTarget {
     * Why it has no address: it reads a table not named in full, or a
     * connection that did not resolve or has no dataset identity
     * (extract_connection_identity.ts). It is refused, and its readers fail
-    * `SOURCE_REFUSED` (legacy reason `EXTRACT_REFUSED`), rather than bind to a name that could move.
+    * `SOURCE_REFUSED` (its own `extract-*` finding), rather than bind to a name that could move.
     */
    unaddressable?: ExtractRefusal;
    /** Its content address, lower case: what its readers compile to. */
@@ -785,8 +785,8 @@ export async function recordingExtractReads<T>(
 
 /**
  * The one column a refused extract's readers compile against when its query
- * cannot be described: they compile, and fail `SOURCE_REFUSED` (legacy reason
- * `EXTRACT_REFUSED`) when run.
+ * cannot be described: they compile, and fail `SOURCE_REFUSED` (their extract's own
+ * `extract-*` finding) when run.
  */
 export const REFUSED_STAND_IN_COLUMN = "extract_refused";
 
@@ -1938,7 +1938,7 @@ export class ExtractBoundConnection implements Connection {
     * A target's schema: its bound generation's, else a prediction's. Either
     * way its readers compile to its address, which each statement renames
     * to the generation bound then. A refused extract's readers compile too,
-    * and fail `SOURCE_REFUSED` (legacy reason `EXTRACT_REFUSED`) when
+    * and fail `SOURCE_REFUSED` (its own `extract-*` finding) when
     * they run.
     */
    private async targetSchema(
@@ -2032,7 +2032,7 @@ export class ExtractBoundConnection implements Connection {
          // With no contract yet (a first load), a refused extract whose query
          // cannot even be described has no columns to predict. Its readers
          // compile against one stand-in column, so its file compiles and the
-         // file's other extracts serve; each reader fails SOURCE_REFUSED (legacy reason EXTRACT_REFUSED)
+         // file's other extracts serve; each reader fails SOURCE_REFUSED (its own extract-* finding)
          // with the refusal when it runs. A reader that names one of its
          // columns still fails its own statement's compile until the version
          // has a contract.
@@ -2312,7 +2312,6 @@ export class ExtractBoundConnection implements Connection {
                   },
                   at,
                ),
-               "EXTRACT_EXPIRED",
             );
          }
          renames.set(target.address, {
@@ -5300,8 +5299,8 @@ export class ExtractBinder {
             continue;
          }
          // A refused extract has no address; its readers compile to a name
-         // no build writes, and fail SOURCE_REFUSED (legacy reason
-         // EXTRACT_REFUSED).
+         // no build writes, and fail SOURCE_REFUSED (its own
+         // extract-* finding).
          const address =
             refusals.length > 0
                ? `${d.target.toLowerCase()}__xrefused`

@@ -231,7 +231,7 @@ about, and for some findings by whether a generation is already bound, not by it
 - An author's or configuration's finding fails the load whether or not a generation is bound.
 - An origin-state finding (`extract-origin-unreachable`, `extract-type-unmapped`,
   `extract-origin-incompatible` and the others in that row) refuses that extract alone when nothing
-  is bound (409 `SOURCE_REFUSED`, `detail.legacyReason` `EXTRACT_REFUSED`), and the rest of the package serves. With a generation bound it
+  is bound (409 `SOURCE_REFUSED` with its own `extract-*` finding), and the rest of the package serves. With a generation bound it
   holds: it keeps serving that generation, warned. Whether its next build is attempted, and what a
   run then serves, is in [extracts.md](extracts.md#findings). A query that cannot compile against its
   origin, with no generation bound at its address, fails the load instead when a file reads its

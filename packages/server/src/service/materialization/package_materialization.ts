@@ -1243,7 +1243,7 @@ export class PackageMaterialization {
             verdict: serves ? "serves" : "awaiting_build",
             message: serves
                ? `A generation of ${p.target} is bound: queries on it read that copy, never its origin.`
-               : `No generation of ${p.target} serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.`,
+               : `No generation of ${p.target} serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.`,
          });
       }
       return added.length > 0 ? [...verdicts, ...added] : verdicts;

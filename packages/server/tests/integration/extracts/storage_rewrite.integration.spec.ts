@@ -433,17 +433,19 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          "run: orders -> { aggregate: n }",
       ]) {
          const answer = await query("retired", malloy);
-         // SOURCE_REFUSED since 0.25.0, the 0.24.x reason kept on
-         // detail.legacyReason.
+         // SOURCE_REFUSED since 0.25.0, with load-table-unbuilt; no detail
+         // since 0.26.0.
          expect([malloy, answer.status, answer.body.reason]).toEqual([
             malloy,
             409,
             "SOURCE_REFUSED",
          ]);
-         expect(
-            (answer.body as { detail?: { legacyReason?: string } }).detail
-               ?.legacyReason,
-         ).toBe("EXTRACT_AWAITING_BUILD");
+         const body = answer.body as {
+            finding?: { code?: string };
+            detail?: unknown;
+         };
+         expect(body.finding?.code).toBe("load-table-unbuilt");
+         expect(body).not.toHaveProperty("detail");
       }
    });
 

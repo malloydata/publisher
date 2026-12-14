@@ -116,8 +116,7 @@ measured locally", has the rule and its sources.
    run live: an extract never falls back. The replay names its reason: on
    Publisher 0.25.0 the refusal is `SOURCE_REFUSED` with an `extract` object,
    and the reason below is named from its `finding.code` (`load-table-unbuilt`,
-   `load-table-expired`, or an `extract-*` code for `EXTRACT_REFUSED`), not
-   from `detail.legacyReason`, which the server keeps for one minor only.
+   `load-table-expired`, or an `extract-*` code for `EXTRACT_REFUSED`).
    `EXTRACT_AWAITING_BUILD` (`load-table-unbuilt` with an `extract` object: no
    copy built here yet) was retried once and still refused; it is the only
    refusal retried, and a stored `refuse` table's `load-table-unbuilt`, which

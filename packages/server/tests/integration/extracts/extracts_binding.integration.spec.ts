@@ -40,12 +40,25 @@ import {
 } from "../../harness/spawn_server";
 
 /**
- * A 409's reason as 0.24.x named it: an extract's refusal answers
- * SOURCE_REFUSED since 0.25.0, its old reason kept on detail.legacyReason.
+ * A 409's reason as 0.24.x named it, from the body: an extract's refusal
+ * answers SOURCE_REFUSED since 0.25.0, told apart by its finding
+ * (`load-table-unbuilt`, `load-table-expired`, or the extract's own code),
+ * and carries no `detail` since 0.26.0.
  */
-function legacyOr(body: unknown): unknown {
-   const b = body as { reason?: unknown; detail?: { legacyReason?: unknown } };
-   return b?.detail?.legacyReason ?? b?.reason;
+function extractReasonOf(body: unknown): unknown {
+   const b = body as {
+      reason?: unknown;
+      finding?: { code?: string };
+      extract?: unknown;
+   };
+   expect(b ?? {}).not.toHaveProperty("detail");
+   if (b?.reason !== "SOURCE_REFUSED") return b?.reason;
+   const code = b.finding?.code;
+   if (code === "load-table-expired") return "EXTRACT_EXPIRED";
+   if (!b.extract) return b.reason;
+   return code === "load-table-unbuilt"
+      ? "EXTRACT_AWAITING_BUILD"
+      : "EXTRACT_REFUSED";
 }
 
 setDefaultTimeout(180_000);
@@ -645,7 +658,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
 
    /** EXTRACT_AWAITING_BUILD, 409, never a row: the assertion every surface makes. */
    function expectNotBuilt(answer: Answer) {
-      expect([answer.status, legacyOr(answer.body)]).toEqual([
+      expect([answer.status, extractReasonOf(answer.body)]).toEqual([
          409,
          "EXTRACT_AWAITING_BUILD",
       ]);
@@ -996,7 +1009,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
             409,
             "SOURCE_REFUSED",
          ]);
-         expect(legacyOr(later.body)).toBe("EXTRACT_EXPIRED");
+         expect(extractReasonOf(later.body)).toBe("EXTRACT_EXPIRED");
          expect(later.body.finding).toMatchObject({
             code: "load-table-expired",
          });
@@ -1036,7 +1049,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
             "tagged.malloy",
             "run: tagged -> { aggregate: n }",
          );
-         expect([refused.status, legacyOr(refused.body)]).toEqual([
+         expect([refused.status, extractReasonOf(refused.body)]).toEqual([
             409,
             "EXTRACT_REFUSED",
          ]);
@@ -1060,7 +1073,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
             "edges.malloy",
             "run: undated -> { aggregate: n }",
          );
-         expect([answer.status, legacyOr(answer.body)]).toEqual([
+         expect([answer.status, extractReasonOf(answer.body)]).toEqual([
             409,
             "EXTRACT_AWAITING_BUILD",
          ]);
@@ -1182,7 +1195,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   "sales.malloy",
                   "run: customers -> { aggregate: customer_count }",
                );
-               return legacyOr(answer.body) === "EXTRACT_AWAITING_BUILD";
+               return extractReasonOf(answer.body) === "EXTRACT_AWAITING_BUILD";
             }, 30_000);
             expectNotBuilt(
                await run(
@@ -1212,7 +1225,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             expect([
                malloy,
                answer.status,
-               legacyOr(answer.body),
+               extractReasonOf(answer.body),
                answer.status === 409 ? "" : answer.body.message,
             ]).toEqual([malloy, 409, "EXTRACT_AWAITING_BUILD", ""]);
          }
@@ -1301,7 +1314,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          );
          expect([
             refusedRefinement.status,
-            legacyOr(refusedRefinement.body),
+            extractReasonOf(refusedRefinement.body),
          ]).toEqual([400, "EXTRACT_REFINEMENT_REFUSED"]);
          expect(JSON.stringify(refusedRefinement.body)).not.toMatch(
             /__x[0-9a-f]|credible\.table/,
@@ -1314,11 +1327,11 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             "run: q_names + { aggregate: c is count() }",
          ]) {
             const answer = await run("shapes", "shapes.malloy", malloy);
-            expect([malloy, answer.status, legacyOr(answer.body)]).toEqual([
+            expect([
                malloy,
-               400,
-               "EXTRACT_REFINEMENT_REFUSED",
-            ]);
+               answer.status,
+               extractReasonOf(answer.body),
+            ]).toEqual([malloy, 400, "EXTRACT_REFINEMENT_REFUSED"]);
             expect(JSON.stringify(answer.body)).not.toMatch(
                /__x[0-9a-f]|credible\.table|publisher-extract-reroot/,
             );
@@ -1329,7 +1342,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             "run: q_names + { limit: 1 } -> { select: no_such_field }",
          );
          expect(laterStage.status).toBe(400);
-         expect(legacyOr(laterStage.body)).not.toBe(
+         expect(extractReasonOf(laterStage.body)).not.toBe(
             "EXTRACT_REFINEMENT_REFUSED",
          );
          expect(String(laterStage.body.message)).toContain("no_such_field");
@@ -1394,7 +1407,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             "shapes.malloy",
             "run: pother -> by_acct",
          );
-         expect([near.status, legacyOr(near.body)]).toEqual([
+         expect([near.status, extractReasonOf(near.body)]).toEqual([
             400,
             "EXTRACT_REFINEMENT_REFUSED",
          ]);
@@ -1411,18 +1424,18 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             "run: __publisher_extract__credible__by_acct",
          ]) {
             const answer = await run("shapes", "shapes.malloy", malloy);
-            expect([malloy, answer.status, legacyOr(answer.body)]).toEqual([
+            expect([
                malloy,
-               400,
-               "EXTRACT_REFINEMENT_REFUSED",
-            ]);
+               answer.status,
+               extractReasonOf(answer.body),
+            ]).toEqual([malloy, 400, "EXTRACT_REFINEMENT_REFUSED"]);
             expect(JSON.stringify(answer.body)).not.toMatch(/__x[0-9a-f]/);
          }
          const narrowRest = await query("shapes", "shapes.malloy", {
             sourceName: "pnarrow",
             queryName: "by_acct",
          });
-         expect([narrowRest.status, legacyOr(narrowRest.body)]).toEqual([
+         expect([narrowRest.status, extractReasonOf(narrowRest.body)]).toEqual([
             400,
             "EXTRACT_REFINEMENT_REFUSED",
          ]);
@@ -1473,11 +1486,11 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          const calls = ["run: abase -> a_acct", "run: aq"];
          for (const malloy of calls) {
             const answer = await run("astral", "astral.malloy", malloy);
-            expect([malloy, answer.status, legacyOr(answer.body)]).toEqual([
+            expect([
                malloy,
-               409,
-               "EXTRACT_AWAITING_BUILD",
-            ]);
+               answer.status,
+               extractReasonOf(answer.body),
+            ]).toEqual([malloy, 409, "EXTRACT_AWAITING_BUILD"]);
          }
          const viewTable = generationTable("astral", "credible.a_acct", 1);
          await asBuild(viewTable, [
@@ -1541,11 +1554,11 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                scope,
                includeSql: true,
             });
-            expect([source, answer.status, legacyOr(answer.body)]).toEqual([
+            expect([
                source,
-               400,
-               "EXTRACT_REFINEMENT_REFUSED",
-            ]);
+               answer.status,
+               extractReasonOf(answer.body),
+            ]).toEqual([source, 400, "EXTRACT_REFINEMENT_REFUSED"]);
          }
       });
 
@@ -1566,22 +1579,22 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          ) {
             for (const malloy of calls) {
                const answer = await run(pkg, model, malloy);
-               expect([malloy, answer.status, legacyOr(answer.body)]).toEqual([
+               expect([
                   malloy,
-                  409,
-                  "EXTRACT_AWAITING_BUILD",
-               ]);
+                  answer.status,
+                  extractReasonOf(answer.body),
+               ]).toEqual([malloy, 409, "EXTRACT_AWAITING_BUILD"]);
             }
          }
 
          /** `pkg`/`model`'s answer to `malloy`, expected 200. */
          async function answered(pkg: string, model: string, malloy: string) {
             const answer = await run(pkg, model, malloy);
-            expect([malloy, answer.status, legacyOr(answer.body)]).toEqual([
+            expect([
                malloy,
-               200,
-               undefined,
-            ]);
+               answer.status,
+               extractReasonOf(answer.body),
+            ]).toEqual([malloy, 200, undefined]);
             return rows(answer);
          }
 
@@ -1954,7 +1967,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             const call = "run: g_sales -> { aggregate: revenue }";
             expect((await gatedRun(call, { ROLE: "viewer" })).status).toBe(403);
             const before = await gatedRun(call, { ROLE: "admin" });
-            expect([before.status, legacyOr(before.body)]).toEqual([
+            expect([before.status, extractReasonOf(before.body)]).toEqual([
                409,
                "EXTRACT_AWAITING_BUILD",
             ]);
@@ -1977,11 +1990,11 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                [where, { ACCOUNT: 2 }],
             ] as const) {
                const before = await gatedRun(call, givens);
-               expect([call, before.status, legacyOr(before.body)]).toEqual([
+               expect([
                   call,
-                  409,
-                  "EXTRACT_AWAITING_BUILD",
-               ]);
+                  before.status,
+                  extractReasonOf(before.body),
+               ]).toEqual([call, 409, "EXTRACT_AWAITING_BUILD"]);
             }
             for (const target of ["credible.f_sales", "credible.w_sales"]) {
                const table = generationTable("gated", target, 1);
@@ -2124,7 +2137,7 @@ source: probe is credible.table('customers') extend {
                "run: o_down -> { aggregate: revenue }",
                {},
             );
-            expect([open.status, legacyOr(open.body)]).toEqual([
+            expect([open.status, extractReasonOf(open.body)]).toEqual([
                409,
                "EXTRACT_AWAITING_BUILD",
             ]);
@@ -2188,20 +2201,20 @@ source: live_orders is pg.table('public.orders') extend {
                scope: "append",
                includeSql: false,
             });
-            expect([source, served.status, legacyOr(served.body)]).toEqual([
+            expect([
                source,
-               400,
-               "EXTRACT_REFINEMENT_REFUSED",
-            ]);
+               served.status,
+               extractReasonOf(served.body),
+            ]).toEqual([source, 400, "EXTRACT_REFINEMENT_REFUSED"]);
             expect([
                source,
                checked.status,
-               legacyOr(checked.body),
+               extractReasonOf(checked.body),
                checked.body.message,
             ]).toEqual([
                source,
                served.status,
-               legacyOr(served.body),
+               extractReasonOf(served.body),
                served.body.message,
             ]);
          }
