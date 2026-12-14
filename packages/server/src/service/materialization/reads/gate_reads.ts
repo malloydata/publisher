@@ -30,11 +30,11 @@ import {
    collectEntryPointGates,
    type GateEntry,
 } from "../../gate_classification";
+import { activeName, fieldAt, fieldsByName } from "../../governance/ir/fields";
 import {
    readPreparedQuery,
    resolveStructRefSource,
 } from "../../governance/ir/prepared_query";
-import { activeName, fieldAt, fieldsByName } from "../../governance/ir/fields";
 import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
 import { malloyIdentifiers } from "../../query_text";
 
