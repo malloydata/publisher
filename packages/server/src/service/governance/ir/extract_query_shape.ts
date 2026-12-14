@@ -395,12 +395,10 @@ export function extractColumnShapes(
  * it (a repeated record the query made, `resultMetadata.fieldKind`
  * `struct`). A record or array column the query only selects is not one.
  */
-export function extractNestedOutputs(prepared: unknown): string[] {
-   const explore = (
-      prepared as {
-         getPreparedResult?: () => { resultExplore?: { allFields?: unknown } };
-      }
-   ).getPreparedResult?.().resultExplore;
+export function extractNestedOutputs(compiled: {
+   resultExplore?: { allFields?: unknown };
+}): string[] {
+   const explore = compiled.resultExplore;
    const fields = Array.isArray(explore?.allFields) ? explore.allFields : [];
    return fields.flatMap((f) => {
       const field = f as {

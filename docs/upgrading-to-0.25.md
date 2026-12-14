@@ -12,6 +12,11 @@ answered a late `200`, the admin listener refuses `Host`s it does not list and c
 browsers, a memory governor stuck on native memory now restarts the process, a published version's inputs
 are held to its contract (a drifted input refuses its sources), Postgres and SQL Server sessions
 are budgeted per database, with new statuses and settings, and every DuckDB instance has a memory limit by default.
+0.25.1 is a patch that is deliberately breaking too: model text reads only its own package's
+extracts, and a storage destination that shares its catalog with a managed connection and builds
+into `main` now warns (it fails to load from 0.26.0) ([section 1](#model-text-reads-only-its-own-packages-extracts-0251)).
+It also stops a passing warehouse incident from refusing inputs that stay refused after it
+recovers ([section 3](#input-refusals-that-heal-on-their-own-0251)).
 This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
@@ -26,11 +31,14 @@ the full note for each change.
 
 ## What 0.25.0 includes
 
-Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
+Every change below shipped in 0.25.0 unless marked 0.25.1. Each row cites the pull request that
 made it: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479, #2480, #2482,
 #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506,
 #2507, #2528, #2534 and #2537. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
-0.24.0. Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
+0.24.0. Some sections ship in the 0.25.1 patch: model text's extract reads
+([below](#model-text-reads-only-its-own-packages-extracts-0251)), placement strictness
+([below](#a-placement-is-not-strict-under-strictpublish-0251)) and input refusals that heal
+([below](#input-refusals-that-heal-on-their-own-0251)). Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
 issue lists every merged change, including those that need no action.
 
 ## 1. Package authors (models)
@@ -238,6 +246,29 @@ manifest a 0.24.x run wrote, or rebuild under 0.24.x.
 | --- | --- | --- | --- |
 | An extract (`#(extract)`, or a `storage=` declaration rewritten to one) whose query reads a `trino` connection | Refused, `extract-origin-unsupported` (a rewritten `storage=` declaration failed its load) | Described on the coordinator and built. A column no copy holds exactly is refused at load (`map`, `varbinary`, `json`, an unnamed row field: `extract-type-unmapped`; `char(n)`: `extract-collation-unacknowledged`), and a timestamp or time finer than the microsecond fails its build (`extract-precision-lost`) | Nothing, unless a column is refused: cast it as the finding's fix says. Naive `timestamp` and string watermarks are still refused |
 
+### Model text reads only its own package's extracts (0.25.1)
+
+This change ships in 0.25.1, a patch, deliberately: it closes a read that applied none of the
+owning package's gates. Model text (a `.table()` path, a `.sql()` source, a `sql_*` expression) no
+longer reads tables Publisher wrote for other packages, nor any table at a version its package does
+not bind. Model text cannot read another package's extracts: to share them, read through the owning
+package's sources, over its API. Raw SQL routes are unchanged: who may call them is the gateway's
+to decide. See [extracts.md](extracts.md#what-model-text-reads-in-a-destinations-schema).
+
+The boundary holds on a managed connection and on the connection a package extracts into, the only
+ways Publisher itself gives model text to a destination's catalog. A connection that reaches a
+destination's catalog any other way (a DuckLake or DuckDB connection an operator configures over
+it, or a `setupSQL` that attaches it) reads its tables as any reader of the database may: keep such
+a connection away from packages.
+
+| Written | 0.25.0 and earlier | 0.25.1 | What to do |
+| --- | --- | --- | --- |
+| Another package's extract generation read by its physical name (`credible.table('extracts.orders__x…__g3')`, or in a `.sql()` or `sql_*`), on a connection the package extracts into | Read, at any version, with a `physical-table-read-by-name` warning | **Stricter:** refused, `extract-read-out-of-scope`: a `.table()` fails the load, a `.sql()` its compile, a `sql_*` each query (the caller gets the 400, never the rows) | Read the data through the owning package's sources, over its API |
+| A table of a storage destination's schema read on a managed connection the package declares no extract into | Read | **Stricter:** fails the load, `extract-read-out-of-scope` | As above |
+| A stored table (`#(materialize)`, `#@ persist`, `#(rollup)`) in a storage destination's schema, read by its physical name | Read, with a `physical-table-read-by-name` warning | **Stricter:** refused, `extract-read-out-of-scope` | Read it through the model that declares it |
+| Any table read at a version (`AT (VERSION => n)`) in model text, other than the snapshot a binding names, this package's own extract generations included | Read | **Stricter:** refused, `extract-read-out-of-scope` | Read the extract through its target, which reads its bound generation |
+| A storage destination with no `destinationSchema`, or `destinationSchema: "main"`, on the catalog of a managed connection (operators) | Loaded; its tables were built into `main`, beside the database's own, which docs/ducklake.md already said it must not do | **Warns in 0.25.1, fails from 0.26.0.** The environment loads, and the load and each connection or destination update that makes that pair log `destination-builds-into-main`, naming both: the destination's tables in `main` (extracts and stored tables) are not protected from other packages' model text until it sets `destinationSchema`. Qualified `main.<table>` reads keep loading. From 0.26.0 the load fails and the update answers 400 | Create a schema (`PUT /catalogs/{catalog}/schemas/{schema}`) and set it as the destination's `destinationSchema`; its next builds write there |
+
 ## 2. API clients and hosts
 
 ### HTTP statuses and request shapes
@@ -270,6 +301,21 @@ manifest a 0.24.x run wrote, or rebuild under 0.24.x.
 | `GET …/versions/{v}/inputs` and `POST …/versions/{v}/checks` answers | `{inputs}` (0.25.0's first build) | Also `appliedGeneration`: the generation of the binding record applied, or null when none was | Nothing | #2503 |
 | A `PATCH` of a versioned package that echoes a non-empty `storageServeBindings` (a client generated before 0.19) | Ignored | `400`, as for any other field the `PATCH` would change; an empty list is still ignored | Regenerate the client, or leave the field out | #2528 |
 | A `BuildInstructions.ledger` entry whose `storageDestinationName` is empty or not a string | Dropped as malformed; its source seeded | `400 BUILD_INSTRUCTIONS_INVALID`, as for any value of the retired field | Leave the field out | #2528 |
+| `/compile` with `includeSql` in a package that serves no model yet | Returned the `sql`, with no model's gates decided for it | No `sql`, and a `warn` problem with code `compile-sql-withheld`: the SQL is made only from what governance admitted, and there is no model to govern with. A package that serves a model is unchanged | Publish or reload a model in the package, then compile again | #2518 |
+
+### A placement is not strict under `strictPublish` (0.25.1)
+
+This change ships in 0.25.1, a patch. A versioned publish that carries a `contractLocation` places
+a version its host already accepted (its contract was captured), on a worker that may simply hold
+no row for it yet. 0.25.0 ran it there as a first publish, strict under `strictPublish`, so a
+replacement or scale-out worker refused the whole version over an input that had drifted since,
+while the workers already holding it served it degraded. [inputs.md](inputs.md#4-the-binding-check)
+("Strict loads") already said placement is not strict.
+
+| Request | 0.25.0 | 0.25.1 | What to do |
+| --- | --- | --- | --- |
+| `POST …/packages` with a `contractLocation` and no `strict`, on a worker with no row for the version, when an input has drifted from that contract | `424 INPUTS_REFUSED` under `strictPublish` (on by default) | Placed and served degraded, the drifted input's sources refused (`409 SOURCE_REFUSED`), as on a worker that holds the version | Send `strict=true` on a publish that must be refused over drift |
+| `POST …/packages` with no `contractLocation` | Strict under `strictPublish` | Unchanged | Nothing |
 
 ### Materialization values (#2395)
 
@@ -321,6 +367,7 @@ manifest a 0.24.x run wrote, or rebuild under 0.24.x.
 | **[breaking]** `ManifestEntry.freshnessWindowSeconds` and `freshnessFallback` on a manifest a host binds (`manifestLocation`, a version's manifest bind) | Decided the table's window and fallback, whatever the model declared; a `freshnessFallback` of `fail` or any other value outside the enum, or a `freshnessWindowSeconds` that is not a whole number greater than zero, answered `422 MANIFEST_UNAVAILABLE` | Ignored: neither read nor refused, so such a manifest now binds. The table is held to its declaration's `freshness.window`, `freshness.fallback` and `freshness.max=` (the plan's `freshness` and `freshnessMaxSeconds`), aged from the entry's `dataAsOf`. Both fields stay in the v0 schema, marked deprecated | Declare in the model the window and fallback each table should have (on its annotation, the model file's `##` layer or `publisher.json`); a host stops sending the two fields | #2537 |
 | **[breaking]** `freshnessWindowSeconds` and `freshnessFallback` on the entries a run writes | A standalone run stamped the declared window and fallback; a host's run stamped neither | Neither writes them: an entry carries `dataAsOf` and nothing else about freshness | A client that read a table's window or fallback from a run's manifest reads the plan's `freshness` instead | #2537 |
 | `serveVerdicts` and `materializationSummary` for an extract past its bound when it declares a window and no `freshness.max=` | `serves` and `bound`, while its readers answered `409 SOURCE_REFUSED` (`load-table-expired`) | `awaiting_build`, as its readers are answered | Nothing | #2528 |
+| **[breaking]** `rowCount` on a package's data file (`GET …/packages/{packageName}/databases`, and a package's `databases`) | Always present for a file that could be read | Omitted, for every file of the package, when any model of the package carries an `#(access_filter)` or `#(authorize)` gate, or did not compile: the count is read from the raw file with no model, so no gate. The columns are still listed. The field was always optional | Read `rowCount` as optional; show nothing when it is absent | #2518 |
 
 ### Run outcomes (#2506)
 
@@ -504,6 +551,22 @@ file); with it unset or `0` nothing here changes.
   changes; a relative path, another scheme or a bucket with no `/` after it fails startup. See
   [configuration.md](configuration.md).
 
+### Input refusals that heal on their own (0.25.1)
+
+This change ships in 0.25.1, a patch, because on 0.25.0 a passing warehouse incident could refuse
+every table on a connection and keep refusing it after the warehouse recovered, until a host
+re-check, a reload or a restart. Three changes, and a fourth that keeps the version served while
+they run. No setting, route or field is added. See [inputs.md](inputs.md#4-the-binding-check).
+
+| Event | 0.25.0 | 0.25.1 | What to do |
+| --- | --- | --- | --- |
+| A read the database refuses: a revoked grant, a shared role's revoke (Snowflake's `does not exist or not authorized`, at the table, schema or database level), `permission denied` | Refused, `load-table-unreadable` or `load-table-missing`, until a host re-check | **Looser:** `load-check-incomplete`, the handle keeps its verdict; a query fails at the warehouse until the grant is back. Postgres, which answers a missing grant as a missing table, still refuses `load-table-missing` | Alert on `load-check-incomplete` in `/status` `inputFindings` if you relied on `load-table-unreadable` |
+| A schema, BigQuery dataset, database or catalog missing; a DuckDB extension that did not download; credentials not found; an httpfs 404; a remote file pattern that matched nothing; a column or a function a `.sql()` reads that does not exist | Refused, `load-table-missing`, every table on the connection | **Looser:** `load-check-incomplete` | Nothing |
+| A table that does not exist, in the database's own words for that one table | Refused at once, `load-table-missing` | Refused only if a second read, about three seconds later, still finds it missing; a table back by then (a dbt create-or-replace) is checked as read. A load that reads a missing table takes those seconds longer | Nothing |
+| A version refused for a missing table, once the table is back | Refused until a host re-check, a reload or a restart | **Heals on its own:** Publisher re-checks it on its own timer, after about two minutes, then backing off to every 30 minutes (jittered, at most two at once per environment), until it heals or unloads | A host cron of `POST …/checks {"mode":"refused"}` still works; it is no longer needed for this |
+| A re-check (route, query-time or timed) whose load fails or times out | The version was unloaded until its next request | The new copy loads beside the one served and takes its place only once loaded: a failed load leaves the version served as it was. Under a memory governor that needs RSS below the low-water mark; above it the re-check reloads in place, as in 0.25.0 | Nothing |
+| A query failing for the whole of an incident (`not authorized`, `Not found: Dataset`) | Re-checked the version once a minute | Once a minute at first, doubling while re-checks come back `load-check-incomplete`, up to every 30 minutes; reset when one completes | Nothing |
+
 ### Defaults that changed
 
 | Configured | 0.24.x | 0.25.0 | What to do | PR |
@@ -614,3 +677,19 @@ file); with it unset or `0` nothing here changes.
     or none: 0.25.0 ignores the manifest's, so declare the window and fallback in the model before
     the upgrade, and find clients that read either field from a run's manifest
     ([section 2](#response-fields)).
+23. **(0.25.1) Find model text that reads a storage destination's schema by physical name, or
+    reads at a version** ([section 1](#model-text-reads-only-its-own-packages-extracts-0251)):
+    `grep -rnE "AT \(VERSION|__x[0-9a-f]{16}__g[0-9]+|__p[0-9a-f]{8}|__g[0-9]+__[0-9a-f]{12}" --include='*.malloy' <packages>`.
+    A package that loads on 0.25.0 with a `physical-table-read-by-name` warning reads one of those
+    tables by name: on 0.25.1 that read is refused unless it is the package's own extract read
+    through its target.
+24. **(0.25.1) Find storage destinations that share a catalog with a managed connection and set no
+    `destinationSchema`, or set it to `main`** ([section 1](#model-text-reads-only-its-own-packages-extracts-0251)): 0.25.1 warns
+    `destination-builds-into-main` and leaves that destination's tables in `main` (extracts and stored tables) unprotected from other
+    packages' model text; from 0.26.0 the environment fails to load. Create a schema of the
+    destination's own and set it.
+25. **(0.25.1) Find alerts and hosts that read `load-table-unreadable`, or that run
+    `POST …/checks {"mode":"refused"}` to heal refused tables**
+    ([section 3](#input-refusals-that-heal-on-their-own-0251)): the binding check no longer reports
+    a permission denial as a refusal, only as `load-check-incomplete`, and Publisher re-checks a
+    refused table on its own timer.

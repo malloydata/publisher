@@ -13,7 +13,8 @@
  * turn (`persistedTableFor`): what is recorded is every build ID the query
  * may be substituted under, transitively, and only for what its SQL emits.
  *
- * Load-bearing: `PreparedQuery.getPreparedResult` is called directly. The
+ * Load-bearing: `PreparedQuery.getPreparedResult` is called directly
+ * (`compileFactsNow`, never the runtime's materializer). The
  * runtime's materializer drops an empty, non-strict manifest, and ignores or
  * refuses any manifest on a model without `##! experimental.persistence`
  * (`runtime.js`), either of which would record nothing and read as "reaches
@@ -22,6 +23,7 @@
  * Never throws: a failure is recorded as unknown.
  */
 
+import { compileFactsNow } from "../compile_facts";
 import type {
    InfoConnection,
    LookupConnection,
@@ -117,7 +119,8 @@ export function recordBuildIds(
       },
    });
    try {
-      prepared.getPreparedResult({
+      // An inspection: the lookups are the answer, the SQL is not.
+      compileFactsNow(prepared, {
          buildManifest: { entries, strict: false },
          connectionDigests: digests,
       });
