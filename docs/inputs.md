@@ -172,6 +172,20 @@ return the contracts as `inferredContracts` (handle, columns, types, kinds), nev
   version's environment-binding targets beside `contractLocation`.
 - **Standalone,** with no host, Publisher keeps the contract in its own `publisher.db`, per version.
 
+**A contract is read input by input.** A release reads every `formatVersion` up to its own. An
+input it cannot decode (a field or kind from a later release, a malformed entry, an input named
+twice) is left out: it compiles live, unchecked, and every other input is held to the contract.
+A contract whose `formatVersion` is later than its own compiles the whole version live. Either
+way the load reports the warning `load-contract-unreadable`, whose detail names what was left out,
+and a placement, bind or reload that names it is never refused for it, so a format change, or a
+rollback across one, refuses nothing. A location that holds no contract (nothing there, over the
+size limit, not JSON, JSON that is not a contract such as a build manifest, or a contract whose
+declared type the check cannot declare) answers 400 `CONTRACT_UNREADABLE`, as before. **"Has a
+contract"** is one rule for a stored contract and a location alike: its envelope decodes in a
+format this release reads, whatever inputs it leaves out. So a contract with an input left out is
+the version's, answered by the capture load and never captured over; one in a later format is
+none.
+
 **A contract changes only on republish, and per draft checkpoint.** Refreshing a contract is a
 republish of the same files, which makes a new version.
 
@@ -1065,7 +1079,7 @@ code upper-cased.
 | `load-import-refused`, `load-curation-refused` | error | an imported file, or `index.malloy`, is refused; a file is refused only for a compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)), never for drift | the importer (`MODEL_REFUSED`); the whole version for curation |
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
-| `load-contract-unreadable` | warn | the version's contract (a recorded location, a stored contract, the store) could not be read; cause `contract`. The version compiles live, unchecked, and is never captured again on its own | nothing |
+| `load-contract-unreadable` | warn | the version's contract (a recorded location, a stored contract, the store), or some of its inputs, could not be read; cause `contract`. What could not be read compiles live, unchecked, every other input is checked, and it is never captured again on its own | nothing |
 | `load-virtual-type-conflict` (name pending: Kyle) | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
 | `load-input-type-unchecked` | warn | a stored or captured contract is refused because a declared input's type holds a column the binding check cannot declare (a `json` column, say); names the input and the columns. The version compiles live and runs with no input checks. Remove the column from the declared type, or cast it to a type a `type:` can declare. A host's placement naming such a contract is refused with 400 | nothing |
 | `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the load's deadline, or its read failed without saying the table is gone or not permitted: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), or the error is one Publisher does not know | nothing: the handle keeps the verdict it had |

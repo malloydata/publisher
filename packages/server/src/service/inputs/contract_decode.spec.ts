@@ -6,7 +6,13 @@
 // file can declare, one entry per input, and each input's origin matches
 // its kind.
 import { describe, expect, it } from "bun:test";
-import { ContractUnreadableError, decodeContract, TypeNames } from "./contract";
+import {
+   ContractFormatNewerError,
+   ContractUnreadableError,
+   decodeContract,
+   decodeContractInputs,
+   TypeNames,
+} from "./contract";
 
 const table = (handle: string, origin = "inferred") => ({
    connectionName: "lake",
@@ -106,5 +112,51 @@ describe("a contract's type names", () => {
       ]);
       // One lookup a name: no rescan from the first suffix.
       expect(lookups).toBeLessThanOrEqual(2 * n);
+   });
+});
+
+describe("a contract decoded input by input", () => {
+   it("keeps the inputs it reads and names each it leaves out", () => {
+      const bad = { ...table("b"), kind: "a-later-kind" };
+      const { contract: kept, skipped } = decodeContractInputs(
+         contract(table("a"), bad, table("c")),
+      );
+      expect(kept.inputs.map((i) => i.handle)).toEqual(["a", "c"]);
+      expect(skipped).toEqual([
+         {
+            index: 1,
+            handle: "b",
+            connectionName: "lake",
+            why: "inputs[1].kind is not a known kind",
+         },
+      ]);
+      // The strict form, for a contract this release wrote, refuses it.
+      expect(() => decodeContract(contract(table("a"), bad))).toThrow(
+         ContractUnreadableError,
+      );
+   });
+
+   it("leaves out every entry of an input named twice", () => {
+      const { contract: kept, skipped } = decodeContractInputs(
+         contract(table("a"), table("b"), table("a")),
+      );
+      expect(kept.inputs.map((i) => i.handle)).toEqual(["b"]);
+      expect(skipped.map((s) => s.index)).toEqual([0, 2]);
+   });
+
+   it("tells a later formatVersion from a document with none", () => {
+      expect(() =>
+         decodeContractInputs({ ...contract(table("a")), formatVersion: 2 }),
+      ).toThrow(ContractFormatNewerError);
+      for (const formatVersion of [0, 1.5, "1", undefined]) {
+         let thrown: unknown;
+         try {
+            decodeContractInputs({ ...contract(table("a")), formatVersion });
+         } catch (e) {
+            thrown = e;
+         }
+         expect(thrown).toBeInstanceOf(ContractUnreadableError);
+         expect(thrown).not.toBeInstanceOf(ContractFormatNewerError);
+      }
    });
 });

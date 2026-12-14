@@ -505,165 +505,268 @@ const MAX_HANDLE_LENGTH = 4096;
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
 
 /**
- * `raw` as a {@link VersionContract}, or {@link ContractUnreadableError}.
- * A contract is the host's to keep, so everything it carries is checked
- * before use: each input's handle, and that its schema is the relation its
- * kind, handle, connection and SQL name, with no field expression. A load
- * still answers only the read the compile asks for (`contract_schemas.ts`).
+ * A contract in a format later than this release's: recognisably a contract
+ * (an object with a whole-number `formatVersion`), but one whose every part
+ * may mean what this release cannot read. A load compiles it live with a
+ * warning, never refused (docs/inputs.md, §2).
  */
-export function decodeContract(raw: unknown): VersionContract {
+export class ContractFormatNewerError extends ContractUnreadableError {}
+
+/** One input of a contract that {@link decodeContractInputs} left out, and why. */
+export interface SkippedContractInput {
+   /** Its place in the contract's `inputs`. */
+   index: number;
+   /** Its handle and connection, when the entry names them. */
+   handle?: string;
+   connectionName?: string;
+   why: string;
+}
+
+/** A contract decoded input by input: the inputs that decoded, and those left out. */
+export interface DecodedContract {
+   contract: VersionContract;
+   skipped: SkippedContractInput[];
+}
+
+/** Whether `value` is one line of text short enough to be a handle. */
+function isHandleText(value: unknown): value is string {
+   return (
+      typeof value === "string" &&
+      value.length > 0 &&
+      value.length <= MAX_HANDLE_LENGTH &&
+      !CONTROL_CHARACTER.test(value)
+   );
+}
+
+/**
+ * Why input `i` of a contract cannot be read, or undefined when it can. A
+ * contract is the host's to keep, so everything it carries is checked before
+ * use: the input's handle, and that its schema is the relation its kind,
+ * handle, connection and SQL name, with no field expression. Throws
+ * {@link ContractTypeUncheckedError} for a declared type the check cannot
+ * declare, which refuses the whole contract (docs/inputs.md, decided
+ * 2026-12-12). A declared input's columns are rewritten from its type.
+ */
+function inputProblem(input: unknown, i: number): string | undefined {
+   if (!isRecord(input)) return `inputs[${i}] is not an object`;
+   const x = input;
+   if (typeof x.connectionName !== "string" || typeof x.handle !== "string") {
+      return `inputs[${i}] names no connection and handle`;
+   }
+   if (x.kind !== "table" && x.kind !== "virtual" && x.kind !== "sql") {
+      return `inputs[${i}].kind is not a known kind`;
+   }
+   if (x.origin !== "declared" && x.origin !== "inferred") {
+      return `inputs[${i}].origin is not a known origin`;
+   }
+   // As a capture writes it: a virtual() handle's type is declared, a
+   // table's and a .sql() output's inferred. Another origin would send
+   // the input to the other check.
+   if ((x.kind === "virtual") !== (x.origin === "declared")) {
+      return `inputs[${i}].origin is ${String(x.origin)}, which a ${String(x.kind)} input never is`;
+   }
+   if (
+      !Array.isArray(x.columns) ||
+      !x.columns.every(
+         (c) =>
+            isRecord(c) &&
+            typeof c.name === "string" &&
+            typeof c.type === "string" &&
+            (c.nativeType === undefined ||
+               rawTypeRefusal(c.nativeType) === undefined) &&
+            (c.numberKind === undefined || isNumberKind(c.numberKind)),
+      )
+   ) {
+      return `inputs[${i}].columns is not a list of named, typed columns`;
+   }
+   if (x.kind !== "virtual" && !isRecord(x.schema)) {
+      return `inputs[${i}] has no schema`;
+   }
+   if (
+      x.schema !== undefined &&
+      !(
+         isRecord(x.schema) &&
+         Array.isArray(x.schema.fields) &&
+         x.schema.fields.every((f) => isRecord(f) && typeof f.name === "string")
+      )
+   ) {
+      return `inputs[${i}].schema is not a schema with named fields`;
+   }
+   const handle = x.handle;
+   // A handle is one line of text; a table's is its path.
+   if (!isHandleText(handle)) return `inputs[${i}].handle is not a handle`;
+   const schema = x.schema as Record<string, unknown> | undefined;
+   if (x.kind === "table") {
+      const why = schemaRefusal(schema, "table");
+      if (why) return `inputs[${i}].schema: ${why}`;
+      if (
+         schema?.tablePath !== handle ||
+         schema.connection !== x.connectionName
+      ) {
+         return `inputs[${i}].schema is not the table its handle and connection name`;
+      }
+      return undefined;
+   }
+   if (x.kind === "sql") {
+      const why = schemaRefusal(schema, "sql_select");
+      if (why) return `inputs[${i}].schema: ${why}`;
+      if (
+         !handle.startsWith("sql:") ||
+         typeof x.selectStr !== "string" ||
+         x.selectStr.length === 0 ||
+         schema?.selectStr !== x.selectStr ||
+         schema.connection !== x.connectionName
+      ) {
+         return `inputs[${i}].schema is not the .sql() output its SQL and connection name`;
+      }
+      return undefined;
+   }
+   if (
+      schema !== undefined &&
+      (Object.keys(schema).some((k) => k !== "fields") ||
+         declaredFieldsRefusal(schema.fields) !== undefined)
+   ) {
+      return `inputs[${i}].schema is not a declared type's columns`;
+   }
+   if (x.selectStr !== undefined) {
+      return `inputs[${i}] is a virtual() handle with SQL`;
+   }
+   // The check file declares each column again: one no type text
+   // declares would go unchecked.
+   const unrenderable = ((schema?.fields ?? []) as SchemaField[])
+      .filter(
+         (f) =>
+            !(f.type === "sql native" && typeof f.rawType === "string") &&
+            typeText(f) === undefined,
+      )
+      .map((f) => String(f.name));
+   if (unrenderable.length > 0) {
+      throw new ContractTypeUncheckedError(
+         `The contract is unreadable: inputs[${i}] declares ${unrenderable.join(", ")} with a type the binding check cannot declare`,
+         {
+            connectionName: x.connectionName,
+            handle,
+            fields: unrenderable,
+         },
+      );
+   }
+   // A declared input's columns are its type's: read from its fields, so a
+   // list that says otherwise cannot drop a column from the checks the
+   // check file makes.
+   if (schema !== undefined) {
+      x.columns = (schema.fields as SchemaField[])
+         .map((f) => contractColumnOf(f))
+         .filter((c): c is ContractColumn => c !== undefined);
+   }
+   return undefined;
+}
+
+/**
+ * `raw` decoded input by input (docs/inputs.md, §2): an input this release
+ * cannot read is left out, with why, and the rest are kept, so a load
+ * compiles the one left out live, unchecked, and holds the rest to their
+ * contract. An input named twice is left out each time: neither entry is
+ * the input's one baseline. Throws {@link ContractUnreadableError} only
+ * when the contract as a whole cannot be read: not an object, no
+ * `formatVersion`, no `capturedAt` or no `inputs` list;
+ * {@link ContractFormatNewerError} for a `formatVersion` later than this
+ * release's; and {@link ContractTypeUncheckedError} for a declared type the
+ * check cannot declare.
+ */
+export function decodeContractInputs(raw: unknown): DecodedContract {
    const fail = (why: string): never => {
       throw new ContractUnreadableError(`The contract is unreadable: ${why}`);
    };
    if (!isRecord(raw)) fail("it is not an object");
    const r = raw as Record<string, unknown>;
-   if (r.formatVersion !== CONTRACT_FORMAT_VERSION) {
-      fail("formatVersion is not a supported version");
+   // Every format up to this release's. A later one may say what this
+   // release cannot read anywhere in it: a contract still, read as none.
+   if (
+      typeof r.formatVersion !== "number" ||
+      !Number.isInteger(r.formatVersion) ||
+      r.formatVersion < 1
+   ) {
+      fail("it has no formatVersion");
+   }
+   if ((r.formatVersion as number) > CONTRACT_FORMAT_VERSION) {
+      throw new ContractFormatNewerError(
+         `The contract is unreadable: its formatVersion is later than this release reads (up to ${CONTRACT_FORMAT_VERSION})`,
+      );
    }
    if (typeof r.capturedAt !== "string") fail("capturedAt is not a string");
    if (!Array.isArray(r.inputs)) fail("inputs is not an array");
+   const skipped: SkippedContractInput[] = [];
+   const kept: { index: number; input: InputContract; identity: string }[] = [];
+   const count = new Map<string, number>();
+   for (const [index, input] of (r.inputs as unknown[]).entries()) {
+      const why = inputProblem(input, index);
+      // Named only by text that reads as a handle: what is quoted back
+      // from the contract is no more than a finding names anyway.
+      const named =
+         isRecord(input) &&
+         isHandleText(input.handle) &&
+         isHandleText(input.connectionName)
+            ? { handle: input.handle, connectionName: input.connectionName }
+            : {};
+      if (why !== undefined) {
+         skipped.push({ index, ...named, why });
+         continue;
+      }
+      const x = input as InputContract;
+      const identity = readKey(x.connectionName, x.kind, x.handle);
+      count.set(identity, (count.get(identity) ?? 0) + 1);
+      kept.push({ index, input: x, identity });
+   }
    // One entry per input: the check, the inputs answer and the contract's
    // schema answers must agree on its baseline.
-   const seen = new Set<string>();
-   for (const [i, input] of (r.inputs as unknown[]).entries()) {
-      if (!isRecord(input)) fail(`inputs[${i}] is not an object`);
-      const x = input as Record<string, unknown>;
-      if (
-         typeof x.connectionName !== "string" ||
-         typeof x.handle !== "string"
-      ) {
-         fail(`inputs[${i}] names no connection and handle`);
-      }
-      if (x.kind !== "table" && x.kind !== "virtual" && x.kind !== "sql") {
-         fail(`inputs[${i}].kind is not a known kind`);
-      }
-      if (x.origin !== "declared" && x.origin !== "inferred") {
-         fail(`inputs[${i}].origin is not a known origin`);
-      }
-      // As a capture writes it: a virtual() handle's type is declared, a
-      // table's and a .sql() output's inferred. Another origin would send
-      // the input to the other check.
-      if ((x.kind === "virtual") !== (x.origin === "declared")) {
-         fail(
-            `inputs[${i}].origin is ${String(x.origin)}, which a ${String(x.kind)} input never is`,
-         );
-      }
-      if (
-         !Array.isArray(x.columns) ||
-         !x.columns.every(
-            (c) =>
-               isRecord(c) &&
-               typeof c.name === "string" &&
-               typeof c.type === "string" &&
-               (c.nativeType === undefined ||
-                  rawTypeRefusal(c.nativeType) === undefined) &&
-               (c.numberKind === undefined || isNumberKind(c.numberKind)),
-         )
-      ) {
-         fail(`inputs[${i}].columns is not a list of named, typed columns`);
-      }
-      if (x.kind !== "virtual" && !isRecord(x.schema)) {
-         fail(`inputs[${i}] has no schema`);
-      }
-      if (
-         x.schema !== undefined &&
-         !(
-            isRecord(x.schema) &&
-            Array.isArray(x.schema.fields) &&
-            x.schema.fields.every(
-               (f) => isRecord(f) && typeof f.name === "string",
-            )
-         )
-      ) {
-         fail(`inputs[${i}].schema is not a schema with named fields`);
-      }
-      const handle = x.handle as string;
-      const identity = readKey(
-         x.connectionName as string,
-         x.kind as InputKind,
-         handle,
-      );
-      if (seen.has(identity)) {
-         fail(
-            `inputs[${i}] names input ${handle} on ${String(x.connectionName)} twice`,
-         );
-      }
-      seen.add(identity);
-      // A handle is one line of text; a table's is its path.
-      if (
-         handle.length === 0 ||
-         handle.length > MAX_HANDLE_LENGTH ||
-         CONTROL_CHARACTER.test(handle)
-      ) {
-         fail(`inputs[${i}].handle is not a handle`);
-      }
-      const schema = x.schema as Record<string, unknown> | undefined;
-      if (x.kind === "table") {
-         const why = schemaRefusal(schema, "table");
-         if (why) fail(`inputs[${i}].schema: ${why}`);
-         if (
-            schema?.tablePath !== handle ||
-            schema.connection !== x.connectionName
-         ) {
-            fail(
-               `inputs[${i}].schema is not the table its handle and connection name`,
-            );
-         }
-      } else if (x.kind === "sql") {
-         const why = schemaRefusal(schema, "sql_select");
-         if (why) fail(`inputs[${i}].schema: ${why}`);
-         if (
-            !handle.startsWith("sql:") ||
-            typeof x.selectStr !== "string" ||
-            x.selectStr.length === 0 ||
-            schema?.selectStr !== x.selectStr ||
-            schema.connection !== x.connectionName
-         ) {
-            fail(
-               `inputs[${i}].schema is not the .sql() output its SQL and connection name`,
-            );
-         }
+   const inputs: InputContract[] = [];
+   for (const k of kept) {
+      if (count.get(k.identity)! > 1) {
+         skipped.push({
+            index: k.index,
+            handle: k.input.handle,
+            connectionName: k.input.connectionName,
+            why: `inputs[${k.index}] names input ${k.input.handle} on ${k.input.connectionName} twice`,
+         });
       } else {
-         if (
-            schema !== undefined &&
-            (Object.keys(schema).some((k) => k !== "fields") ||
-               declaredFieldsRefusal(schema.fields) !== undefined)
-         ) {
-            fail(`inputs[${i}].schema is not a declared type's columns`);
-         }
-         if (x.selectStr !== undefined) {
-            fail(`inputs[${i}] is a virtual() handle with SQL`);
-         }
-         // The check file declares each column again: one no type text
-         // declares would go unchecked.
-         const unrenderable = ((schema?.fields ?? []) as SchemaField[])
-            .filter(
-               (f) =>
-                  !(f.type === "sql native" && typeof f.rawType === "string") &&
-                  typeText(f) === undefined,
-            )
-            .map((f) => String(f.name));
-         if (unrenderable.length > 0) {
-            throw new ContractTypeUncheckedError(
-               `The contract is unreadable: inputs[${i}] declares ${unrenderable.join(", ")} with a type the binding check cannot declare`,
-               {
-                  connectionName: x.connectionName as string,
-                  handle,
-                  fields: unrenderable,
-               },
-            );
-         }
-         // A declared input's columns are its type's: read from its
-         // fields, so a list that says otherwise cannot drop a column
-         // from the checks the check file makes.
-         if (schema !== undefined) {
-            x.columns = (schema.fields as SchemaField[])
-               .map((f) => contractColumnOf(f))
-               .filter((c): c is ContractColumn => c !== undefined);
-         }
+         inputs.push(k.input);
       }
    }
-   return raw as VersionContract;
+   skipped.sort((a, b) => a.index - b.index);
+   return {
+      contract: { ...(r as unknown as VersionContract), inputs },
+      skipped,
+   };
+}
+
+/**
+ * `raw` as a {@link VersionContract}, or {@link ContractUnreadableError}
+ * when any of it cannot be read: for a contract this release wrote, a
+ * capture's own and what crosses the package-load worker. A contract read
+ * from a store or a host's location is decoded by
+ * {@link decodeContractInputs}, which keeps what it can read.
+ */
+export function decodeContract(raw: unknown): VersionContract {
+   const { contract, skipped } = decodeContractInputs(raw);
+   if (skipped.length > 0) {
+      throw new ContractUnreadableError(
+         `The contract is unreadable: ${skipped[0].why}`,
+      );
+   }
+   return contract;
+}
+
+/** `skipped` as one line, for a finding's `detail.reason` and a log. */
+export function skippedInputsText(
+   skipped: readonly SkippedContractInput[],
+): string {
+   return skipped
+      .map((s) =>
+         s.handle !== undefined && s.connectionName !== undefined
+            ? `${s.handle} on ${s.connectionName} (${s.why})`
+            : s.why,
+      )
+      .join("; ");
 }
 
 /**
@@ -712,6 +815,12 @@ export interface PackageLoadInputs {
     */
    unreadable?: string;
    /**
+    * With `contract`, the inputs of the contract this release could not
+    * decode: each compiles live, unchecked, and the load reports
+    * `load-contract-unreadable` naming them; the rest are held to it.
+    */
+   skippedInputs?: SkippedContractInput[];
+   /**
     * The verdicts of the copy this load replaces: a handle whose check does
     * not finish keeps its verdict (docs/inputs.md, decided 2026-12-12).
     */
@@ -757,14 +866,18 @@ export function contractForms(contract: VersionContract): ContractForms {
    };
 }
 
-/** The machine form a host's stored {@link ContractForms} holds, or {@link ContractUnreadableError}. */
-export function decodeContractForms(raw: unknown): VersionContract {
+/**
+ * The machine form a host's stored {@link ContractForms} holds, decoded
+ * input by input ({@link decodeContractInputs}), or
+ * {@link ContractUnreadableError} when it holds none this release reads.
+ */
+export function decodeContractForms(raw: unknown): DecodedContract {
    if (!isRecord(raw) || !("schema" in raw)) {
       throw new ContractUnreadableError(
          "The contract is unreadable: it is not an object with a `schema` (the machine form)",
       );
    }
-   return decodeContract(raw.schema);
+   return decodeContractInputs(raw.schema);
 }
 
 /**

@@ -15,9 +15,11 @@ import * as path from "path";
 import { fileURLToPath } from "url";
 import { LocationTooLargeError, readLocationBounded } from "../materialization";
 import {
+   ContractFormatNewerError,
    ContractUnreadableError,
    decodeContractForms,
-   type VersionContract,
+   type DecodedContract,
+   type PackageLoadInputs,
 } from "./contract";
 
 /** What a `contractLocation` that is refused is told it may be. */
@@ -251,10 +253,28 @@ export async function assertContractLocationAllowed(
    return refuse("is outside where this server keeps versions' files");
 }
 
-/** The machine form of the contract at `location`; throws when it cannot be read or is not one. */
+/**
+ * What a host's contract location held: the contract decoded input by input
+ * (`skipped` names each input this release could not read, which compiles
+ * live), or, for a contract in a later format than this release reads, why,
+ * and the version compiles live, unchecked, with a warning (docs/inputs.md,
+ * §2).
+ */
+export type LocationContract =
+   | (DecodedContract & { undecodable?: undefined })
+   | { undecodable: string; contract?: undefined };
+
+/**
+ * The contract at `location`. Throws {@link ContractLocationUnreadableError}
+ * (400) when nothing usable is there: no object, one over the size limit,
+ * bytes that are not UTF-8 JSON, JSON that is not a contract, or a contract
+ * whose declared type the check cannot declare; and a plain error (500) for
+ * a read that failed otherwise. A contract in a later format is answered,
+ * never thrown (see {@link LocationContract}).
+ */
 export async function readContractLocation(
    location: string,
-): Promise<VersionContract> {
+): Promise<LocationContract> {
    let bytes: Uint8Array;
    try {
       bytes = await readLocationBounded(location, {
@@ -279,23 +299,35 @@ export async function readContractLocation(
          { cause: error },
       );
    }
-   let text: string;
+   let parsed: unknown;
    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      parsed = JSON.parse(
+         new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      );
    } catch {
       throw new ContractLocationUnreadableError(
-         `The contract at ${location} is unusable: it is not UTF-8 text`,
+         `The contract at ${location} is unusable: it is not UTF-8 JSON`,
       );
    }
    try {
-      return decodeContractForms(JSON.parse(text));
+      return decodeContractForms(parsed);
    } catch (error) {
+      // A contract in a later format (a format change, a rollback across
+      // one): the version compiles live and says so, on every worker alike,
+      // never refused.
+      if (error instanceof ContractFormatNewerError) {
+         return {
+            undecodable: `The contract at ${location} is unusable: ${error.message}`,
+         };
+      }
+      // Anything else is no contract this server can use: JSON that is not
+      // one, or one whose declared type the check cannot declare. The
+      // decode's error rides along, so a later load can tell an unchecked
+      // declared type from another unreadable contract.
       const why =
          error instanceof ContractUnreadableError
             ? error.message
-            : "it is not JSON";
-      // The decode's error rides along, so a later load can tell an
-      // unchecked declared type from another unreadable contract.
+            : "it is not a contract";
       throw Object.assign(
          new ContractLocationUnreadableError(
             `The contract at ${location} is unusable: ${why}`,
@@ -303,6 +335,23 @@ export async function readContractLocation(
          { cause: error },
       );
    }
+}
+
+/**
+ * What a load is told of a host's contract: the inputs that decoded, each
+ * one left out named (it compiles live, with `load-contract-unreadable`),
+ * or, for a contract in a later format, nothing to load with, and the
+ * version compiles live, unchecked, with the same warning. Never a capture:
+ * a worker never infers a host's contract.
+ */
+export function contractLoadInputs(read: LocationContract): PackageLoadInputs {
+   if (read.contract !== undefined) {
+      return {
+         contract: read.contract,
+         ...(read.skipped.length > 0 ? { skippedInputs: read.skipped } : {}),
+      };
+   }
+   return { capture: false, unreadable: read.undecodable };
 }
 
 /** How long a contract read may take: as long as a build manifest's. */

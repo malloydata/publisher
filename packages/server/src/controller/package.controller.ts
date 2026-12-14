@@ -5,7 +5,10 @@ import {
    statusFinding,
    strictPublishDefault,
 } from "../service/inputs/binding_check";
-import { requestContractLocation } from "../service/inputs/contract_location";
+import {
+   contractLoadInputs,
+   requestContractLocation,
+} from "../service/inputs/contract_location";
 import {
    type BindingRecord,
    parseBindingRecord,
@@ -683,10 +686,13 @@ export class PackageController {
       // The request's own fields, refused as a versioned publish refuses them.
       const { contractLocation, bindingRecord } = versionedPublishFields(body);
       // A host's contract, loaded with as the publish would (docs/inputs.md,
-      // §2): one that holds no contract fails the dry run as it fails the
-      // publish.
-      const contract = contractLocation
-         ? await environment.readContractLocationFor(contractLocation)
+      // §2): a location with nothing usable there fails the dry run as it
+      // fails the publish, and one this release cannot decode, in part or
+      // whole, compiles that part live, with a warning.
+      const contractInputs = contractLocation
+         ? contractLoadInputs(
+              await environment.readContractLocationFor(contractLocation),
+           )
          : undefined;
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";
@@ -724,7 +730,7 @@ export class PackageController {
                },
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
-               ...(contract ? { inputs: { contract } } : {}),
+               ...(contractInputs ? { inputs: contractInputs } : {}),
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.

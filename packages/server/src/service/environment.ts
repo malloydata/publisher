@@ -9,15 +9,16 @@ import {
    contractForms,
    contractsMalloyText,
    ContractTypeUncheckedError,
-   decodeContract,
+   decodeContractInputs,
    inferredContractsOf,
    inputRowsOf,
    type PackageLoadInputs,
-   type VersionContract,
 } from "./inputs/contract";
 import {
    assertContractLocationAllowed,
+   contractLoadInputs,
    readContractLocation,
+   type LocationContract,
 } from "./inputs/contract_location";
 import {
    inputCheckMode,
@@ -4365,7 +4366,7 @@ export class Environment {
     */
    public async readContractLocationFor(
       location: string,
-   ): Promise<VersionContract> {
+   ): Promise<LocationContract> {
       const resolved = await assertContractLocationAllowed(location, {
          storageRoot: this.environmentPath,
          roots: settings.get("contractLocationRoots"),
@@ -4502,9 +4503,11 @@ export class Environment {
          Boolean(stored?.contract) && decodesAsContract(stored!.contract!);
       // So is a recorded location that cannot be read now (decided item 26):
       // the version compiles live, unchecked, until this load captures it.
+      // One this release cannot decode at all (a newer format) is no
+      // contract either.
       const locationReadable = stored?.contractLocation
          ? await this.readContractLocationFor(stored.contractLocation).then(
-              () => true,
+              (read) => read.contract !== undefined,
               () => false,
            )
          : false;
@@ -4520,7 +4523,9 @@ export class Environment {
          storedReadable &&
          stored!.contentHash === version.contentHash
       ) {
-         const contract = decodeContract(JSON.parse(stored!.contract!));
+         const { contract } = decodeContractInputs(
+            JSON.parse(stored!.contract!),
+         );
          return {
             inferredContracts: inferredContractsOf(contract),
             inputs: inputRowsOf(contract),
@@ -4671,11 +4676,14 @@ export class Environment {
    ): Promise<{ load: PackageLoadInputs; location?: string }> {
       // One the request names is the caller's: refused (400) when it is not
       // allowed or holds no contract, whatever the store holds.
+      // One that holds a contract this release cannot decode, in part or
+      // whole, compiles what it cannot read live, with a warning: a format
+      // change, or a rollback across one, never refuses a placement.
       if (contractLocation !== undefined) {
          return {
-            load: {
-               contract: await this.readContractLocationFor(contractLocation),
-            },
+            load: contractLoadInputs(
+               await this.readContractLocationFor(contractLocation),
+            ),
             location: contractLocation,
          };
       }
@@ -4705,9 +4713,9 @@ export class Environment {
       if (recorded !== undefined) {
          try {
             return {
-               load: {
-                  contract: await this.readContractLocationFor(recorded),
-               },
+               load: contractLoadInputs(
+                  await this.readContractLocationFor(recorded),
+               ),
                location: recorded,
             };
          } catch (error) {
@@ -4740,8 +4748,14 @@ export class Environment {
             stored.contentHash === version.contentHash)
       ) {
          try {
+            const { contract, skipped } = decodeContractInputs(
+               JSON.parse(stored.contract),
+            );
             return {
-               load: { contract: decodeContract(JSON.parse(stored.contract)) },
+               load: {
+                  contract,
+                  ...(skipped.length > 0 ? { skippedInputs: skipped } : {}),
+               },
             };
          } catch (error) {
             const unchecked =
@@ -8937,10 +8951,18 @@ const QUERY_RECHECK_INTERVAL_MS = 60_000;
  */
 const MAX_SUPERSEDED_COMPILES = 3;
 
-/** Whether `stored` (a stored contract's JSON) reads as a contract. */
+/**
+ * Whether `stored` (a stored contract's JSON) is a contract, by the rule a
+ * load reads one with (`decodeContractInputs`): its envelope decodes in a
+ * format this release reads, whatever inputs it leaves out. A contract with
+ * some inputs left out is still the version's contract, so it is never
+ * captured over; a later format, or a declared type the check cannot
+ * declare, is none. A host's location is held to the same rule
+ * (`readContractLocation`).
+ */
 function decodesAsContract(stored: string): boolean {
    try {
-      decodeContract(JSON.parse(stored));
+      decodeContractInputs(JSON.parse(stored));
       return true;
    } catch {
       return false;

@@ -868,8 +868,8 @@ describe("a version's input contract, behind a host", () => {
       it("on a manifest bind", async () => {
          const env = await newEnvironment();
          await publish(env, source("1.0.0"));
-         const bad = path.join(envPath, "bind-not-a-contract.json");
-         fs.writeFileSync(bad, JSON.stringify({ hello: "world" }));
+         const bad = path.join(envPath, "bind-not-json.json");
+         fs.writeFileSync(bad, "not json");
          const error = await env
             .getVersionService()!
             .setManifest(PKG, "1.0.0", null, bad)
@@ -913,9 +913,9 @@ describe("a version's input contract, behind a host", () => {
       });
    });
 
-   it("refuses a contractLocation that holds no contract", async () => {
-      const bad = path.join(envPath, "not-a-contract.json");
-      fs.writeFileSync(bad, JSON.stringify({ hello: "world" }));
+   it("refuses a contractLocation that holds no JSON", async () => {
+      const bad = path.join(envPath, "not-json.json");
+      fs.writeFileSync(bad, "{ not json");
       const env = await newEnvironment();
       await expect(publish(env, source("1.0.0"), bad)).rejects.toBeInstanceOf(
          BadRequestError,
@@ -1301,7 +1301,9 @@ describe("where a contractLocation may point", () => {
       fs.symlinkSync(inside, link);
       const reads = spyOn(locations, "readContractLocation");
       try {
-         expect((await env.readContractLocationFor(link)).inputs.length).toBe(
+         expect(
+            (await env.readContractLocationFor(link)).contract!.inputs.length,
+         ).toBe(
             forms.schema.inputs instanceof Array
                ? (forms.schema.inputs as unknown[]).length
                : 0,
@@ -1312,6 +1314,196 @@ describe("where a contractLocation may point", () => {
       } finally {
          reads.mockRestore();
       }
+   });
+});
+
+// A contract is decoded input by input (docs/inputs.md, §2): a format
+// change, or a rollback across one, compiles what this release cannot read
+// live, with a warning, and never refuses a placement.
+describe("a contract this release cannot fully decode", () => {
+   /** A package over two CSV tables in its own folder. */
+   function twoTables(version: string): string {
+      const dir = path.join(root, "sources", `two-${version}`);
+      writePackageFiles(
+         dir,
+         {
+            "data/a.csv": "id,label\n1,a\n",
+            "data/b.csv": "id,label\n1,b\n",
+            "model.malloy": [
+               "source: a is duckdb.table('data/a.csv')",
+               "source: b is duckdb.table('data/b.csv')",
+               "",
+            ].join("\n"),
+         },
+         { manifest: { name: PKG, version } },
+      );
+      return dir;
+   }
+
+   /** Version 1.0.0's captured contract, changed by `edit`, at a location. */
+   async function hostContract(
+      env: Environment,
+      edit: (schema: Record<string, unknown>) => void,
+   ): Promise<string> {
+      const forms = (await publish(env, twoTables("1.0.0"))).inputsAnswer()
+         .contract!;
+      const schema = structuredClone(forms.schema);
+      edit(schema);
+      const located = path.join(envPath, "host-contract.json");
+      fs.writeFileSync(located, JSON.stringify({ ...forms, schema }));
+      return located;
+   }
+
+   /** The input whose handle is table `file` (a handle is the quoted path). */
+   const inputOf = (schema: Record<string, unknown>, file: string) =>
+      (schema.inputs as Record<string, unknown>[]).find(
+         (i) => i.handle === `'${file}'`,
+      )!;
+   const handles = (pkg: Package) =>
+      pkg.getInputContract()?.inputs.map((i) => i.handle);
+
+   it("publishes a placement naming a contract of an unknown formatVersion live, with a warning, not 400", async () => {
+      const env = await newEnvironment();
+      const located = await hostContract(env, (schema) => {
+         schema.formatVersion = 2;
+      });
+      const placed = await publish(env, twoTables("2.0.0"), located);
+      expect(placed.getInputContract()).toBeUndefined();
+      expect(placed.capturedInputContract()).toBe(false);
+      const findings = placed.getInputFindings();
+      expect(findings.map((f) => f.code)).toEqual(["load-contract-unreadable"]);
+      expect(findings[0].severity).toBe("warn");
+      expect(String(findings[0].detail?.reason)).toContain("formatVersion");
+   });
+
+   it("refuses a placement naming JSON that is not a contract, or a build manifest, with 400 CONTRACT_UNREADABLE", async () => {
+      const env = await newEnvironment();
+      for (const [name, body] of [
+         ["empty.json", {}],
+         ["hello.json", { hello: "world" }],
+         ["manifest.json", { builtAt: "2026-01-01T00:00:00Z", entries: {} }],
+         ["no-format.json", { schema: { capturedAt: "x", inputs: [] } }],
+      ] as const) {
+         const bad = path.join(envPath, name);
+         fs.writeFileSync(bad, JSON.stringify(body));
+         const error = await publish(env, twoTables("2.0.0"), bad).catch(
+            (e: unknown) => e,
+         );
+         const answer = internalErrorToHttpError(error as Error, {
+            log: false,
+         });
+         expect(answer.status).toBe(400);
+         expect(answer.json.reason).toBe("CONTRACT_UNREADABLE");
+      }
+   });
+
+   it("refuses a placement naming a contract whose declared type the check cannot declare, as 0.25 did", async () => {
+      const env = await newEnvironment();
+      const forms = (await publish(env, twoTables("1.0.0"))).inputsAnswer()
+         .contract!;
+      const schema = structuredClone(forms.schema) as Record<string, unknown>;
+      (schema.inputs as unknown[]).push({
+         connectionName: "duckdb",
+         handle: "events",
+         kind: "virtual",
+         origin: "declared",
+         columns: [],
+         schema: { fields: [{ name: "payload", type: "json" }] },
+      });
+      const located = path.join(envPath, "unchecked-contract.json");
+      fs.writeFileSync(located, JSON.stringify({ ...forms, schema }));
+      const error = await publish(env, twoTables("2.0.0"), located).catch(
+         (e: unknown) => e,
+      );
+      const answer = internalErrorToHttpError(error as Error, { log: false });
+      expect(answer.status).toBe(400);
+      expect(answer.json.reason).toBe("CONTRACT_UNREADABLE");
+      expect(String(answer.json.message)).toContain("payload");
+   });
+
+   it("compiles one input it cannot decode live and holds the rest to the contract", async () => {
+      const env = await newEnvironment();
+      const located = await hostContract(env, (schema) => {
+         inputOf(schema, "data/b.csv").kind = "a-kind-from-a-later-release";
+      });
+      const placed = await publish(env, twoTables("2.0.0"), located);
+      expect(handles(placed)).toEqual(["'data/a.csv'"]);
+      const findings = placed.getInputFindings();
+      expect(findings.map((f) => f.code)).toEqual(["load-contract-unreadable"]);
+      expect(findings[0].message).toMatch(/^One input of/);
+      expect(String(findings[0].detail?.reason)).toContain("b.csv");
+      // Both tables drift: the input it kept is checked, and refused; the
+      // one it left out compiles live, unchecked.
+      for (const t of ["a", "b"]) {
+         fs.writeFileSync(
+            path.join(envPath, PKG, "2.0.0", "data", `${t}.csv`),
+            "id\n1\n",
+         );
+      }
+      const restarted = await version(await newEnvironment(), "2.0.0");
+      const missing = restarted
+         .getInputFindings()
+         .filter((f) => f.code === "load-type-field-missing");
+      expect(missing.map((f) => f.location?.sourceName)).toEqual(["a"]);
+   });
+
+   it("leaves out only the input whose schema carries a field from a newer format", async () => {
+      const env = await newEnvironment();
+      const located = await hostContract(env, (schema) => {
+         const b = inputOf(schema, "data/b.csv") as {
+            schema: { fields: Record<string, unknown>[] };
+         };
+         b.schema.fields[0].aFieldFromALaterRelease = true;
+      });
+      const placed = await publish(env, twoTables("2.0.0"), located);
+      expect(handles(placed)).toEqual(["'data/a.csv'"]);
+      expect(placed.getInputFindings().map((f) => f.code)).toEqual([
+         "load-contract-unreadable",
+      ]);
+   });
+
+   it("counts a stored contract with an input left out as the version's: a capture load answers it and writes nothing", async () => {
+      await publish(await newEnvironment(), twoTables("1.0.0"));
+      const row = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
+      const stored = JSON.parse(row!.contract!) as Record<string, unknown>;
+      inputOf(stored, "data/a.csv").kind = "a-kind-from-a-later-release";
+      await db.run(
+         `UPDATE version_contracts SET contract = ?
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [JSON.stringify(stored), ENV_ID, PKG, "1.0.0"],
+      );
+      const env = await newEnvironment();
+      const version = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const writes = spyOn(store, "putCapturedVersionContract");
+      try {
+         const answer = await env.captureVersionContract(PKG, version);
+         expect(
+            (answer.contract?.schema.inputs as { handle: string }[]).map(
+               (i) => i.handle,
+            ),
+         ).toEqual(["'data/b.csv'"]);
+         expect(writes).not.toHaveBeenCalled();
+      } finally {
+         writes.mockRestore();
+      }
+   });
+
+   it("keeps the inputs of a stored contract it can read", async () => {
+      await publish(await newEnvironment(), twoTables("1.0.0"));
+      const row = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
+      const stored = JSON.parse(row!.contract!) as Record<string, unknown>;
+      inputOf(stored, "data/a.csv").origin = "an-origin-from-a-later-release";
+      await db.run(
+         `UPDATE version_contracts SET contract = ?
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [JSON.stringify(stored), ENV_ID, PKG, "1.0.0"],
+      );
+      const restarted = await version(await newEnvironment(), "1.0.0");
+      expect(handles(restarted)).toEqual(["'data/b.csv'"]);
+      expect(restarted.capturedInputContract()).toBe(false);
+      expect(restarted.getInputFindings().map((f) => f.code)).toEqual([
+         "load-contract-unreadable",
+      ]);
    });
 });
 

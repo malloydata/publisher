@@ -10,7 +10,6 @@ import { MalloyConfig } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { BadRequestError } from "../../errors";
 import { Package } from "../package";
 import {
    usePackageLoadPool,
@@ -20,6 +19,7 @@ import { setInputCheckModeForTests } from "./binding_check";
 import {
    ContractUnreadableError,
    decodeContract,
+   skippedInputsText,
    type InputContract,
    type PackageLoadInputs,
    type VersionContract,
@@ -131,7 +131,10 @@ describe("a stored contract's decoder", () => {
    }
 });
 
-describe("an unusable contract's 400", () => {
+// A contract that decodes in part or not at all is answered, never refused
+// (docs/inputs.md, §2): what the load's warning says of it is the server's
+// own words, never the file's.
+describe("an unusable contract's warning", () => {
    const MARKER = "MARKER_7f3a_from_the_file";
    const cases: [string, () => unknown][] = [
       [
@@ -174,12 +177,18 @@ describe("an unusable contract's 400", () => {
             `bad-${label.replace(/\W+/g, "_")}.json`,
          );
          fs.writeFileSync(file, JSON.stringify({ schema: make() }));
-         const error = await readContractLocation(file).then(
-            () => undefined,
-            (e: unknown) => e,
+         // Refused (no formatVersion), or read with the input left out.
+         const read = await readContractLocation(file).catch(
+            (e: unknown) => e as Error,
          );
-         expect(error).toBeInstanceOf(BadRequestError);
-         expect((error as Error).message).not.toContain(MARKER);
+         const said =
+            read instanceof Error
+               ? read.message
+               : read.contract === undefined
+                 ? read.undecodable
+                 : skippedInputsText(read.skipped);
+         expect(said.length).toBeGreaterThan(0);
+         expect(said).not.toContain(MARKER);
       });
    }
 });

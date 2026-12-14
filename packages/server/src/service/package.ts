@@ -25,6 +25,7 @@ import {
    contractForms,
    inferredContractsOf,
    inputRowsOf,
+   skippedInputsText,
    type ContractForms,
    type PackageLoadInputs,
    type InferredContractWire,
@@ -2446,6 +2447,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                ),
             );
          }
+      } else if (inputs?.skippedInputs?.length) {
+         // Part of the contract could not be read: those inputs compile
+         // live, and the rest are held to it (docs/inputs.md, §2).
+         pkg.inputFindings.push(
+            finishFinding(
+               contractUnreadable(
+                  skippedInputsText(inputs.skippedInputs),
+                  inputs.skippedInputs.length,
+               ),
+               {
+                  environment: environmentName,
+                  package: packageName,
+                  versionId,
+               },
+               detectedAt,
+               pkg.findingPhase,
+            ),
+         );
       } else if (inputs?.unreadable !== undefined) {
          pkg.inputFindings.push(
             finishFinding(

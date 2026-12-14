@@ -595,15 +595,26 @@ export function virtualTypeConflict(read: {
  * version's contract could not be read, so it compiles live and nothing is
  * checked. A warning: it refuses nothing.
  */
-export function contractUnreadable(why: string): FindingDraft {
+export function contractUnreadable(
+   why: string,
+   /**
+    * How many of its inputs could not be read, when the rest of the
+    * contract was: those compile live, and the rest are checked.
+    */
+   skippedInputs?: number,
+): FindingDraft {
    const words = wording("load-contract-unreadable", "");
    return {
       scope: "package",
       cause: "contract",
       code: "load-contract-unreadable",
       severity: "warn",
-      message: words.message,
-      why: words.why,
+      ...(skippedInputs === undefined
+         ? { message: words.message, why: words.why }
+         : {
+              message: `${skippedInputs === 1 ? "One input" : `${skippedInputs} inputs`} of the version's input contract could not be read.`,
+              why: "This release could not read part of the contract stored for the version, or kept by its host (a newer format, say). Each input it could not read compiles against its table as it is and is not checked; every other input is checked against the contract as usual. Name a contract this release reads, or serve the version on the release that wrote it.",
+           }),
       detail: { reason: why },
    } as FindingDraft;
 }

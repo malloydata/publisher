@@ -2142,12 +2142,16 @@ paths:
             `contractLocationRoots` setting (a gs:// or s3:// prefix, or an
             absolute path), matched by whole path segments. Anything else, a
             `.` or `..` segment, percent-encoding, or a symlink leading out, is
-            refused with 400. It is read now, so one that holds no contract,
-            or one that cannot be read (nothing there, over the size limit, or
-            not a contract; any other read failure, such as a permission
-            denial or a timeout, is a 500), is refused with 400 `CONTRACT_UNREADABLE`, and
-            read in place of a capture at the version's next load
-            (docs/inputs.md, §2). Only an absent parameter names none: an
+            refused with 400. It is read now, so one that holds no contract
+            (nothing there, over the size limit, not JSON, JSON that is not a
+            contract, or a contract whose declared type the check cannot
+            declare; any other read failure, such as a permission denial or a
+            timeout, is a 500) is refused with 400 `CONTRACT_UNREADABLE`. A
+            contract this release cannot fully decode is never refused: an
+            input it cannot read, or the whole contract when its
+            `formatVersion` is later than this release's, compiles live with
+            the warning `load-contract-unreadable`. It is read in place of a capture at
+            the version's next load (docs/inputs.md, §2). Only an absent parameter names none: an
             empty value is refused with 400.
           required: false
           schema:
@@ -5664,11 +5668,14 @@ components:
             under this server's package storage or a root of the
             `contractLocationRoots` setting (anything else is refused with
             400). It is read before anything is bound, so one that holds no
-            contract, or one that cannot be read (nothing there, over the size
-            limit, or not a contract; any other read failure, such as a
-            permission denial or a timeout, is a 500), is refused with 400
-            `CONTRACT_UNREADABLE` and binds nothing; the version's next load reads it in
-            place of capturing its own.
+            contract (nothing there, over the size limit, not JSON, or JSON
+            that is not a contract; any other read failure, such as a
+            permission denial or a timeout, is a 500) is refused with 400
+            `CONTRACT_UNREADABLE` and binds nothing. A contract this release
+            cannot fully decode (an input it cannot read, or a later
+            `formatVersion`) is not refused: that part compiles live with the
+            warning `load-contract-unreadable`.
+            The version's next load reads it in place of capturing its own.
         bindingRecord:
           $ref: "#/components/schemas/BindingRecord"
           description: >-
@@ -6772,7 +6779,9 @@ components:
           additionalProperties: true
           description: >-
             The machine form Publisher compiles and checks against: a
-            `formatVersion` (1), `capturedAt`, and `inputs`, each with its
+            `formatVersion` (1; a release reads every format up to its own,
+            and compiles a contract of a later one live, with a warning),
+            `capturedAt`, and `inputs`, each with its
             connection, handle, kind, origin, columns (Malloy type, number kind,
             native type) and the serialized schema Malloy compiled against when
             it was captured. Opaque to a host, which stores it as returned.
@@ -6900,8 +6909,9 @@ components:
             covers the query, is refused rather than answered live),
             `load-connection-unavailable` (not reported by the binding
             check in this release), `load-contract-large`,
-            `load-contract-unreadable` (warn: the contract could not be read,
-            so the version compiles live and is not checked),
+            `load-contract-unreadable` (warn: the contract, or some of its
+            inputs, could not be read, a later format's say; what could not be
+            read compiles live and is not checked, and every other input is),
             `load-input-type-unchecked` (warn: the contract was refused because
             a declared input's type holds a column the binding check cannot
             declare, such as `json`; the version runs with no input checks),
@@ -8171,10 +8181,13 @@ components:
             may be. The load
             reads it in place of capturing its own, so every replica checks
             against the same capture. Anything else is refused with 400. One
-            that holds no contract, or one that cannot be read (nothing there,
-            over the size limit, or not a contract; any other read failure,
-            such as a permission denial or a timeout, is a 500), is refused with 400
-            `CONTRACT_UNREADABLE`, and nothing is published.
+            that holds no contract (nothing there, over the size limit, not
+            JSON, or JSON that is not a contract; any other read failure, such
+            as a permission denial or a timeout, is a 500) is refused with 400
+            `CONTRACT_UNREADABLE`, and nothing is published. A contract this
+            release cannot fully decode (an input it cannot read, or a later
+            `formatVersion`) publishes: that part compiles live, with the
+            warning `load-contract-unreadable`.
         bindingRecord:
           allOf:
             - $ref: "#/components/schemas/BindingRecord"
@@ -13423,9 +13436,13 @@ components:
 
             CONTRACT_UNREADABLE, on a 400 from a placement (publish), a
             manifest bind or a reload that names a `contractLocation`, means
-            the location holds no contract this server can read: nothing is
-            there, it is over the size limit, or what is there is not a
-            contract; the message says which. Any other read failure (a
+            the location holds no contract this server can use: nothing is
+            there, it is over the size limit, what is there is not JSON or not
+            a contract, or a declared type in it is one the check cannot
+            declare; the message says which. A contract this release cannot
+            fully decode (an input it cannot read, or a later
+            `formatVersion`) is never refused: that part compiles live with
+            the warning `load-contract-unreadable`. Any other read failure (a
             permission denial, a timeout) is a 500, and a malformed location,
             or one outside the allowed roots, a 400 with no reason. Nothing
             the request names is recorded, so a location recorded before
