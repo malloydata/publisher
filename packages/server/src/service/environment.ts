@@ -651,6 +651,15 @@ export class Environment {
     */
    private readonly bindRetryAttempts = new Map<string, string>();
    /**
+    * Changes to a manifest bind's retry record that an unversioned copy not
+    * serving yet made (a reload's replacement, whose bind runs before it is
+    * accepted), applied once it is accepted ({@link commitLoadedPackage}).
+    */
+   private readonly deferredBindRecords = new WeakMap<
+      Package,
+      (() => void)[]
+   >();
+   /**
     * The manifest each copy last bound, as fetched: what a refused bind's
     * restore binds again (restoreBinding), since the URI may hold another
     * build by then.
@@ -6420,6 +6429,10 @@ export class Environment {
          }
       }
       this.packages.set(packageName, pkg);
+      // Its bind's changes to the retry record, held until it was accepted.
+      const bindRecord = this.deferredBindRecords.get(pkg) ?? [];
+      this.deferredBindRecords.delete(pkg);
+      for (const change of bindRecord) change();
       this.transientRetries.succeeded(transientKey("load", packageName));
       // Counted here, when a loaded package is accepted and served: once per
       // load, after every gate and publish check, so a refused publish and a
@@ -7529,8 +7542,10 @@ export class Environment {
          pkg.materialization().markManifestBound(manifestLocation, digest);
          pkg.materialization().recordManifestBound(bindKey);
          const retryKey = transientKey("bind", packageName, pkg.getVersionId());
-         this.transientRetries.succeeded(retryKey);
-         this.bindRetryAttempts.delete(retryKey);
+         this.changeBindRecord(pkg, () => {
+            this.transientRetries.succeeded(retryKey);
+            this.bindRetryAttempts.delete(retryKey);
+         });
          recordManifestBind("bound");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks
@@ -7582,8 +7597,10 @@ export class Environment {
                packageName,
                pkg.getVersionId(),
             );
-            this.transientRetries.succeeded(retryKey);
-            this.bindRetryAttempts.delete(retryKey);
+            this.changeBindRecord(pkg, () => {
+               this.transientRetries.succeeded(retryKey);
+               this.bindRetryAttempts.delete(retryKey);
+            });
             recordManifestBind("failed");
             logger.warn(
                "Could not read the tables of the build manifest bound now again; it stays bound, serving them as last read",
@@ -7656,6 +7673,46 @@ export class Environment {
       /** The failed attempt's recompile mode, which its retries keep. */
       recompile: "always" | "if-changed",
       /** The failed attempt was this retry's own. */
+      fromRetry: boolean,
+   ): void {
+      this.changeBindRecord(pkg, () =>
+         this.retryManifestBindNow(
+            pkg,
+            manifestLocation,
+            error,
+            attemptKey,
+            recompile,
+            fromRetry,
+         ),
+      );
+   }
+
+   /**
+    * Run `change`, a change to `pkg`'s manifest bind retry record, now; or,
+    * for an unversioned copy not serving yet (a reload's replacement, whose
+    * bind runs before the reload is accepted), once it is accepted. The
+    * record is the package's, shared with the copy serving now: a
+    * replacement that is then cancelled must neither clear that copy's
+    * pending retry nor leave one armed for itself that clears it when it
+    * finds its copy gone.
+    */
+   private changeBindRecord(pkg: Package, change: () => void): void {
+      if (pkg.getVersionId() === undefined && !this.isLoadedCopy(pkg)) {
+         const changes = this.deferredBindRecords.get(pkg) ?? [];
+         changes.push(change);
+         this.deferredBindRecords.set(pkg, changes);
+         return;
+      }
+      change();
+   }
+
+   /** {@link retryManifestBindIfTransient}, for a copy whose record it may change now. */
+   private retryManifestBindNow(
+      pkg: Package,
+      manifestLocation: string,
+      error: unknown,
+      attemptKey: string,
+      recompile: "always" | "if-changed",
       fromRetry: boolean,
    ): void {
       const packageName = pkg.getPackageName();

@@ -229,6 +229,52 @@ describe("a manifest bind a transient error stopped", () => {
       expect(problems()).toEqual([]);
    });
 
+   it.each([
+      ["a transient failure", tooManyClients],
+      ["a failure that is not transient", () => new Error("no such bucket")],
+   ])(
+      "keeps the serving copy's retry when a replacement not accepted yet records %s",
+      async (_what, replacementError) => {
+         failures = Number.POSITIVE_INFINITY;
+         await bind();
+         expect(status()).toBe("bind_failed");
+         // A reload's replacement copy binds before the reload is accepted;
+         // its bind fails, and the reload is then cancelled, so it never
+         // serves.
+         const replacement = {
+            getPackageName: () => "pkg",
+            getVersionId: () => undefined,
+         } as unknown as Package;
+         (
+            env as unknown as {
+               retryManifestBindIfTransient(
+                  pkg: Package,
+                  uri: string,
+                  error: unknown,
+                  attemptKey: string,
+                  recompile: "if-changed",
+                  fromRetry: boolean,
+               ): void;
+            }
+         ).retryManifestBindIfTransient(
+            replacement,
+            manifest,
+            replacementError(),
+            manifest,
+            "if-changed",
+            false,
+         );
+         // The serving copy's own retry still binds once the database
+         // answers.
+         failures = 0;
+         await eventually(
+            "the serving copy's retry binds",
+            async () => (await total(pkg)) === 42,
+         );
+         expect(status()).toBe("bound");
+      },
+   );
+
    it("is not retried for a failure that is not transient", async () => {
       reload.mockImplementation(async () => {
          throw new Error('relation "summary_a" does not exist');
