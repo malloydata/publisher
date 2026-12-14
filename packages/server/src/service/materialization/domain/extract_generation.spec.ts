@@ -397,7 +397,7 @@ describe("an echoed entry", () => {
 });
 
 describe("an echoed entry stamped with freshness", () => {
-   it("reads the same generation whatever freshness fields the run or the host stamped on it (divergence 5)", () => {
+   it("reads the same generation whatever freshness fields a host still sends on it (divergence 5)", () => {
       const expected = {
          target: "credible.orders",
          address: ADDRESS,
@@ -409,7 +409,7 @@ describe("an echoed entry stamped with freshness", () => {
             ...entryOf(4),
             freshnessWindowSeconds: 3600,
             freshnessFallback: "refuse",
-            freshnessMaxSeconds: 7200,
+            ...({ freshnessMaxSeconds: 7200 } as object),
          },
          expected,
       );

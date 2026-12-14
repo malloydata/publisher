@@ -13,7 +13,6 @@
  * which the serve path does per query.
  */
 
-import { isFreshnessFallback } from "../domain/freshness";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { TablePath } from "../../quoting";
 import { GetObjectCommand, S3 } from "@aws-sdk/client-s3";
@@ -357,48 +356,9 @@ export async function fetchManifestEntries(
          `The build manifest at ${uri} has an "entries" that is not an object`,
       );
    }
-   // A window or max that is not a positive whole number of seconds, or a
-   // fallback outside live and refuse (the retired `fail` included; the
-   // retired `stale_ok` is read as refuse), is refused, never dropped or
-   // read as another value.
-   for (const [id, entry] of Object.entries(entries ?? {})) {
-      for (const field of [
-         "freshnessWindowSeconds",
-         "freshnessMaxSeconds",
-      ] as const) {
-         const value = (entry as Record<string, unknown> | null)?.[field];
-         // A null max is refused, never read as no bound or as zero: the
-         // field is a host's tightening, and omitting it is how a host
-         // sends none.
-         if (
-            value !== undefined &&
-            (value !== null || field === "freshnessMaxSeconds") &&
-            !(
-               typeof value === "number" &&
-               Number.isSafeInteger(value) &&
-               value > 0
-            )
-         ) {
-            throw new ManifestUnusableError(
-               "invalid",
-               `The build manifest at ${uri} has an entry (${id}) whose ${field} is ${JSON.stringify(value)}, which is not a whole number of seconds greater than zero`,
-            );
-         }
-      }
-      const fallback = (entry as { freshnessFallback?: unknown } | null)
-         ?.freshnessFallback;
-      if (
-         fallback !== undefined &&
-         fallback !== null &&
-         !isFreshnessFallback(fallback)
-      ) {
-         throw new ManifestUnusableError(
-            "invalid",
-            `The build manifest at ${uri} has an entry (${id}) whose freshnessFallback is ${JSON.stringify(fallback)}, which is not one of "live", "refuse"` +
-               (fallback === "fail" ? ' ("fail" is no longer supported)' : ""),
-         );
-      }
-   }
+   // A window, fallback or max an entry carries is never read: the
+   // declaration alone decides a table's freshness (domain/freshness.ts), so
+   // a host that still sends one is neither refused nor obeyed.
 
    return {
       ...splitManifestEntries(entries ?? {}, uri),
@@ -423,8 +383,8 @@ export function isUsableTableName(name: string): boolean {
 /**
  * Split a manifest entry map by tier into {@link FetchedManifest}. A database
  * entry's wire `physicalTableName` becomes the runtime's `tableName`, keeping
- * the freshness fields (gated per query) and `connectionName` (for
- * dialect-specific quoting). Pure; `source` labels the skip log, which
+ * its `dataAsOf` (the age the declarations' freshness is measured from) and
+ * `connectionName` (for dialect-specific quoting). Pure; `source` labels the skip log, which
  * `quiet` leaves out for a split that only compares and binds nothing.
  */
 export function splitManifestEntries(
@@ -471,11 +431,6 @@ export function splitManifestEntries(
          tableName: physicalTableName,
          connectionName: entry.connectionName,
          dataAsOf: entry.dataAsOf,
-         freshnessWindowSeconds: entry.freshnessWindowSeconds,
-         freshnessFallback: entry.freshnessFallback,
-         ...(entry.freshnessMaxSeconds !== undefined
-            ? { freshnessMaxSeconds: entry.freshnessMaxSeconds }
-            : {}),
          ...boundSchemaOf(entry.schema),
          ...boundNativeSchemaOf(entry.nativeSchema),
          ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),

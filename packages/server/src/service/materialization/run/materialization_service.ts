@@ -138,7 +138,6 @@ import {
    declaredFreshnessIndex,
    pastDeclaredWindow,
    stampDataAsOf,
-   stampDeclaredFreshness,
 } from "./freshness_stamp";
 import {
    deriveSelfInstructions,
@@ -393,10 +392,8 @@ async function storedReadFor(
    if (problem) throw new ExtractBuildRefusedError(problem);
    // Each table's anchor, as the run stamps it: its build's start, or the
    // oldest table that build read; a carried table keeps its own.
-   const anchors = stampDeclaredFreshness(
+   const anchors = stampDataAsOf(
       built.entries,
-      // The plan and the extracts: every kind is stamped by the one rule
-      // (divergence 5).
       declaredFreshnessIndex(
          target.pkg.getBuildPlan({ mechanism: "stored" }),
          target.pkg.getExtractPlan?.(),
@@ -2438,19 +2435,15 @@ export class MaterializationService {
       const sourcesRefused =
          Object.keys(derivedRefused).length + instructedRefused;
       const durationMs = Date.now() - startedAt;
-      // A standalone run stamps its tables' declared freshness, as a host
-      // stamps the manifest it distributes; a host's run leaves the window
-      // and fallback to the host. Either stamps each database entry's
-      // `dataAsOf`, which an extract over the table reads its age from.
-      // The plan and the extracts: an extract's entry is stamped by the
-      // same rule as every other kind's (divergence 5).
+      // Every run, standalone or a host's, stamps each database entry's
+      // `dataAsOf`, which the bind ages it from and an extract over the
+      // table reads its age from, and nothing else about its freshness:
+      // the declaration alone decides that (domain/freshness.ts).
       const freshnessIndex = declaredFreshnessIndex(
          pkg.getBuildPlan({ mechanism: "stored" }),
          pkg.getExtractPlan?.(),
       );
-      const committedEntries = (
-         orchestrated ? stampDataAsOf : stampDeclaredFreshness
-      )(
+      const committedEntries = stampDataAsOf(
          entries,
          freshnessIndex,
          new Set(Object.keys(carried)),
