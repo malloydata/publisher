@@ -534,14 +534,23 @@ Snowflake) and from the dataset's catalog on BigQuery. A catalog it cannot read 
 `GET …/packages/{pkg}?reload=true&strict=`, and the manifest bind (`strict=false` only). A strict
 load refuses only on a finding with `severity: error`, and so does a host's publish gate built on
 it; a warning (`load-type-field-precision`, `load-contract-large`, and the package warnings a load
-reports today) is returned with the answer and never refuses. Publish, its dry run and a draft
-checkpoint are strict, under `strictPublish` ([§8](#8-how-publisher-builds-it)) when the request
-names no `strict`. Placement, manifest bind and the reload of an accepted version are not: an
-accepted version degrades rather than failing. A publish request that carries a `contractLocation`
-is a placement: its host captured the contract, so it accepted the version, and the worker may
-simply hold no row for it yet. From 0.25.1 `strictPublish` does not apply to it; it is strict only
-with `strict=true`. Before, a fresh or replacement worker answered such a placement 424 over an
-input that had drifted since, while the workers already holding the version served it degraded. The one exception is the host's **capture load** ([§2](#2-contracts)): a one-time
+reports today) is returned with the answer and never refuses. When to load strictly:
+
+- An explicit `strict=true` is always strict, on every load path that takes it.
+- A publish and its dry run with no `contractLocation` and no `strict` follow `strictPublish`
+  ([§8](#8-how-publisher-builds-it)), on by default. This includes a host's publish or re-publish
+  of a version without a contract: it answers 424 on drift unless it sends `strict=false`.
+- A **placement**, which here means a publish that carries a `contractLocation` and only that, is
+  not strict unless it sends `strict=true` (from 0.25.1). Its host captured the contract, so it
+  accepted the version, and the worker may simply hold no row for it yet. Before 0.25.1 a fresh or
+  replacement worker answered such a placement 424 over an input that had drifted since, while the
+  workers already holding the version served it degraded.
+- A manifest bind and the reload of an accepted version are not strict: an accepted version
+  degrades rather than failing.
+
+The recommended host pattern: the user's first publish strict (the default), and every placement,
+host publish or re-publish and reload with `strict=false`, except the one-time capture load
+(`strict=true`). The host's **capture load** ([§2](#2-contracts)) is a one-time
 reload with `strict=true` of a version that has no contract yet, or none it can read, whose answer returns the contract
 it captures; for a version with a readable stored capture of this content, it answers that one
 as it is. A compile failure is not drift. A strict publish fails on any compile error. On a
@@ -873,7 +882,9 @@ default:
 - `strictPublish` (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`): a publish loads strictly,
   refusing on an error-severity finding and returning warnings ([§4](#4-the-binding-check), "Strict
   loads"). A publish request's `strict` parameter overrides it for that request, and a request
-  carrying a `contractLocation`, a placement, is not strict unless it says `strict=true`.
+  carrying a `contractLocation`, a placement, is not strict unless it says `strict=true`. A host's
+  publish or re-publish of a version without a `contractLocation` gets `strictPublish`, so it sends
+  `strict=false`.
 - `refuseOnDrift` (`PUBLISHER_REFUSE_ON_DRIFT`, `--refuse-on-drift`): a published version whose
   binding check fails on a later load refuses only the sources the failure breaks, with
   `SOURCE_REFUSED`, and serves the rest. Drift never refuses a file: `MODEL_REFUSED` is only for a
