@@ -198,10 +198,12 @@ class OptimizeBase(record_test.Base):
 
     def optimize(self, *extra):
         err = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            rc = optimize.main(["--set", str(self.set), "--out", str(self.out), "--workdir", str(self.work),
-                                "--target", TARGET, "--budget-usd", "100", *extra])
-        self.err = err.getvalue()
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = optimize.main(["--set", str(self.set), "--out", str(self.out), "--workdir", str(self.work),
+                                    "--target", TARGET, "--budget-usd", "100", *extra])
+        finally:
+            self.err = err.getvalue()
         return rc
 
 
@@ -776,6 +778,135 @@ class GitOptimizeTest(OptimizeBase):
         self.assertIn("could not be put back to its base", self.err)
         self.assertFalse((self.out / record.LOCK_NAME).exists())
         self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "blocked")
+
+
+class UnkeptEditTest(GitOptimizeTest):
+    """P1-5: an edit that was not kept never stays in the model's files, whichever way its candidate ended.
+    The conductor writes "edit" into the model; after each exit below the files are the last kept tree
+    ("base") again, and the model server was told to load them."""
+
+    def setUp(self):
+        super().setUp()
+        self.reloads: list[str] = []  # the model's files each time the server was asked to load them
+        record.reload_target = lambda a, st: self.reloads.append((self.repo / "m.malloy").read_text())
+
+    def back_at_base(self):
+        self.assertTrue([r for r in self.agent_calls if r.get("task") == "candidate"], "the conductor never edited")
+        self.assertEqual((self.repo / "m.malloy").read_text(), "base\n", self.err)
+        self.assertEqual(self.reloads[-1:], ["base\n"], "the served model is not the base")
+
+    def after_the_candidate_opened(self, name: str, exc: BaseException):
+        """`optimize.<name>` raises `exc` the first time it is called once the candidate is open."""
+        real = getattr(optimize, name)
+
+        def fn(run, *args, **kw):
+            if run.st().open_candidate():
+                raise exc
+            return real(run, *args, **kw)
+        return mock.patch.object(optimize, name, fn)
+
+    def test_a_budget_stop_after_the_candidate_opened(self):
+        """The reviewer's case: the budget runs out at the candidate's check, once the agent has edited."""
+        real = optimize.Run.afford
+
+        def afford(run, questions, runs, what):
+            if run.st().open_candidate():
+                raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", f"{what} would cost too much")
+            return real(run, questions, runs, what)
+        with mock.patch.object(optimize.Run, "afford", afford):
+            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
+        self.back_at_base()
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+
+    def test_a_refusal_the_loop_did_not_expect(self):
+        with self.after_the_candidate_opened("check", record.Refused("the model server is not the one the run "
+                                                                     "began on.", "serve it again")):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.back_at_base()
+
+    def test_an_agent_that_edits_and_then_fails(self):
+        def agent(words):
+            req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
+            if req.get("task") != "candidate":
+                return OptimizeBase.agent(self, words)
+            self.agent_calls.append(req)
+            (self.repo / "m.malloy").write_text("edit\n")  # it edits, then dies before it replies
+            pathlib.Path(words[words.index("--transcript") + 1]).write_text("")
+            return 1
+        record.run_agent = agent
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertEqual(self.state()["candidates"], {})
+        self.back_at_base()
+
+    def test_an_agent_call_that_raises(self):
+        def agent(words):
+            req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
+            if req.get("task") != "candidate":
+                return OptimizeBase.agent(self, words)
+            self.agent_calls.append(req)
+            (self.repo / "m.malloy").write_text("edit\n")
+            raise OSError("the agent's session was killed")
+        record.run_agent = agent
+        self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.back_at_base()
+        self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "crashed")
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+
+    def test_a_rerun_that_fails(self):
+        """R decide asks for reruns, and serving or running one fails: a stop out of the middle of the decision."""
+        boom = optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "the reruns would pass the budget")
+        with self.after_the_candidate_opened("decide", boom):
+            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
+        self.back_at_base()
+        with mock.patch.object(record, "fill_reruns", side_effect=OSError("the rerun's run folder could not be written")):
+            self.agent_calls.clear()
+            (self.repo / "m.malloy").write_text("base\n")
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.back_at_base()
+
+    def test_an_exception(self):
+        with self.after_the_candidate_opened("decide", RuntimeError("a bug in the loop")):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.back_at_base()
+        self.assertIn("a bug in the loop", self.err)
+
+    def test_a_keyboard_interrupt(self):
+        with self.after_the_candidate_opened("check", KeyboardInterrupt()):
+            with self.assertRaises(KeyboardInterrupt):
+                self.optimize()
+        self.back_at_base()
+
+    def test_a_kept_edit_stays(self):
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        self.assertEqual((self.repo / "m.malloy").read_text(), "edit\n")
+
+    def test_a_restore_that_fails_is_the_stop_the_run_reports(self):
+        """The budget stops the run and the files cannot be put back: the run says the model is not at its base."""
+        boom = optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "too much")
+        with self.after_the_candidate_opened("check", boom), \
+                mock.patch.object(record, "write_tree", side_effect=PermissionError("read-only")):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertIn("could not be put back to its base", self.err)
+        self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "blocked")
+
+
+class UnkeptSearchEditTest(SearchOptimizeBase):
+    """P1-5 with a serve command and no model repository: the model served is the base again when an edit's
+    search check stops the run."""
+
+    def test_a_stop_at_the_search_check_serves_the_base_again(self):
+        real = optimize.Run.try_R
+
+        def try_R(run, verb, *argv):
+            if (verb, *argv) == ("measure", "--search") and run.st().open_candidate():
+                raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "planted")
+            return real(run, verb, *argv)
+        with mock.patch.object(optimize.Run, "try_R", try_R):
+            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
+        self.assertEqual(self.fake.serving, "baseline", self.err)
+        served = [w[2].split()[1] for w in self.fake.calls if w[:2] == ["sh", "-c"] and w[2].startswith("serve ")]
+        self.assertEqual(served[-1], "baseline")
 
 
 class PiecesTest(record_test.Base):

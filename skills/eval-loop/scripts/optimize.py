@@ -45,18 +45,28 @@ A candidate ends kept, dropped or undecided (boxes/decide_rules.py). It is
 undecided, never dropped, when the keep rule asks for reruns that R cannot
 serve itself (no [optimize] serve, $R_SERVE or [model] repo).
 
+Each candidate runs inside one lifecycle (proposed_edit). The model's files
+before the conductor edits are remembered, and when the candidate is left any
+way but kept (dropped, undecided, held, never opened, or cut short by the
+budget, a refusal, a failed agent or rerun, an error or an interrupt) the
+files are put back and the server serves them. So the working tree holds the
+last kept model whenever this command returns.
+
 Exit 0 when the run reached its end, 1 on a safety breach, 2 when the
 budget stopped it, 3 when it could not start, 4 when R refused a step this
-command cannot clear (its message says which).
+command cannot clear, an error stopped it, or the model's files could not be
+put back (its message says which).
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import pathlib
 import shlex
 import sys
+import traceback
 
 sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
@@ -298,21 +308,17 @@ def search_base(run: Run) -> bool:
     return True
 
 
-def after_search(run: Run, cid: str, base_tree: str | None) -> None:
-    """An edit's free search check: a dropped or undecided edit is undone, and
-    no answer run starts for it."""
+def after_search(run: Run, cid: str) -> None:
+    """An edit's free search check: no answer run starts for it. A dropped or
+    undecided edit is undone when its lifecycle ends (proposed_edit)."""
     refused = run.try_R("measure", "--search")
     st = run.st()
     c = next(x for x in st.cands().values() if x["id"] == cid)
     if refused:
         run.say(f"{cid}: the search check was refused ({refused.splitlines()[0][:200]})")
         run.R("reject", "--reason", "other", "--note", refused[:500])
-        restore_base(run, cid, base_tree)
         return
-    result = (c.get("search") or {}).get("result")
-    run.say(f"{cid}: {result} at the search check, for free")
-    if result != "kept":
-        restore_base(run, cid, base_tree)
+    run.say(f"{cid}: {(c.get('search') or {}).get('result')} at the search check, for free")
 
 
 def diagnose(run: Run) -> None:
@@ -370,76 +376,72 @@ def candidates(run: Run, why_gate: list[str]) -> None:
             break
         if phase != "search":
             run.afford(set_size(a), 2, f"candidate {tried + 1}'s check")
-        base_tree = record.snapshot_tree(run.ns)
         calls += 1
-        got = run.conductor("candidate", {"show": rep, "notes": notes(a), "repo": str(record.model_repo(run.ns) or ""),
-                                          "phase": phase or "answer", "held": [] if phase == "search" else held,
-                                          "procedure": "workflows/improve-quality.md, step 2"}, f"c{calls}")
-        if got.get("action") != "edit" or not got.get("targets"):
-            if phase == "search":
-                ended = str(got.get("why") or "the conductor judged the search findings left not worth trying")
-                run.say(f"the conductor ends the search phase: {ended}")
+        # One proposed edit, from before the conductor writes it until its candidate is kept or not. Every
+        # way out of this block that leaves it not kept puts the model back (proposed_edit).
+        with proposed_edit(run, origin_tree) as edit:
+            base_tree = edit.base_tree
+            got = run.conductor("candidate", {"show": rep, "notes": notes(a), "repo": str(record.model_repo(run.ns) or ""),
+                                              "phase": phase or "answer", "held": [] if phase == "search" else held,
+                                              "procedure": "workflows/improve-quality.md, step 2"}, f"c{calls}")
+            if got.get("action") != "edit" or not got.get("targets"):
+                if phase == "search":
+                    ended = str(got.get("why") or "the conductor judged the search findings left not worth trying")
+                    run.say(f"the conductor ends the search phase: {ended}")
+                    continue
+                run.say(f"the conductor stopped: {got.get('why') or 'no edit to try'}")
+                break
+            # A define edit is an answer candidate by its kind (propose_rules.ANSWER_KINDS): in the search
+            # phase it is held like an edit the conductor marked as one search cannot test.
+            by_kind = str(got.get("kind") or "") in propose_rules.ANSWER_KINDS
+            if phase == "search" and (got.get("search", True) is False or by_kind):
+                got.setdefault("why_no_search", f"a {got.get('kind')} edit is decided by its answer check")
+                held.append({**{k: got.get(k) for k in ("targets", "title", "what", "why_no_search")},
+                             **{k: got[k] for k in ("kind", "attested_by") if got.get(k)}})
+                run.say(f"held for the answer phase, as {'its kind makes it an answer candidate' if by_kind else 'search cannot test it'}: {got.get('title') or 'edit'}")
                 continue
-            run.say(f"the conductor stopped: {got.get('why') or 'no edit to try'}")
-            break
-        # A define edit is an answer candidate by its kind (propose_rules.ANSWER_KINDS): in the search
-        # phase it is held like an edit the conductor marked as one search cannot test.
-        by_kind = str(got.get("kind") or "") in propose_rules.ANSWER_KINDS
-        if phase == "search" and (got.get("search", True) is False or by_kind):
-            got.setdefault("why_no_search", f"a {got.get('kind')} edit is decided by its answer check")
-            held.append({**{k: got.get(k) for k in ("targets", "title", "what", "why_no_search")},
-                         **{k: got[k] for k in ("kind", "attested_by") if got.get(k)}})
-            restore_base(run, None, base_tree)
-            run.say(f"held for the answer phase, as {'its kind makes it an answer candidate' if by_kind else 'search cannot test it'}: {got.get('title') or 'edit'}")
-            continue
-        # The conductor states the kind of its edit and, for a define edit, who or what says the business
-        # means it (propose_rules.KINDS_OF_EDIT): R refuses the candidate without them.
-        argv = ["--targets", ",".join(got["targets"]), "--title", str(got.get("title") or "edit"),
-                "--what", str(got.get("what") or ""), "--edit-kind", str(got.get("kind") or ""),
-                *(["--attested-by", str(got["attested_by"])] if got.get("attested_by") else []),
-                *(["--base-tree", base_tree] if base_tree else []), *why_gate]
-        if phase == "answer" and ph["phase"] == "search":
-            # The record still says search: the reason the conductor ended it goes past the gate and is stored.
-            argv += ["--skip-search", str(got.get("why_no_search") or "the answer phase"),
-                     *([] if "--why" in why_gate else ["--why", ended])]
-        refused = run.try_R("candidate", *argv)
-        if refused:
-            run.say(f"candidate not opened: {refused.splitlines()[0][:200]}")
-            restore_base(run, None, base_tree)
-            continue
-        cid = run.st().open_candidate()[1]["id"]
-        if phase == "search":
-            after_search(run, cid, base_tree)
-            continue
-        tried += 1
-        try:
-            check(run)
-        except record.Refused as exc:
-            if propose_rules.UNREACHED_WORDS not in str(exc):
-                raise
-            # R measure stopped before the answer run, for free: the searches already sent do not reach a
-            # field the edit added. Nobody here can give a reason to go past it, so the edit is undone and
-            # the refusal is its note: the conductor's next edit reads which field and which searches.
-            tried -= 1
-            run.say(f"{cid}: stopped before its answer run, for free: {str(exc).splitlines()[0][:300]}")
-            run.R("reject", "--reason", "other", "--note", str(exc)[:500])
-            restore_base(run, cid, base_tree)
-            continue
-        except Stop as stop:
-            if stop.reason not in ("check_invalid", "check_unverified"):
-                raise
-            run.R("reject", "--reason", "other", "--note", str(stop))
-            restore_base(run, cid, base_tree)
-            continue
-        last = decide(run, cid)
-        run.say(f"{cid}: {last}")
-        st = run.st()
-        c = next(x for x in st.cands().values() if x["id"] == cid)
-        if dropped_together(run, st, c.get("covers") or []):
+            # The conductor states the kind of its edit and, for a define edit, who or what says the business
+            # means it (propose_rules.KINDS_OF_EDIT): R refuses the candidate without them.
+            argv = ["--targets", ",".join(got["targets"]), "--title", str(got.get("title") or "edit"),
+                    "--what", str(got.get("what") or ""), "--edit-kind", str(got.get("kind") or ""),
+                    *(["--attested-by", str(got["attested_by"])] if got.get("attested_by") else []),
+                    *(["--base-tree", base_tree] if base_tree else []), *why_gate]
+            if phase == "answer" and ph["phase"] == "search":
+                # The record still says search: the reason the conductor ended it goes past the gate and is stored.
+                argv += ["--skip-search", str(got.get("why_no_search") or "the answer phase"),
+                         *([] if "--why" in why_gate else ["--why", ended])]
+            refused = run.try_R("candidate", *argv)
+            if refused:
+                run.say(f"candidate not opened: {refused.splitlines()[0][:200]}")
+                continue
+            cid = edit.cid = run.st().open_candidate()[1]["id"]
+            if phase == "search":
+                after_search(run, cid)
+                continue
+            tried += 1
+            try:
+                check(run)
+            except record.Refused as exc:
+                if propose_rules.UNREACHED_WORDS not in str(exc):
+                    raise
+                # R measure stopped before the answer run, for free: the searches already sent do not reach a
+                # field the edit added. Nobody here can give a reason to go past it, so the edit is undone and
+                # the refusal is its note: the conductor's next edit reads which field and which searches.
+                tried -= 1
+                run.say(f"{cid}: stopped before its answer run, for free: {str(exc).splitlines()[0][:300]}")
+                run.R("reject", "--reason", "other", "--note", str(exc)[:500])
+                continue
+            except Stop as stop:
+                if stop.reason not in ("check_invalid", "check_unverified"):
+                    raise
+                run.R("reject", "--reason", "other", "--note", str(stop))
+                continue
+            last = decide(run, cid)
+            run.say(f"{cid}: {last}")
+            st = run.st()
+            c = next(x for x in st.cands().values() if x["id"] == cid)
             # Its answer check lost a question with the edits kept at search beneath it: back to the base.
-            restore_base(run, None, origin_tree)
-        elif last != "kept":
-            restore_base(run, cid, base_tree)
+            edit.to_origin = dropped_together(run, st, c.get("covers") or [])
     st = run.st()
     ph = record.loop_phase(run.ns, st)
     # With no answer edit, the edits kept at search get their answer check alone. While the record still says
@@ -463,32 +465,94 @@ def dropped_together(run: Run, st: record.State, ids: list[str]) -> bool:
     return True
 
 
-def restore_base(run: Run, cid: str | None, base_tree: str | None) -> None:
+class Edit:
+    """One proposed edit: the model's files before the conductor wrote it (the
+    last kept tree), its candidate once R opened one, and whether its answer
+    check dropped the kept edits beneath it too."""
+
+    def __init__(self, base_tree: str | None):
+        self.base_tree, self.cid, self.to_origin = base_tree, None, False
+
+
+@contextlib.contextmanager
+def proposed_edit(run: Run, origin_tree: str | None):
+    """The lifecycle of one proposed edit. The last kept tree is remembered
+    before the conductor edits. When the block is left, by any way out, an
+    edit that is not kept is undone: the model's files are that tree again and
+    the model server serves it. A candidate held, never opened, dropped,
+    undecided or still open is not kept; so is one cut short by the budget, a
+    refusal, a failed agent or rerun, an error or an interrupt. Only a
+    candidate R recorded as kept stays, as R recorded it. This is the one
+    place an unkept edit is undone: no path in the loop restores for itself.
+
+    A restore that fails is the stop the run reports, whatever stopped it
+    first: the files are then not the model the record says is kept."""
+    edit = Edit(record.snapshot_tree(run.ns))
+    try:
+        yield edit
+    except (Stop, SystemExit):  # SystemExit: a refusal of R's
+        if not settle(run, edit, origin_tree, stopping=True):
+            raise Stop(EXIT_REFUSED, "blocked", BLOCKED.format(what=edit.cid or "the edit")) from None
+        raise
+    except BaseException:  # an error or an interrupt goes on as it is; a failed restore was said
+        settle(run, edit, origin_tree, stopping=True)
+        raise
+    else:
+        if not settle(run, edit, origin_tree):
+            raise Stop(EXIT_REFUSED, "blocked", BLOCKED.format(what=edit.cid or "the edit"))
+
+
+BLOCKED = "{what} was not kept, and the model's files could not be put back to its base; fix that before another candidate"
+
+
+def settle(run: Run, edit: Edit, origin_tree: str | None, stopping: bool = False) -> bool:
+    """Undo the edit unless its candidate is kept. False when the model could
+    not be put back, which is said. An open candidate's own files are
+    recorded first, so R can serve the edit again."""
+    try:
+        st = run.st()
+        c = next((x for x in st.cands().values() if x["id"] == edit.cid), None) if edit.cid else None
+        if edit.to_origin:
+            return restore_base(run, None, origin_tree)
+        if c is not None and c.get("last") in record.KEPT_STATES:
+            return True
+        if c is not None and c.get("last") == "open":
+            if not c.get("cand_tree"):
+                c["cand_tree"] = record.snapshot_tree(run.ns)
+                st.save()
+            run.say(f"{edit.cid}: left open" + (" as the run stops" if stopping else "") + ", so it is not kept")
+        return restore_base(run, edit.cid, edit.base_tree)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 -- the restore itself failed: said, and the run stops
+        run.say(f"{edit.cid or 'the edit'}: putting the model back failed: {type(exc).__name__}: {exc}")
+        return False
+
+
+def restore_base(run: Run, cid: str | None, base_tree: str | None) -> bool:
     """Put the model back as it was before the conductor's edit, which was not
     kept ("Revert on reject"), so the next candidate starts from the base. R
     decide does this itself only when it served the reruns; with none, the
-    edited files were left in place. A restore that fails stops the run: the
-    next check would measure the rejected edit as the base."""
+    edited files were left in place. False when it could not: the caller
+    stops the run, since the next check would measure the rejected edit as
+    the base. Only proposed_edit and confirm call this."""
     st = run.st()
     c = next((x for x in st.cands().values() if x["id"] == cid), None) if cid else None
     if c is not None and record.serve_command(run.ns):
         ok = c.get("serving") == "baseline" or record.serve_model(run.ns, st, c, "baseline")
     elif base_tree:
         if record.snapshot_tree(run.ns) == base_tree:
-            return  # already the base: R decide served it, or the conductor undid its edit
+            return True  # already the base: R decide served it, or the conductor undid its edit
         try:
             ok = record.write_tree(run.ns, base_tree)
-        except OSError as exc:  # a file the edit made a folder, say: stopped below, said
+        except OSError as exc:  # a file the edit made a folder, say: the caller stops the run
             run.say(f"{cid or 'the edit'}: writing the base back failed: {exc}")
             ok = False
         if ok:
             record.reload_target(run.ns, st)
     else:
-        return  # nothing recorded to restore from: no [model] repo, no serve command
-    if not ok:
-        raise Stop(EXIT_REFUSED, "blocked", f"{cid or 'the edit'} was not kept, and the model's files could not be "
-                                            f"put back to its base; fix that before another candidate")
-    run.say(f"{cid or 'the edit'}: not kept, so the model is back to its base")
+        return True  # nothing recorded to restore from: no [model] repo, no serve command
+    if ok:
+        run.say(f"{cid or 'the edit'}: not kept, so the model is back to its base")
+    return ok
 
 
 def notes(a) -> list[str]:
@@ -506,7 +570,8 @@ def confirm(run: Run, why: str = "", origin_tree: str | None = None) -> None:
     check(run, *(["--why", why] if why else []))
     run.R("decide")
     if dropped_together(run, run.st(), due) or (run.st().get("confirm") or {}).get("decided") == "dropped":
-        restore_base(run, None, origin_tree)
+        if not restore_base(run, None, origin_tree):
+            raise Stop(EXIT_REFUSED, "blocked", BLOCKED.format(what="the edits the answer check dropped"))
 
 
 def finish(run: Run, status: str, reason: str) -> Stop | None:
@@ -561,10 +626,14 @@ def optimize(a) -> int:
     except Stop as stop:
         code, reason, status = stop.code, stop.reason, "stopped"
         run.say(f"stopped: {stop}")
-    except record.Refused as exc:
+    except SystemExit as exc:
         # A refusal no step here knows how to clear: said, and the run ends.
         code, reason, status = EXIT_REFUSED, "refused", "stopped"
         run.say(f"stopped on a refusal: {exc}")
+    except Exception as exc:  # noqa: BLE001 -- an error nothing here expected: said whole, and the run still ends
+        code, reason, status = EXIT_REFUSED, "crashed", "stopped"
+        run.say(f"stopped on an error: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
     breach = finish(run, status, reason if status == "stopped" else "")
     if breach is not None:
         code, reason = breach.code, breach.reason

@@ -9,8 +9,11 @@ and the history app when `--package` names one. It calls the conductor agent
 only for judgement: which targets and what edit (step 2), and the written
 explanation the keep rule sometimes asks for. It stops by the loop's stop
 rules, or early when the budget would run out, a held-out golden was read, or
-another conductor holds the lock. The rest of this file is the same workflow
-step by step.
+another conductor holds the lock. An edit that is not kept never stays in the
+model's files: whichever way its candidate ends (dropped, undecided, the
+budget, a refusal, a failed agent, an error, an interrupt), the files go back
+to the last kept model and the server serves it. The rest of this file is the
+same workflow step by step.
 
 **Read the run through `R show`**: each check's scores per group, each
 working question's verdicts, where each question stands over its tries (its
