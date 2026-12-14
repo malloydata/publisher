@@ -441,7 +441,7 @@ declaration rows ship with the first ingest release, as experimental.
 | `runner` | `dlt` |
 | `mechanism` (v1) | `extract`, the generational, never-live one; `api-doc.v1.yaml`'s description of it widens to a pipeline entry |
 | `neverLive` | `true`, from its fixed `refuse` fallback ([materialization architecture](materialization-architecture.md#removed), Divergence 2) |
-| `dlt` | `{handle, sync, stream, address, destination}` |
+| `dlt` | `{handle, sync, stream, address, destination}`; v1 names the last `destinationName` |
 | `connectionName`, `columns`, `sourceEntityId`, `reads`, `freshness` | the landing connection, the type's fields, the address, `[]`, the resolved window and bound |
 
 It has no `extract` block and no `sql`. v0 requires `sql` today (`api-doc.yaml:13697`), so it leaves `required`,
