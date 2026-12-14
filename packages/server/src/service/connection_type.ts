@@ -249,6 +249,23 @@ export function connectionConfigOf(
    return connection ? configs.get(connection) : undefined;
 }
 
+/**
+ * The schemas of `connection`, a managed connection, that storage
+ * destinations over its catalog write into (`HeldConnection.extractSchemas`),
+ * lower case: Publisher's own schemas, which model text reads only through
+ * its own package's extract targets. Empty for any other connection.
+ */
+export function publisherSchemasOf(
+   connection: object | null | undefined,
+): ReadonlySet<string> {
+   const config = connectionConfigOf(connection) as HeldConnection | undefined;
+   return new Set(
+      (config?.extractSchemas ?? [])
+         .filter((s): s is string => typeof s === "string")
+         .map((s) => s.toLowerCase()),
+   );
+}
+
 /** Whether `connection` was recorded as configured `managed`. */
 export function isManagedConnection(
    connection: object | null | undefined,

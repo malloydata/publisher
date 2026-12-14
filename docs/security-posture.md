@@ -48,7 +48,10 @@ stands in front of Publisher and does all of the following:
      model gate applies. On a connection whose driver accepts more than one statement, or anything
      but a SELECT, that SQL can modify data or the schema as far as those credentials allow; only a
      DuckDB-backed connection and a managed database hold it to a single SELECT (below). Restrict
-     these routes to callers you would give the connection's credentials. These routes, and the
+     these routes to callers you would give the connection's credentials. They are the one
+     exception to the rule that every query reaching SQL goes through policy first
+     ([policy over data](materialization-architecture.md#policy-over-data-rule-k-1)): they
+     compile no model, so there is no gate for policy to apply. These routes, and the
      table and listing routes below, read whatever the connection reaches: for a managed DuckLake
      connection, its `main` schema, the schemas its `readableSchemas` lists, and the schema each
      storage destination over its catalog writes into (`destinationSchema`), read-only. Publisher's
@@ -403,14 +406,21 @@ a source that should not answer schema questions to outsiders wants a lock as we
   ([materialization.md](materialization.md#the-served-copy-materialization-v2)). An extract's copy
   in a storage destination holds the rows of a query read for no caller, and its gates are enforced
   per caller over the copy ([extracts.md](extracts.md)). Tables are named predictably, by package
-  and source. Publisher hides none of its own tables: a `managed` connection over a destination's
-  catalog reads the destination's schema, and any connection that reaches a destination's
-  catalog, data path or DuckDB file reads its tables by name, every caller's rows, with no gate.
-  Gates apply only to reads through the model; a model that reads one of these tables by its
-  physical name loads with a `physical-table-read-by-name` warning, since the name changes on a
-  rebuild. So who may reach such a connection, through raw SQL, a table route or a package author
-  writing a model, is the gateway's and the operator's to decide, as it is for the destination's
-  own credentials. Publisher warns at environment load when a DuckLake connection other than a
+  and source. Gates apply only to reads through the model. Model text is held to its own package:
+  a `.table()` path, a `.sql()` source or a `sql_*` expression reads no table of a destination's
+  schema but its own package's extracts, through their targets, at the bound snapshot: never
+  another package's extract, a stored table there, or a table at a version its package does not
+  bind. Anything else fails the load, or the statement, `extract-read-out-of-scope`
+  ([extracts.md](extracts.md#what-model-text-reads-in-a-destinations-schema)). Model text cannot
+  read another package's extracts; to share them, read through the owning package's sources, over
+  its API, where its gates apply. That holds on a `managed` connection and on the connection a
+  package extracts into; a connection that reaches a destination's catalog any other way (a DuckLake
+  or DuckDB connection an operator configures over it, or a `setupSQL` that attaches it) reads its
+  tables as any reader of the database may, so keep such a connection away from packages. Raw SQL is not held so: a `managed` connection's raw SQL routes and table routes read
+  the destination's schema, and any connection that reaches a destination's catalog, data path or
+  DuckDB file reads its tables by name, every caller's rows, with no gate. So who may reach such a
+  connection through raw SQL or a table route is the gateway's and the operator's to decide, as it
+  is for the destination's own credentials. Publisher warns at environment load when a DuckLake connection other than a
   read-only `managed` view names the same catalog and metadata schema as a destination, or a data
   path that overlaps the destination's; that check is not exhaustive (a DuckDB connection attaching the
   destination in its `setupSQL` is not caught).

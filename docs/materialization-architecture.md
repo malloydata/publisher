@@ -114,6 +114,97 @@ Whether a query is answered from a built table, and why not. Defined today by:
 
 In v1 the serve verdict is a row of `VersionStatus.serveVerdicts` (Decision 3).
 
+## Policy over data (rule K-1)
+
+A query reaches SQL in two layers, always in this order:
+
+1. **Data binding** (per version). Which relation answers each source: the built table, the
+   extract generation, or live. The pin decides it once per query, the same for every caller.
+   It never carries a gate, a given or a filter.
+2. **Routing.** The legs (served copy, persisted view or query, rollup, extract read, live)
+   produce one runnable, together with the model it was compiled from (`graftScope`).
+3. **Policy** (per caller). `govern()` grafts every `#(access_filter)` onto that same model,
+   and holds the routed answer to live's gate set (`sameGateSet`, `proveGates`). It checks
+   `#(authorize)` and the `#(carries)` ceiling.
+4. **SQL generation.** It binds the givens, and the `virtualMap` or build manifest from step 1.
+
+A data choice can change *which relation* a source reads, never *which rows* of it a caller sees.
+That holds because every runnable that reaches SQL went through step 3.
+
+The code enforces the order by type, not by convention. A compiled query becomes SQL in exactly
+three modules, one per kind, plus a fourth for a raw file's row count (`packages/server/src/service/`):
+
+| Kind | Made only by | Becomes SQL only in | What comes out |
+|---|---|---|---|
+| `CallerRunnable` | `QueryGovernor.govern()` | `query_execution.ts` | a caller's rows (`prepareAndRun`); that run's SQL (`preparedSQL`); `/compile`'s `sql` (`compiledSQL`) |
+| `BuildRunnable` | `declaredBuild()` (an author's declaration, or a model's `BuildTarget`) and `QueryGovernor.governBuild()` (an extract's query routed over stored tables) | `build_statement.ts` | the SQL a build runs to fill a table and the checks it runs before writing (`buildSQL`, `buildPrepared`), a build target's key SQL and build SQL (`targetKeySQL`, `targetBuildSQL`), and a model's build targets (`buildTargetsOf`) |
+| inspection (`CompileFacts`) | `compileFacts()` | `compile_facts.ts`, pure: it compiles and runs nothing | facts only, never SQL text: the result's shape, which tables the SQL reads, its digest, the build IDs it looks up, and a persistent struct's build ID (`persistBuildIdOf`). Through `readMetadata` (imported only by the extract binder and the collation reads), a describe's column types or a column's collation, typed so no row value can leave |
+| a raw data file's row count | `rawTableFacts()`, over the file with no model | `raw_table_facts.ts`, imported only by `package.ts` | the count for the package's data-file listing, withheld when any model of the package carries a gate or did not compile |
+
+- **Neither brand can generate SQL by itself.** Neither is assignable to a Malloy
+  `QueryMaterializer`.
+- **The brands are the primary enforcement.** Only `govern()` makes a `CallerRunnable`, and
+  nothing else can be handed to the run. The specs below are the backstop for code that never
+  holds a brand.
+- **The specs that pin the rule:**
+  - `governance/sql_generation_sites.spec.ts` uses the type checker to find every read of a
+    Malloy SQL member: `QueryMaterializer`'s `run`, `getPreparedResult`, `getSQL` and the rest,
+    `PreparedQuery.preparedResult`, `PreparedResult.sql`, `PersistSource.getSQL`,
+    `Runtime.getBuildTargets`, `BuildTarget.sql` and `buildSQL`, and `ModelMaterializer.search`
+    and `searchValueMap`. It matches each by its declaring symbol, so a `Pick<>` or an alias is
+    caught. It also catches a structural stand-in, a literal, constant or computed element
+    access, a destructuring, and an `as any` cast of a SQL-bearing value. It fails on any of them
+    outside the four modules above; there is no list of allowed sites. It also pins who may
+    import `build_statement.ts`, `readMetadata` and `raw_table_facts.ts`.
+  - Two ratchets in the same spec cover what hides a SQL member from those checks. Both are
+    keyed by file and enclosing symbol, so a new site, or one more in a symbol, fails:
+    - every type assertion (`as T`, `<T>x`, `as never`) whose value holds a SQL member, or whose
+      value is opaque (`unknown`, `any`, `never`) and whose target type holds one;
+    - every SQL-bearing value passed to a parameter typed `unknown`, `any`, `object` or `{}`, or a
+      function's bare type parameter (`Reflect.get`, a generic indexed helper).
+
+    The pinned sites are the compiled-IR readers' views. The hand-off ratchet exempts a call into
+    a SQL module, which holds because none of their exports returns a parameter it took as
+    `unknown`, `any` or a bare type parameter; the spec pins that too. Only a standard or
+    library container's type parameter (`Map<K, V>`, `Promise<T>`) is treated as keeping a
+    value typed.
+  - Its check for "holds a SQL member" is one level deep: a value wrapped in an object or an
+    array (`{ q }`, `[q]`) is not seen.
+  - It also checks that `compile_facts.ts` never runs a query.
+  - A probe module in the spec proves each form is caught, the ratchets' included.
+  - `governance/governed_runnable_audit.spec.ts` uses the type checker, so it sees through
+    aliases. It pins who mints and unwraps each brand, flags any cast to a brand, and pins the
+    callers of `declaredBuild()`. It has a probe of its own.
+- **What "an author's declaration" means is enforced by who may call `declaredBuild()`.** The
+  audit spec pins its callers to `materialization/plan/`, `materialization/run/` and `extracts/`.
+  No request path reaches those modules with a caller's text.
+- **`governBuild()` fails closed.** A build has no caller and no givens. It refuses a query that
+  carries any gate, reads any given, or whose gate walk cannot decide. The refusal is
+  `extract-caller-dependent`, the finding the extract scan raises for the same query at load. It is
+  never retried.
+- **A built table holds every caller's rows.** Every read of it is a `CallerRunnable`, so it is
+  governed. The plan's refusals keep any access decision out of a build: `tableKeepsGates`,
+  `assertTierEligible` and `extract-caller-dependent`.
+
+**The one exception: raw SQL routes.** `sqlQuery`, `sqlSource` and `sqlTemporaryTable`, environment-
+and package-scoped, run the caller's SQL on a connection through `Connection.runSQL`.
+
+- They compile no model, so there is no gate for policy to apply.
+- They are out of this rule by construction.
+- The gateway must restrict them ([security posture](security-posture.md), item 4).
+
+**Specs that show a gate holds on every leg:**
+
+| Leg | Spec |
+|---|---|
+| served copy | `tests/component/r4/g3_gates.component.spec.ts` |
+| persisted view | `tests/component/r4/persisted_view.component.spec.ts` |
+| persisted query | `tests/component/r4/persisted_query.component.spec.ts` |
+| rollup | `tests/component/r4/gated_rollup.component.spec.ts` |
+| live | `tests/component/authorize/row_level_enforcement.spec.ts`, `tests/component/authorize/gate_semantics.spec.ts` |
+| extract read | `tests/integration/extracts/extracts_binding.integration.spec.ts` ("filters a copy's rows per caller by an #(access_filter) on its target's own source"; opt-in, needs Postgres) |
+| extract over a stored source (build) | `tests/component/r4/build_route_governed.component.spec.ts` |
+
 ## Known divergences
 
 Each was verified on main when this page was written (`be8cd4e43`) and audited again for 0.25.0.

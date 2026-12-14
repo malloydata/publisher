@@ -44,6 +44,7 @@
  */
 
 import { activeName } from "../../governance/ir/fields";
+import { compileFacts, type CompileFacts } from "../../compile_facts";
 import { parseSourceID } from "../../source_identity";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
@@ -425,7 +426,7 @@ export class PersistedViewServe extends PersistedResultLeg<
       // An exact call shows in the public result schema; a query that goes on
       // past the view shows only in its text.
       if (call.laterStages === 0) {
-         const result = await args.authorRunnable.getPreparedResult({
+         const result = await compileFacts(args.authorRunnable, {
             ...(args.givens ? { givens: args.givens as never } : {}),
          } as never);
          const inexact = exactCallDecline(
@@ -785,14 +786,13 @@ export async function readStoredVariant(args: {
    }
    const cacheScope = args.cacheScope;
    const runnable = variant.materializer.loadRestrictedQuery(args.queryString);
-   let sql: string;
+   let compiled: CompileFacts;
    try {
-      const result = await runnable.getPreparedResult({
+      compiled = await compileFacts(runnable, {
          ...(table.virtualMap ? { virtualMap: table.virtualMap } : {}),
          ...(args.givens ? { givens: args.givens as never } : {}),
          ...(table.virtualMap ? {} : { buildManifest }),
       } as never);
-      sql = result.sql;
    } catch {
       throw new LegDecline(
          "view_missing_field",
@@ -801,7 +801,7 @@ export async function readStoredVariant(args: {
    }
    // The compiled SQL must read the table, never recompute the result.
    const read = table.virtualMap ? table.quotedPath : table.databaseTable;
-   if (!read || !sql.includes(read)) {
+   if (!read || !compiled.sqlIncludes(read)) {
       throw new LegDecline("view_stale");
    }
    const {
@@ -1000,7 +1000,7 @@ export async function persistedResultShape(
       Array.isArray(prepared.pipeline) ? prepared.pipeline : []
    ) as StageIR[];
    // Live's result explore says which columns are measures and which nest.
-   const result = await call.getPreparedResult();
+   const result = await compileFacts(call);
    const last = stages[stages.length - 1];
    const { columns, orderBy } = stageShape(
       last,

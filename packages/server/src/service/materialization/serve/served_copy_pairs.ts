@@ -10,6 +10,7 @@
  */
 
 import { activeName } from "../../governance/ir/fields";
+import type { CompileFacts } from "../../compile_facts";
 import {
    buildRowLevelProbe,
    gateFilterText,
@@ -31,7 +32,6 @@ import type { MaterializePair, MaterializePlan } from "../domain/table_plans";
 import type { BigIntegerRead } from "../stored_column_types";
 import { fieldNotes } from "../text/field_notes";
 import { SourceMap } from "../text/source_map";
-import { sqlTableReads } from "./bindings";
 import type {
    JoinedColumn,
    PairBlockReroot,
@@ -126,7 +126,7 @@ async function queriedChain(attempt: AnswerAttempt): Promise<{
  */
 export async function pairsReadPerTable(
    attempt: AnswerAttempt,
-   sql: string,
+   compiledSql: Pick<CompileFacts, "tableReadCount">,
    pairsRead: NonNullable<Compiled["pairs"]>,
 ): Promise<NonNullable<Compiled["pairs"]>> {
    const byPath = new Map<string, NonNullable<Compiled["pairs"]>>();
@@ -137,7 +137,9 @@ export async function pairsReadPerTable(
    const { chain } = await queriedChain(attempt);
    return [...byPath].flatMap(([tablePath, sharers]) => {
       const own = sharers.find((p) => chain.includes(p.sourceID));
-      return sharers.length > 1 && own && sqlTableReads(sql, tablePath) === 1
+      return sharers.length > 1 &&
+         own &&
+         compiledSql.tableReadCount(tablePath) === 1
          ? [own]
          : sharers;
    });

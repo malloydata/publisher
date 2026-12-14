@@ -32,6 +32,7 @@
  * an entry-point gate (`leg.ts`), so the gate policy has no row for it.
  */
 
+import { compileFacts } from "../../compile_facts";
 import type {
    ModelDef,
    ModelMaterializer,
@@ -227,7 +228,7 @@ export class PersistedQueryServe extends PersistedResultLeg<
       // An exact call shows in the public result schema; a query that goes
       // on past it shows only in its text.
       if (call.laterStages === 0) {
-         const result = await args.authorRunnable.getPreparedResult({
+         const result = await compileFacts(args.authorRunnable, {
             ...(args.givens ? { givens: args.givens as never } : {}),
          } as never);
          if (result.resultExplore.name !== plan.queryName) throw notTheQuery;
