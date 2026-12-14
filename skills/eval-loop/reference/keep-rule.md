@@ -41,8 +41,9 @@ listed, never counted as fixed or lost.
 
 ## The rule, in the order the code tests it
 
-The code is `boxes/decide_rules.py` (`decide_quality`) over
-`boxes/keep_answer.py` (`keep`). Its numbers are in `decide_rules.py`. The
+The code is `boxes/keep_answer.py` (`keep`), applied by `boxes/decide.py`
+(`decide`, with `answer_rule`), which every caller goes through. Its numbers
+are in `boxes/decide_rules.py`. The
 first row that applies decides. A candidate ends **kept**, **dropped** or
 **undecided**, always with a reason.
 

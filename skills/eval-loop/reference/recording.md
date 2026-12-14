@@ -98,13 +98,23 @@ marks nothing stored. A lock whose writer is gone is taken over, and said.
     `OTHER`), `subject` (field, term or source), `kind` (quality or
     performance), latest `status`, and `issue_key`, a hash of its target,
     cause and subject that names the same gap in every run.
-  - Per keep-rule round: `result` and `reason`, every rule that failed, gains
-    and losses, and `--explain` (`decision`, instrument `answer`). Its
-    reading of each question is its `questions_json`; each question's
-    tallies are the items of the Comparison it names. A latency confirm
-    stores its Comparison and decision the same way, instrument `replay`
-    (`latency-data.md`). A candidate's outcome events say the same with the
-    reason (`candidate_event`).
+  - Per decision (`decision`): one row each, whoever made it, written by one
+    function (`boxes/store.py`, `write_decision`). It holds the Decision's id,
+    its Comparison and its candidate, the rule whole with its name and version
+    (`rule_json`, `rule`, `rule_version`), the candidate's aims (`aims_json`),
+    every condition and its outcome (`conditions_json`), the `result` and its
+    `reason` code, the rule's own words (`detail`), the items it counted lost
+    (`lost_json`), and the reason a person or agent wrote when the rule asked
+    for one (`explanation`). That is what it takes to make the decision again
+    (`box.py redo`). A keep-rule round (instrument `answer`, rule
+    `answer_run_keep`) also holds its gains and losses and its reading of each
+    question (`questions_json`, and a `decision_item` row each); each
+    question's tallies are the items of the Comparison it names. The confirm
+    check stores one decision for each kept edit (rule `confirm_check`), an
+    undecided one too. A latency confirm stores its Comparison and decision
+    the same way, instrument `replay` (`latency-data.md`), and the search
+    check instrument `search`. A candidate's outcome events say the same with
+    the reason (`candidate_event`).
   - Per check: its result, reasons and numbers, each split's tallies and
     each side's runs (`check`), and the Comparison of its two sides. Each
     flip is a Finding of run b's Scorecard, code `flip`. There are no
@@ -187,11 +197,18 @@ dropped with `R check --abandon`.
 
 What a decision reads of a candidate comes back from its rows: the runs it
 is compared with (its `candidate_run` rows), the round its next decision is,
-a round of reruns half done (stored on the decision that asked for it), the
-copies judged again after a repair (`run_copy` rows), and the confirm check
-as the base once it kept the edits of a search run. A latency run gets back
+the version of the keep rule that decided it (`rule_version` on its
+decision), a round of reruns half done (stored on the decision that asked
+for it), the copies judged again after a repair (`run_copy` rows), and the
+confirm check as the base once it kept the edits of a search run. A confirm
+check left undecided comes back from its stored decision, so `R show` says
+the kept edits are not confirmed at once. A record written before every
+decision had one writer is refused by the resume: convert it once
+(`convert_record.py <folder>`), then resume. A latency run gets back
 the model it keeps (the git trees on its workflow and candidate rows), the
-replays of that model, and each candidate's base and noise replays.
+replays of that model, each candidate's base and noise replays, and the
+workload file each replay ran (`measurement.workload_path`), so a confirm
+replays the workload its base replayed.
 The run's budget (`R begin --budget-usd`) and what it paid for that no run
 folder holds (`spend` rows) come back too, so the budget does not undercount.
 What the run folders hold is read from them: on another machine, where they

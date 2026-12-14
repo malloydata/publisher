@@ -247,5 +247,8 @@ of the unchanged model. A candidate left undecided for no gain keeps its
 tables out of a pull request: replay it again on a quiet machine, or drop it.
 
 The nightly routine replays twice and keeps a candidate only
-when both replays keep it. The simulation's own keep rule is in `boxes.md`,
+when both replays keep it. Each replay is compared and decided by the function
+`R measure --confirm` uses (`boxes/chain.py`, `confirm_replay`), and each
+decision is stored in the routine's own record
+(`<workdir>/routines/<label>.record`). The simulation's own keep rule is in `boxes.md`,
 "The replay and the simulation".
