@@ -241,7 +241,10 @@ Some work is not cancelled, and is only no longer waited on, or still waited on:
 None of these commits anything (the recorded `manifestLocation` above is the one exception). A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
 the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
 worker`, `compiling`, and so on) and the setting. A boot or watch load reports the same message in
-`loadErrors`, with `codes: ["package-load-timeout"]`. A publish, a reload or an MCP `reload_package`
+`loadErrors`, with `codes: ["package-load-timeout"]`. That entry refuses nothing: a reload that only
+ran out of time found nothing wrong with the files, so a standalone build of the package still runs
+(a build answers 409 only after a reload that refused the files, and a timeout after one keeps that
+refusal). A publish, a reload or an MCP `reload_package`
 whose client disconnects is cancelled the same way, logged as cancelled and answered nothing. A reload
 of a package not loaded yet loads it first as a load of its own: a disconnect during that first load
 only stops the request's wait, and the first load runs on. A report write whose reload runs out of

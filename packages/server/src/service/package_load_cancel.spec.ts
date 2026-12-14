@@ -320,6 +320,76 @@ describe("a package load past its deadline", () => {
       expect(problem.message).toContain("discovering reports");
    }, 30_000);
 
+   it("reports a reload that ran out of time in loadErrors, but refuses no build for it, unless an earlier refusal stands", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const pkgDir = path.join(envPath, "pkg");
+      writePackage(pkgDir, GOOD_MODEL);
+      await env.addPackage("pkg");
+
+      deadline(4000);
+      holdDiscovery();
+      const timedOut = await env
+         .getPackage(parsePackageName("pkg"), true)
+         .catch((error: unknown) => error);
+      expect(timedOut).toBeInstanceOf(PackageLoadTimeoutError);
+      // The documented stale entry stays...
+      expect(packageLoadProblems("testEnv", env)).toEqual([
+         expect.objectContaining({
+            package: "pkg",
+            stale: true,
+            codes: ["package-load-timeout"],
+         }),
+      ]);
+      // ...but the files were never refused, so a build is not refused.
+      expect(env.getBuildRefusingReloads().has("pkg")).toBe(false);
+
+      // A reload whose files do not compile refuses them; a timeout after it
+      // keeps that refusal.
+      for (const spy of spies.splice(0)) spy.mockRestore();
+      await fs.writeFile(
+         path.join(pkgDir, "model.malloy"),
+         'source: broken is duckdb.sql("SELECT 1") extend { dimension: y is nope }\n',
+      );
+      await env
+         .getPackage(parsePackageName("pkg"), true)
+         .catch(() => undefined);
+      expect(env.getRefusedReloads().has("pkg")).toBe(true);
+      await fs.writeFile(path.join(pkgDir, "model.malloy"), NEW_MODEL);
+      holdDiscovery();
+      const again = await env
+         .getPackage(parsePackageName("pkg"), true)
+         .catch((error: unknown) => error);
+      expect(again).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(env.getBuildRefusingReloads().has("pkg")).toBe(true);
+   }, 30_000);
+
+   it("still counts a timed-out reload of edited files stale for a plan, while builds are not refused for it", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const pkgDir = path.join(envPath, "pkg");
+      writePackage(pkgDir, GOOD_MODEL);
+      await env.addPackage("pkg");
+      const serving = await env.getPackage(parsePackageName("pkg"), false);
+      expect(env.servesOlderModel(serving)).toBe(false);
+
+      // An edit whose reload runs out of time: the copy serving is older
+      // than the files, so a replan or a run must not plan from them.
+      await fs.writeFile(path.join(pkgDir, "model.malloy"), NEW_MODEL);
+      deadline(4000);
+      holdDiscovery();
+      const failure = await env
+         .getPackage(parsePackageName("pkg"), true)
+         .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(await env.getPackage(parsePackageName("pkg"), false)).toBe(
+         serving,
+      );
+      expect(env.servesOlderModel(serving)).toBe(true);
+      expect(env.getRefusedReloads().has("pkg")).toBe(true);
+      // The build's up-front refusal is for files a reload refused, not for
+      // a reload that ran out of time.
+      expect(env.getBuildRefusingReloads().has("pkg")).toBe(false);
+   }, 30_000);
+
    it("records no refusal for a reload its client left, of files that did not change, and still records one for edited files", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       const pkgDir = path.join(envPath, "pkg");
