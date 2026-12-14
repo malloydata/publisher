@@ -16,6 +16,7 @@
  * binding re-roots it, `credible.table('<target>')`.
  */
 
+import { compileFacts } from "../compile_facts";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    API,
@@ -618,7 +619,7 @@ describe("a call of a view or named query target, answered from its copy", () =>
    /** `query`'s drill metadata over the original model. */
    async function liveCallFor(query: string) {
       return liveCallOf(
-         await runtime.loadModel(ORIGINAL).loadQuery(query).getPreparedResult(),
+         await compileFacts(runtime.loadModel(ORIGINAL).loadQuery(query)),
       );
    }
 
@@ -743,10 +744,9 @@ describe("a call of a view or named query target, answered from its copy", () =>
             served,
             "run: __publisher_x_big",
             liveCallOf(
-               await runtime
-                  .loadModel(original)
-                  .loadQuery("run: dsrc -> big")
-                  .getPreparedResult(),
+               await compileFacts(
+                  runtime.loadModel(original).loadQuery("run: dsrc -> big"),
+               ),
             ),
          ),
       ).toEqual(live);

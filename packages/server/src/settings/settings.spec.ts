@@ -100,6 +100,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "memory.stuckExitAfterMs": "PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS",
    "packageLoad.workers": "PUBLISHER_PACKAGE_LOAD_WORKERS",
    "packageLoad.jobTimeoutMs": "PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS",
+   "packageLoad.timeoutMs": "PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS",
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
    "sessions.perDatabase": "PUBLISHER_SESSIONS_PER_DATABASE",
    "sessions.total": "PUBLISHER_SESSIONS_TOTAL",

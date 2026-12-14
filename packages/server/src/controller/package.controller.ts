@@ -11,6 +11,13 @@ import {
    parseBindingRecord,
    recordVerdicts,
 } from "../service/inputs/binding_record";
+import {
+   loadCancelledByClient,
+   outsideAnyLoad,
+   throwIfLoadAborted,
+   waitUnlessAborted,
+   withPackageLoadDeadline,
+} from "../service/package_load_deadline";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
@@ -153,12 +160,19 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
 
 /**
  * A versioned publish's checks of its loaded tree, which its dry run runs
- * too: the publish rejections (400), then, when `strict` (else the
- * `strictPublish` setting), inputs that fail their binding check, with every
- * finding (424). A warning never refuses.
+ * too: the publish rejections (400), then, when strict, inputs that fail
+ * their binding check, with every finding (424). A warning never refuses.
+ *
+ * Strict is the request's `strict`; absent, the `strictPublish` setting for
+ * a publish, and off for a placement: a request that carries a
+ * `contractLocation` places a version its host already accepted (the
+ * contract was captured for it), on a worker that may simply have no row
+ * for it yet, so a drifted input degrades its sources there rather than
+ * refusing the whole version (docs/inputs.md, §4, "Strict loads").
  */
 function versionedPublishValidator(
    strict: boolean | undefined,
+   placement: boolean,
 ): (pkg: Package) => string | undefined {
    return (pkg) => {
       const rejected = formatPublishRejections(pkg);
@@ -166,7 +180,7 @@ function versionedPublishValidator(
       const findings = pkg.getInputFindings();
       if (
          findings.some((f) => f.severity === "error") &&
-         (strict ?? strictPublishDefault())
+         (strict ?? (placement ? false : strictPublishDefault()))
       ) {
          throw new InputsRefusedError(findings.map(statusFinding));
       }
@@ -543,10 +557,18 @@ export class PackageController {
             packageName,
             versionId,
          );
+         // A reload whose deadline passed after its work, uncommitted (a
+         // published version's, answered as it is), is answered as timed
+         // out by its wrapper: counted as failed, not as a success.
+         throwIfLoadAborted();
          recordPackageReload(trigger, "success");
          return reloaded;
       } catch (error) {
-         recordPackageReload(trigger, "failed");
+         // A reload its client went away from did not fail.
+         recordPackageReload(
+            trigger,
+            loadCancelledByClient() ? "cancelled" : "failed",
+         );
          throw error;
       }
    }
@@ -590,13 +612,32 @@ export class PackageController {
       // otherwise reload the on-disk tree in place.
       let resident: ApiPackage | undefined;
       try {
-         const cached = await environment.getPackage(
-            parsePackageName(packageName),
-            false,
-         );
+         // A package not loaded yet is loaded first, as a load of its own
+         // with its own deadline: it commits that load, never the reload's,
+         // so the reload that follows stays under the request's deadline
+         // and its disconnect. The request stops waiting if it is cancelled.
+         const cached =
+            environment.peekPackage(packageName) ??
+            (await waitUnlessAborted(
+               undefined,
+               outsideAnyLoad(() =>
+                  withPackageLoadDeadline(
+                     packageName,
+                     () =>
+                        environment.getPackage(
+                           parsePackageName(packageName),
+                           false,
+                        ),
+                     { startedAt: performance.now() },
+                  ),
+               ),
+               () => undefined,
+            ));
          resident = cached.getPackageMetadata();
       } catch {
-         // Not previously loaded, so there is nothing to reinstall from.
+         // A cancelled request stops here; otherwise the package was not
+         // loaded before, so there is nothing to reinstall from.
+         throwIfLoadAborted();
       }
       const location = resident?.location;
       if (resident && location) {
@@ -720,7 +761,10 @@ export class PackageController {
                         at,
                      );
                   }
-                  return versionedPublishValidator(strict)(loaded);
+                  return versionedPublishValidator(
+                     strict,
+                     contractLocation !== undefined,
+                  )(loaded);
                },
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
@@ -865,9 +909,12 @@ export class PackageController {
          const answered = internalErrorToHttpError(error as Error, {
             log: false,
          });
+         // Nor is a publish its client left: nothing failed, and recorded it
+         // would hold strict readiness at 503 until the package next loads.
          if (
             answered.status >= 500 &&
-            !(error instanceof PackageAdmissionRefusedError)
+            !(error instanceof PackageAdmissionRefusedError) &&
+            !loadCancelledByClient()
          ) {
             environment.recordPackageAddFailure(
                packageName,
@@ -913,7 +960,10 @@ export class PackageController {
          ...(bindingRecord ? { bindingRecord } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
-         validate: versionedPublishValidator(strict),
+         validate: versionedPublishValidator(
+            strict,
+            contractLocation !== undefined,
+         ),
          refreshSchemas: true,
       });
       return published.loaded;
