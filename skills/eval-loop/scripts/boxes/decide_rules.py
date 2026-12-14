@@ -722,6 +722,13 @@ def _search_rules() -> dict[str, Any]:
             "max_candidates": loop_rules.SEARCH["max_candidates"],
             "dropped_in_a_row": loop_rules.SEARCH["dropped_in_a_row"],
             "found": list(score_rules.SEARCH_FOUND), "statuses": dict(score_rules.SEARCH_STATUS_WORDS),
+            # The one measure of search (score_rules, "the search ladder"): each rung in words, best first,
+            # the sentence a search number is said in, and how the searches were ranked.
+            "ladder": {k: dict(v) for k, v in score_rules.SEARCH_LADDER_WORDS.items()},
+            "ladder_order": list(score_rules.SEARCH_STATUSES),
+            "sentence": {"main": score_rules.SEARCH_SENTENCE, "undecided": score_rules.SEARCH_SENTENCE_UNDECIDED,
+                         "ranked": score_rules.SEARCH_SENTENCE_RANKED},
+            "ranked": dict(score_rules.SEARCH_RANKED_WORDS),
             "phases": {k: dict(v) for k, v in loop_rules.APP_PHASES.items()},
             "settled_at_search": list(SETTLED_AT_SEARCH), "settled": dict(SETTLED_WORDS)}
 

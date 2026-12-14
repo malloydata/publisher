@@ -38,9 +38,9 @@ BOXES = [
             "search check's workload.", []),
     ("Measure", "What was searched for and what came back; each query that was run, with its source, join path, "
                 "fields and whether it failed", []),
-    ("Score", "The outcome of one try and its tag. The search status, including \"nothing to find\". The judge "
-              "reads the golden's fields, not the framework.",
-     ["score_rules.TRY_OUTCOMES", "score_rules.WRONG_TAGS"]),
+    ("Score", "The outcome of one try and its tag. How a try got its fields from search, and the one sentence "
+              "a search number is said in. The judge reads the golden's fields, not the framework.",
+     ["score_rules.TRY_OUTCOMES", "score_rules.WRONG_TAGS", "score_rules.SEARCH_LADDER_WORDS"]),
     ("Compare", "The series over tries. A question whose golden's fixed part changed since the run's first pin is "
                 "set aside for the rest of the run. The overfit note.",
      ["compare_rules.SERIES_READINGS", "compare_rules.OVERFIT_WORDS"]),
@@ -114,6 +114,9 @@ def tables() -> dict[str, str]:
         "outcomes": table(["#", "Outcome of one try", "When", "Counts as"],
                           [[k, v["words"], v["when"], v["counts_as"]] for k, v in score_rules.TRY_OUTCOMES.items()]),
         "tags": table(["Tag on a wrong answer"], [[v] for v in score_rules.WRONG_TAGS.values()]),
+        "search_ladder": table(["How the try got its fields", "When"],
+                               [[v["label"][0].upper() + v["label"][1:] + f" (`{k}`)", v["words"][0].upper() + v["words"][1:]]
+                                for k, v in score_rules.SEARCH_LADDER_WORDS.items()]),
         "series": table(["Reading of a question's tries", "When", "A failure?"],
                         [[v["words"], v["when"], "Yes" if v["failure"] else "No"]
                          for v in compare_rules.SERIES_READINGS.values()]),

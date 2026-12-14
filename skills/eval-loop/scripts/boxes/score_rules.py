@@ -742,6 +742,278 @@ def found_by_answer(final: dict[str, Any] | None, returned: Iterable[str]) -> bo
     return all(delivered(f"field:{final['source']}:{f}", got) == "exact" for f in final["fields"])
 
 
+# ------------------------------------------------------------ the search ladder
+# THE ONE MEASURE OF SEARCH (the owner's ruling, 2026-12-14). It is read off the
+# `get_context` calls one try of one question made, each under the scope it
+# was sent with, and the question's routes for the model version. The search
+# check (boxes/score_search.py) reads it from the calls it sent again; the
+# answer run (boxes/score_answer.py) reads it from the calls its agent made.
+# `search_ladder` computes both, and nothing else computes a search number.
+#
+# A ROUTE is a source and the fields read on it (a field reached through a
+# join by its dotted path). A question may have several: the golden agent's,
+# a published source built on another (a copy), and the source and fields a
+# right answer's final query read (golden_routes.py). A route counts only
+# when its query gives the golden's value on this model version (`usable_routes`).
+#
+# get_context returns a ranked list of sources, each with the fields that
+# matched, and a query reads one source. So a try has what it needs when ONE
+# source's card holds every field of ONE route. A scoped second call usually
+# returns only the field that was missing, so a card is the fields one source
+# returned over the calls read so far, never one response alone.
+#
+# HOW THE TRY GOT ITS FIELDS, best first (SEARCH_LADDER):
+SEARCH_LADDER = ("first_search", "later_search", "listing", "never")
+# The question has no route on this model version: its routes line names a
+# definition the model lacks (`lacks`), so there is no field to search for.
+# It is left out of the count the headline is over.
+NO_ROUTE = "no_route"
+# The try could not be read: no routes for this model version, no search
+# sent, a call whose response was not recorded, or a field that came back
+# only on a source where the route's query could not be checked.
+SEARCH_UNDECIDED = "undecided"
+# A search status, best first, as a Scorecard orders them.
+SEARCH_STATUSES = (*SEARCH_LADDER, NO_ROUTE)
+# The rungs on which the try did get every field, by some call.
+SEARCH_GOT_FIELDS = ("first_search", "later_search", "listing")
+SEARCH_LADDER_WORDS = {
+    "first_search": {"label": "found by the first search",
+                     "words": "the first search put every field of one way to answer it on one source"},
+    "later_search": {"label": "needed a second search",
+                     "words": "the first search did not put every field of one way to answer it on one source. "
+                              "A later search did, or the searches together did"},
+    "listing": {"label": "needed a listing",
+                "words": "no search returned a field it needs. The agent got it only by listing a source's "
+                         "fields. Listing does not scale to a large package, so this is a search failure worth "
+                         "fixing"},
+    "never": {"label": "never returned",
+              "words": "no search and no listing returned every field of any way to answer it on one source"},
+    NO_ROUTE: {"label": "no field to search for",
+               "words": "the model does not define what the question rests on, so there is no field for search "
+                        "to return. It is left out of the count"},
+    SEARCH_UNDECIDED: {"label": "not judged",
+                       "words": "the search failed, its response was not recorded, nobody has written how to "
+                                "answer the question on this model, or a field came back only on a source where "
+                                "the way to answer it could not be run"},
+}
+# How the searches were ranked, as a get_context response says it (`retrieval`).
+# Two numbers ranked differently are never compared (boxes/compare.py refuses the pair).
+SEARCH_RANKED_WORDS = {"lexical": "lexical", "semantic": "embeddings",
+                       "mixed": "mixed (some lexical, some embeddings)", "": "not recorded"}
+# How a get_context call asked (search_rows.mode). A ranked call carries search text. The other two
+# return fields without ranking them against words: both are a listing on the ladder.
+RANKED_CALL = "ranked"
+# The one sentence every search number is said in, in questions. `of` leaves out the questions with no route.
+SEARCH_SENTENCE = ("The first search put everything a right answer reads on one source for {first_search} of {of} "
+                   "question{s} ({rank1} on the first source returned). {later_search} more needed a second "
+                   "search, {listing} a listing, {never} never got it. {no_route} question{s_no} "
+                   "{have} no field to search for.")
+SEARCH_SENTENCE_UNDECIDED = " {undecided} could not be judged."
+SEARCH_SENTENCE_RANKED = " Searches were ranked by: {ranked}."
+
+
+def usable_routes(routes: dict[str, Any] | None, unchecked: bool = False) -> list[tuple[int, dict[str, Any]]]:
+    """(index, route) for each route of a question's routes item that counts:
+    its query gives the golden's value on this model version (`reproduces`).
+    With `unchecked`, also the ones whose query nobody could run (a copy the
+    server did not answer for): `search_ladder` reads them only to say that a
+    try cannot be judged."""
+    ok = ("reproduces", "", "unchecked") if unchecked else ("reproduces", "")
+    return [(i, r) for i, r in enumerate((routes or {}).get("routes") or [])
+            if r.get("state") in ok and r.get("source") and r.get("needs")]
+
+
+def source_cards(ids: Iterable[str]) -> dict[str, list[str]]:
+    """What one response returned, as its source cards: {source: the entity
+    ids on it}, the sources in the order they came back. A source's place in
+    that order is its rank (1 is first)."""
+    out: dict[str, list[str]] = {}
+    for x in ids or []:
+        out.setdefault(split_id(x)[1], []).append(x)
+    return out
+
+
+def _lacking(route: dict[str, Any], cards: dict[str, list[str]]) -> list[str]:
+    """The needs of a route its own source's card does not hold."""
+    have = cards.get(route.get("source") or "") or []
+    return [n for n in route.get("needs") or [] if not any(same_field(n, x) for x in have)]
+
+
+def _complete(calls: list[tuple[int, dict[str, Any]]], routes: list[tuple[int, dict[str, Any]]]
+              ) -> tuple[int, int, int] | None:
+    """(position of the completing call, the source's rank in it, the route's
+    index) for the first of `calls`, read in order with each source's fields
+    pooled, after which one source holds every need of one route. Among routes
+    completed by the same call: the highest-ranked source, then the first
+    route. None when no route is ever complete."""
+    pooled: dict[str, list[str]] = {}
+    for at, c in calls:
+        cards = source_cards(c.get("ids"))
+        for src, ids in cards.items():
+            pooled.setdefault(src, []).extend(ids)
+        order = list(cards)
+        done = [(order.index(r["source"]) + 1 if r["source"] in order else len(order) + 1, i)
+                for i, r in routes if not _lacking(r, pooled)]
+        if done:
+            rank, i = min(done)
+            return at, rank, i
+    return None
+
+
+def ranked_by(calls: Iterable[dict[str, Any]]) -> str:
+    """How a try's searches were ranked (SEARCH_RANKED_WORDS): what its ranked calls' responses said."""
+    said = {str(c.get("retrieval_mode") or "") for c in calls if c.get("mode") == RANKED_CALL} - {""}
+    return "" if not said else said.pop() if len(said) == 1 else "mixed"
+
+
+def _read(calls: list[dict[str, Any]], routes: list[tuple[int, dict[str, Any]]]) -> dict[str, Any]:
+    """`search_ladder` over one list of routes."""
+    numbered = list(enumerate(calls))
+    ranked = [(k, c) for k, c in numbered if c.get("mode") == RANKED_CALL]
+    first = ranked[0][1] if ranked else None
+    by = dict(routes)
+    for rung, subset in (("first_search", ranked[:1]), ("later_search", ranked), ("listing", numbered)):
+        got = _complete(subset, routes)
+        if got is None:
+            continue
+        at, rank, i = got
+        lacked = _lacking(by[i], source_cards(first.get("ids"))) if first else list(by[i].get("needs") or [])
+        every = source_cards(x for _, c in ranked for x in c.get("ids") or [])
+        return {"ladder": rung, "route": i, "source": by[i]["source"], "rank": rank, "call": at,
+                "needs": list(by[i].get("needs") or []), "missing": [], "first_missing": lacked,
+                "by_listing": _lacking(by[i], every) if rung == "listing" else []}
+    # Never: the route the calls came closest to, and what it still lacks.
+    every = source_cards(x for c in calls for x in c.get("ids") or [])
+    i, r = min(routes, key=lambda ir: (len(_lacking(ir[1], every)), ir[0]))
+    return {"ladder": "never", "route": i, "source": r["source"], "rank": None, "call": None,
+            "needs": list(r.get("needs") or []), "missing": _lacking(r, every),
+            "first_missing": _lacking(r, source_cards(first.get("ids"))) if first else list(r.get("needs") or []),
+            "by_listing": []}
+
+
+def search_ladder(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | None) -> dict[str, Any]:
+    """How one try of one question got the fields a right answer reads.
+
+    `calls` are the try's get_context calls in the order it made them, each
+    {"mode": how it asked (search_rows.mode: ranked, enumerated or listing),
+    "ids": the entity ids it returned, in order, "retrieval_mode": how the
+    server ranked it, "unmeasured": its response was not recorded}. `routes`
+    is the question's item of the Routes value for the model version the
+    calls were answered on (None: it has none).
+
+    `ladder` is one of SEARCH_LADDER, NO_ROUTE or SEARCH_UNDECIDED:
+
+      first_search  the first ranked call returned, on one source, every
+                    need of one route.
+      later_search  it took a later ranked call, or one source's fields
+                    pooled over several ranked calls.
+      listing       only a listing or an enumeration delivered a field.
+      never         no call delivered every need of any route on one source.
+      no_route      the question has no field to search for (`lacks`).
+
+    `route` is the index of the route that was completed (for `never`, the
+    one the calls came closest to), `source` its source, `rank` that
+    source's place among the sources the completing call returned (1 is
+    first), `needs` its needs, `missing` the needs no call returned on it,
+    `first_missing` the needs the first search did not put on it,
+    `by_listing` the needs only a listing returned, `ranked_by` how the
+    searches were ranked, and `searches` and `listings` how many calls of
+    each kind the try made."""
+    calls = list(calls)
+    kinds = {"searches": sum(1 for c in calls if c.get("mode") == RANKED_CALL),
+             "listings": sum(1 for c in calls if c.get("mode") != RANKED_CALL)}
+    base = {"route": None, "source": "", "rank": None, "call": None, "needs": [], "missing": [],
+            "first_missing": [], "by_listing": [], "ranked_by": ranked_by(calls), **kinds, "note": ""}
+    if routes is None:
+        return {**base, "ladder": SEARCH_UNDECIDED, "note": NO_ROUTES}
+    terms = lacks(routes)
+    if terms:
+        return {**base, "ladder": NO_ROUTE,
+                "note": "the model lacks a definition the question rests on: " + "; ".join(terms)}
+    usable = usable_routes(routes)
+    if not usable:
+        return {**base, "ladder": SEARCH_UNDECIDED,
+                "note": "no route gives the golden's value on this model version: " + NO_ROUTES}
+    if not calls:
+        return {**base, "ladder": SEARCH_UNDECIDED, "note": "the try sent no search"}
+    got = _read(calls, usable)
+    if got["ladder"] != "first_search" and any(c.get("unmeasured") for c in calls):
+        return {**base, "ladder": SEARCH_UNDECIDED,
+                "note": "a search's response was not recorded, so what it returned is unknown"}
+    wider = usable_routes(routes, unchecked=True)
+    if len(wider) > len(usable):
+        other = _read(calls, wider)
+        if SEARCH_LADDER.index(other["ladder"]) < SEARCH_LADDER.index(got["ladder"]):
+            return {**base, "ladder": SEARCH_UNDECIDED,
+                    "note": f"its fields came back on {other['source']}, where the route's query could not be "
+                            f"checked, so nothing says whether that source answers it"}
+    return {**base, **got}
+
+
+def question_rung(ladders: Iterable[str]) -> str:
+    """A question's status over its tries: the lowest rung any try reached,
+    so a question is at a rung when every try reached it. Not judged when a
+    try was not; no route when it has none."""
+    got = list(ladders)
+    if not got or SEARCH_UNDECIDED in got:
+        return SEARCH_UNDECIDED
+    if NO_ROUTE in got:
+        return NO_ROUTE
+    return max(got, key=SEARCH_LADDER.index)
+
+
+def rung_score(ladders: Iterable[str]) -> float | None:
+    """A question's score over its tries: the mean height of its tries'
+    rungs, 1 for `first_search` down to 0 for `never`. Compare ranks two
+    questions on the same lowest rung by it. None with no rung to read."""
+    top = len(SEARCH_LADDER) - 1
+    on = [(top - SEARCH_LADDER.index(x)) / top for x in ladders if x in SEARCH_LADDER]
+    return sum(on) / len(on) if on else None
+
+
+def search_counts(readings: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """The headline's numbers over one reading per question (`search_ladder`,
+    or a stored row with `ladder`, `rank` and `ranked_by`): how many questions
+    on each rung, `rank1` (found by the first search on the first source
+    returned), `of` (the questions with a route that could be judged, which
+    the first number is over), and how the searches were ranked."""
+    rows = list(readings)
+    n = {k: sum(1 for r in rows if r.get("ladder") == k) for k in (*SEARCH_STATUSES, SEARCH_UNDECIDED)}
+    said = {r.get("ranked_by") or "" for r in rows if r.get("ladder") in SEARCH_LADDER} - {""}
+    return {**n, "of": sum(n[k] for k in SEARCH_LADDER),
+            "rank1": sum(1 for r in rows if r.get("ladder") == "first_search" and r.get("rank") == 1),
+            "ranked_by": "" if not said else said.pop() if len(said) == 1 else "mixed"}
+
+
+def search_sentence(counts: dict[str, Any]) -> str:
+    """The one sentence a search number is said in (SEARCH_SENTENCE), from `search_counts`."""
+    c = counts
+    out = SEARCH_SENTENCE.format(**c, s="" if c["of"] == 1 else "s", s_no="" if c[NO_ROUTE] == 1 else "s",
+                                 have="has" if c[NO_ROUTE] == 1 else "have")
+    if c.get(SEARCH_UNDECIDED):
+        out += SEARCH_SENTENCE_UNDECIDED.format(**c)
+    return out + SEARCH_SENTENCE_RANKED.format(ranked=SEARCH_RANKED_WORDS.get(c.get("ranked_by") or "",
+                                                                             c.get("ranked_by")))
+
+
+def field_delivery(calls: Iterable[dict[str, Any]], source: str, fields: Iterable[str]) -> list[dict[str, Any]]:
+    """Which call first delivered each field a query read on `source`: per
+    field {"field", "delivery": first_search, later_search, listing or
+    no_call, "call": the call's position or None}. The same reading as the
+    ladder, one field at a time."""
+    calls = list(calls)
+    first = next((k for k, c in enumerate(calls) if c.get("mode") == RANKED_CALL), None)
+    out = []
+    for f in fields:
+        need = f"field:{source}:{f}"
+        hit = next(((k, c) for k, c in enumerate(calls)
+                    if any(same_field(need, x) for x in source_cards(c.get("ids")).get(source, []))), None)
+        how = "no_call" if hit is None else "listing" if hit[1].get("mode") != RANKED_CALL else \
+            "first_search" if hit[0] == first else "later_search"
+        out.append({"field": f, "delivery": how, "call": hit[0] if hit else None})
+    return out
+
+
 # The search split: each answer with a verdict, by whether search delivered
 # everything its golden needs (found) or missed something (missed), and by its
 # outcome. Whether search delivered does not depend on the verdict, so the

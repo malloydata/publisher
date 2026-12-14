@@ -326,6 +326,37 @@ A wrong answer carries one tag for how it was wrong:
 | Just outside the tolerance |
 <!-- end table -->
 
+### What search did for one try
+
+Search is scored apart from the answer. `get_context` returns a ranked list of sources, each with the
+fields that matched, and a query reads one source. So a try has what it needs when one source holds every
+field of one route. The measure reads the `get_context` calls the try made, each under the scope it was
+sent with, and says how the try got its fields (`score_rules.search_ladder`):
+
+<!-- table: search_ladder -->
+| How the try got its fields | When |
+|---|---|
+| Found by the first search (`first_search`) | The first search put every field of one way to answer it on one source |
+| Needed a second search (`later_search`) | The first search did not put every field of one way to answer it on one source. A later search did, or the searches together did |
+| Needed a listing (`listing`) | No search returned a field it needs. The agent got it only by listing a source's fields. Listing does not scale to a large package, so this is a search failure worth fixing |
+| Never returned (`never`) | No search and no listing returned every field of any way to answer it on one source |
+| No field to search for (`no_route`) | The model does not define what the question rests on, so there is no field for search to return. It is left out of the count |
+| Not judged (`undecided`) | The search failed, its response was not recorded, nobody has written how to answer the question on this model, or a field came back only on a source where the way to answer it could not be run |
+<!-- end table -->
+
+The number is in questions, and it is said in one sentence: "The first search put everything a right answer
+reads on one source for N of M questions (K on the first source returned). A more needed a second search,
+B a listing, C never got it. D questions have no field to search for." M leaves out the questions with no
+route. It says how much work search saves the agent. It is not a measure of answers being right.
+
+A question that needed a listing is the signal of a search failure worth fixing: a field its answer read
+came back from no search, and listing does not scale to a large package. The sentence also says how the
+searches were ranked (lexical or embeddings), and two numbers ranked differently are never compared.
+
+The search check sends each stored try's calls again, each under its own scope, on the edited model, and
+reads the same measure. So it says, for free, what an answer run on that model would read if the agent
+searched the same way.
+
 ### A question's series of tries
 
 Compare keeps the outcome of each try, in order. Three tries that came out right, right by another route,
@@ -360,7 +391,7 @@ skills point at the modelling skills, never the reverse.
 | Golden | The fixed part of a golden: the authority, the value, the definitions relied on and where each comes from, the rubric, the policy override, what must not be used. Also the routes and needs, kept per question and model version, outside the fixed part. Who signs off. | `golden_rules.AUTHORITIES`, `golden_rules.CONSTRUCTIONS`, `golden_rules.UNCLEAR_POLICIES`, `golden_rules.SIGNERS`, `golden_rules.REVIEW_AGENT_MAY`, `golden_rules.REVIEW_AGENT_MAY_NOT`, `golden_rules.FIXED_PART`, `golden_rules.DEFINITION_SOURCES`, `golden_rules.RUBRIC_PARTS`, `golden_rules.VERIFIED_BY_AUTHORITY`, `golden_rules.ROUTE_STATES`, `golden_rules.CHANGE_ACTIONS`, `golden_rules.REPAIR_ACTS` |
 | Pin | No list of its own. It changes nothing: it asks Golden for the needs of this model version, and adds probe words to the search check's workload. | None |
 | Measure | What was searched for and what came back; each query that was run, with its source, join path, fields and whether it failed | None |
-| Score | The outcome of one try and its tag. The search status, including "nothing to find". The judge reads the golden's fields, not the framework. | `score_rules.TRY_OUTCOMES`, `score_rules.WRONG_TAGS` |
+| Score | The outcome of one try and its tag. How a try got its fields from search, and the one sentence a search number is said in. The judge reads the golden's fields, not the framework. | `score_rules.TRY_OUTCOMES`, `score_rules.WRONG_TAGS`, `score_rules.SEARCH_LADDER_WORDS` |
 | Compare | The series over tries. A question whose golden's fixed part changed since the run's first pin is set aside for the rest of the run. The overfit note. | `compare_rules.SERIES_READINGS`, `compare_rules.OVERFIT_WORDS` |
 | Diagnose | Where to look for a failure, and the failure groups over its cause codes. Reading the model is Diagnose with a model version as its input and no scores. | `diagnose_rules.EVIDENCE`, `diagnose_rules.FAILURE_GROUPS`, `diagnose_rules.CODES_OUTSIDE_GROUPS` |
 | Propose | The kinds of edit, the attested-source rule, the checks a curate edit needs, and refusing an edit once the sign-off setting changed | `propose_rules.KINDS_OF_EDIT`, `propose_rules.NEEDS_ATTESTED_SOURCE`, `propose_rules.EDIT_CHECKS` |
