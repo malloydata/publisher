@@ -44,7 +44,12 @@ import {
 import { capabilitiesOf } from "./domain/dialect";
 import { upstreamTableKey } from "./domain/upstream_schemas";
 import { upstreamTablesOf } from "./plan/addressing";
-import { pairLeafKeyChecksOf } from "./run/inline_uniqueness";
+import {
+   assertInlinedJoinsUnique,
+   InlinedJoinNotUniqueError,
+   keyCollationReader,
+   pairLeafKeyChecksOf,
+} from "./run/inline_uniqueness";
 import {
    rollupKeyChecksRun,
    rollupStoredBaseIDs,
@@ -103,8 +108,8 @@ interface Memo {
  * code: the caller (the environment) logs it ({@link simulationNoteMessage}).
  * A read step (`describe`, `collations`, `key_check`, `stats`) leaves the fact
  * or key it would have given unknown; a table step (`render`, `pair_leaf`,
- * `upstream_not_built`) leaves the table out of the prediction, so its source
- * is predicted answered live.
+ * `inline_join`, `upstream_not_built`) leaves the table out of the
+ * prediction, so its source is predicted answered live.
  */
 export interface SimulationNote {
    step:
@@ -114,6 +119,7 @@ export interface SimulationNote {
       | "key_check"
       | "stats"
       | "pair_leaf"
+      | "inline_join"
       | "upstream_not_built";
    sourceName: string;
    code: string;
@@ -131,6 +137,8 @@ export function simulationNoteMessage(note: SimulationNote): string {
          return "Simulated materialization could not render a table's build SQL; the table is not predicted, and its source is predicted answered live";
       case "pair_leaf":
          return "Simulated materialization predicts a run would refuse a table: a pair table it builds over is predicted to fail its leaf key check, so the table is not predicted and its source is predicted answered live";
+      case "inline_join":
+         return "Simulated materialization predicts a run would refuse a table: an inlined join_one's key is predicted to repeat, or its key cannot be proved to compare alike, so the table is not predicted and its source is predicted answered live";
       case "upstream_not_built":
          return "Simulated materialization predicts a run would refuse a table: a stored upstream it builds over is not predicted built, so the table is not predicted and its source is predicted answered live";
       default:
@@ -332,15 +340,25 @@ function plannedKeyChecks(
 }
 
 /**
- * The one aggregate a key prediction runs: counts, never a key value,
- * wrapped so every driver hands its columns back by name
- * ({@link probeSelect}: Postgres's driver keeps only a `row` column).
+ * How many rows a check's `sql` finds, by the one aggregate a prediction
+ * runs: counts, never a key value, wrapped so every driver hands its columns
+ * back by name ({@link probeSelect}: Postgres's driver keeps only a `row`
+ * column).
  */
-function countSQL(check: PlannedKeyCheck, dialect: string): string {
-   return probeSelect(
-      dialect,
-      `SELECT COUNT(*) AS found ${fromSubselect(check.sql, "key_check")}`,
+async function countFound(
+   connection: MalloyConnection,
+   sql: string,
+   abortSignal: AbortSignal,
+): Promise<number> {
+   const result = await runSQLBounded(
+      connection,
+      probeSelect(
+         connection.dialectName,
+         `SELECT COUNT(*) AS found ${fromSubselect(sql, "key_check")}`,
+      ),
+      { abortSignal },
    );
+   return numberIn((result.rows[0] ?? {}) as Record<string, unknown>, "found");
 }
 
 /** A row's number in `column`, read case-blind (a warehouse may fold it). */
@@ -389,17 +407,13 @@ async function countKey(
          if (typed.value) return { unique: false, counts: {} };
       }
       const bounded = await budget.run((abortSignal) =>
-         runSQLBounded(connection, countSQL(check, connection.dialectName), {
-            abortSignal,
-         }),
+         countFound(connection, check.sql, abortSignal),
       );
       if ("timedOut" in bounded) {
          failed(TIMED_OUT);
          return bounded.started ? TIMED_OUT : "unread";
       }
-      const result = bounded.value;
-      const row = (result.rows[0] ?? {}) as Record<string, unknown>;
-      const found = numberIn(row, "found");
+      const found = bounded.value;
       return { unique: found === 0, counts: { found } };
    } catch (err) {
       failed(errorCodeOf(err));
@@ -453,6 +467,77 @@ export async function predictKeys(
       );
    }
    return out;
+}
+
+/** Why a run refuses a table for its inlined join_ones, as its note says it. */
+export interface InlineRefusal {
+   /** The run's SourceFailure code (`inlined_join_not_unique`). */
+   code: string;
+   message: string;
+}
+
+/**
+ * Why a run would refuse the build of `table` for its inlined join_ones:
+ * the run's own check (`assertInlinedJoinsUnique`), with each check's rows
+ * counted rather than read. Undefined when every check passes, or when a
+ * read it needs did not answer (noted): the run's verdict is then not
+ * knowable locally, and the table is predicted built. Kept by table address
+ * until a reload, as a key count is.
+ */
+export async function predictInlineRefusal(
+   table: Pick<PredictedTable, "address" | "sourceID" | "sourceName">,
+   connectionName: string,
+   runPlan: RunPlan,
+   context: { cache: Memo; note: Note; budget: ReadBudget },
+): Promise<InlineRefusal | undefined> {
+   const plan = runPlan.tables[table.sourceID]?.materialize;
+   const checks = (plan?.uniquenessChecks ?? []).filter((c) => !c.recordOnly);
+   if (!plan || (checks.length === 0 && !plan.keyTypeProbe)) return undefined;
+   const connection = runPlan.connections.get(connectionName);
+   if (!connection) return undefined;
+   const { address } = table;
+   const failed = (code: string) =>
+      context.note({ step: "key_check", sourceName: table.sourceName, code });
+   const verdict = await context.cache.memo(
+      `inline\u0000${address}\u0000${checks.map((c) => c.sql).join("\u0000")}`,
+      async (): Promise<
+         { refused?: InlineRefusal } | typeof TIMED_OUT | "unread"
+      > => {
+         try {
+            const bounded = await context.budget.run(async (abortSignal) => {
+               try {
+                  await assertInlinedJoinsUnique(
+                     plan,
+                     connection,
+                     undefined,
+                     undefined,
+                     keyCollationReader(connectionName, connection),
+                     async (sql) =>
+                        (await countFound(connection, sql, abortSignal)) > 0,
+                  );
+                  return {};
+               } catch (err) {
+                  if (!(err instanceof InlinedJoinNotUniqueError)) throw err;
+                  return {
+                     refused: { code: errorCodeOf(err), message: err.message },
+                  };
+               }
+            });
+            if ("timedOut" in bounded) {
+               failed(TIMED_OUT);
+               return bounded.started ? TIMED_OUT : "unread";
+            }
+            return bounded.value;
+         } catch (err) {
+            failed(errorCodeOf(err));
+            return "unread";
+         }
+      },
+      // A check that never started or failed is asked again next time; one
+      // that ran out of time is kept, unread, until a reload.
+      (verdict) => verdict !== "unread",
+   );
+   return typeof verdict === "object" ? verdict.refused : undefined;
 }
 
 /**

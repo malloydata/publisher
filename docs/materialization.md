@@ -2184,15 +2184,26 @@ the rows the check finds, never a row it finds, so each check keeps its own rule
 verdicts are recorded on the predicted contract, so the bind reads them (the primary key and its
 column) as it reads a build's.
 
-**A table a run would refuse is not predicted.** A build over a pair table (a persisted view, named
-query or `#@ persist` source, an extension table) relies on the pair table's leaf key check; when the predicted check fails or records no
-result, the table is left out (`pair_leaf`). A table whose build would not render is left out
-(`render`). And, in build order, every table whose stored upstream was left out is left out too
-(`upstream_not_built`), as a run refuses a build whose upstream it did not build, so a chain
-loses every table past the first refusal. An upstream counts only when the table's build reads its
-table: a join declared on a `#@ persist` source for its readers, which its build never reads, refuses
-nothing. A table left out is answered live, and the server logs it at `info` with its step and its
-source, and the upstream it was left out for when there is one (a `render` note has none).
+**A table a run would refuse is not predicted.** Simulation walks the tables in the run's build
+order and makes the run's own decisions, with the run's functions, for each:
+
+- a build over a pair table (a persisted view, named query or `#@ persist` source, an extension
+  table) relies on the pair table's leaf key check; when the predicted check fails or records no
+  result, the table is left out (`pair_leaf`);
+- a `#(materialize)` table's inlined `join_one` must match at most one row, its key types must
+  compare exactly and its string keys under one collation; the run's own check is made, with each
+  check's rows counted rather than read, and a table it fails is left out (`inline_join`). A check
+  that could not be read leaves the table predicted, since the run's verdict is then not knowable
+  locally;
+- the build SQL is rendered strictly over the tables predicted before it, as a run renders over the
+  tables it built, so a table whose build reads an upstream that was left out is left out too
+  (`upstream_not_built`), and a chain loses every table past the first refusal. An upstream counts
+  only when the table's build reads its table: a join declared on a `#@ persist` source for its
+  readers, which its build never reads, refuses nothing;
+- a table whose build would not render for any other reason is left out (`render`).
+
+A table left out is answered live, and the server logs it at `info` with its step and its source,
+and the upstream it was left out for when there is one (`pair_leaf` and `upstream_not_built`).
 
 **Watch mode.** A save that compiles re-runs the plan, the simulated build and the bind. A save that
 does not compile keeps the previous simulation serving, and the package is `stale: true` until a
