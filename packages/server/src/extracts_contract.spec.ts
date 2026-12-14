@@ -974,7 +974,7 @@ describe("the extracts contract", () => {
          "This boundary holds on a managed connection and on the connection a package extracts into",
       );
       expect(flat(docs)).toContain(
-         "builds into a `destinationSchema` of its own, never `main`",
+         "build into a `destinationSchema` of its own, never `main`",
       );
       expect(row("extract-origin-unsupported")).toContain(
          "`<conn>.sql(…), a managed destination catalog`",

@@ -34,7 +34,7 @@ the full note for each change.
 Every change below shipped in 0.25.0 unless marked (0.25.1). Each row cites the pull request that
 made it. In 0.25.0: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479,
 #2480, #2482, #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504,
-#2505, #2506, #2507, #2528 and #2534. In the 0.25.1 patch: #2517, #2518, #2535, #2537, #2541 and #2559. Two rows
+#2505, #2506, #2507, #2528 and #2534. In the 0.25.1 patch: #2517, #2518, #2535, #2537, #2541, #2559 and #2563. Two rows
 were released before 0.25.0 and matter only when upgrading from an older release: #2428 (0.24.0,
 for an upgrade from 0.23.x) and #2472 (0.24.1, for an upgrade from 0.24.0). Until the release, the
 [Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
@@ -54,8 +54,10 @@ named for any owned route in a view's or query's stage (a renderer tag there, su
 ([below](#dbt-and-ingest-are-retired-for-pipeline-2498)). On the operator side, a DuckDB
 connection whose attached Postgres database does not fit its database's session cap is refused at
 load ([Postgres sessions](#postgres-sessions-2461)). 0.25.1 fails the load of model text that reads
-another package's extracts or a storage destination's tables by name, and of an environment whose
-storage destination builds into a managed connection's `main`
+another package's extracts or a storage destination's tables by name. An environment whose storage
+destination builds into a managed connection's `main` warns in 0.25.1
+(`destination-builds-into-main`): that destination's tables in `main`, its extracts and stored
+tables, are not protected from other packages' model text. It fails to load from 0.26.0
 ([below](#model-text-reads-only-its-own-packages-extracts-0251)).
 
 On a server with `duckdb.memoryLimit` unset, every DuckDB instance now has a derived memory limit (at
@@ -272,7 +274,7 @@ a connection away from packages.
 | A table of a storage destination's schema read on a managed connection the package declares no extract into | Read | **Stricter:** fails the load, `extract-read-out-of-scope` | As above |
 | A stored table (`#(materialize)`, `#@ persist`, `#(rollup)`) in a storage destination's schema, read by its physical name | Read, with a `physical-table-read-by-name` warning | **Stricter:** refused, `extract-read-out-of-scope` | Read it through the model that declares it |
 | Any table read at a version (`AT (VERSION => n)`) in model text, other than the snapshot a binding names, this package's own extract generations included | Read | **Stricter:** refused, `extract-read-out-of-scope` | Read the extract through its target, which reads its bound generation |
-| A storage destination with no `destinationSchema`, or `destinationSchema: "main"`, on the catalog of a managed connection (operators) | Loaded; its tables were built into `main`, beside the database's own, which docs/ducklake.md already said it must not do | **Stricter:** the environment fails to load, and a destination or connection update that would make that pair answers 400, naming both: `a destination that shares its catalog with a managed connection sets ducklakeConnection.destinationSchema to a schema of its own, not main` | Create a schema (`PUT /catalogs/{catalog}/schemas/{schema}`) and set it as the destination's `destinationSchema` before the upgrade; its next builds write there |
+| A storage destination with no `destinationSchema`, or `destinationSchema: "main"`, on the catalog of a managed connection (operators) | Loaded; its tables were built into `main`, beside the database's own, which docs/ducklake.md already said it must not do | **Warns in 0.25.1, fails from 0.26.0** (#2563). The environment loads, and the load and each connection or destination update that makes that pair log `destination-builds-into-main`, naming both: the destination's tables in `main` (extracts and stored tables) are not protected from other packages' model text until it sets `destinationSchema`. Qualified `main.<table>` reads keep loading. From 0.26.0 the load fails and the update answers 400 | Create a schema (`PUT /catalogs/{catalog}/schemas/{schema}`) and set it as the destination's `destinationSchema`; its next builds write there |
 
 ## 2. API clients and hosts
 
@@ -704,8 +706,10 @@ file); with it unset or `0` nothing here changes.
     tables by name: on 0.25.1 that read is refused unless it is the package's own extract read
     through its target.
 24. **(0.25.1) Find storage destinations that share a catalog with a managed connection and set no
-    `destinationSchema`, or set it to `main`** ([section 1](#model-text-reads-only-its-own-packages-extracts-0251)): on 0.25.1 the environment fails
-    to load. Create a schema of the destination's own and set it first.
+    `destinationSchema`, or set it to `main`** ([section 1](#model-text-reads-only-its-own-packages-extracts-0251)): 0.25.1 warns
+    `destination-builds-into-main` and leaves that destination's tables in `main` (extracts and stored tables) unprotected from other
+    packages' model text; from 0.26.0 the environment fails to load. Create a schema of the
+    destination's own and set it.
 25. **(0.25.1) Find hosts that rely on a placement being refused over drift**: a publish that
     carries a `contractLocation` and no `strict` is no longer strict under `strictPublish`, so a
     worker places the version degraded where it answered `424 INPUTS_REFUSED`. Send `strict=true`
