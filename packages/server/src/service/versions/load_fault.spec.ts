@@ -3,9 +3,11 @@
 
 import { describe, expect, it } from "bun:test";
 import {
+   ModelCompilationError,
    PackageAdmissionRefusedError,
    PackageLoadTimeoutError,
    VersionFilesMissingError,
+   VersionLoadRefusedError,
 } from "../../errors";
 import { isVersionFault } from "./load_fault";
 
@@ -37,6 +39,27 @@ describe("isVersionFault", () => {
       );
       expect(
          isVersionFault(new VersionFilesMissingError("no longer holds it")),
+      ).toBe(true);
+      // The version's own text may say "timed out": a refusal of it, or
+      // its compile error, is still the version's.
+      expect(
+         isVersionFault(
+            new VersionLoadRefusedError([
+               {
+                  code: "load-curation-refused",
+                  message:
+                     "The version's curation file timed out.malloy did not compile, so the version is refused.",
+                  why: "line 1: unexpected token",
+               } as never,
+            ]),
+         ),
+      ).toBe(true);
+      expect(
+         isVersionFault(
+            new ModelCompilationError({
+               message: "line 3: 'timed out' is not defined",
+            }),
+         ),
       ).toBe(true);
    });
 });

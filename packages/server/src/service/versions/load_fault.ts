@@ -1,12 +1,17 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { MalloyError } from "@malloydata/malloy";
 import {
+   InputsRefusedError,
+   ModelCompilationError,
+   ModelRefusedError,
    PackageLoadTimeoutError,
    PackageVersionError,
    QueryTimeoutError,
    ServiceUnavailableError,
    VersionFilesMissingError,
+   VersionLoadRefusedError,
 } from "../../errors";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 
@@ -21,6 +26,18 @@ import { isTransientDatabaseError } from "../../transient_database_errors";
  * row reports.
  */
 export function isVersionFault(error: unknown): boolean {
+   // A refusal or compile error of the version's own text, decided before
+   // any message is read: that text (a file name, a string literal) may
+   // say anything, "timed out" included.
+   if (
+      error instanceof VersionLoadRefusedError ||
+      error instanceof InputsRefusedError ||
+      error instanceof ModelRefusedError ||
+      error instanceof ModelCompilationError ||
+      error instanceof MalloyError
+   ) {
+      return true;
+   }
    if (error instanceof ServiceUnavailableError) return false;
    if (error instanceof QueryTimeoutError) return false;
    if (error instanceof PackageLoadTimeoutError) return false;
