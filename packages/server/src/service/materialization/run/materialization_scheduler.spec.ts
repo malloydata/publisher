@@ -638,6 +638,38 @@ describe("MaterializationScheduler: published versions", () => {
       expect(service.calls[0].opts.forceRefresh).toBe(true);
    });
 
+   it("fires a scope-package schedule once, for the newest active version, and a scope-version one per version", async () => {
+      // Under scope package the versions share their tables: one fire per
+      // version would rebuild the same tables once per version.
+      const shared = fakeService();
+      const sharedSched = versionScheduler(
+         [
+            fakeVersion("1.0.0", scheduled("package")),
+            fakeVersion("1.10.0", scheduled("package")),
+            fakeVersion("1.2.0", scheduled("package")),
+         ],
+         shared,
+      );
+      await sharedSched.tick(t0);
+      await sharedSched.tick(dueLater);
+      expect(shared.calls.map((c) => c.opts.versionId)).toEqual(["1.10.0"]);
+
+      const own = fakeService();
+      const ownSched = versionScheduler(
+         [
+            fakeVersion("1.0.0", scheduled("version")),
+            fakeVersion("1.10.0", scheduled("version")),
+         ],
+         own,
+      );
+      await ownSched.tick(t0);
+      await ownSched.tick(dueLater);
+      expect(own.calls.map((c) => c.opts.versionId).sort()).toEqual([
+         "1.0.0",
+         "1.10.0",
+      ]);
+   });
+
    it("skips a version with no schedule, with conflicting scopes, bound to a host's manifest, or bound by a host before", async () => {
       const service = fakeService();
       const sched = versionScheduler(

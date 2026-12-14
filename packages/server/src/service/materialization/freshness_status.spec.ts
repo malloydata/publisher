@@ -73,6 +73,21 @@ describe("a stored table's freshness status", () => {
       });
    });
 
+   it("stays past due under a schedule when a fire was missed, until a run builds it", () => {
+      // Built two days ago; the 06:00 fire after that was missed.
+      expect(
+         tableFreshnessStatus({
+            schedule: "0 6 * * *",
+            bound: {
+               tableName: "t",
+               builtAt: "2026-12-11T12:00:00.000Z",
+               dataAsOf: "2026-12-11T12:00:00.000Z",
+            },
+            now: NOW,
+         }).nextDueAt,
+      ).toBe("2026-12-12T06:00:00.000Z");
+   });
+
    it("is never due with no window and no schedule, and reports its last skip", () => {
       expect(
          tableFreshnessStatus({

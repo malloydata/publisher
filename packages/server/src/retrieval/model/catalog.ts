@@ -576,7 +576,6 @@ export function referencedPaths(e: unknown): string[][] {
 
 const REFERENCED_PATH_SKIPPED_KEYS = new Set(["at", "path"]);
 
-/** Whether a field's annotations carry an `#(index)` tag. */
 /** The `freshness.window=` a field's `#(index)` declares, if any. */
 function indexWindowOf(field: {
    annotations?: Array<string | { value: string }>;
@@ -587,6 +586,7 @@ function indexWindowOf(field: {
    return indexPolicyOf(lines)?.freshness?.window;
 }
 
+/** Whether a field's annotations carry an `#(index)` tag. */
 function hasIndexTag(field: {
    annotations?: Array<string | { value: string }>;
 }): boolean {

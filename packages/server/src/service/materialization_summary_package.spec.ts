@@ -16,6 +16,7 @@ import path from "path";
 import { OUTSIDE_PACKAGE } from "../package_relative_text";
 import { contractFor } from "../test_helpers/contract_fixture";
 import { recordConnectionsAsForTests } from "./connection_type";
+import { installSettings } from "../test_helpers/settings_env";
 
 let restoreConnectionTypes: () => void;
 beforeAll(() => {
@@ -168,6 +169,75 @@ source: staging is ${ROWS} -> { group_by: region; aggregate: total is amount.sum
       // A run that builds it clears the reason.
       loaded.pkg.noteRunOutcome([address!], {});
       expect(item("staging")?.lastSkipReason).toBeUndefined();
+   });
+
+   it("clears a recorded skip when a later run fails to build the table", async () => {
+      loaded = await loadTempPackage({ "orders.malloy": ORDERS });
+      const mz = loaded.pkg.materialization();
+      const address = Object.values(
+         loaded.pkg.getBuildPlan()?.sources ?? {},
+      ).find((source) => source.name === "staging")?.sourceEntityId;
+      const skipOf = () =>
+         mz.materializationSummary()?.items.find((i) => i.name === "staging")
+            ?.lastSkipReason;
+      loaded.pkg.noteRunOutcome([], {}, { [address!]: "inputs_unchanged" });
+      expect(skipOf()).toBe("inputs_unchanged");
+      loaded.pkg.noteRunOutcome([], { [address!]: { reason: "boom" } });
+      expect(skipOf()).toBeUndefined();
+      // A skip and a failure for one table in one run: it was built, and failed.
+      loaded.pkg.noteRunOutcome(
+         [],
+         { [address!]: { reason: "boom" } },
+         { [address!]: "inputs_unchanged" },
+      );
+      expect(skipOf()).toBeUndefined();
+   });
+
+   it("reports a schedule's next due time only when this server's scheduler arms it", async () => {
+      const MODEL = `##! experimental.persistence
+#(materialize) name="orders_t"
+source: orders is ${ROWS} -> { select: * }
+`;
+      const nextDue = async (
+         manifest: Record<string, unknown>,
+         schedulerOn: boolean,
+         hostOwned = false,
+      ) => {
+         const { restore } = installSettings({
+            env: schedulerOn
+               ? { PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true" }
+               : {},
+         });
+         try {
+            loaded = await loadTempPackage(
+               { "orders.malloy": MODEL },
+               { manifest: { name: "pkg", ...manifest } },
+            );
+            const mz = loaded.pkg.materialization();
+            if (hostOwned) mz.markHostOwned();
+            return mz.materializationSummary()?.items[0]?.nextDueAt;
+         } finally {
+            await loaded?.cleanup();
+            loaded = undefined;
+            restore();
+         }
+      };
+      const schedule = { materialization: { schedule: "0 6 * * *" } };
+      expect(await nextDue(schedule, true)).toBeDefined();
+      expect(await nextDue(schedule, false)).toBeUndefined();
+      expect(await nextDue(schedule, true, true)).toBeUndefined();
+      // A schedule beside a window: the policy disarms it.
+      expect(
+         await nextDue(
+            {
+               materialization: {
+                  schedule: "0 6 * * *",
+                  freshness: { window: "1h" },
+               },
+            },
+            true,
+         ),
+      ).toBeUndefined();
    });
 
    it("names no server path in a recorded failure", async () => {

@@ -35,7 +35,12 @@ export interface TableFreshnessInput {
    window?: string | null;
    /** The package default window (`materialization.freshness.window`). */
    packageWindow?: string | null;
-   /** The package schedule (`materialization.schedule`). */
+   /**
+    * The package schedule (`materialization.schedule`), only when this
+    * server's scheduler arms it: absent with the scheduler off, a policy
+    * that disarms it, or a host that owns the binding, so no due time is
+    * claimed that nothing here will act on.
+    */
    schedule?: string | null;
    /** The table's bound entry, if a table is bound. */
    bound?: FreshnessAwareManifestEntry;
@@ -78,7 +83,13 @@ function nextDueOf(
    window: string | undefined,
 ): number | undefined {
    if (input.schedule && cron.isValid(input.schedule)) {
-      return cron.nextAfter(input.schedule, input.now).getTime();
+      // The first fire after the table was last built: a fire missed since
+      // reads as past due until a run builds it again.
+      const built = Date.parse(
+         input.bound?.builtAt ?? input.bound?.dataAsOf ?? "",
+      );
+      const from = Number.isNaN(built) ? input.now : new Date(built);
+      return cron.nextAfter(input.schedule, from).getTime();
    }
    const seconds = window ? freshnessWindowSeconds(window) : undefined;
    const anchor = input.bound?.dataAsOf;

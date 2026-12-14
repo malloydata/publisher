@@ -28,6 +28,7 @@ import type { MaterializationService } from "./materialization_service";
 import { VersionRef } from "../../identity";
 import { resolvePackageScope } from "../../package_manifest";
 import type { Version } from "../../../storage/DatabaseInterface";
+import { compareSemver } from "../../versions/semver";
 
 /**
  * Per-schedule arming state, keyed by `${environmentName}::${packageName}`,
@@ -41,6 +42,28 @@ interface ScheduleState {
    nextFireAtMs: number;
    /** Epoch ms of the last fire attempt, or null if never fired. */
    lastFiredAtMs: number | null;
+}
+
+/** When a version was created, in epoch ms; 0 when unknown. */
+function createdMs(version: Version): number {
+   return version.createdAt instanceof Date ? version.createdAt.getTime() : 0;
+}
+
+/**
+ * Each package's newest active version, by SemVer precedence, ties broken
+ * by when the version was created.
+ */
+function newestVersions(active: readonly Version[]): Map<string, Version> {
+   const newest = new Map<string, Version>();
+   for (const version of active) {
+      const held = newest.get(version.packageName);
+      const order = held
+         ? compareSemver(version.versionId, held.versionId) ||
+           createdMs(version) - createdMs(held)
+         : 1;
+      if (order > 0) newest.set(version.packageName, version);
+   }
+   return newest;
 }
 
 /**
@@ -181,6 +204,7 @@ export class MaterializationScheduler {
             });
             continue;
          }
+         const newest = newestVersions(active);
          for (const version of active) {
             if (this.stopped) return;
             await this.sweepOne(
@@ -189,7 +213,12 @@ export class MaterializationScheduler {
                   packageName: version.packageName,
                   versionId: version.versionId,
                },
-               () => this.versionCron(env, version),
+               () =>
+                  this.versionCron(
+                     env,
+                     version,
+                     newest.get(version.packageName) === version,
+                  ),
                seen,
                sweep,
                nowMs,
@@ -325,10 +354,18 @@ export class MaterializationScheduler {
    private async versionCron(
       env: MaterializationEnvironment,
       version: Version,
+      /** Whether it is its package's newest active version. */
+      newest: boolean,
    ): Promise<string | null> {
       if (version.manifestPath || version.hostOwned) return null;
       const loaded = env.peekVersion(version.packageName, version.versionId);
-      if (loaded) return this.schedulableCron(loaded);
+      if (loaded) {
+         const cron = this.schedulableCron(loaded);
+         return cron !== null &&
+            (newest || loaded.getPackageMetadata().scope === "version")
+            ? cron
+            : null;
+      }
       const manifest = await env
          .getVersionService()
          ?.publishedManifestOf(version);
@@ -358,13 +395,18 @@ export class MaterializationScheduler {
          | undefined;
       const schedule = materialization?.schedule;
       if (typeof schedule !== "string" || schedule === "") return null;
-      // A scope a publish would refuse arms nothing; either valid scope
-      // takes a schedule (freshness design v1).
+      // A scope a publish would refuse arms nothing. Under scope
+      // `version` each version fires its own schedule over its own tables;
+      // under scope `package` the versions share their tables, so only the
+      // newest active version's schedule fires (a shared table takes the
+      // newest active version's declaration), never one per version.
+      let scope: string;
       try {
-         resolvePackageScope(manifest?.scope, materialization);
+         scope = resolvePackageScope(manifest?.scope, materialization).scope;
       } catch {
          return null;
       }
+      if (scope !== "version" && !newest) return null;
       if (!this.cron.isValid(schedule)) return null;
       return schedule;
    }
@@ -381,6 +423,7 @@ export class MaterializationScheduler {
       getPackageMetadata(): {
          materialization?: { schedule?: string | null } | null;
          manifestLocation?: string | null;
+         scope?: string | null;
       };
       persistencePolicyWarnings(): string[];
       getPackageName(): string;

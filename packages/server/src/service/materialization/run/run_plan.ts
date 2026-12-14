@@ -154,7 +154,6 @@ export {
    plannedAddressOf,
    type PlanAddresses,
    upstreamSchemasOfSource,
-   upstreamTablesOf,
    withheldKeysOf,
    withoutWithheldKeys,
 } from "../plan/addressing";

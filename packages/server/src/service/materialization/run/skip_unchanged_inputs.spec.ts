@@ -23,16 +23,25 @@ const CUSTOMERS = {
    tablePath: "customers",
 };
 
+/** A query over the stored source `sourceID`, whose relation it reaches. */
+const over = (sourceID: string) => ({
+   type: "query_source",
+   query: { structRef: { ...ORDERS, sourceID }, pipeline: [] },
+});
+/** `s2`'s definition: it reads `orders` only through `s1`, a stored source. */
+const OVER_S1 = over("s1");
+
 const INPUT = "c1aaaaaaaaaaaaaa";
+const TOP = "c3cccccccccccccc";
 const READER = "c2bbbbbbbbbbbbbb";
 const BUILT = "2026-11-01T00:00:00.000Z";
 const NEWER = "2026-11-03T00:00:00.000Z";
 
 /**
- * `s1` stores `orders`; `s2` is built from `s1`'s table and, with
- * `readerDef`, reads what it names structurally.
+ * `s1` stores `orders`; `s2` is built from `s1`'s table and reads what
+ * `readerDef` names: by default `orders` through `s1` only.
  */
-function plan(readerDef: unknown = ORDERS) {
+function plan(readerDef: unknown = OVER_S1) {
    const c = compiledWith(
       {
          s1: fakeSource({
@@ -181,6 +190,21 @@ describe("a due table built only from stored tables", () => {
       expect(skipped).toEqual({});
    });
 
+   it("is never skipped when it reads a table directly that its stored input also reads", () => {
+      // `orders` through `s1`, and `orders` again straight from the
+      // warehouse: the second read is live data.
+      const { instructions, skipped } = deriveSelfInstructions(
+         plan({ type: "composite", sources: [OVER_S1, ORDERS] }),
+         undefined,
+         prior() as never,
+         undefined,
+         undefined,
+         readerDue,
+      );
+      expect(instructions.map((i) => i.sourceEntityId)).toEqual([READER]);
+      expect(skipped).toEqual({});
+   });
+
    it("is rebuilt when its prior entry does not say which build of its input it read", () => {
       const entries = prior();
       delete (entries[READER] as { builtFrom?: unknown }).builtFrom;
@@ -215,10 +239,9 @@ describe("a scheduled fire (forceRefresh)", () => {
       expect(skipped).toEqual({});
    });
 
-   it("skips a table whose stored input it does not rebuild and has no new data", () => {
-      // A run of `s2` alone: its input is pulled in and carried (only what
-      // was named is forced), so the fire skips `s2` rather than rebuild it
-      // over the same data.
+   it("rebuilds a table a run of named sources names and forces, even with its inputs unchanged", () => {
+      // The caller forcing `s2` expects `s2` rebuilt; its input, pulled in
+      // and never forced, is carried.
       const { instructions, skipped } = deriveSelfInstructions(
          plan(),
          ["s2"],
@@ -227,7 +250,43 @@ describe("a scheduled fire (forceRefresh)", () => {
          undefined,
          { forceRefresh: true },
       );
-      expect(instructions).toEqual([]);
+      expect(instructions.map((i) => i.sourceEntityId)).toEqual([READER]);
+      expect(skipped).toEqual({});
+   });
+
+   it("skips a table it pulls in, past its window, whose stored input has no new data", () => {
+      // A forced run of `s3`: `s2`, pulled in and past its window, is built
+      // only from `s1`, carried unchanged, so it is skipped; `s3` is rebuilt.
+      const c = compiledWith(
+         {
+            s1: fakeSource({
+               name: "s1",
+               sourceEntityId: INPUT,
+               sourceDef: ORDERS,
+            }),
+            s2: fakeSource({
+               name: "s2",
+               sourceEntityId: READER,
+               sourceDef: OVER_S1,
+            }),
+            s3: fakeSource({
+               name: "s3",
+               sourceEntityId: TOP,
+               sourceDef: over("s2"),
+            }),
+         },
+         [["s1"], ["s2"], ["s3"]],
+      );
+      c.builds[0].dependsOn = { s1: [], s2: ["s1"], s3: ["s2"] };
+      const { instructions, skipped } = deriveSelfInstructions(
+         c,
+         ["s3"],
+         prior() as never,
+         undefined,
+         undefined,
+         { forceRefresh: true, ...readerDue },
+      );
+      expect(instructions.map((i) => i.sourceEntityId)).toEqual([TOP]);
       expect(skipped).toEqual({ [READER]: "inputs_unchanged" });
    });
 });

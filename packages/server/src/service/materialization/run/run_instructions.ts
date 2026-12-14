@@ -1090,7 +1090,7 @@ export function deriveSelfInstructions(
       const carry = carries(carryFacts);
       const skipInputs = carry
          ? undefined
-         : skipCandidateInputs(carryFacts, edges, addressOf);
+         : skipCandidateInputs(carryFacts, edges, addressOf, include);
       if (skipInputs) skipCandidates.set(sourceEntityId, skipInputs);
       if (carry || skipInputs) {
          carried[sourceEntityId] = prior!;
@@ -1169,7 +1169,8 @@ export function deriveSelfInstructions(
 /**
  * The addresses of the stored tables a due table is built from, when it is
  * a skip candidate (skip_unchanged_inputs.ts): it is due only because of a
- * scheduled fire or its window (every other reason to carry it holds), its
+ * scheduled fire or its window (every other reason to carry it holds), it
+ * is not a table a forced run of named sources names, its
  * prior entry has an anchor, it is built only from the package's stored
  * tables, and its prior entry records which build of each it read.
  * Undefined otherwise.
@@ -1178,9 +1179,14 @@ function skipCandidateInputs(
    facts: Parameters<typeof carries>[0],
    edges: ReadonlyMap<string, readonly string[]>,
    addressOf: ReadonlyMap<string, string>,
+   /** The sources a run of named sources names; null for a whole run. */
+   named: ReadonlySet<string> | null,
 ): string[] | undefined {
    const { prior, options } = facts;
    if (prior?.dataAsOf === undefined) return undefined;
+   // A run that names a source and forces it rebuilds it: the caller asked
+   // for that table. Only what it pulls in (never forced) may be skipped.
+   if (named !== null && options.forceRefresh === true) return undefined;
    const notDue = {
       ...facts,
       options: { ...options, forceRefresh: false, pastWindow: undefined },

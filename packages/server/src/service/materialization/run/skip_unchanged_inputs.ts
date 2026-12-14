@@ -10,17 +10,17 @@
  * table keeps its `dataAsOf`, which its build anchored at its inputs').
  *
  * "Built only from stored tables" is read off the plan: the table has at
- * least one stored upstream (the plan's edges), and every warehouse table
- * its definition reads structurally is one some stored upstream reads too,
- * so it reads nothing live of its own. A definition whose reads cannot be
- * known (author SQL) is never skipped.
+ * least one stored upstream (the plan's edges), and its definition reads no
+ * warehouse table itself: every relation it reaches is a stored source's
+ * (`directTableReads`), so it reads nothing live of its own. A definition
+ * whose reads cannot be known (author SQL) is never skipped.
  *
  * Pure.
  */
 
-import { upstreamTablesOf, type RunPlan } from "./run_plan";
+import type { RunPlan } from "./run_plan";
+import { directTableReads } from "../../governance/ir/source_reads";
 import { edgesBySourceID } from "../domain/compiled_build_plan";
-import { upstreamTableKey } from "../domain/upstream_schemas";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 
 /**
@@ -32,22 +32,12 @@ export type SkipReason = "inputs_unchanged";
 
 export const SKIP_INPUTS_UNCHANGED: SkipReason = "inputs_unchanged";
 
-/** A table's structural warehouse reads, as comparable keys; undefined when unknown. */
-function readKeysOf(
-   compiled: RunPlan,
-   sourceID: string,
-): Set<string> | undefined {
-   const source = compiled.tables[sourceID]?.source;
-   if (!source) return undefined;
-   const reads = upstreamTablesOf(source);
-   if (!reads) return undefined;
-   return new Set(reads.map(upstreamTableKey));
-}
-
 /**
  * The stored upstreams (sourceIDs) of the table planned for `sourceID`
- * when it is built only from them; undefined when it reads anything else,
- * or reads none, or what it reads cannot be known.
+ * when it is built only from them; undefined when it reads any warehouse
+ * table itself (directly, not through a stored source, even one a stored
+ * input reads too), or reads no stored table, or what it reads cannot be
+ * known.
  */
 export function storedInputsOnly(
    compiled: RunPlan,
@@ -60,16 +50,12 @@ export function storedInputsOnly(
       (u) => u !== sourceID,
    );
    if (upstreams.length === 0) return undefined;
-   const own = readKeysOf(compiled, sourceID);
-   if (!own) return undefined;
-   const covered = new Set<string>();
-   for (const upstream of upstreams) {
-      const reads = readKeysOf(compiled, upstream);
-      if (!reads) return undefined;
-      for (const key of reads) covered.add(key);
-   }
-   for (const key of own) if (!covered.has(key)) return undefined;
-   return upstreams;
+   const source = compiled.tables[sourceID]?.source;
+   if (!source) return undefined;
+   const direct = directTableReads(source, (id) =>
+      Object.hasOwn(compiled.tables, id),
+   );
+   return direct !== undefined && direct.length === 0 ? upstreams : undefined;
 }
 
 /**

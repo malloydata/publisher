@@ -70,6 +70,7 @@ import type { PlannedExtract } from "./domain/extract_generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
 import { tableFreshnessStatus } from "./freshness_status";
+import { getMaterializationSchedulerConfig } from "../../config";
 import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
@@ -895,6 +896,7 @@ export class PackageMaterialization {
       } catch {
          return verdicts;
       }
+      const schedule = this.armedSchedule(materialization?.schedule);
       const now = new Date();
       return verdicts.map((verdict) => {
          const source = sources[verdict.sourceID];
@@ -902,7 +904,7 @@ export class PackageMaterialization {
          const status = tableFreshnessStatus({
             window: source.freshness?.window,
             packageWindow: materialization?.freshness?.window,
-            schedule: materialization?.schedule,
+            schedule,
             bound: bound[source.sourceEntityId],
             skipReason: this.skippedRefreshes[source.sourceEntityId],
             now,
@@ -912,6 +914,28 @@ export class PackageMaterialization {
    }
 
    // ---- The materialization summary ---------------------------------------
+
+   /**
+    * The package schedule when this server's scheduler arms it, else
+    * undefined: the scheduler is off, a host owns the binding (a manifest
+    * location, or one bound before), or the persistence policy disarms it
+    * (a schedule beside a window).
+    */
+   private armedSchedule(
+      schedule: string | null | undefined,
+   ): string | undefined {
+      if (!schedule || getMaterializationSchedulerConfig() === null) {
+         return undefined;
+      }
+      if (this.hostOwned) return undefined;
+      try {
+         if (this.owner.metadata().manifestLocation) return undefined;
+         if (this.persistencePolicyWarnings().length > 0) return undefined;
+      } catch {
+         return undefined;
+      }
+      return schedule;
+   }
 
    /**
     * Record a run's outcome for the summary: the addresses it built clear
@@ -935,6 +959,8 @@ export class PackageMaterialization {
          : [];
       for (const [sourceEntityId, failure] of Object.entries(failures)) {
          next[sourceEntityId] = { reason: failure.reason };
+         // A table this run tried to build was not skipped.
+         delete skips[sourceEntityId];
          const extract = extracts.find(
             (p) => p.sourceEntityId === sourceEntityId,
          );

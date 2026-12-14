@@ -1325,7 +1325,7 @@ A `materializationSummary` is `{ mode, counts, items }`. `counts` has `bound`, `
 | `freshnessWindow` | The planned table's freshness window, as declared. Absent with none. |
 | `freshnessOrigin` | Where the window came from: `table` (its own declaration) or `package` (the package default). |
 | `freshnessState` | The bound table's state now: `fresh`, `stale` or `expired` ([freshness](freshness.md)). Absent while nothing is bound. |
-| `nextDueAt` | When its next refresh is due: the package schedule's next fire, else when its data's age reaches its window (in the past when it is due now). Absent with no window and no schedule: built once. |
+| `nextDueAt` | When its next refresh is due: under the package schedule, the first fire after it was last built (a missed fire stays past due until a run builds it); else when its data's age reaches its window (in the past when it is due now). Absent with no window and no schedule (built once), or with a schedule this server does not arm: the scheduler off, a host owning the binding, or a policy that disarms it. |
 | `lastSkipReason` | Why this server's last run skipped its due refresh: `inputs_unchanged`, a table built only from the package's own stored tables, none of which had new data. Cleared once a run builds it; kept in memory. |
 
 The `/status` digest, `materializationDigest` on each loaded package's entry, is `{ mode, counts,
