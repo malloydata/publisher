@@ -913,12 +913,19 @@ describe("step 1's rules", () => {
       });
    });
 
-   it("reports a dotted name inside a section", () => {
+   it("keeps the unknown-key suggestion for a dotted name inside a section", () => {
       const [message] = warningsFor({
          file: { admin: { "allowed.hosts": ["x"] } },
       });
       expect(message).toEndWith(
-         'is ignored: a dotted name is not a path; nest it as {"allowed": {"hosts": …}}',
+         'has "admin.allowed.hosts", which no setting reads, so it is ignored. Did you mean "admin.allowedHosts"?',
+      );
+   });
+
+   it("keeps the variable-or-flag message for a flat dotted key the file must not carry", () => {
+      const [message] = warningsFor({ file: { "materialize.simulate": true } });
+      expect(message).toEndWith(
+         "is a variable or a flag only (PUBLISHER_MATERIALIZE_SIMULATE, --materialize-simulate).",
       );
    });
 
