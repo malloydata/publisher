@@ -665,13 +665,13 @@ without `inline=`, a `#(materialize)` table stores the source's own columns only
 that reaches two hops past an inlined join (`c.owners.region`), which keeps the join live in the
 served copy.
 
-A database table in either case whose freshness has no `freshness.window` that falls back to live
-(`freshness.fallback="live"` or no fallback, both of which answer live past the bound; `"refuse"`
-refuses there) loads with the package warning
+A database table in either case with no freshness bound (no `freshness.max` and no
+`freshness.window`, whose bound is twice the window) loads with the package warning
 `gate-field-through-join-no-freshness`,
 naming the source and the gate fields. It is a warning only: the package publishes, loads and builds
-as before. Declare the window on its materialization to clear it, and a `freshness.max` for the
-ceiling you mean, so a table past its bound is answered live:
+as before. Declare a `freshness.max` on its materialization for the ceiling you mean (a window alone
+also clears it, with a bound of twice the window), so a table past its bound is not read: the source
+answers live, or is refused under `freshness.fallback="refuse"`:
 
 ```malloy
 #(access_filter) carriers.region in $REGIONS

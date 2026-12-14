@@ -5,9 +5,10 @@
  * A stored table read past a row-level gate whose field reads through a join
  * the table bakes in: the table holds the joined value as of its build, so a
  * change in the joined source (a carrier moved to another region) reaches
- * the gate only when the table is rebuilt. A freshness window with a live
- * fallback bounds that: past the window the source is answered live.
- * Without one the load warns, and the package still loads.
+ * the gate only when the table is rebuilt. A freshness bound limits that
+ * (`freshness.max`, else twice `freshness.window`; domain/freshness.ts): past
+ * it the table is not read, and the source answers live or is refused, by
+ * its fallback. Without one the load warns, and the package still loads.
  *
  * A table bakes a join in two ways:
  *
@@ -44,7 +45,11 @@ import {
 } from "../domain/table_plans";
 import type { BuildPlan } from "../domain/types";
 import type { FieldJoinReads, SourceMap } from "../text/source_map";
-import type { DeclaredFreshness } from "../domain/freshness";
+import {
+   declaredFreshnessFacts,
+   freshnessBoundSeconds,
+   type DeclaredFreshness,
+} from "../domain/freshness";
 
 type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]
@@ -88,6 +93,8 @@ interface AdmittedTable {
    sourceID: string;
    inline: readonly string[];
    freshness: DeclaredFreshness | null | undefined;
+   /** The declaration's own `freshness.max`, in seconds. */
+   freshnessMaxSeconds: number | undefined;
 }
 
 /**
@@ -112,6 +119,7 @@ function admittedDatabaseTables(
          sourceID: materialized?.sourceID ?? id,
          inline: materialized?.inline ?? [],
          freshness: source.freshness as DeclaredFreshness | null | undefined,
+         freshnessMaxSeconds: source.freshnessMaxSeconds,
       });
    }
    return out;
@@ -206,7 +214,7 @@ export function gateFieldsBakedThroughJoin(
 
 /**
  * One warning per database table read past a gate whose field reads through
- * a join the table bakes in, with no freshness window falling back to live.
+ * a join the table bakes in, with no freshness bound.
  * `maps` are the package's models, each with its source map; a source is
  * judged in the first model that declares it.
  */
@@ -218,25 +226,26 @@ export function gateJoinFreshnessWarnings(
 ): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
    const seen = new Set<string>();
-   for (const { sourceID, inline, freshness } of admittedDatabaseTables(
-      eligibility,
-      plan,
-      materializePlans,
-   )) {
+   for (const {
+      sourceID,
+      inline,
+      freshness,
+      freshnessMaxSeconds,
+   } of admittedDatabaseTables(eligibility, plan, materializePlans)) {
       if (seen.has(sourceID)) continue;
       seen.add(sourceID);
       const found = maps.find(([, map]) => map.node(sourceID) !== undefined);
       if (!found) continue;
       const [modelPath, map] = found;
       const node = map.node(sourceID)!;
-      // A window bounds the staleness when a table past it is not read:
-      // any fallback but `stale_ok` (`live`, or none) answers live.
-      if (
-         freshness?.window !== undefined &&
-         freshness.fallback !== "stale_ok"
-      ) {
-         continue;
-      }
+      // A bound limits the staleness whatever the fallback: past it the
+      // table is not read (it answers live, or is refused).
+      const bound = freshnessBoundSeconds({
+         freshnessWindowSeconds: declaredFreshnessFacts([freshness])
+            ?.freshnessWindowSeconds,
+         freshnessMaxSeconds,
+      });
+      if (bound !== undefined) continue;
       const fields = gateFieldsBakedThroughJoin(map, sourceID, inline);
       if (fields.length === 0) continue;
       const name = node.name ?? parseSourceID(sourceID)?.name ?? sourceID;
@@ -252,9 +261,10 @@ export function gateJoinFreshnessWarnings(
             `a query that computed it): the table holds the joined value as ` +
             `of its last build, so a change in the joined source reaches the ` +
             `gate only when the table is rebuilt. Declare ` +
-            `freshness.window="<how stale it may be>" freshness.fallback="live" ` +
-            `on its materialization, so a table past that window is answered ` +
-            `live.`,
+            `freshness.max="<how stale it may be>" (or a freshness.window, ` +
+            `whose bound is twice the window) on its materialization, so a ` +
+            `table past that bound is not read: the source answers live, or ` +
+            `is refused under freshness.fallback="refuse".`,
       });
    }
    return warnings;

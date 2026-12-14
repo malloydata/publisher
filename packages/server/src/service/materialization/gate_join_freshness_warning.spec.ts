@@ -5,8 +5,8 @@
  * A stored table read past a row-level gate whose field reads through a join
  * the table bakes in (an `inline=` join, or a query upstream that computed
  * the value) holds the joined value as of its build: the load warns, unless
- * the table declares a freshness window with a live fallback, and still
- * loads. A gate through a join the table does not bake in is read live at
+ * the table declares a freshness bound (`freshness.max`, or a window, whose
+ * bound is twice it), and still loads. A gate through a join the table does not bake in is read live at
  * every query, and is silent. tests/component/r4/gate_join_staleness holds
  * served against live for these shapes after the joined source changes.
  */
@@ -89,8 +89,10 @@ describe("a gate field read through a join, on a stored table", () => {
             severity: "warn",
          });
          expect(w.message).toContain("`org`");
-         expect(w.message).toContain('freshness.window="');
-         expect(w.message).toContain('freshness.fallback="live"');
+         // The bound limits the staleness, not the window.
+         expect(w.message).toContain('freshness.max="');
+         expect(w.message).toContain("past that bound is not read");
+         expect(w.message).not.toContain("past that window");
       });
 
       it("on a dotted path through an inlined join", async () => {
@@ -112,15 +114,6 @@ describe("a gate field read through a join, on a stored table", () => {
          expect(kept()).toHaveLength(1);
          expect(warnings()).toHaveLength(1);
          expect(warnings()[0].message).toContain("`org2`");
-      });
-
-      it("when the window falls back to anything but live", async () => {
-         await load(
-            model(
-               '#(materialize) name="t" inline=["a"] freshness.window="1h" freshness.fallback="stale_ok"',
-            ),
-         );
-         expect(warnings()).toHaveLength(1);
       });
 
       it("on a v1 #@ persist whose query computes the gate field through a join", async () => {
@@ -208,6 +201,22 @@ source: orders is ${ORDERS} extend {
                '#(materialize) name="t" inline=["a"] freshness.window="1h" freshness.fallback="live"',
             ),
          );
+         expect(kept()).toHaveLength(1);
+         expect(warnings()).toEqual([]);
+      });
+
+      it.each([
+         [
+            "a window that refuses past its bound",
+            'freshness.window="1h" freshness.fallback="refuse"',
+         ],
+         ["a max alone", 'freshness.max="2h"'],
+         [
+            "a max that refuses past it",
+            'freshness.max="2h" freshness.fallback="refuse"',
+         ],
+      ])("with %s: every bound limits the staleness", async (_, freshness) => {
+         await load(model(`#(materialize) name="t" inline=["a"] ${freshness}`));
          expect(kept()).toHaveLength(1);
          expect(warnings()).toEqual([]);
       });
