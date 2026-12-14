@@ -76,12 +76,16 @@ A given has a name, a Malloy type, and an optional default. Queries reference th
 | `date`        | `given: cutoff :: date is @2024-01-01`                             | Date thresholds                      |
 | `timestamp`   | `given: since :: timestamp is @2024-01-01 00:00:00`                | Timestamp thresholds                 |
 | `timestamptz` | `given: since :: timestamptz is @2024-01-01 00:00:00::timestamptz` | Zone-aware timestamp thresholds      |
+| `string[]`    | `given: GROUPS :: string[]`                                        | Several values, read with `in`       |
 | `filter<T>`   | `given: REGION :: filter<string> is f''`                           | First-class Malloy filter expression |
 
-These are the scalar types Malloy's grammar accepts in a `given:` declaration. **Array and record
-givens are not among them**: `given: categories :: string[] is []` is a compile error
-(`unexpected ']'`), not an unsupported-but-tolerated form. To let a caller pass several values, use
-`filter<string>` and send a Malloy filter expression such as `Footwear, Outerwear`.
+An **array given** holds several values of one scalar type: `given: GROUPS :: string[]`, read with
+`in` (`where: org_id in $GROUPS`). It is what an `#(access_filter) org_id in $GROUPS` gate reads (see
+[row-level-access.md](row-level-access.md#row-level-access-control)). A non-empty literal default
+works (`given: G :: string[] is ['a', 'b']`), but an empty one does not: `is []` is a compile error
+(`unexpected ']'`). Declare the given with no default instead. A gate's given may carry no default at
+all. To let a caller pass a Malloy filter expression rather than a list, use `filter<string>` and send
+an expression such as `Footwear, Outerwear`.
 
 The `timestamptz` cast is not decoration. A bare `@2024-01-01 00:00:00` literal is a `timestamp`,
 so using it as a `timestamptz` default fails to compile with a type-mismatch error. Declaring the
@@ -142,6 +146,8 @@ Givens are typed in Malloy, but the wire format is JSON. The mapping is:
 | `boolean`        | `true` / `false`                                        |
 | `date`           | `"2024-01-01"` (ISO date string)                        |
 | `timestamp`      | `"2024-01-01T12:00:00Z"` (ISO timestamp)                |
+| `timestamptz`    | `"2024-01-01T12:00:00Z"` (ISO timestamp)                |
+| `string[]`       | `["acme", "globex"]` (an array of the element's shape)  |
 | `filter<string>` | `"us-east, us-west"` (Malloy filter syntax as a string) |
 
 See the [Malloy accepted JS shapes table](https://docs.malloydata.dev/documentation/experiments/givens#accepted-js-shapes) for the full list.
