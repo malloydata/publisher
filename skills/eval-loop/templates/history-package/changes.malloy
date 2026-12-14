@@ -479,7 +479,7 @@ source: first_measured is measurement_counted -> {
   select: candidate_id, measured_at is started_at, first_run_id is run_id
 }
 
-#(doc) Each change the loop kept, numbered across the record in the order it was first measured (`change_n`: change 1, change 2, whatever its kind). A quality change is first measured by its candidate's own check, a latency change by its confirm replay. `kept_at` is when it was first marked kept; `measured_run_id` is the measurement that shows it (the page a marker on a chart opens). `title` is the candidate's own title, `candidate_name` the name the app uses for it elsewhere ("Quality change 1: ...").
+#(doc) Each change the loop kept, numbered across the record in the order it was tried (`change_n`: change 1, change 2, whatever its kind; `tried_at` is when its candidate was opened). Never in the order it was measured: a change kept at the search check has no answer check of its own, and is measured by the check of a change tried after it. A quality change is first measured by its candidate's own check, a latency change by its confirm replay. `kept_at` is when it was first marked kept; `measured_run_id` is the measurement that shows it (the page a marker on a chart opens), and is empty for a change with no measurement of its own. `title` is the candidate's own title, `candidate_name` the name the app uses for it elsewhere ("Quality change 1: ...").
 source: kept_change_rows is candidate_status extend {
   join_one: k is first_kept on k.candidate_id = candidate_id
   join_one: fm is first_measured on fm.candidate_id = candidate_id
@@ -495,9 +495,10 @@ source: kept_change_rows is candidate_status extend {
     status_label is pick 'kept, built and checked' when kind = 'latency' and status = 'kept' and lc.confirm_run_id is not null
       else status_words
     kept_at is k.kept_at
+    tried_at is tried_at ?? k.kept_at
     measured_at is fm.measured_at ?? k.kept_at
     measured_run_id is pick lc.confirm_run_id ?? fm.first_run_id when kind = 'latency' else fm.first_run_id
-  calculate: change_n is row_number() { partition_by: target; order_by: measured_at asc, candidate_id asc }
+  calculate: change_n is row_number() { partition_by: target; order_by: tried_at asc, candidate_id asc }
 }
 
 #(doc) Each change the loop kept (kept_change_rows), with the markers the quality and latency charts draw.
@@ -505,7 +506,7 @@ source: kept_changes is kept_change_rows extend {
   primary_key: candidate_id
   #(doc) Every kept change, oldest first: the markers on the quality and latency charts. kind says which chart (quality or latency).
   view: markers is {
-    select: change_n, candidate_id, kind, title, candidate_name, workflow_run_id, measured_at, kept_at,
+    select: change_n, candidate_id, kind, title, candidate_name, workflow_run_id, tried_at, measured_at, kept_at,
       measured_run_id, status, status_label
     order_by: change_n
     limit: 1000
@@ -624,16 +625,18 @@ source: quality_state_rows is quality_check_rows extend {
       else (candidate_id ?? '') = '' or (kc.kept ?? false)
   aggregate:
     kept_n is max(kk.change_n) { where: kk.candidate_id = candidate_id }
-    model_n is max(km.change_n) { where: km.model_sha = model_sha }
     content_n is max(km.change_n) { where: km.content_hash = content_hash }
+    // model_sha is the hash of one model file. An edit to another file of the package leaves it the same, so it
+    // names a model only where a side recorded no content hash.
+    model_n is max(km.change_n) { where: km.model_sha = model_sha and (content_hash is null or km.content_hash is null) }
     before_n is max(kk.change_n) { where: kk.kept_at <= started_at }
 }
 
-#(doc) Each quality check with which model it measured (`state_n`, the number of the kept change whose model it is): for a kept candidate's own check, that change; else the kept change measured on the same model (the same package and model_sha, else the same package and content hash); else the newest change kept before it started. A check of a change that was not kept measured no model on the line.
+#(doc) Each quality check with which model it measured (`state_n`, the number of the kept change whose model it is): for a kept candidate's own check, that change; else the kept change measured on the same model (the same package and content hash; the same package and model_sha only where the check or the change recorded no content hash, because model_sha is the hash of one model file and an edit to another file leaves it the same); else the newest change kept before it started. A check of a change that was not kept measured no model on the line.
 source: quality_states is quality_state_rows extend {
   dimension: state_n is
     pick kept_n when in_use and kept_n is not null
-    pick model_n ?? content_n ?? before_n when in_use
+    pick content_n ?? model_n ?? before_n when in_use
     else null
 } -> {
   group_by: check_key, open_run_id, target, workflow_run_id, check_n, started_at, ended_at, role, candidate_id, tries,
@@ -731,8 +734,10 @@ source: latency_state_rows is measurement_counted extend {
     candidate_status_label is pick s.status_label when s.candidate_id is not null else null
   aggregate:
     kept_n is max(kk.change_n) { where: kk.candidate_id = candidate_id }
-    model_n is max(km.change_n) { where: km.model_sha = model_sha }
     content_n is max(km.change_n) { where: km.content_hash = content_hash }
+    // as quality_state_rows: model_sha names a model only where a side recorded no content hash
+    model_n is max(km.change_n) { where: km.model_sha = model_sha
+      and ((content_hash ?? '') = '' or km.content_hash is null) }
     before_n is max(kk.change_n) { where: kk.kept_at <= started_at }
 }
 
@@ -775,7 +780,7 @@ source: replay_line is measurement_counted extend {
 source: latency_states is latency_state_rows extend {
   dimension: state_n is
     pick kept_n when in_use and kept_n is not null
-    pick model_n ?? content_n ?? before_n when in_use
+    pick content_n ?? model_n ?? before_n when in_use
     else null
 } -> {
   group_by: run_id, target, workflow_run_id, started_at, role, label, p50_ms, p95_ms, total_ms, queries,

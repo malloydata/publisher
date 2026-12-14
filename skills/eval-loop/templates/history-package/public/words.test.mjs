@@ -6,6 +6,7 @@ import { setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
 // The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
 const RULES_FILE = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
 setRules(RULES_FILE)
+import { keptMarks, keptMarkLabel } from './words.js'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -2420,4 +2421,23 @@ test('the glossary holds the words search first and the framework brought, and o
   assert.match(terms.get('Who settles it').plain, /authority/)
   // The working questions are no longer explained under Split alone.
   assert.ok(!(terms.get('Split').match || []).includes('working questions'))
+})
+
+test('a kept change is marked at the first point that measured its model, never at the base', () => {
+  // The base check (state_n null: before any change) and one check that measured changes 1, 2 and 4 together.
+  const points = [{ state_n: null, right_avg: 75.5 }, { state_n: 3, right_avg: 88 }]
+  const markers = [{ kind: 'quality', change_n: 3, candidate_id: 'c4', candidate_name: 'Quality change 4: Name the full species' },
+    { kind: 'quality', change_n: 1, candidate_id: 'c1', candidate_name: 'Quality change 1: season' },
+    { kind: 'quality', change_n: 2, candidate_id: 'c2', candidate_name: 'Quality change 2: counts' },
+    { kind: 'latency', change_n: 4, candidate_id: 'l1', candidate_name: 'Latency change 1' }]
+  const got = keptMarks(points, markers, 'quality')
+  assert.equal(got.length, 1)
+  assert.equal(got[0].index, 1)
+  assert.equal(got[0].label, 'Quality changes 1, 2 and 4 kept')
+  assert.equal(got[0].open.candidate_id, 'c4')
+  // A change with a point of its own keeps it; one no point measured has no mark.
+  const own = keptMarks([{ state_n: null }, { state_n: 1 }, { state_n: 2 }], markers, 'quality')
+  assert.deepEqual(own.map((k) => [k.index, k.label]), [[1, 'Quality change 1 kept'], [2, 'Quality change 2 kept']])
+  assert.deepEqual(keptMarks([{ state_n: null }], markers, 'quality'), [])
+  assert.equal(keptMarkLabel([{ candidate_name: 'Quality change 2' }, { candidate_name: 'Latency change 3' }]), 'Quality change 2 and Latency change 3 kept')
 })

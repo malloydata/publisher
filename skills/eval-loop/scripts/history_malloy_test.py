@@ -438,6 +438,29 @@ def model_hashes(d: pathlib.Path) -> None:
     w(d, "answer", [{"run_id": r, "qid": "q1", "attempt": 0, "split": "dev", "outcome": "pass"} for r, *_ in ms])
 
 
+def one_file_hash(d: pathlib.Path) -> None:
+    """An edit that does not touch the entry model file: the base check and the kept change's check record one
+    model_sha (the hash of that one file) and different content hashes (the package's). A change tried before it
+    was kept at search, so it has no check of its own, and is marked kept only when the later change's check ends."""
+    w = history_model_test.write
+    wf = LWF
+    w(d, "candidate", [{"candidate_id": f"{wf}_c{n}", "workflow_run_id": wf, "kind": "quality", "n": n} for n in (1, 2)])
+    w(d, "candidate_event", [
+        {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T01:00:00+00:00", "event": "open"},
+        {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T02:00:00+00:00", "event": "open"},
+        {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T04:00:00+00:00", "event": "kept"},
+        {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T04:00:00+00:00", "event": "kept"}])
+    base = {"kind": "quality", "selection": "all", "status": "complete", "side": "a", "workflow_run_id": wf,
+            "package": "t", "model_sha": "one-file"}
+    w(d, "measurement", [
+        {**base, "run_id": "q-1", "role": "baseline", "candidate_id": "", "check_n": 1, "content_hash": "h0",
+         "started_at": "2026-12-10T00:00:00+00:00"},
+        {**base, "run_id": "q-2", "role": "candidate", "candidate_id": f"{wf}_c2", "check_n": 2, "content_hash": "h1",
+         "started_at": "2026-12-10T03:00:00+00:00"}])
+    w(d, "answer", [{"run_id": r, "qid": "q1", "attempt": 0, "split": "dev", "outcome": o}
+                    for r, o in (("q-1", "fail"), ("q-2", "pass"))])
+
+
 def full_or_not(d: pathlib.Path) -> None:
     """Measurements whose `full` is stored, unstored, a focus run and a rerun."""
     rows = [("old", "", "all", None), ("old-focus", "", "focus", None), ("not-full", "false", "all", None),
@@ -888,6 +911,7 @@ FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_late
             "split": (record_test.retrieval_split,), "latency": (latency_run,), "latency_band": (latency_band,),
             "latency_kept3": (latency_kept_unreplayed,), "latency_last": (latency_rejected_last,),
             "rerun": (quality_rerun,), "unsure": (quality_unsure,), "hashes": (model_hashes,), "full": (full_or_not,),
+            "one_file": (one_file_hash,),
             "option_two": (two_on_one_option,), "pairs_failed": (pairs_failed,), "pairs_unstable": (pairs_unstable,), "pairs_noise": (pairs_noise,),
             "pairs_band": (pairs_noise_band,), "beside": (confirms_beside,), "bytes": (replay_bytes,),
             "two_targets": (record_test.two_target_rows,), "noise_first": (latency_noise_first,),
@@ -1858,6 +1882,22 @@ class BeforeAndAfter(Served):
         self.assertEqual([(r["try_run_ids"], r["state_label"]) for r in got], [
             ("q-1", "Before any change"), ("q-2", "With Quality change 1"), ("q-3", "With Quality change 1"),
             ("q-4", "With Latency change 1")])
+
+    def test_an_edit_outside_the_entry_model_file_is_not_credited_to_the_base_check(self):
+        """The base check and the kept change's check share model_sha, the hash of one model file the edit did
+        not touch. The package's content hash tells them apart: the base check is before any change, and the
+        chart's mark for the change belongs at the change's own check."""
+        got = SERVER.rows("one_file", "run: quality_history -> { where: target = 't'; select: started_at, try_run_ids, "
+                                      "state_n, state_label, is_first, is_latest, measured_again; order_by: started_at }")
+        self.assertEqual([(r["try_run_ids"], r["state_n"], r["state_label"], r["measured_again"]) for r in got], [
+            ("q-1", None, "Before any change", False), ("q-2", 2, "With Quality change 2", False)])
+
+    def test_kept_changes_are_numbered_in_the_order_they_were_tried(self):
+        """Change 1 was tried first and kept at search: it has no check of its own, and is marked kept at the
+        same moment as change 2, whose check measured both. It is still change 1."""
+        got = self.run_view("one_file", "kept_changes", "markers", "", "t")
+        self.assertEqual([(r["change_n"], r["candidate_id"], r["measured_run_id"]) for r in got], [
+            (1, f"{LWF}_c1", None), (2, f"{LWF}_c2", "q-2")])
 
     def test_a_full_measurement_is_the_stored_column_else_the_old_test(self):
         """plan C2: the writer's `full` decides; a row written before it existed falls back to the same test."""

@@ -2882,6 +2882,34 @@ export function timeTick(ms) {
   if (v < 1000) return `${Number(v.toPrecision(2))} ms`
   return `${Number((v / 1000).toPrecision(2))} s`
 }
+/**
+ * Where each kept change of `kind` is marked on its chart. `points` are the chart's points, oldest first
+ * (quality_history or latency_history rows); `markers` are kept_changes -> markers rows. A change is marked at the
+ * first point that measured its own model (the point's state_n is its change_n). A change with no such point (one
+ * kept at the search check has no answer check of its own) is marked at the first point that measured the model of a
+ * change tried after it, which holds it too: kept changes are numbered in the order they were tried. One mark a
+ * point, naming every change marked there; it opens the last of them, the change that point measured. A change no
+ * point measured has no mark. Returns [{ index, markers, label, open }].
+ */
+export function keptMarks(points, markers, kind) {
+  const n = (v) => (v === null || v === undefined || v === '' ? null : Number(v))
+  const by = new Map()
+  const mine = (Array.isArray(markers) ? markers : []).filter((m) => m.kind === kind).sort((x, y) => n(x.change_n) - n(y.change_n))
+  for (const m of mine) {
+    let i = points.findIndex((p) => n(p.state_n) !== null && n(p.state_n) === n(m.change_n))
+    if (i < 0) i = points.findIndex((p) => n(p.state_n) !== null && n(p.state_n) > n(m.change_n))
+    if (i >= 0) by.set(i, [...(by.get(i) || []), m])
+  }
+  return [...by].sort(([a], [b]) => a - b).map(([index, ms]) => ({ index, markers: ms, label: keptMarkLabel(ms), open: ms.at(-1) }))
+}
+/** "Quality change 4 kept"; "Quality changes 1, 2 and 4 kept" for several of one kind at one point. */
+export function keptMarkLabel(ms) {
+  const names = ms.map((m) => String(m.candidate_name || '').split(':')[0] || 'A change')
+  if (names.length < 2) return `${names[0] || 'A change'} kept`
+  const parts = names.map((x) => /^(.*\S)\s+(\d+)$/.exec(x))
+  const same = parts.every((p) => p && p[1] === parts[0][1])
+  return same ? `${parts[0][1]}s ${andList(parts.map((p) => p[2]))} kept` : `${andList(names)} kept`
+}
 /** What a point of the quality chart says on hover, after its time: which model, the number, the splits. */
 export function qualityPointTip(p) {
   const n = p.answers
