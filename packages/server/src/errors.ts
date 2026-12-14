@@ -2690,14 +2690,17 @@ export interface ExtractUnavailableDetails extends ExtractDeclaredBy {
    field?: string;
 }
 
-/** Every reason an extract refusal carries, each with its phrase. */
-type ExtractRefusalReason =
+/**
+ * Every kind of extract refusal message, each with its phrase (not the
+ * refusal metric's `ExtractRefusalReason` label, materialization_metrics.ts).
+ */
+type ExtractMessageKind =
    | ExtractUnavailableReason
    | "EXTRACT_REFINEMENT_REFUSED"
    | "EXTRACT_TIMEZONE_REFUSED";
 
 /** What each extract refusal's reason says, in its message. */
-const EXTRACT_REFUSAL_PHRASES: Record<ExtractRefusalReason, string> = {
+const EXTRACT_REFUSAL_PHRASES: Record<ExtractMessageKind, string> = {
    EXTRACT_AWAITING_BUILD: "it has no built table here yet",
    EXTRACT_REFUSED: "it was refused when the package loaded",
    EXTRACT_EXPIRED: "its bound generation is past its freshness bound",
@@ -2723,7 +2726,7 @@ function extractWhat(form: ExtractTargetForm): string {
  * from another table of <connection>.`
  */
 function extractRefusalMessage(
-   reason: ExtractRefusalReason,
+   reason: ExtractMessageKind,
    declaredBy: ExtractDeclaredBy,
    detail?: string,
 ): string {
