@@ -33,7 +33,7 @@ import {
    type SourceDefLike,
    type FieldLike,
 } from "./build_file_generator";
-import { bareFieldPath } from "../reads/gate_reads";
+import { bareFieldPath } from "../reads/read_walk";
 import {
    materializeNotes,
    placementOf,
