@@ -2176,6 +2176,9 @@ class TakeOverTest(AuditFixtures, Base):
         self.assertNotIn("void", st)
         self.assertEqual(len(st["audit_marks"]), 1)  # the stopped session's marks are set aside
         self.assertEqual(st["taken_over"][0]["void"]["reason"], "golden_read")
+        # What the audit found in the stopped session is kept, beside the file the next audit writes.
+        [kept] = (self.out / "audit").glob(f"{wf}.before-step-*.json")
+        self.assertEqual(json.loads(kept.read_text())[0]["tool_use_id"], "toolu_9")
         self.assertIn("2 run(s) of its VALID checks stand", self.err)
         self.assertIn("key audit mark", self.err.splitlines()[-1])
         [row] = [r for r in self.rows("opt_step__") if r["event"] == "started" and "taken over" in r["why"]]

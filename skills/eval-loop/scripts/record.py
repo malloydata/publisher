@@ -2895,6 +2895,10 @@ def take_over(a) -> int:
     st["step"] = {"seq": seq, "task": task}
     st["after_end"] = []
     st.pop("ended", None)
+    # The stopped session's audit file is kept under another name: the next audit writes this session's.
+    was = a.out / "audit" / f"{wf}.json"
+    if was.is_file():
+        was.replace(was.with_name(f"{wf}.before-step-{seq}.json"))
     # The free search check is measured again: it costs nothing, and it is read by today's scripts.
     again = bool((st.get("search") or {}).get("base"))
     if again:
