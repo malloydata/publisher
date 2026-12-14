@@ -11,11 +11,13 @@ import type { ErrorReason } from "./errors";
  * traffic sharing their bucket (behind a gateway, every client does).
  */
 function isOperationalPath(req: Request): boolean {
+   // Express routes the status path with any case and a trailing slash.
+   const status = req.path.toLowerCase();
    return (
       req.path === "/metrics" ||
       req.path.startsWith("/health") ||
-      req.path === "/api/v0/status" ||
-      req.path === "/api/v0/status/"
+      status === "/api/v0/status" ||
+      status === "/api/v0/status/"
    );
 }
 

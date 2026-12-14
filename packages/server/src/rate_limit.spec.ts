@@ -50,8 +50,11 @@ describe("rateLimitMiddleware", () => {
       for (let i = 0; i < 3; i++) {
          expect((await request(app).get("/api/v0/status")).status).toBe(200);
          expect((await request(app).get("/api/v0/status/")).status).toBe(200);
+         expect((await request(app).get("/API/v0/Status")).status).toBe(200);
       }
       expect((await request(app).get("/api/v0/environments")).status).toBe(200);
       expect((await request(app).get("/api/v0/environments")).status).toBe(429);
+      // A path under it is limited as the rest of /api is.
+      expect((await request(app).get("/api/v0/status/x")).status).toBe(429);
    });
 });
