@@ -8,12 +8,21 @@
 // of its own and drops it. A TCP proxy stands between the server and Postgres
 // so the spec can take the database away and bring it back.
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   spyOn,
+} from "bun:test";
 import * as fs from "fs";
 import * as net from "net";
 import * as os from "os";
 import * as path from "path";
 import { Client } from "pg";
+import { logger } from "../../logger";
 import { RevisionConflictError } from "../revision";
 import { isRemoteCatalogFailure, StorageManager } from "../StorageManager";
 import { unusableStoreReason } from "../unusable_store";
@@ -299,6 +308,42 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
          await driver.close();
       }
    });
+
+   it("lets one process open the store: a second waits, not ready, until the first stops", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         const first = manager();
+         await first.initialize();
+         const second = manager();
+         let opened = false;
+         const opening = second.initialize().then(() => {
+            opened = true;
+         });
+         // It found the store held, and said so once.
+         await until(() =>
+            (warn.mock.calls as unknown[][]).some(
+               (call) =>
+                  (call[1] as { code?: string } | undefined)?.code ===
+                  "store_locked",
+            ),
+         );
+         await new Promise((r) => setTimeout(r, 300));
+         expect(opened).toBe(false);
+         // As a rolling update's old pod stops: the lock goes with it.
+         await first.close();
+         await opening;
+         expect(opened).toBe(true);
+         expect(
+            (warn.mock.calls as unknown[][]).filter(
+               (call) =>
+                  (call[1] as { code?: string } | undefined)?.code ===
+                  "store_locked",
+            ),
+         ).toHaveLength(1);
+      } finally {
+         warn.mockRestore();
+      }
+   }, 30_000);
 
    it("--initialize-storage resets the Postgres catalog", async () => {
       const m = manager();

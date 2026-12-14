@@ -160,7 +160,10 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
   `schema_migrations`), and a boot refuses a schema whose `schema_migrations` is another tool's.
 - **The role** needs to create tables in its default schema. At each boot the shape check also creates and drops a
   scratch schema (`publisher_shape_<pid>_<time>`) to build the declared shape in.
-- **One process per catalog,** as with the file: two servers on one Postgres catalog is not supported.
+- **One process per store,** as with the file, and enforced the same way: before it migrates, a server takes the
+  store's lock (a Postgres advisory lock keyed on the schema, on a session held for the server's life). A second
+  server finds it held and waits, not ready, logging `store_locked` once, and opens the store when the first stops,
+  so a rolling update's new pod takes over from the old one. Losing that session logs `store_lock_lost`.
 - **Switching `store.backend` switches the state of record.** Package files stay under `publisher_data/` for both
   backends. The store a boot opens is the state of record: its environments, packages and versions are what the
   server serves, and startup removes a version folder that store does not name, so the other backend's version folders
