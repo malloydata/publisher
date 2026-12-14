@@ -142,7 +142,7 @@ async function probesServerVersion(dialect: string): Promise<boolean> {
       environmentId: "env",
       packageName: "pkg",
       materializationId: "m1",
-      forceRefresh: false,
+      reseed: false,
       now: new Date("2024-07-01T00:00:00Z"),
       declarations: {},
       ledger: {

@@ -111,7 +111,7 @@ async function hostDriven(model = MODEL, orchestrated = true) {
             model === INCREMENTAL
                ? {
                     declarations: { [byName.get("regions")!]: {} },
-                    forceRefresh: false,
+                    reseed: false,
                     now: new Date(),
                  }
                : undefined,

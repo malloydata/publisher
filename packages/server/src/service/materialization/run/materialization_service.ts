@@ -1614,9 +1614,9 @@ export class MaterializationService {
                environmentId,
                packageName,
                materializationId: id,
-               // `reseed`, never `forceRefresh`: every scheduled fire sets
-               // forceRefresh, which would make a schedule all full rebuilds.
-               forceRefresh: opts.reseed ?? false,
+               // Never `forceRefresh`: every scheduled fire sets it, which
+               // would make a schedule all full rebuilds.
+               reseed: opts.reseed ?? false,
                now: new Date(startedAt),
                ledger: opts.ledger,
                ...(opts.malformedLedger

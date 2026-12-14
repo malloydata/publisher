@@ -1562,7 +1562,7 @@ describe("runBuild (branch behavior)", () => {
          buildInstructions: unknown[];
          ledger: unknown[];
       }>,
-   ): Promise<{ forceRefresh: boolean; ledger?: unknown[] }> {
+   ): Promise<{ reseed: boolean; ledger?: unknown[] }> {
       const contextSpy = sinon.stub().returns(undefined);
       const svc = stubEngine({ incrementalRunContext: contextSpy });
 
@@ -1583,7 +1583,7 @@ describe("runBuild (branch behavior)", () => {
 
       expect(contextSpy.calledOnce).toBe(true);
       return contextSpy.firstCall.args[1] as {
-         forceRefresh: boolean;
+         reseed: boolean;
          ledger?: unknown[];
       };
    }
@@ -1608,7 +1608,7 @@ describe("runBuild (branch behavior)", () => {
       for (const trigger of ["on_demand", "scheduler"] as const) {
          expect(
             await contextArgsFor({ forceRefresh: true, trigger }),
-         ).toMatchObject({ forceRefresh: false });
+         ).toMatchObject({ reseed: false });
       }
       // And the same for an orchestrated run, where no carry-forward even runs.
       expect(
@@ -1616,21 +1616,21 @@ describe("runBuild (branch behavior)", () => {
             forceRefresh: true,
             buildInstructions: [{}],
          }),
-      ).toMatchObject({ forceRefresh: false });
+      ).toMatchObject({ reseed: false });
    });
 
    it("reads `reseed` as the re-seed, whatever the force says", async () => {
       expect(await contextArgsFor({ reseed: true })).toMatchObject({
-         forceRefresh: true,
+         reseed: true,
       });
       // Not conditioned on the trigger: a scheduled run that explicitly asks to
       // rebuild gets a rebuild.
       expect(
          await contextArgsFor({ reseed: true, trigger: "scheduler" }),
-      ).toMatchObject({ forceRefresh: true });
+      ).toMatchObject({ reseed: true });
       expect(
          await contextArgsFor({ reseed: false, forceRefresh: true }),
-      ).toMatchObject({ forceRefresh: false });
+      ).toMatchObject({ reseed: false });
    });
 
    // What the package binds now reaches the incremental context: the late

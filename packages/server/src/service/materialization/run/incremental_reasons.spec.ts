@@ -117,7 +117,7 @@ function context(
       environmentId: "env",
       packageName: "pkg",
       materializationId: "run",
-      forceRefresh: false,
+      reseed: false,
       now: NOW,
       declarations: {},
       ledger: {
@@ -167,10 +167,10 @@ describe("incremental refresh fallback reasons", () => {
    });
 
    it("seeds with ledger_entry_malformed when the caller's entry for the table was dropped", async () => {
-      const caller = (forceRefresh = false) =>
+      const caller = (reseed = false) =>
          ({
             ...context(),
-            forceRefresh,
+            reseed,
             callerLedger: new Map(),
             malformedCallerLedger: indexDroppedLedger([
                {

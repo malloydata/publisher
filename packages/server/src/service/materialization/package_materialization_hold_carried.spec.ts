@@ -285,7 +285,7 @@ describe("a standalone run reads only the tables it would carry", () => {
          environmentId: "env-1",
          packageName: "pkg",
          materializationId: "run-1",
-         forceRefresh: false,
+         reseed: false,
          now: new Date("2026-11-23T00:00:00Z"),
          declarations,
          ledger: {},
