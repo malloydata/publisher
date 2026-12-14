@@ -173,10 +173,10 @@ export function hasPersistTag(
 }
 
 /**
- * Whether a measure's annotations declare a rollup — `#(rollup) grain=[…]`,
- * or a retired spelling an older server still reads (`#(preaggregate)`,
- * `#@ preaggregate`) — the marker that this measure is rolled up into
- * a table grouped at that grain.
+ * Whether a measure's annotations declare a rollup — `#(rollup) grain=[…]` —
+ * the marker that this measure is rolled up into a table grouped at that
+ * grain. The retired spellings (`#(preaggregate)`, `#@ preaggregate`) fail
+ * the load, so they declare nothing.
  *
  * <p>The measure-level counterpart to {@link hasPersistTag}. Like it, this
  * reports what the model DECLARES, which is true whether or not a rollup has
@@ -186,12 +186,7 @@ export function hasPersistTag(
 export function hasPreaggregateTag(
    annotations: Malloy.Annotation[] | undefined,
 ): boolean {
-   return (
-      hasRouteTag(annotations, "rollup") ||
-      // Retired spellings, read by servers before the one that retired them.
-      hasRouteTag(annotations, "preaggregate") ||
-      hasPersistenceTag(annotations, "preaggregate")
-   );
+   return hasRouteTag(annotations, "rollup");
 }
 
 /**

@@ -524,9 +524,16 @@ export class MaterializationController {
          ...(typeof instruction.reseed === "boolean"
             ? { reseed: instruction.reseed }
             : {}),
-         // An extract's generation, mode and starting entries
-         // (`ExtractInstruction`), checked against the extract's plan by
-         // the run's create (domain/extract_generation.ts).
+         // The generation a table built in generations writes (today an
+         // extract's), checked by the run's create
+         // (domain/extract_instructions.ts), which reads
+         // `extract.generation` as its deprecated alias.
+         ...(instruction.generation !== undefined
+            ? { generation: instruction.generation as number }
+            : {}),
+         // An extract's mode and starting entries (`ExtractInstruction`),
+         // checked against the extract's plan by the run's create
+         // (domain/extract_generation.ts).
          ...(instruction.extract !== undefined
             ? { extract: this.extractInstructionShape(instruction.extract) }
             : {}),
@@ -615,18 +622,9 @@ export class MaterializationController {
       ) {
          return malformed("'mergeKeys' must be an array of strings");
       }
-      if (
-         entry.storageDestinationName !== undefined &&
-         (typeof entry.storageDestinationName !== "string" ||
-            entry.storageDestinationName === "")
-      ) {
-         return malformed(
-            "'storageDestinationName' must be a non-empty string when present",
-         );
-      }
       // Absent and empty `mergeKeys` both mean a keyless (range-replace)
-      // source; absent `storageDestinationName` means database. Both stay as
-      // sent, like every other key.
+      // source; it stays as sent, like every other key. A retired
+      // `storageDestinationName` is refused by the service, with a 400.
       return { entry: { ...entry } as LedgerEntry };
    }
 

@@ -5,6 +5,8 @@
   "port": null,
   "host": null,
   "rateLimit": 0,
+  "refuseOnDrift": true,
+  "strictPublish": true,
   "contractLargeColumns": 5000,
   "contractLocationRoots": [],
   "frameAncestors": "'self'",
@@ -60,7 +62,8 @@
   },
   "packageLoad": {
     "workers": 1,
-    "jobTimeoutMs": 120000,
+    "jobTimeoutMs": null,
+    "timeoutMs": null,
     "schemaCacheBytes": 16777216
   },
   "sessions": {
@@ -81,6 +84,7 @@
   "duckdb": {
     "extensionFetchPolicy": "on-demand",
     "memoryLimit": null,
+    "memoryBudgetInstances": 8,
     "threads": null,
     "sessionsPerDestination": null,
     "destinationMemoryLimit": null,

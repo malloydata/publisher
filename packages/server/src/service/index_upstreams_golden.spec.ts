@@ -195,7 +195,7 @@ describe("BuildPlan.indexes golden", () => {
       const rendered: Record<string, GoldenEntry[]> = {};
       for (const [name, files] of Object.entries(PACKAGES)) {
          loaded = await loadTempPackage(files);
-         rendered[name] = normalized(loaded.pkg.getServedBuildPlan());
+         rendered[name] = normalized(loaded.pkg.getBuildPlan());
          await loaded.cleanup();
          loaded = undefined;
       }
@@ -211,16 +211,14 @@ describe("BuildPlan.indexes golden", () => {
       try {
          loaded = await loadTempPackage(PACKAGES.mixed);
          expect(walks).not.toHaveBeenCalled();
-         const fromWorker = normalized(loaded.pkg.getServedBuildPlan());
+         const fromWorker = normalized(loaded.pkg.getBuildPlan());
          // The fallback: every source walked here, one per task.
          await loaded.pkg["mz"].recordIndexUpstreams(
             loaded.pkg["indexedDimensions"],
             undefined,
          );
          expect(walks).toHaveBeenCalled();
-         expect(normalized(loaded.pkg.getServedBuildPlan())).toEqual(
-            fromWorker,
-         );
+         expect(normalized(loaded.pkg.getBuildPlan())).toEqual(fromWorker);
       } finally {
          walks.mockRestore();
       }

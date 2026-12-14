@@ -54,12 +54,9 @@ type RollupContainer =
 
 /**
  * Where one rollup line places its table and what its name starts with,
- * from its `name=` (its container, if any, and its leaf, the readable
- * prefix); or why the line is invalid: a `name=` whose container is not
- * plain names, an empty leaf, or a leaf ending the way Publisher's own names
- * do; or the retired `namespace=` (`retiredKey`), with the `name=` to write
- * for `grain`.
- * Neither key: nothing of its own.
+ * from its `name=`; or why the line is invalid; or the retired `namespace=`
+ * (`retiredKey`), with the `name=` to write for `grain`. Neither key: nothing
+ * of its own.
  */
 export function readRollupContainer(keys: {
    name?: string;

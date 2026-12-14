@@ -304,7 +304,7 @@ async function planStaged(args: {
       const owners = await tableOwnersOf(pkg, norm);
       if (owners) snapshot.tableOwners = owners;
       snapshot.unboundParameters = unboundParametersOf(pkg, norm);
-      const wire = pkg.getBuildPlan();
+      const wire = pkg.getBuildPlan({ mechanism: "stored" });
       if (!wire) {
          snapshot.planUnavailable = true;
          return snapshot;

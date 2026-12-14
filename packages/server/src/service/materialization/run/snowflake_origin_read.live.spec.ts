@@ -31,16 +31,15 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
-import {
-   describeExtractColumns,
-   extractQueryOf,
-} from "../../extracts/describe_extract";
+import { describeExtractColumns } from "../../extracts/describe_extract";
+import { extractQueryOf } from "../../../test_helpers/extract_query";
 import { buildSnowflakeConnection } from "../../snowflake_connection";
 import type { OriginDescribe } from "../host";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
-import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import { type ExtractBuildContext } from "./extract_build";
+import { buildExtracts } from "../../../test_helpers/extract_builds";
 import {
    issuePassthroughRead,
    type BuildSessionDeps,
@@ -414,7 +413,7 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                         ? {
                              mode: "incremental" as const,
                              base: {
-                                generation: base.extract!.generation,
+                                generation: base.generation!,
                                 entry: base,
                              },
                           }

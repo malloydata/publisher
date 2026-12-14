@@ -503,12 +503,11 @@ for (const tier of tiers) {
       });
 
       it("refuses the extension at build in the run that built the parent, as schema_incompatible, never from raw", () => {
+         // No entry: the failure is reported in failures only.
          const ext = Object.values(entriesOf(first)).filter(
             (e) => e.sourceName === "ext",
          );
-         expect(ext).toHaveLength(1);
-         expect(ext[0].error).toEqual(expect.any(String));
-         expect(ext[0].builtAt).toBeUndefined();
+         expect(ext).toHaveLength(0);
          const failures = failuresOf(first).filter(
             (x) => x.sourceName === "ext",
          );

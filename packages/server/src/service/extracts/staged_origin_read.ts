@@ -19,9 +19,10 @@
  * characterized against its driver.
  *
  * Rows are written in batches as they arrive, each write awaited, so a large
- * extract is never held in memory. They come from the origin connection's
- * own `runSQLStream`; an origin without one is refused, never read through
- * `runSQL`.
+ * extract is never held in memory. They come from the streamer the origin's
+ * connection type registers ({@link ORIGIN_STREAMS}), else from its
+ * connection's own `runSQLStream`; an origin with neither is refused, never
+ * read through `runSQL`.
  */
 
 import type { Connection, StreamingConnection } from "@malloydata/malloy";
@@ -30,8 +31,13 @@ import * as fs from "fs";
 import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
+import { connectionTypeOf } from "../connection_type";
 import type { QueryMetadata } from "../query_metadata";
 import { quoteIdentifier, sqlString } from "../quoting";
+import { databricksRowStream } from "./databricks_build_session";
+import { trinoRowStream } from "./trino_row_stream";
+
+export { StagedOriginRefusedError } from "./staged_origin_refusal";
 
 /** One column a staged read loads, and the DuckDB type it is stored as. */
 export interface StagedColumn {
@@ -159,23 +165,60 @@ export interface StagedOrigin {
    readonly connection: Connection;
 }
 
+/** How a staged read streams the rows of `sql` from an origin. */
+export type OriginRowStream = {
+   (
+      connection: Connection,
+      sql: string,
+      signal?: AbortSignal,
+      queryMetadata?: QueryMetadata,
+   ): AsyncIterable<Record<string, unknown>>;
+   /**
+    * Whether the streamer's protocol makes every end explicit: it ends only
+    * once the origin says the statement finished, and fails otherwise. Such
+    * a read is not counted ({@link stageOriginRead}): the count's
+    * unpartitioned window would send every row to one task, which on Trino,
+    * with spill off by default, fails a large extract on its memory limit.
+    */
+   readonly endsExplicitly?: boolean;
+};
+
 /**
- * How `origin`'s rows are streamed: its connection's own `runSQLStream`,
- * undefined when it has none. Never a `runSQL`, which holds every row in
- * memory and may hand a decimal over as a double.
+ * The row streamers of origin types whose Malloy connection does not stream
+ * (`runSQLStream`), or does not give every value exactly, by connection
+ * type. Each registers here with one entry. Trino's own stream truncates
+ * every timestamp to the millisecond and reads a bigint past 2^53 as a
+ * double (trino_row_stream.ts).
+ */
+export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map([
+   // Counted (no `endsExplicitly`): the driver's apache-arrow 13 reads a
+   // payload cut at an IPC message boundary as a clean end, and the driver
+   // checks no batch against its declared row count, so only the read's own
+   // total catches a truncated transfer. The unpartitioned count runs on
+   // one task, which a very large read pays for.
+   ["databricks", databricksRowStream],
+   // Trino's protocol ends a statement only by its last page (no `nextUri`)
+   // or an `error`, and trino_session.ts fails a last page that is not
+   // FINISHED.
+   ["trino", Object.assign(trinoRowStream, { endsExplicitly: true })],
+]);
+
+/**
+ * How `origin`'s rows are streamed: its type's registered streamer, else its
+ * connection's own `runSQLStream`; undefined when it has neither. Never a
+ * `runSQL`, which holds every row in memory and may hand a decimal over as
+ * a double.
  */
 function rowStream(
    origin: Connection,
-):
-   | ((
-        sql: string,
-        signal?: AbortSignal,
-        queryMetadata?: QueryMetadata,
-     ) => AsyncIterable<Record<string, unknown>>)
-   | undefined {
+   streams: ReadonlyMap<string, OriginRowStream>,
+): OriginRowStream | undefined {
+   const type = connectionTypeOf(origin);
+   const registered = type === undefined ? undefined : streams.get(type);
+   if (registered !== undefined) return registered;
    const c = origin as Partial<StreamingConnection>;
    if (typeof c.runSQLStream !== "function") return undefined;
-   return (sql, signal, queryMetadata) =>
+   return (_connection, sql, signal, queryMetadata) =>
       (origin as StreamingConnection).runSQLStream(sql, {
          rowLimit: Number.MAX_SAFE_INTEGER,
          ...(signal ? { abortSignal: signal } : {}),
@@ -275,10 +318,15 @@ export async function stageOriginRead(
       queryMetadata?: QueryMetadata;
       /** How the origin nests a query; a plain subselect by default. */
       subselect?: Subselect;
+      /** Test seam: the registered streamers ({@link ORIGIN_STREAMS}). */
+      streams?: ReadonlyMap<string, OriginRowStream>;
    } = {},
 ): Promise<{ select: string; rows: number }> {
    const { signal } = options;
-   const stream = rowStream(origin.connection);
+   const stream = rowStream(
+      origin.connection,
+      options.streams ?? ORIGIN_STREAMS,
+   );
    if (stream === undefined) {
       throw new Error(
          `${origin.connection.name} cannot stream a query's rows, which an extract's staged read needs: its connection type registers no row streamer`,
@@ -288,7 +336,11 @@ export async function stageOriginRead(
       sql,
       "__publisher_read",
    );
-   const counted = `${nested.with}SELECT __publisher_read.*, COUNT(*) OVER () AS ${TOTAL_COLUMN} ${nested.from}`;
+   // A streamer whose protocol makes its end explicit reads the SQL as it
+   // is; any other carries its own total, to catch a stream cut short.
+   const counted = stream.endsExplicitly
+      ? sql
+      : `${nested.with}SELECT __publisher_read.*, COUNT(*) OVER () AS ${TOTAL_COLUMN} ${nested.from}`;
    let total: unknown;
    async function* withTotal(
       rows: AsyncIterable<Record<string, unknown>>,
@@ -302,13 +354,15 @@ export async function stageOriginRead(
    }
    const file = path.join(dir, `${randomUUID()}.ndjson`);
    const rows = await stageRows(
-      withTotal(stream(counted, signal, options.queryMetadata)),
+      withTotal(
+         stream(origin.connection, counted, signal, options.queryMetadata),
+      ),
       columns,
       file,
       signal,
    );
    // An empty read has no row to carry its total, and nothing to miss.
-   if (rows > 0 && Number(total) !== rows) {
+   if (!stream.endsExplicitly && rows > 0 && Number(total) !== rows) {
       throw new StagedReadShortError(origin.connection.name, rows, total);
    }
    return { select: stagedSelect(file, columns), rows };

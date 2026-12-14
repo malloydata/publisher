@@ -41,9 +41,14 @@ export function ExplorerPage({
    givens,
    onGivensChange,
    sourceName,
+   includeHiddenFilesAndSources = false,
 }: ModelProps) {
    const { modelPath } = parseResourceUri(resourceUri);
-   const { data, isLoadingError, isLoading, error } = useModelData(resourceUri);
+   const { data, isLoadingError, isLoading, error } = useModelData(
+      resourceUri,
+      true,
+      includeHiddenFilesAndSources,
+   );
    const [dialogOpen, setDialogOpen] = React.useState(false);
    const [sharedQuery, setSharedQuery] = React.useState<
       QueryExplorerResult | undefined
@@ -178,6 +183,9 @@ export function ExplorerPage({
                         resourceUri={resourceUri}
                         givens={effectiveGivens}
                         onGivensChange={effectiveOnGivensChange}
+                        includeHiddenFilesAndSources={
+                           includeHiddenFilesAndSources
+                        }
                      />
 
                      {/* Magnifying glass icon */}
@@ -229,6 +237,9 @@ export function ExplorerPage({
                         resourceUri={resourceUri}
                         runOnDemand={runOnDemand}
                         maxResultSize={maxResultSize}
+                        includeHiddenFilesAndSources={
+                           includeHiddenFilesAndSources
+                        }
                      />
                   ))}
                </Stack>
@@ -270,6 +281,7 @@ export function ExplorerPage({
                onSourceChange={handleSourceChange}
                givens={effectiveGivens}
                onGivensChange={effectiveOnGivensChange}
+               includeHiddenFilesAndSources={includeHiddenFilesAndSources}
             />
          </Box>
          <Snackbar

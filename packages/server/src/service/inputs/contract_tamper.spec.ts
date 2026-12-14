@@ -315,7 +315,13 @@ describe("a stored schema carrying anything but columns", () => {
             ),
          ).toHaveProperty("refused");
          // Observe compiles live: the stored schema never reaches the SQL.
-         const observed = await load({ contract: bad() });
+         setInputCheckModeForTests("observe");
+         let observed;
+         try {
+            observed = await load({ contract: bad() });
+         } finally {
+            setInputCheckModeForTests(undefined);
+         }
          const sql = JSON.stringify(
             observed.getModel("orders.malloy")!.getModelDef(),
          );

@@ -358,17 +358,24 @@ Two things are specific to rollups:
 
 **A rollup that has never been built costs nothing but latency.** Queries compile against the rollup and the base together, and until a table exists the base answers everything. You will not see an error, only the performance you had before.
 
-**A stale rollup is skipped, not served.** When a rollup's table falls outside its freshness window it drops out of the serving set and queries recompute from the base, unless its fallback is `stale_ok`. The answer is the same either way, which is what makes a refresh schedule a cost decision rather than a correctness one.
+**A stale rollup serves until its bound.** Past its freshness window and within its bound (`freshness.max`, or twice the window) a rollup still answers the queries it covers, marked stale on the path report. Past the bound it drops out of the serving set and those queries fall to the base, which follows the same rule ([inputs §5](inputs.md#5-serving-and-refusal)); under `freshness.fallback="refuse"` they are refused, `409 SOURCE_REFUSED` with `load-table-expired`, rather than recomputed. A rollup whose store fails is retried on the warehouse only when neither it nor its base declares `refuse`.
 
 **A rollup over a persisted base builds from its base's table, or not at all.** A database rollup over a database `#(materialize)` base that stores the base's own rows (not a pair table, and not one whose `where:` reads a given or the current time), reads the base's stored table rather than the warehouse, when the run building it holds that table: built earlier in the same run, or carried forward from an earlier one. Such a rollup builds after every other table in the run, so a base the run builds is there to read; any other rollup keeps its place. It stores the rows of the base's stored table, which equal the warehouse's while that table is current. An incremental base's deletions and restatements below its watermark carry into the rollup. Its `upstreamReuse` reads `reused`, and its `dataAsOf` is the base's when that is older. A rollup with a freshness window reads a carried base only when the base's `dataAsOf` is known and inside the rollup's window, so a rollup is never fresher than the rows it holds; otherwise a standalone run rebuilds the base first and groups the new table, and a run that does not hold a current base table (a host's that neither builds nor references it) fails the rollup as a missing upstream (`chained_upstream_missing`). A rollup over a base that is not persisted builds from the warehouse, since there is no table to read. Every build is strict ([materialization.md](materialization.md#every-build-is-strict)), so a rollup over a persisted base it cannot read is never built by recomputing that base from raw: a rollup that would read its base through a build copy (a given-reading `where:` re-applied at read, a private grain dimension) is refused at plan as `upstream_table_unusable`, and one over a base table holding a 128-bit integer (DuckLake keeps it as a DOUBLE, so its digits are rounded) fails at build. Each answers live.
 
 ### Freshness
 
-A rollup takes `freshness.window=` and `freshness.fallback=`, with the same meaning as on `#(materialize)` ([materialization.md](materialization.md#freshness-a-window-and-a-fallback)):
+> **Planned (freshness design v1).** A rollup over a source with a stored table follows that
+> table: it is built from it in the same run, skipped when the table has not advanced, and any
+> freshness key on it fails the load. Only a rollup over a live source takes its own window, max
+> and fallback, else the package default, else the package schedule. The model file's layer and
+> the base's declaration are no longer read. None of it is built; see
+> [freshness §3.5](freshness.md#35-rollups-indexes-and-extensions).
+
+A rollup takes `freshness.window=`, `freshness.max=` and `freshness.fallback=`, with the same meaning as on `#(materialize)` ([materialization.md](materialization.md#freshness-a-window-and-a-fallback)):
 
 ```malloy
 source: orders is duckdb.table('orders.parquet') extend {
-  #(rollup) grain=["category"] freshness.window="1h" freshness.fallback="stale_ok"
+  #(rollup) grain=["category"] freshness.window="1h" freshness.fallback="refuse"
   measure: total is amount.sum()
 
   #(rollup) grain=["order_day"] freshness.window="6h"
@@ -376,7 +383,7 @@ source: orders is duckdb.table('orders.parquet') extend {
 }
 ```
 
-Each key resolves on its own: the rollup's own declaration, then its base's own `#(materialize)` declaration, then the model file's, then the package's. Undeclared, a rollup goes stale with its base. Measures stored in one rollup (one grain and placement) share one table, so they share one freshness: a measure that says nothing takes the others', and two that disagree fail the load (`rollup-invalid`; windows compare as durations, so `24h` and `1d` agree). A key in the group other than `window` and `fallback` fails the load with `rollup-unknown-key`, and a window that is not a whole number and a unit (`s`, `m`, `h`, `d`, `w`), or a fallback other than `live` or `stale_ok` (the retired `fail` included), with `rollup-invalid`.
+Each key resolves on its own: the rollup's own declaration, then its base's own `#(materialize)` declaration, then the model file's, then the package's. Undeclared, a rollup goes stale with its base. Measures stored in one rollup (one grain and placement) share one table, so they share one freshness: a measure that says nothing takes the others', and two that disagree fail the load (`rollup-invalid`; windows compare as durations, so `24h` and `1d` agree). `freshness.max` is the rollup's own declaration's, else its base's own, never the model file's or the package's. A key in the group other than `window`, `max` and `fallback` fails the load with `rollup-unknown-key`, and a window or max that is not a whole number and a unit (`s`, `m`, `h`, `d`, `w`), a max shorter than the window, or a fallback other than `live` or `refuse` (the retired `fail` included; the retired `stale_ok` loads as `refuse` with the warning `freshness-stale-ok-retired`), with `rollup-invalid`.
 
 ## What it costs
 

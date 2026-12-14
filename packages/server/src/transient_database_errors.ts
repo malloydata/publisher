@@ -15,6 +15,7 @@ import {
    DuckDBInstanceUnrecoverableError,
    duckDBRefusalOfMessage,
    isDuckDBRefusal,
+   SQLSERVER_UNNUMBERED_SCHEMA_READ,
 } from "./errors";
 import { duckDBKillerOf, isKillerMessage } from "./service/duckdb_fatal";
 import type { ObservedColumns } from "./service/materialization/domain/types";
@@ -119,6 +120,7 @@ export function isTransientDatabaseMessage(
 function transientMessage(message: string | undefined): boolean {
    if (!message || hasDeterministicMarker(message)) return false;
    const driverMessage = message
+      .replace(SQLSERVER_UNNUMBERED_SCHEMA_READ, "")
       .replace(/^Error fetching schema for [^:]*: /, "")
       .replace(/^Invalid SQL, /, "")
       .replace(/^Error: /, "")

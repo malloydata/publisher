@@ -5,6 +5,7 @@ import { publisherMeter } from "./telemetry";
 import * as v8 from "v8";
 
 import { logger } from "./logger";
+import { assertTestSeam } from "./test_seam";
 
 /** Structural, so tests can pass a plain stub. */
 interface HeapCheckLogger {
@@ -45,6 +46,7 @@ function installHeapGauges(): void {
 
 /** Test-only: lets a re-installation capture into a fresh MeterProvider. */
 export function resetHeapTelemetryForTesting(): void {
+   assertTestSeam("resetHeapTelemetryForTesting");
    heapGaugesInstalled = false;
 }
 

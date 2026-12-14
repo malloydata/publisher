@@ -116,7 +116,7 @@ async function loadFacts(): Promise<Loaded> {
       "ren.malloy": RENAMER,
    });
    try {
-      const plan = loaded.pkg.getServedBuildPlan();
+      const plan = loaded.pkg.getBuildPlan();
       const read = async (path: string) => {
          const model = loaded.pkg.getModel(path)!;
          const facts = model.annotationFacts();

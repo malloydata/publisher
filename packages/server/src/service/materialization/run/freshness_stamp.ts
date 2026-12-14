@@ -2,20 +2,19 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A standalone run's freshness facts: the declared `freshness.window` and
- * `freshness.fallback` of each table's sources, stamped on the entries of the
- * manifest it commits, with the instant the table's data is as of, so the
- * serve path ages the table exactly as it ages one a host's manifest
- * describes (domain/freshness.ts).
+ * A run's freshness facts. The declared `freshness.window`,
+ * `freshness.fallback` and `freshness.max` of each table's sources, every
+ * kind's (an extract's included: materialization architecture, divergence
+ * 5), are indexed here ({@link declaredFreshnessIndex}) for the bind, which
+ * holds every table to them alone (binding_lifecycle.ts), and for a
+ * standalone run deciding what to rebuild.
  *
- * Who declares: a standalone run is the only party that does, so it stamps
- * every entry from the declarations as they are now (a carried table keeps
- * its anchor and takes the current window). A host-orchestrated run stamps
- * no window or fallback: its host distributes the manifest it binds,
- * freshness included, and that manifest is bound as the host wrote it. Every
- * run stamps each database entry it builds with `dataAsOf` (its run's start,
- * or the oldest anchor of a stored table it read), since an extract's age is
- * measured from its stored upstreams' (docs/extracts.md).
+ * The manifest a run commits carries `dataAsOf` and nothing else about
+ * freshness, whoever orchestrated it: every run stamps each database entry
+ * it builds with `dataAsOf` (its run's start, or the oldest anchor of a
+ * stored table it read), since an extract's age is measured from its
+ * stored upstreams' (docs/extracts.md), and drops any window, fallback or
+ * max an entry carried in.
  *
  * Pure: the caller passes the plan, the entries and the instant.
  */
@@ -27,6 +26,8 @@ import {
    type DeclaredFreshnessFacts,
 } from "../domain/freshness";
 import type { BuildPlan, ManifestEntry } from "../domain/types";
+import type { PlannedExtract } from "../domain/extract_generation";
+import { EXTRACT_FALLBACK } from "../domain/never_live";
 
 /** What stamping a run's entries reads from its build plan. */
 interface DeclaredFreshnessIndex {
@@ -43,8 +44,17 @@ interface DeclaredFreshnessIndex {
  */
 export function declaredFreshnessIndex(
    plan: Pick<BuildPlan, "sources" | "graphs"> | null | undefined,
+   /**
+    * The package's extracts: each stamped by the same rule, its fallback
+    * `refuse`, fixed (divergence 5).
+    */
+   extracts?: readonly Pick<
+      PlannedExtract,
+      "sourceEntityId" | "freshnessWindow" | "freshnessMaxSeconds"
+   >[],
 ): DeclaredFreshnessIndex {
    const declared = new Map<string, (DeclaredFreshness | null)[]>();
+   const maxOf = new Map<string, number>();
    const addressOf = new Map<string, string>();
    for (const [sourceID, source] of Object.entries(plan?.sources ?? {})) {
       addressOf.set(sourceID, source.sourceEntityId);
@@ -52,6 +62,28 @@ export function declaredFreshnessIndex(
       // Every source votes, one with no declaration as no fallback means.
       list.push((source.freshness ?? null) as DeclaredFreshness | null);
       declared.set(source.sourceEntityId, list);
+      // The bound, the declaration's own: the narrowest of the table's.
+      const max = source.freshnessMaxSeconds;
+      if (max !== undefined) {
+         const at = maxOf.get(source.sourceEntityId);
+         maxOf.set(
+            source.sourceEntityId,
+            at === undefined ? max : Math.min(at, max),
+         );
+      }
+   }
+   for (const x of extracts ?? []) {
+      declared.set(x.sourceEntityId, [
+         {
+            ...(x.freshnessWindow !== undefined
+               ? { window: x.freshnessWindow }
+               : {}),
+            fallback: EXTRACT_FALLBACK,
+         },
+      ]);
+      if (x.freshnessMaxSeconds !== undefined) {
+         maxOf.set(x.sourceEntityId, x.freshnessMaxSeconds);
+      }
    }
    const upstreams = new Map<string, Set<string>>();
    for (const graph of plan?.graphs ?? []) {
@@ -74,9 +106,15 @@ export function declaredFreshnessIndex(
    return {
       factsAt(sourceEntityId) {
          if (!facts.has(sourceEntityId)) {
+            const fromDeclared = declaredFreshnessFacts(
+               declared.get(sourceEntityId) ?? [],
+            );
+            const max = maxOf.get(sourceEntityId);
             facts.set(
                sourceEntityId,
-               declaredFreshnessFacts(declared.get(sourceEntityId) ?? []),
+               max === undefined
+                  ? fromDeclared
+                  : { ...(fromDeclared ?? {}), freshnessMaxSeconds: max },
             );
          }
          return facts.get(sourceEntityId);
@@ -111,21 +149,32 @@ export function pastDeclaredWindow(
    );
 }
 
-/** An entry with no freshness facts. */
+/**
+ * An entry with no freshness facts: its anchor, and any window, fallback or
+ * max it carried in (a host's manifest, or a store written before the
+ * declaration alone decided them), which nothing reads.
+ */
 function withoutFreshness(entry: ManifestEntry): ManifestEntry {
    const {
       dataAsOf: _dataAsOf,
       freshnessWindowSeconds: _window,
       freshnessFallback: _fallback,
+      freshnessMaxSeconds: _max,
       ...rest
-   } = entry;
+   } = entry as ManifestEntry & { freshnessMaxSeconds?: unknown };
    return rest;
 }
 
+/** The oldest anchor there is: a table whose age is unknown is never new. */
+const UNKNOWN_AGE = new Date(0).toISOString();
+
 /**
  * The anchor of each entry, as `anchorOf(address)`: a carried entry keeps its
- * own (`dataAsOf`, absent when it carries none: an entry from before every
- * database entry carried one). A built one is anchored at the run's start,
+ * own `dataAsOf`, or, when it carries none (a host's reference that names
+ * none, or an entry from before every database entry carried one), the
+ * epoch: never newer than its data, so a table that declares a window reads
+ * as past it, and one that refuses refuses. A standalone run rebuilds such a
+ * table rather than carry it (materialization_service.ts). A built one is anchored at the run's start,
  * or at the oldest anchor of a stored table it was built from, directly or
  * through others, when that is older: its rows are no newer than what it
  * read. A table it read whose age is unknown anchors it at the epoch, so it
@@ -147,8 +196,9 @@ function anchorsOf(
       const entry = entries[address];
       if (!entry) return undefined;
       if (carried.has(address)) {
-         anchors.set(address, entry.dataAsOf);
-         return entry.dataAsOf;
+         const anchor = entry.dataAsOf ?? UNKNOWN_AGE;
+         anchors.set(address, anchor);
+         return anchor;
       }
       if (visiting.has(address)) return runStartedAt.toISOString();
       visiting.add(address);
@@ -172,15 +222,15 @@ function anchorsOf(
 }
 
 /**
- * A standalone run's entries, each stamped from its table's declarations:
- * the declared window and fallback, and `dataAsOf`, the instant its data is
- * as of ({@link anchorsOf}). Every database entry carries its `dataAsOf`,
- * whether or not its table declares a window; one whose table declares
- * nothing carries no window or fallback, so it is never stale.
+ * A run's entries, each with its `dataAsOf`, the instant its data is as of
+ * ({@link anchorsOf}), and no other freshness fact: the declaration alone
+ * decides a table's window, fallback and max, and the bind stamps them
+ * (binding_lifecycle.ts). An extract's entry keeps the `dataAsOf` its build
+ * read its rows at, which its age is measured from.
  */
-export function stampDeclaredFreshness(
+export function stampDataAsOf(
    entries: Readonly<Record<string, ManifestEntry>>,
-   index: DeclaredFreshnessIndex,
+   index: Pick<DeclaredFreshnessIndex, "upstreamsOf">,
    carried: ReadonlySet<string>,
    runStartedAt: Date,
    /** Stored tables a build read that the plan's edges do not name. */
@@ -189,42 +239,12 @@ export function stampDeclaredFreshness(
    const anchorOf = anchorsOf(entries, index, carried, runStartedAt, readFrom);
    const stamped: Record<string, ManifestEntry> = {};
    for (const [address, entry] of Object.entries(entries)) {
-      // An extract's entry carries the `dataAsOf` its build read its rows
-      // at, which its age is measured from, and no freshness facts:
-      // Publisher enforces only its declaration's `freshness.max`.
-      if (entry.extract !== undefined) {
-         stamped[address] = entry;
-         continue;
-      }
-      const dataAsOf = anchorOf(address);
+      const dataAsOf =
+         entry.extract !== undefined ? entry.dataAsOf : anchorOf(address);
       stamped[address] = {
          ...withoutFreshness(entry),
          ...(dataAsOf !== undefined ? { dataAsOf } : {}),
-         ...(index.factsAt(address) ?? {}),
       };
-   }
-   return stamped;
-}
-
-/**
- * A host-orchestrated run's entries: each database entry with its
- * `dataAsOf` ({@link anchorsOf}) and nothing else changed, since the host
- * owns the window and fallback of the manifest it distributes.
- */
-export function stampDataAsOf(
-   entries: Readonly<Record<string, ManifestEntry>>,
-   index: Pick<DeclaredFreshnessIndex, "upstreamsOf">,
-   carried: ReadonlySet<string>,
-   runStartedAt: Date,
-   readFrom?: ReadonlyMap<string, readonly string[]>,
-): Record<string, ManifestEntry> {
-   const anchorOf = anchorsOf(entries, index, carried, runStartedAt, readFrom);
-   const stamped: Record<string, ManifestEntry> = {};
-   for (const [address, entry] of Object.entries(entries)) {
-      const dataAsOf =
-         entry.extract === undefined ? anchorOf(address) : undefined;
-      stamped[address] =
-         dataAsOf !== undefined ? { ...entry, dataAsOf } : entry;
    }
    return stamped;
 }

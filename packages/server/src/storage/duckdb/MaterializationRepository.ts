@@ -410,10 +410,8 @@ function mapRow(row: Row): Materialization {
       environmentId: row.environment_id as string,
       packageName: row.package_name as string,
       status: row.status as MaterializationStatus,
-      manifest: parseJsonColumn<BuildManifestResult>(
-         row.manifest,
-         "manifest",
-         row.id,
+      manifest: withoutLegacyFailedEntries(
+         parseJsonColumn<BuildManifestResult>(row.manifest, "manifest", row.id),
       ),
       metadata,
       startedAt: row.started_at ? new Date(row.started_at as string) : null,
@@ -425,6 +423,27 @@ function mapRow(row: Row): Materialization {
       ...rowTimestamps(row),
       ...leaseOf(row),
    };
+}
+
+/**
+ * `manifest` less any entry that records a FAILED source in the shape
+ * releases before 0.25.0 wrote (an entry carrying `error`, mirroring
+ * `failures`). Such an entry names a table its build never created; under
+ * auto-run's stable names that is the previous generation's real table,
+ * which would be served as though fresh. A run read from the store is
+ * the one way such an entry at rest reaches serving, reuse or a reclaim.
+ */
+export function withoutLegacyFailedEntries(
+   manifest: BuildManifestResult | null,
+): BuildManifestResult | null {
+   const entries = manifest?.entries;
+   if (!entries) return manifest;
+   const kept = Object.entries(entries).filter(
+      ([, entry]) => !(entry as { error?: unknown }).error,
+   );
+   return kept.length === Object.keys(entries).length
+      ? manifest
+      : { ...manifest, entries: Object.fromEntries(kept) };
 }
 
 /** A row's lease; both null on a run written without one. */

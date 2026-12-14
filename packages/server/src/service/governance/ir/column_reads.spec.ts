@@ -16,7 +16,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { extractCheckedModel } from "../../model_load_checks";
-import { ColumnReads, inputKey, type ColumnReadOptions } from "./column_reads";
+import { ColumnReads, readKey, type ColumnReadOptions } from "./column_reads";
 import { modelDefOf } from "./compiled_model";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 
@@ -47,6 +47,8 @@ async function readsOf(
    model: string,
    surface: ColumnReadOptions["surface"],
    withGates = false,
+   /** Filled with how many field resolutions the walk ran. */
+   visits?: { resolutions: number },
 ): Promise<Record<string, string[] | "all">> {
    const urlReader = new InMemoryURLReader(
       new Map([[`${ROOT}m.malloy`, model]]),
@@ -65,6 +67,7 @@ async function readsOf(
       : undefined;
    const reads = new ColumnReads();
    reads.addModel(modelDefOf(compiled), { surface, gateUsage });
+   if (visits) visits.resolutions = reads.resolutions;
    return Object.fromEntries(
       [...reads.inputs.values()].map((r) => [
          `${r.connectionName} ${r.handle}`,
@@ -269,7 +272,7 @@ source: o is lake.table('orders') extend {
               ? "dimension: d1 is amount + 1"
               : `dimension: d${i} is d${i - 1} + d${i - 2}`,
       ).join("\n   ");
-      const started = performance.now();
+      const visits = { resolutions: 0 };
       expect(
          await readsOf(
             `source: o is lake.table('orders') extend {
@@ -277,9 +280,15 @@ source: o is lake.table('orders') extend {
    where: d99 > 0
 }`,
             new Set(),
+            false,
+            visits,
          ),
       ).toEqual({ "lake orders": "all" });
-      expect(performance.now() - started).toBeLessThan(5_000);
+      // Remembered resolutions: linear in the chain (a cut at the depth
+      // limit resolves again, but never once per branch reaching it, which
+      // is exponential).
+      expect(visits.resolutions).toBeGreaterThan(0);
+      expect(visits.resolutions).toBeLessThanOrEqual(50 * 100);
    });
 
    it("keys a virtual() handle by its handle, with its declared fields", async () => {
@@ -299,7 +308,7 @@ source: v is lake.virtual('shop.orders')::OrdersT`,
          .getModel();
       const reads = new ColumnReads();
       reads.addModel(modelDefOf(compiled), { surface: "all" });
-      const read = reads.inputs.get(inputKey("lake", "shop.orders"));
+      const read = reads.inputs.get(readKey("lake", "virtual", "shop.orders"));
       expect(read?.kind).toBe("virtual");
       expect([...(read?.columns as Set<string>)].sort()).toEqual([
          "amount",
@@ -344,7 +353,7 @@ source: s is lake.sql("""SELECT * FROM (%{
       for (let i = 2; i < 40; i++) {
          dims.push(`dimension: d${i} is d${i - 1} + d${i - 2}`);
       }
-      const started = Date.now();
+      const visits = { resolutions: 0 };
       expect(
          await readsOf(
             `source: o is lake.table('orders') extend {
@@ -352,9 +361,12 @@ source: s is lake.sql("""SELECT * FROM (%{
    ${dims.join("\n   ")}
 }`,
             new Set(["o"]),
+            false,
+            visits,
          ),
       ).toEqual({ "lake orders": ["amount"] });
-      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(visits.resolutions).toBeGreaterThan(0);
+      expect(visits.resolutions).toBeLessThanOrEqual(4 * 40);
    });
 
    it("surfaces internal and private fields, which a caller or a build may read", async () => {
@@ -367,6 +379,31 @@ source: o is lake.table('orders') include { public: id; internal: amount; privat
       ).toEqual({
          "lake orders": ["amount", "cid", "id", "note", "org", "rec", "unused"],
       });
+   });
+
+   it("keeps a table() read and a virtual() read of one handle as two inputs, each with its own contract", async () => {
+      const text = `##! experimental.virtual_source
+type: T is { id :: number }
+source: t is lake.table('orders')
+source: v is lake.virtual('orders')::T`;
+      const runtime = new Runtime({
+         urlReader: new InMemoryURLReader(new Map([[`${ROOT}m.malloy`, text]])),
+         connections,
+      });
+      const compiled = await runtime
+         .loadModel(new URL(`${ROOT}m.malloy`))
+         .getModel();
+      const reads = new ColumnReads();
+      reads.addModel(modelDefOf(compiled), { surface: "all" });
+      const table = reads.inputs.get(readKey("lake", "table", "orders"));
+      const virtual = reads.inputs.get(readKey("lake", "virtual", "orders"));
+      // Keyed by handle alone, the second read joined the first: its
+      // declared fields were lost and its contract was never checked.
+      expect([...(table?.sources ?? [])]).toEqual(["t"]);
+      expect([...(virtual?.sources ?? [])]).toEqual(["v"]);
+      expect(
+         (virtual?.declaredFields as { name: string }[]).map((f) => f.name),
+      ).toEqual(["id"]);
    });
 
    it("keeps every field any declaration of a virtual() handle declares", async () => {
@@ -389,7 +426,7 @@ source: v is lake.virtual('shop.orders')::T`;
             .getModel();
          reads.addModel(modelDefOf(compiled), { surface: "all" });
       }
-      const read = reads.inputs.get(inputKey("lake", "shop.orders"));
+      const read = reads.inputs.get(readKey("lake", "virtual", "shop.orders"));
       expect(
          (read?.declaredFields as { name: string }[]).map((f) => f.name),
       ).toEqual(["id", "amount"]);

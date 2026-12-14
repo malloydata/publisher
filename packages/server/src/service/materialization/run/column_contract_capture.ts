@@ -40,6 +40,7 @@ import {
    liveCollationReads,
 } from "./warehouse_sql";
 import { ContractCaptureFailedError } from "../../../errors";
+import { assertTestSeam } from "../../../test_seam";
 
 type ReadConnection = Pick<Connection, "runSQL" | "dialectName">;
 
@@ -53,6 +54,7 @@ let fakeReads: { collations: TableCollations } | undefined;
 
 /** Install {@link fakeReads} for a spec; returns its removal. */
 export function fakeContractReadsForTests(): () => void {
+   assertTestSeam("fakeContractReadsForTests");
    fakeReads = { collations: { byColumn: new Map(), otherwise: null } };
    return () => {
       fakeReads = undefined;

@@ -1020,6 +1020,6 @@ Input welcome, especially from teams running dbt below Malloy in production.
   persisted source? This decides how much of `ref()` Lane A replaces.
 - **Where tests are declared:** answered in [the testing design](testing-design.md), which tags
   `query:` statements in `*.test.malloy` files and leaves a `test:` statement for later.
-- **Freshness objectives on one node:** moved to [freshness](freshness.md) (refresh rule 10, and
-  Decision 4).
+- **Freshness objectives on one node:** moved to [freshness](freshness.md): the planned freshness design v1 keeps
+  each table inside its window, and reports when each is next due.
 - **Ossie as the default dbt input,** once 0.3 stabilises and dbt emits it.

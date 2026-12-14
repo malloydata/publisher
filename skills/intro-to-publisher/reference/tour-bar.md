@@ -21,9 +21,9 @@ each time. Every field is optional, and the tour bar ignores a field it does not
       "Each description is what search reads to find a field."
     ],
     "do": [
-      "Under **Views**, click `top_species_by_state` to run it.",
-      "On the open view, click the **<>** (Malloy) button, then **SQL**.",
-      "Click `feederwatch` at the top, then the model file under **Models**, or type *next* in Claude Code."
+      "Read down **Dimensions**: only the named fields, none of the raw codes from the file.",
+      "Under **Views**, click `top_species_by_state`, then on the open view **<>** (Malloy) and **SQL**.",
+      "In the SQL, find the `WHERE` line on `VALID`. Then, in Claude Code, type *done*."
     ],
     "rev": 2
   }
@@ -65,8 +65,8 @@ The names in it are examples: use the ones the person's model has.
   ```json
   {"current": "model", "done": ["setup"],
    "show": {"url": "http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code",
-            "summary": ["I'm building the model into feederwatch.malloy.",
-                        "Watch the code fill in as I save."],
+            "summary": ["I'm building the model into `feederwatch.malloy`. Watch the code fill in as I save.",
+                        "This file is private to the package: `index.malloy` says which sources people and agents may query."],
             "working": {"label": "Building the model, about 5 minutes",
                         "meanwhile": "Open data/species.parquet and data/sites.parquet to see the other two tables.",
                         "since": "2026-12-11T15:04:00Z"},
@@ -74,5 +74,4 @@ The names in it are examples: use the ones the person's model has.
   ```
 
 The tour bar has two tabs the person can switch between: **This step** (the page at `show.url`)
-and **All steps** (every step, its goal and the pages shown in it). It also has "Open in new
-tab".
+and **All steps** (every step, its goal and the pages shown in it).

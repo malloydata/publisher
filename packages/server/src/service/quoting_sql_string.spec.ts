@@ -271,6 +271,26 @@ describe("sqlString on DuckDB, run", () => {
    }
 });
 
+describe("quoting.sqlString's rule per dialect", () => {
+   // A quote, a backslash and a line break: every rule writes it differently.
+   // Pins each SQL_STRING_RULES entry, Databricks among them, which
+   // warehouse_sql.sqlString does not reach.
+   const value = "it's\\\n";
+   it.each([
+      ["trino", "U&'it''s\\\\\\000A'"],
+      ["presto", "U&'it''s\\\\\\000A'"],
+      ["sqlserver", "(N'it''s\\' + CHAR(10))"],
+      ["standardsql", "'it\\'s\\\\\\n'"],
+      ["snowflake", "'it''s\\\\\n'"],
+      ["databricks", "'it''s\\\\\n'"],
+      ["postgres", "'it''s\\\n'"],
+      ["duckdb", "'it''s\\\n'"],
+      ["oracle", "'it''s\\\n'"],
+   ])("%s writes %j", (dialect, literal) => {
+      expect(ownerString(value, dialect)).toBe(literal);
+   });
+});
+
 describe("sqlStringConstant", () => {
    it("keeps SQL Server's N'…' a constant when the value holds a line break", () => {
       expect(sqlString("a\nb", "sqlserver")).toBe("(N'a' + CHAR(10) + N'b')");

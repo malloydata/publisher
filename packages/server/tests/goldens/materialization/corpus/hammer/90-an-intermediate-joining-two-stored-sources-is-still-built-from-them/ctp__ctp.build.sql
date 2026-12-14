@@ -31,7 +31,7 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/ctp/ctp.malloy
 -- connection: orders_pg
--- reads: daily@<hammer>/ctp/ctp.malloy
+-- reads: daily@<hammer>/ctp/ctp.malloy, daily_counts@<hammer>/ctp/ctp.malloy
 -- sourceEntityId: 7e7d5b77f7d7730214932db51cbdb586c5c191831cb5f069207bfbf174bb74b2
 -- compiler key: 7e7d5b77f7d7730214932db51cbdb586c5c191831cb5f069207bfbf174bb74b2 (the sourceEntityId)
 -- build SQL:
@@ -62,13 +62,6 @@ FROM __stage0 as base
  LEFT JOIN __stage1 AS c_0
   ON base."order_date"=c_0."order_date"
 -- build SQL with every other planned source built:
-WITH __stage0 AS (
-  SELECT 
-     base."order_date" as "order_date",
-     COUNT(1) as "order_count"
-  FROM public.ctp_orders as base
-  GROUP BY 1
-)
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total",
    COALESCE((
@@ -78,7 +71,7 @@ SELECT
         )
       ),0) as "orders"
 FROM built.daily as base
- LEFT JOIN __stage0 AS c_0
+ LEFT JOIN built.daily_counts AS c_0
   ON base."order_date"=c_0."order_date"
 
 -- generated files
@@ -115,16 +108,14 @@ source: rollup is joined -> {
 ##! experimental.persistence
 
 import { daily__mat } from 'ctp.malloy.0.materialize-level.malloy'
+import { daily_counts__mat } from 'ctp.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.ctp_orders')
 
                            
 source: daily is daily__mat
 
                                   
-source: daily_counts is orders -> {
-  group_by: order_date
-  aggregate: order_count is count()
-}
+source: daily_counts is daily_counts__mat
 
 source: joined is daily extend {
   join_one: c is daily_counts on order_date = c.order_date

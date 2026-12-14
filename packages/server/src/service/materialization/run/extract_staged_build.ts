@@ -25,9 +25,11 @@ import type { QueryMetadata } from "../../query_metadata";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
+   StagedOriginRefusedError,
    StagedReadShortError,
    StagedValueNotUnicodeError,
    stagingDirectory,
+   type OriginRowStream,
    type StagedOrigin,
 } from "../../extracts/staged_origin_read";
 import { subselectFor } from "../subselect";
@@ -73,6 +75,8 @@ export async function buildStagedGeneration(
       /** The query metadata each origin read carries (extract_build.ts). */
       queryMetadata?: QueryMetadata;
       originReads?: ExtractOriginReads;
+      /** Test seam: the registered row streamers (`ORIGIN_STREAMS`). */
+      streams?: ReadonlyMap<string, OriginRowStream>;
    } = {},
 ): Promise<GenerationWritten> {
    const { planned } = order;
@@ -90,6 +94,7 @@ export async function buildStagedGeneration(
    const stage = (sql: string) =>
       stageOriginRead(origin, sql, columns, staging.dir, {
          subselect: subselectFor(order.planned.originDialect),
+         ...(options.streams ? { streams: options.streams } : {}),
          ...(options.signal ? { signal: options.signal } : {}),
          ...(options.queryMetadata
             ? { queryMetadata: options.queryMetadata }
@@ -97,7 +102,8 @@ export async function buildStagedGeneration(
       }).catch((error: unknown) => {
          // The stream, not the data, ended early: a retry is not the fix.
          throw error instanceof StagedReadShortError ||
-            error instanceof StagedValueNotUnicodeError
+            error instanceof StagedValueNotUnicodeError ||
+            error instanceof StagedOriginRefusedError
             ? new ExtractBuildRefusedError(error.message)
             : error;
       });

@@ -247,11 +247,11 @@ describe("a query pin's left-out tables", () => {
       freshnessFallback: "live",
    } as unknown as Binding;
 
-   it("counts a stale table a lookup finds once per query, however often it is looked up", async () => {
+   it("counts an expired table a lookup finds once per query, however often it is looked up", async () => {
       const snapshot = makeSnapshot([stale], {});
       const first = countingExclusions(pin(snapshot, new Date()));
-      expect(first.tableFor("orders@m", "persist").state).toBe("stale");
-      expect(first.tableFor("orders@m", "persist").state).toBe("stale");
+      expect(first.tableFor("orders@m", "persist").state).toBe("expired");
+      expect(first.tableFor("orders@m", "persist").state).toBe("expired");
       const second = countingExclusions(pin(snapshot, new Date()));
       second.tableFor("orders@m", "persist");
       // Nothing for a table no lookup reached.
@@ -259,7 +259,7 @@ describe("a query pin's left-out tables", () => {
       expect(
          await harness.collectCounter(
             "publisher_materialization_pin_excluded_total",
-            { reason: "stale" },
+            { reason: "expired" },
          ),
       ).toBe(2);
    });

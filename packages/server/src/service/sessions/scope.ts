@@ -111,13 +111,9 @@ export function inMetadataLane<T>(
    );
 }
 
-/** `fn`, synchronously, with its statements in `lane`: for a call that returns an iterator. */
-export function withSessionLaneSync<T>(
-   lane: Lane,
-   path: string,
-   fn: () => T,
-): T {
-   return scopes.run({ ...scopes.getStore(), lane, path }, fn);
+/** `fn`, synchronously, with `patch` laid over the current scope. */
+export function withSessionScopeSync<T>(patch: SessionScope, fn: () => T): T {
+   return scopes.run({ ...scopes.getStore(), ...patch }, fn);
 }
 
 /**

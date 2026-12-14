@@ -7,9 +7,10 @@
  * retires `fail` fails to load the package, or refuses the manifest, at each
  * of these places, for `fail` and for every other invalid value alike. It
  * also reports a `freshness.window` that is not a positive duration (a whole
- * number and one of s, m, h, d, w), and a manifest entry's
- * `freshnessWindowSeconds` that is not a positive whole number, which fail
- * the same way. `--fail-only` reports `fallback` `fail` alone.
+ * number and one of s, m, h, d, w), which fails the same way. `--fail-only`
+ * reports `fallback` `fail` alone. A build manifest's freshness fields are
+ * not scanned: since 0.25.0 a manifest entry carries only `dataAsOf`, and a
+ * window or fallback a host still sends is ignored, never refused.
  *
  *   bun freshness.ts <publisher-checkout> <dir-or-file>... [--json] [--fail-only]
  *
@@ -24,9 +25,6 @@
  *    on the route, and the server's own `freshnessValueProblem` judges the
  *    values.
  *  - `publisher.json`: `materialization.freshness.fallback == "fail"`.
- *  - Any other `.json`, read as a build manifest:
- *    `entries.<id>.freshnessFallback == "fail"`, which a host's
- *    `manifestLocation` bind now refuses.
  *
  * Text only: nothing is compiled, and `node_modules`, `.git` and
  * `publisher_data` are skipped. It prints one line per finding
@@ -156,13 +154,6 @@ function scanJson(path: string, text: string, out: Finding[]): void {
     materialization?: {
       freshness?: { fallback?: unknown; window?: unknown };
     };
-    entries?: Record<
-      string,
-      {
-        freshnessFallback?: unknown;
-        freshnessWindowSeconds?: unknown;
-      } | null
-    >;
   };
   if (basename(path) === "publisher.json") {
     const fallback = json.materialization?.freshness?.fallback;
@@ -189,41 +180,6 @@ function scanJson(path: string, text: string, out: Finding[]): void {
       });
     }
     return;
-  }
-  if (!json.entries || typeof json.entries !== "object") return;
-  for (const [id, entry] of Object.entries(json.entries)) {
-    const seconds = entry?.freshnessWindowSeconds;
-    if (
-      !failOnly &&
-      seconds !== undefined &&
-      seconds !== null &&
-      !(
-        typeof seconds === "number" &&
-        Number.isSafeInteger(seconds) &&
-        seconds > 0
-      )
-    ) {
-      out.push({
-        path,
-        line: lineOf(
-          text,
-          new RegExp(`"${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`),
-        ),
-        where: "build manifest entry freshnessWindowSeconds",
-        text: `entries.${id}.freshnessWindowSeconds: ${JSON.stringify(seconds)}`,
-      });
-    }
-    const fallback = entry?.freshnessFallback;
-    if (fallback === undefined || !reported(fallback)) continue;
-    out.push({
-      path,
-      line: lineOf(
-        text,
-        new RegExp(`"${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`),
-      ),
-      where: "build manifest entry freshnessFallback",
-      text: `entries.${id}.freshnessFallback: ${JSON.stringify(fallback)}`,
-    });
   }
 }
 

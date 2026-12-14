@@ -95,12 +95,14 @@ describe("a version compiled against its stored contract", () => {
          path.join(temp.dir, "data/orders.csv"),
          "id,region,note\n1,x,a\n",
       );
+      setInputCheckModeForTests("observe");
       try {
          // The live compile no longer finds the dropped column: the same
          // failure a version with no contract has.
          await expect(load({ contract })).rejects.toThrow(/discount/);
          await expect(load({ capture: false })).rejects.toThrow(/discount/);
       } finally {
+         setInputCheckModeForTests(undefined);
          fs.writeFileSync(path.join(temp.dir, "data/orders.csv"), CSV);
       }
    });

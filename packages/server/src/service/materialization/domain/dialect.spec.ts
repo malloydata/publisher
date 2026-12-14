@@ -77,6 +77,7 @@ const DECIDED: Record<Flag, DialectName[]> = {
    foldsTableNameCase: ["databricks", "duckdb", "presto", "sqlserver", "trino"],
    utcSessions: ["duckdb"],
    naiveWatermarkExact: [
+      "databricks",
       "duckdb",
       "mysql",
       "postgres",

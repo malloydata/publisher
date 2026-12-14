@@ -17,6 +17,7 @@ import {
 
 import { getMaxQueryRows, getMaxResponseBytes } from "./config";
 import type { QueryCapType } from "./errors";
+import { assertTestSeam } from "./test_seam";
 
 export type QueryCapSource = "connection_sql" | "model_query";
 
@@ -72,5 +73,6 @@ export function recordQueryCapExceeded(
 
 /** Test-only: drop cached instruments so a fresh MeterProvider captures them. */
 export function resetQueryCapTelemetryForTesting(): void {
+   assertTestSeam("resetQueryCapTelemetryForTesting");
    resetInstrumentsForTesting();
 }

@@ -214,7 +214,7 @@ async function fixture(
          // What `GET …/build-plan` reads.
          await pkg.whenBuildPlanCurrent();
          expect(pkg.isBuildPlanUnavailable()).toBe(false);
-         return Object.values(pkg.getServedBuildPlan().sources).find(
+         return Object.values(pkg.getBuildPlan().sources).find(
             (s) => s.name === name,
          )!.sourceEntityId;
       },
@@ -297,7 +297,13 @@ let restore: () => void;
 
 beforeAll(async () => {
    restore = installSettings({
-      env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      env: {
+         PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
+         // Each case moves an address by changing a column's type, which an
+         // enforced binding check refuses as drift (docs/inputs.md): these
+         // cases are about the re-plan, so the check observes.
+         PUBLISHER_REFUSE_ON_DRIFT: "false",
+      },
    }).restore;
    await freshLoadPool();
 });

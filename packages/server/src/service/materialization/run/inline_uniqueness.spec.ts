@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { createHash } from "crypto";
 import { describe, expect, it } from "bun:test";
 import type { TableCollations } from "../domain/collation";
 import type { MaterializePlan } from "../domain/table_plans";
@@ -8,6 +9,7 @@ import {
    assertInlinedJoinsUnique,
    InlinedJoinCollationError,
    InlinedJoinNotUniqueError,
+   UniquenessLedger,
 } from "./inline_uniqueness";
 
 describe("InlinedJoinNotUniqueError's message", () => {
@@ -67,6 +69,36 @@ describe("assertInlinedJoinsUnique over a key of several columns", () => {
 
    it("passes when it returns none", async () => {
       await assertInlinedJoinsUnique(plan("SELECT 1"), returning([]) as never);
+   });
+
+   it("runs the check over a table that changes in place, whatever pass is held for it", async () => {
+      const stored = { sql: "SELECT 1", address: "a1", table: "t1" };
+      const digest = createHash("sha256")
+         .update("t1")
+         .update("\u0000")
+         .update("SELECT 1")
+         .digest("hex");
+      const ledger = () =>
+         new UniquenessLedger({
+            [digest]: { joinedAddress: "a1", joinedTable: "t1" },
+         });
+      const duplicated = returning([{ dt: "2024-01-01", campaign: "c" }]);
+      // An ordinary stored table: the held pass is reused, nothing runs.
+      await assertInlinedJoinsUnique(
+         plan("SELECT 0"),
+         duplicated as never,
+         ledger(),
+         async () => stored,
+      );
+      // An incremental one: checked, and its duplicate refuses the build.
+      await expect(
+         assertInlinedJoinsUnique(
+            plan("SELECT 0"),
+            duplicated as never,
+            ledger(),
+            async () => ({ ...stored, changesInPlace: true as const }),
+         ),
+      ).rejects.toThrow("('dt', 'campaign') combination");
    });
 
    it("refuses a plan that carries no compiled check", async () => {

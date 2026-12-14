@@ -395,7 +395,6 @@ describe("versions routes", () => {
          exploresWarnings: [],
          warnings: [],
          queryableSources: null,
-         storageServeBindings: [],
          materialization: null,
          queryMetadata: null,
       });
@@ -441,7 +440,6 @@ describe("versions routes", () => {
             explores: [],
             exploresWarnings: [],
             warnings: [],
-            storageServeBindings: [],
             scope: "package",
          }),
       });

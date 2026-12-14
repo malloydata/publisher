@@ -110,7 +110,7 @@ type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
 /** A plan that plans nothing, as the build-plan route answers for none. */
 const EMPTY_PLAN: BuildPlan = { graphs: [], sources: {} };
 
-/** The served plan of a package that declares no persist source. */
+/** The one plan's base for a package that declares no stored table. */
 const EMPTY_SERVED_PLAN: BuildPlan = Object.freeze({
    graphs: [],
    sources: {},
@@ -119,7 +119,7 @@ const EMPTY_SERVED_PLAN: BuildPlan = Object.freeze({
    omittedFiles: [],
 });
 
-import type { BoundTables } from "./host";
+import type { BoundTables, StoredEntriesOnly } from "./host";
 import {
    BindingLifecycle,
    type BindUpdate,
@@ -227,6 +227,13 @@ export class PackageMaterialization {
     * why: each run adds its failures and clears the addresses it built.
     */
    private buildFailures: Record<string, { reason: string }> = {};
+   /**
+    * For each extract in {@link buildFailures}, the generation bound when its
+    * failure was recorded (`0` for none): a bind that later accepts a newer
+    * generation of it serves newer data than the failed build, so the
+    * failure is forgotten ({@link pruneSupersededExtractFailures}).
+    */
+   private extractFailureGenerations = new Map<string, number>();
    /** {@link materializationDigest}, briefly kept for `/status` polls. */
    private digestMemo:
       | {
@@ -278,18 +285,24 @@ export class PackageMaterialization {
 
    // ---- The plan (PlanLifecycle) ------------------------------------------
 
-   getBuildPlan(): BuildPlan | null {
-      return this.plan.buildPlan;
-   }
-
    /**
-    * The build plan as a host reads it (`GET …/build-plan`): the persist
-    * plan with the package's extracts joined, and each `#(index)`
-    * dimension's upstreams rendered against both. A package that declares
-    * no persist source answers an empty persist plan, its indexes listed all
-    * the same.
+    * The package's one build plan, as a host reads it (`GET …/build-plan`):
+    * every table it plans, stored entries and extracts alike (an extract's
+    * entry carries `extract`), and each `#(index)` dimension's upstreams
+    * rendered against it. A package that plans nothing answers an empty
+    * plan, its indexes listed all the same. While the extracts are still
+    * being planned, a BuildPlanRefreshingError (extract_plan_state.ts).
+    *
+    * Code that must skip extracts says so: with `{ mechanism: "stored" }`,
+    * the stored entries alone, the plan as the load derived it before its
+    * extracts were planned (the same object while it stands); null when
+    * the package declares no stored table or the plan could not be derived.
+    * That form never waits on the extract planning, so never throws.
     */
-   getServedBuildPlan(): BuildPlan {
+   getBuildPlan(): BuildPlan;
+   getBuildPlan(only: StoredEntriesOnly): BuildPlan | null;
+   getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null {
+      if (only?.mechanism === "stored") return this.plan.buildPlan;
       return this.withIndexUpstreams(
          this.plan.servedBuildPlan(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
       );
@@ -756,7 +769,7 @@ export class PackageMaterialization {
    /** The served plan's `indexes`; undefined while it cannot be read. */
    private servedIndexes(): BuildPlan["indexes"] | undefined {
       try {
-         return this.getServedBuildPlan().indexes;
+         return this.getBuildPlan().indexes;
       } catch {
          return undefined;
       }
@@ -844,9 +857,17 @@ export class PackageMaterialization {
 
    // ---- Verdicts (ServeVerdicts) ------------------------------------------
 
-   /** See {@link ServeVerdicts.verdicts}. */
+   /**
+    * One verdict per table of every kind: each stored table's
+    * ({@link ServeVerdicts.verdicts}) and each `#(extract)`'s its load did
+    * not refuse ({@link withExtractVerdicts}), the same rows a dry run's
+    * preview judges.
+    */
    serveVerdicts(): ServeVerdict[] {
-      return this.withAsOfBuild(this.verdicts.verdicts());
+      return this.withExtractVerdicts(
+         this.withAsOfBuild(this.verdicts.verdicts()),
+         this.plannedExtracts(),
+      );
    }
 
    // ---- The materialization summary ---------------------------------------
@@ -860,11 +881,76 @@ export class PackageMaterialization {
       failures: Readonly<Record<string, { reason: string }>>,
    ): void {
       const next = { ...this.buildFailures };
-      for (const sourceEntityId of built) delete next[sourceEntityId];
+      for (const sourceEntityId of built) {
+         delete next[sourceEntityId];
+         this.extractFailureGenerations.delete(sourceEntityId);
+      }
+      const extracts = Object.keys(failures).length
+         ? this.plannedExtracts()
+         : [];
       for (const [sourceEntityId, failure] of Object.entries(failures)) {
          next[sourceEntityId] = { reason: failure.reason };
+         const extract = extracts.find(
+            (p) => p.sourceEntityId === sourceEntityId,
+         );
+         if (extract) {
+            this.extractFailureGenerations.set(
+               sourceEntityId,
+               this.boundExtractGeneration(extract),
+            );
+         }
       }
       this.buildFailures = next;
+   }
+
+   /**
+    * Forget each extract failure a bind has since superseded: a generation
+    * of that extract is bound now that its readers accept, and it is newer
+    * than the one bound when the build failed. A host's manifest bind, or
+    * another replica's build bound at reload, serves newer data than the
+    * failed build, which only a local build of it cleared before. A bind
+    * back to an older generation, or a manifest its readers refuse as a
+    * whole, keeps the failure.
+    */
+   private pruneSupersededExtractFailures(): void {
+      if (this.extractFailureGenerations.size === 0) return;
+      const extracts = this.plannedExtracts();
+      let next: Record<string, { reason: string }> | undefined;
+      for (const [id, atFailure] of this.extractFailureGenerations) {
+         const extract = extracts.find((p) => p.sourceEntityId === id);
+         if (!extract) continue;
+         if (this.boundExtractGeneration(extract) <= atFailure) continue;
+         next ??= { ...this.buildFailures };
+         delete next[id];
+         this.extractFailureGenerations.delete(id);
+      }
+      if (next) this.buildFailures = next;
+   }
+
+   /**
+    * The generation of `extract` bound now that its readers accept (`0` for
+    * none). Its readers judge the whole entry set (an older-address entry
+    * beside a newer generation of one target is ambiguous, and read as
+    * neither), so the set is checked first and the generation read from the
+    * entry they accept.
+    */
+   private boundExtractGeneration(extract: PlannedExtract): number {
+      const accepts = this.owner.extractGenerationBound;
+      if (!accepts) return 0;
+      const entries = this.binding.boundExtractEntries();
+      if (!accepts.call(this.owner, entries, extract)) return 0;
+      let generation = 0;
+      for (const entry of entries) {
+         const g = entry.extract?.generation;
+         if (
+            typeof g === "number" &&
+            g > generation &&
+            accepts.call(this.owner, [entry], extract)
+         ) {
+            generation = g;
+         }
+      }
+      return generation;
    }
 
    /**
@@ -904,6 +990,7 @@ export class PackageMaterialization {
       verdicts?: ServeVerdict[],
    ): MaterializationSummary | undefined {
       const extracts = draft === undefined ? this.plannedExtracts() : [];
+      this.pruneSupersededExtractFailures();
       const summary = materializationSummary({
          plan: draft ?? {
             plan: this.plan.buildPlan,
@@ -1067,6 +1154,7 @@ export class PackageMaterialization {
     * control plane polls it and a verdict's freshness moves only with time.
     */
    materializationDigest(): MaterializationDigest | undefined {
+      this.pruneSupersededExtractFailures();
       const key = [
          this.plan.buildPlan,
          this.snapshot(),
@@ -1155,7 +1243,7 @@ export class PackageMaterialization {
             verdict: serves ? "serves" : "awaiting_build",
             message: serves
                ? `A generation of ${p.target} is bound: queries on it read that copy, never its origin.`
-               : `No generation of ${p.target} serves yet: queries on it fail 409 (EXTRACT_AWAITING_BUILD, or EXTRACT_EXPIRED past its freshness.max) until a build binds one, and are never answered live.`,
+               : `No generation of ${p.target} serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.`,
          });
       }
       return added.length > 0 ? [...verdicts, ...added] : verdicts;

@@ -98,14 +98,12 @@ function quoteList(names: string[]): string {
    return names.map((n) => `"${n}"`).join(", ");
 }
 
-/** The declared names that did not resolve to an output column. */
 function unresolved(names: (ResolvedName | undefined)[]): ResolvedName[] {
    return names.filter(
       (n): n is ResolvedName => n !== undefined && n.kind === "unresolved",
    );
 }
 
-/** The declared names that resolved to an `aggregate:`-produced column. */
 function aggregateBacked(names: (ResolvedName | undefined)[]): ResolvedName[] {
    return names.filter(
       (n): n is ResolvedName => n !== undefined && n.kind === "aggregate",
