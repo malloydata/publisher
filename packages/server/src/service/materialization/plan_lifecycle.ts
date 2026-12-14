@@ -616,6 +616,12 @@ export class PlanLifecycle {
     * was: a re-derivation nothing invalidated (a run's plan found a refusal
     * the warehouse no longer gives) improves on a plan that still holds, so
     * its failure must not make the package's plan unavailable.
+    *
+    * A plan a refresh derives is not checked against the string
+    * capabilities read on this thread, as a load's is: a connection edit's
+    * re-derivation runs in the load worker, which reads none, so it judges
+    * every unbound upstream unread until the next bind or load checks it
+    * again.
     */
    refresh(
       derive: () => Promise<LoadPackageOutcome["buildPlan"]>,

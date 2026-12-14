@@ -2797,7 +2797,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * widening as an input's check does.
     */
    private storedWidenedFindings(): LoadFinding[] {
-      const tables = this.mz?.widenedTables() ?? [];
+      const tables = this.mz?.binding.widenedTables() ?? [];
       return tables.map((t) =>
          finishFinding(
             storedTableWidened(t.tableName, t.columns, t.sourceName),
@@ -3188,14 +3188,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * PackageMaterialization.forgetKeyUniqueness).
     */
    public forgetKeyUniqueness(sourceEntityIds: Iterable<string>): void {
-      this.mz.forgetKeyUniqueness(sourceEntityIds);
+      this.mz.binding.forgetKeyUniqueness(sourceEntityIds);
    }
 
    /** The host port's `boundTableNames`: every database table bound now. */
    public boundTableNames(): string[] {
       const names = new Set<string>();
       for (const entries of [
-         this.mz.getBuildManifestEntries(),
+         this.mz.binding.getBuildManifestEntries(),
          this.mz.boundTables().boundDatabaseEntries(),
       ]) {
          for (const entry of Object.values(entries ?? {})) {
@@ -3934,7 +3934,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | "servedRevision"
       | "sourceContentSha"
    > {
-      const binding = this.mz.bindingState();
+      const binding = this.mz.binding.bindingState();
       return {
          manifestBindingStatus: binding.manifestBindingStatus,
          manifestEntryCount: binding.manifestEntryCount,
@@ -3952,7 +3952,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * Re-derive a stale build plan (see {@link PackageMaterialization.refreshBuildPlan})
+    * Re-derive a stale build plan (see {@link PlanLifecycle.refresh})
     * in the load worker pool, as a load derives it, so a connection edit's
     * recompile stays off the main thread, at background priority.
     * `retryFailed` re-derives a plan a failed re-derivation left unavailable.
@@ -3968,7 +3968,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       } = {},
    ): Promise<boolean> {
       const { refreshSchemas = false, ...refresh } = options;
-      return this.mz.refreshBuildPlan(async () => {
+      return this.mz.plan.refresh(async () => {
          const outcome = await loadOutcomeOrThrow(
             getPackageLoadPool().loadPackage({
                upstreamSchemas: readUpstreamSchemas,
@@ -4281,9 +4281,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return check.promise;
    }
 
-   /** See {@link PackageMaterialization.whenBuildPlanCurrent}. */
+   /** See {@link PlanLifecycle.whenCurrent}. */
    public whenBuildPlanCurrent(timeoutMs?: number): Promise<void> {
-      return this.mz.whenBuildPlanCurrent(timeoutMs);
+      return this.mz.plan.whenCurrent(timeoutMs);
    }
 
    /**
@@ -5149,7 +5149,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          const last = this.reloadedFor!;
          // Unchanged, but a table the last bind could not read answers live
          // until one reads it: bind again, which reads it again.
-         if (last.bound === requested && !this.mz.hasUnreadDatabaseTables()) {
+         if (
+            last.bound === requested &&
+            !this.mz.binding.hasUnreadDatabaseTables()
+         ) {
             logger.debug(
                "Skipped reloading models: the manifest is unchanged",
                {
@@ -5166,7 +5169,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                ? last.quoted
                : await this.quoteBoundTableNames(entries);
          // Each table's columns as its warehouse holds them now.
-         const observed = await this.mz.readDatabaseColumns(quoted);
+         const observed = await this.mz.binding.readDatabaseColumns(quoted);
          if (options.refuseTransientlyUnread) {
             refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
          }
@@ -5194,7 +5197,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       entries = await this.quoteBoundTableNames(entries);
       // Each table's columns as its warehouse holds them now, read once for
       // this bind (one schema read per table), before the models move.
-      const observed = await this.mz.readDatabaseColumns(entries);
+      const observed = await this.mz.binding.readDatabaseColumns(entries);
       if (options.refuseTransientlyUnread) {
          refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
       }
@@ -5439,7 +5442,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private async bindOverGatedModels(
       entries: FreshnessManifest,
       observed: Awaited<
-         ReturnType<PackageMaterialization["readDatabaseColumns"]>
+         ReturnType<PackageMaterialization["binding"]["readDatabaseColumns"]>
       >,
    ): Promise<void> {
       logger.warn(
@@ -5475,7 +5478,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       error: LoadRefusal,
       entries: FreshnessManifest,
       observed: Awaited<
-         ReturnType<PackageMaterialization["readDatabaseColumns"]>
+         ReturnType<PackageMaterialization["binding"]["readDatabaseColumns"]>
       >,
       /** The reload's commit check: throws, changing nothing more, when it was cancelled. */
       commit: () => void,
@@ -5865,7 +5868,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (!last) return false;
       // A plan a connection edit made stale may not hold the tables its
       // re-derivation will; recompile, as before, rather than keep them.
-      if (this.mz.isBuildPlanStale()) return false;
+      if (this.mz.plan.isStale()) return false;
       // A model a reload left as a placeholder may compile now.
       for (const model of this.models.values()) {
          if (model.getCompilationError()) return false;

@@ -30,7 +30,6 @@
 
 import { UPSTREAM_CHECK_INCOMPLETE } from "./domain/omitted_sources";
 import { mkSourceID, parseSourceID } from "../source_identity";
-import type { WidenedTable } from "./serve/bind";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
@@ -45,8 +44,6 @@ import { callerVisibleText } from "../../package_relative_text";
 import { logger } from "../../logger";
 import { outsideQueryPin } from "../extracts/extract_pin";
 import { errorCodeOf } from "../../error_code";
-import { type TableReadTrigger } from "../../materialization_metrics";
-import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import {
    materializationDigest,
    extractBoundKey,
@@ -108,11 +105,9 @@ import { type UnprovenGeneration } from "./run/incremental_upstream";
 import { splitManifestEntries } from "./run/manifest_loader";
 import { isRollupOrigin } from "./domain/table_plans";
 import type {
-   BuildManifest,
    BuildPlan,
    FreshnessManifest,
    ManifestEntry,
-   ObservedColumns,
 } from "./domain/types";
 
 type ApiPackage = components["schemas"]["Package"];
@@ -180,19 +175,66 @@ export interface PackageMaterializationOwner {
 const DIGEST_TTL_MS = 5_000;
 
 /**
- * The facade as `Package.materialization()` hands it out: without the plan's
- * state or the binding's, which only `Package` reaches.
+ * The plan lifecycle's members a caller outside `Package` reaches, through
+ * `Package.materialization().plan`. The rest (load, mark stale, the setters
+ * a load writes) is `Package`'s alone.
+ */
+export const PLAN_VIEW_MEMBERS = [
+   "connectionNames",
+   "isStale",
+   "lastRefreshFailedTransiently",
+   "refresh",
+   "whenCurrent",
+] as const;
+
+/**
+ * The binding lifecycle's members a caller outside `Package` reaches,
+ * through `Package.materialization().binding`. A bind goes through the
+ * facade's `bindCompiled`, which tells its bound-data listeners; the
+ * lifecycle's own `bindCompiled`, `publish`, `dispose` and the like are
+ * `Package`'s alone.
+ */
+export const BINDING_VIEW_MEMBERS = [
+   "bindingState",
+   "boundManifestKey",
+   "forgetKeyUniqueness",
+   "getBuildManifestEntries",
+   "getFreshCompilerManifest",
+   "hasBoundTableNameManifest",
+   "hasUnreadDatabaseTables",
+   "holdBindingState",
+   "markManifestBindFailed",
+   "markServingLive",
+   "readDatabaseColumns",
+   "recordManifestBound",
+   "releaseBindingState",
+   "servedTableIds",
+   "snapshot",
+   "widenedTables",
+] as const;
+
+/**
+ * The facade as `Package.materialization()` hands it out: its plan and
+ * binding narrowed to {@link PLAN_VIEW_MEMBERS} and
+ * {@link BINDING_VIEW_MEMBERS}.
  */
 export type PackageMaterializationView = Omit<
    PackageMaterialization,
    "plan" | "binding"
->;
+> & {
+   readonly plan: Pick<PlanLifecycle, (typeof PLAN_VIEW_MEMBERS)[number]>;
+   readonly binding: Pick<
+      BindingLifecycle,
+      (typeof BINDING_VIEW_MEMBERS)[number]
+   >;
+};
 
 export class PackageMaterialization {
    /**
-    * The plan, and everything compiled beside it. Read by the facade's
-    * collaborators and by `Package`, which loads, marks stale and reads it
-    * here; `Package.materialization()` leaves it out.
+    * The plan, and everything compiled beside it: its derivation, refresh
+    * and staleness. `Package` reaches all of it here; a caller outside it,
+    * through `Package.materialization()`, only {@link PLAN_VIEW_MEMBERS}.
+    * The facade does not forward it.
     */
    readonly plan: PlanLifecycle;
    /** The serve verdicts over the plan and the bindings here. */
@@ -269,8 +311,10 @@ export class PackageMaterialization {
       | undefined;
 
    /**
-    * The binding over its life: bind, commit, lapse, retries, holds. Read by
-    * `Package`, which calls it here; `Package.materialization()` leaves it out.
+    * The binding over its life: bind, commit, lapse, retries, holds.
+    * `Package` reaches all of it here; a caller outside it, through
+    * `Package.materialization()`, only {@link BINDING_VIEW_MEMBERS}. The
+    * facade does not forward it.
     */
    readonly binding: BindingLifecycle;
    /** Each indexed dimension's reach (`recordIndexUpstreams`); unset before. */
@@ -434,33 +478,6 @@ export class PackageMaterialization {
       });
    }
 
-   lastBuildPlanRefreshFailedTransiently(): boolean {
-      return this.plan.lastRefreshFailedTransiently();
-   }
-
-   isBuildPlanStale(): boolean {
-      return this.plan.isStale();
-   }
-
-   /**
-    * See {@link PlanLifecycle.refresh}; publishes the snapshot after. A plan
-    * it derived is checked against the string capabilities read on this
-    * thread ({@link BindingLifecycle.replanOnCapabilityChange}), as a load's is: a connection
-    * edit's re-derivation runs in the load worker, which reads none, so it
-    * judges every unbound upstream unread, and nothing else re-checks until
-    * the next bind or load.
-    */
-   async refreshBuildPlan(
-      derive: () => Promise<LoadPackageOutcome["buildPlan"]>,
-      options: {
-         retryFailed?: boolean;
-         isStale?: () => boolean;
-         keepOnFailure?: boolean;
-      } = {},
-   ): Promise<boolean> {
-      return this.plan.refresh(derive, options);
-   }
-
    /**
     * The sources the plan bindings are matched against refused for what it
     * read of the warehouse ({@link REREAD_REFUSALS}) that `planned`, a run's
@@ -508,53 +525,11 @@ export class PackageMaterialization {
       return [...out.values()];
    }
 
-   /** See {@link PlanLifecycle.whenCurrent}. */
-   whenBuildPlanCurrent(timeoutMs?: number): Promise<void> {
-      return this.plan.whenCurrent(timeoutMs);
-   }
-
-   /** See {@link PlanLifecycle.connectionNames}. */
-   planConnectionNames(): ReadonlySet<string> | null {
-      return this.plan.connectionNames();
-   }
-
    // ---- Bindings and the snapshot -----------------------------------------
-
-   /** See {@link BindingLifecycle.bindingState}. */
-   bindingState(): ReturnType<BindingLifecycle["bindingState"]> {
-      return this.binding.bindingState();
-   }
-
-   /** See {@link BindingLifecycle.holdBindingState}. */
-   holdBindingState(state: ReturnType<BindingLifecycle["bindingState"]>): void {
-      this.binding.holdBindingState(state);
-   }
-
-   /** See {@link BindingLifecycle.releaseBindingState}. */
-   releaseBindingState(): void {
-      this.binding.releaseBindingState();
-   }
-
-   /** See {@link BindingLifecycle.getBuildManifestEntries}. */
-   getBuildManifestEntries(): BuildManifest["entries"] | undefined {
-      return this.binding.getBuildManifestEntries();
-   }
-
-   /** See {@link BindingLifecycle.hasBoundTableNameManifest}. */
-   hasBoundTableNameManifest(): boolean {
-      return this.binding.hasBoundTableNameManifest();
-   }
 
    /** Whether an extract generation is bound. */
    hasBoundExtractEntries(): boolean {
       return this.binding.boundExtractEntries().length > 0;
-   }
-
-   /** See {@link BindingLifecycle.getFreshCompilerManifest}. */
-   getFreshCompilerManifest(
-      now: number = Date.now(),
-   ): BuildManifest["entries"] | undefined {
-      return this.binding.getFreshCompilerManifest(now);
    }
 
    /** Point every model's policy at this package's snapshot; idempotent. */
@@ -573,16 +548,6 @@ export class PackageMaterialization {
     */
    boundTables(): BoundTables {
       return this.binding;
-   }
-
-   /** See {@link BindingLifecycle.widenedTables}. */
-   widenedTables(): readonly WidenedTable[] {
-      return this.binding.widenedTables();
-   }
-
-   /** See {@link BindingLifecycle.snapshot}. */
-   snapshot(): Snapshot {
-      return this.binding.snapshot();
    }
 
    /**
@@ -635,11 +600,6 @@ export class PackageMaterialization {
       this.noteRunOutcome(this.binding.boundAddresses(), {});
    }
 
-   /** See {@link BindingLifecycle.markServingLive}. */
-   markServingLive(): void {
-      this.binding.markServingLive();
-   }
-
    /**
     * Record that simulated materialization serves this package, so its
     * summary, digest and `/status` entry say `simulated` rather than
@@ -651,7 +611,7 @@ export class PackageMaterialization {
 
    /**
     * Take `build` as this package's simulated build: from now on the bind's
-    * reads ({@link readDatabaseColumns}) answer
+    * reads ({@link BindingLifecycle.readDatabaseColumns}) answer
     * its predicted columns for every table, for the bind, the rebind from
     * the catalog and the retries alike, and the package's mode is
     * `simulated`. The caller binds `build`'s entries after.
@@ -686,7 +646,7 @@ export class PackageMaterialization {
     */
    markManifestSkippedUnderSimulation(): void {
       this.manifestSkippedUnderSimulation = true;
-      this.markServingLive();
+      this.binding.markServingLive();
    }
 
    /** Record that a host owns this version's binding ({@link hostOwned}). */
@@ -697,11 +657,6 @@ export class PackageMaterialization {
    /** Whether a host owns this version's binding ({@link hostOwned}). */
    isHostOwned(): boolean {
       return this.hostOwned;
-   }
-
-   /** See {@link BindingLifecycle.markManifestBindFailed}. */
-   markManifestBindFailed(): void {
-      this.binding.markManifestBindFailed();
    }
 
    /**
@@ -779,39 +734,6 @@ export class PackageMaterialization {
       } catch {
          return undefined;
       }
-   }
-
-   /** See {@link BindingLifecycle.recordManifestBound}. */
-   recordManifestBound(key: string): void {
-      this.binding.recordManifestBound(key);
-   }
-
-   /** See {@link BindingLifecycle.servedTableIds}. */
-   servedTableIds(): ReadonlySet<string> {
-      return this.binding.servedTableIds();
-   }
-
-   /** See {@link BindingLifecycle.boundManifestKey}. */
-   boundManifestKey(): string | undefined {
-      return this.binding.boundManifestKey();
-   }
-
-   /** See {@link BindingLifecycle.hasUnreadDatabaseTables}. */
-   hasUnreadDatabaseTables(): boolean {
-      return this.binding.hasUnreadDatabaseTables();
-   }
-
-   /** See {@link BindingLifecycle.readDatabaseColumns}. */
-   readDatabaseColumns(
-      entries: FreshnessManifest,
-      trigger?: TableReadTrigger,
-   ): Promise<ReadonlyMap<string, ObservedColumns>> {
-      return this.binding.readDatabaseColumns(entries, trigger);
-   }
-
-   /** See {@link BindingLifecycle.forgetKeyUniqueness}. */
-   forgetKeyUniqueness(sourceEntityIds: Iterable<string>): void {
-      this.binding.forgetKeyUniqueness(sourceEntityIds);
    }
 
    /**
@@ -1230,7 +1152,7 @@ export class PackageMaterialization {
       this.pruneSupersededExtractFailures();
       const key = [
          this.plan.buildPlan,
-         this.snapshot(),
+         this.binding.snapshot(),
          this.buildFailures,
          this.materializationMode(),
       ];
@@ -1550,7 +1472,7 @@ export class PackageMaterialization {
 
    private nativeSchemaWarnings(): ApiPackageWarning[] {
       return warnings.nativeSchemaWarnings(
-         this.snapshot().bindings,
+         this.binding.snapshot().bindings,
          this.owner.models(),
          this.plan.materializePlans,
       );

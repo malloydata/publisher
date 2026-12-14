@@ -135,7 +135,7 @@ describe("the unread-table retry", () => {
          databaseAsGiven: true,
          observed: unread(),
       });
-      expect(m.hasUnreadDatabaseTables()).toBe(true);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(true);
       expect(pending()).toBe(true);
       const delays: number[] = [];
       let elapsed = 0;
@@ -152,7 +152,7 @@ describe("the unread-table retry", () => {
          1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000, 60000,
       ]);
       // Out of attempts: still unread, and no retry pending; polls rebind it.
-      expect(m.hasUnreadDatabaseTables()).toBe(true);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(true);
       expect(pending()).toBe(false);
    });
 
@@ -168,7 +168,7 @@ describe("the unread-table retry", () => {
       state.readable = true;
       await advance(2000);
       expect(state.reads).toBe(2);
-      expect(m.hasUnreadDatabaseTables()).toBe(false);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(false);
       expect(pending()).toBe(false);
       await advance(10 * 60_000);
       expect(state.reads).toBe(2);
@@ -297,7 +297,7 @@ describe("the unread-table retry", () => {
       });
       await advance(10 * 60_000);
       expect(state.reads).toBe(0);
-      expect(m.hasUnreadDatabaseTables()).toBe(false);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(false);
    });
 
    it("drops a read a bind overtook, and lets the new bind's retry start over", async () => {
@@ -322,11 +322,11 @@ describe("the unread-table retry", () => {
       release();
       await settle();
       // The overtaken read's answer is not applied...
-      expect(m.hasUnreadDatabaseTables()).toBe(true);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(true);
       // ...and the new bind's own retry runs on its first delay.
       await advance(1000);
       expect(state.reads).toBe(2);
-      expect(m.hasUnreadDatabaseTables()).toBe(false);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(false);
    });
 
    it("schedules nothing once the package is released, even with a read in flight", async () => {
@@ -369,7 +369,7 @@ describe("the unread-table retry", () => {
             ["another-definition", { unread: "timed_out" as const }],
          ]),
       });
-      expect(m.hasUnreadDatabaseTables()).toBe(false);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(false);
       await advance(10 * 60_000);
       expect(state.reads).toBe(0);
    });

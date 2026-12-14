@@ -530,8 +530,8 @@ describe("a stored read that finds its table gone since the bind (the drift hand
       expect(["incompatible", "stale", undefined]).toContain(verdict.reason);
       // And the build plan was derived again, from what the rebind bound.
       expect(staleMarks).toBeGreaterThan(0);
-      await f.pkg.materialization().whenBuildPlanCurrent(20_000);
-      expect(f.pkg.materialization().isBuildPlanStale()).toBe(false);
+      await f.pkg.materialization().plan.whenCurrent(20_000);
+      expect(f.pkg.materialization().plan.isStale()).toBe(false);
       const again = await ask(f, QUERY);
       expect(again.rows).toEqual(live.before.rows);
       expect(again.kind).toBe("live");

@@ -183,11 +183,7 @@ describe("a database table read again after a transient failure", () => {
       }
       const mz = pkg.materialization();
       // The retry's read succeeds, and finds the table as built.
-      (
-         mz as unknown as {
-            binding: Pick<typeof mz, "readDatabaseColumns">;
-         }
-      ).binding.readDatabaseColumns = async (retried) =>
+      mz.binding.readDatabaseColumns = async (retried) =>
          new Map(
             Object.keys(retried).map((id) => [
                id,
@@ -201,15 +197,15 @@ describe("a database table read again after a transient failure", () => {
       });
       const reasonOf = (name: string) =>
          mz.serveVerdicts().find((v) => v.sourceName === name)?.reason;
-      expect(mz.hasUnreadDatabaseTables()).toBe(true);
+      expect(mz.binding.hasUnreadDatabaseTables()).toBe(true);
       // A transient read failure is the worker's, never the table's.
       expect(reasonOf("daily")).not.toBe("incompatible");
       expect(reasonOf("orders")).toBe("incompatible");
       const deadline = Date.now() + 10_000;
-      while (mz.hasUnreadDatabaseTables() && Date.now() < deadline) {
+      while (mz.binding.hasUnreadDatabaseTables() && Date.now() < deadline) {
          await new Promise((r) => setTimeout(r, 100));
       }
-      expect(mz.hasUnreadDatabaseTables()).toBe(false);
+      expect(mz.binding.hasUnreadDatabaseTables()).toBe(false);
       expect(reasonOf("daily")).not.toBe("incompatible");
       expect(idOf.daily).toBeDefined();
    });

@@ -131,7 +131,7 @@ async function replan(
       packageName: "pkg",
       getVersionId: () => undefined,
       refreshBuildPlan: (opts: Parameters<Package["refreshBuildPlan"]>[0]) =>
-         m.refreshBuildPlan(async () => {
+         m.plan.refresh(async () => {
             derived++;
             return derive();
          }, opts),
@@ -191,18 +191,18 @@ describe("a run's plan that plans what the package's plan refused", () => {
    it("declines the run's table under the refusing plan, and binds it once the plan is derived again", async () => {
       const m = await facade(refusingPlan("container_not_found"));
       await m.bindCompiled({ database: RUN_ENTRY });
-      expect(m.getBuildManifestEntries()?.[ADDRESS]).toBeUndefined();
+      expect(m.binding.getBuildManifestEntries()?.[ADDRESS]).toBeUndefined();
 
       const { derived, result } = await replan(m, new Set([X]), async () =>
          okWorkerPlan(plannedOutcome()),
       );
       expect([derived, result]).toEqual([1, true]);
-      expect(m.isBuildPlanStale()).toBe(false);
+      expect(m.plan.isStale()).toBe(false);
       expect(m.getBuildPlan()?.refusedSources ?? {}).toEqual({});
 
       await m.bindCompiled({ database: RUN_ENTRY });
       // Quoted for its dialect at bind.
-      expect(m.getBuildManifestEntries()?.[ADDRESS]?.tableName).toBe(
+      expect(m.binding.getBuildManifestEntries()?.[ADDRESS]?.tableName).toBe(
          '"analytics"."orders_tbl"',
       );
       // Nothing left to contradict: the next run derives nothing.
@@ -226,7 +226,7 @@ describe("a run's plan that plans what the package's plan refused", () => {
          ),
       );
       await m.bindCompiled({ database: RUN_ENTRY });
-      expect(m.getBuildManifestEntries()?.[ADDRESS]).toBeUndefined();
+      expect(m.binding.getBuildManifestEntries()?.[ADDRESS]).toBeUndefined();
    });
 
    it("keeps the plan in force when the package serves an older model than its files", async () => {
@@ -252,7 +252,7 @@ describe("a run's plan that plans what the package's plan refused", () => {
       );
       expect([derived, result]).toEqual([1, false]);
       expect(m.plan.failed).toBe(false);
-      expect(m.isBuildPlanStale()).toBe(false);
+      expect(m.plan.isStale()).toBe(false);
       expect(m.getBuildPlan({ mechanism: "stored" })).toBe(plan);
    });
 });

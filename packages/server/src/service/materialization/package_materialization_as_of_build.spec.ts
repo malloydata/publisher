@@ -54,15 +54,13 @@ describe("asOfBuild on a database manifest entry", () => {
             contract: contractFor(),
          },
       };
-      expect(m.snapshot().entries[ADDRESS]?.asOfBuild).toBe(true);
+      expect(m.binding.snapshot().entries[ADDRESS]?.asOfBuild).toBe(true);
 
       m.plan.markStale(["duckdb"]);
-      expect(await m.refreshBuildPlan(async () => failedWorkerPlan())).toBe(
-         false,
-      );
+      expect(await m.plan.refresh(async () => failedWorkerPlan())).toBe(false);
       expect(
          (m as unknown as { plan: { buildPlan: unknown } }).plan.buildPlan,
       ).toBeNull();
-      expect(m.snapshot().entries[ADDRESS]?.asOfBuild).toBe(true);
+      expect(m.binding.snapshot().entries[ADDRESS]?.asOfBuild).toBe(true);
    });
 });

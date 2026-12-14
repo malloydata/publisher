@@ -127,7 +127,7 @@ async function boundSnapshot(sharers: readonly Sharer[]) {
       databaseAsGiven: true,
       observed: observed(),
    });
-   return m.snapshot();
+   return m.binding.snapshot();
 }
 
 describe("a stored table two sources share, declaring different freshness", () => {

@@ -43,7 +43,7 @@ describe("a snapshot's contracts", () => {
             contract: contractFor(),
          },
       };
-      const snapshot = m.snapshot();
+      const snapshot = m.binding.snapshot();
       const contract = snapshot.contracts?.get("build-orders");
       expect(contract?.v).toBe(1);
       expect(snapshot.contracts?.has("nothing")).toBe(false);
