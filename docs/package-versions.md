@@ -29,7 +29,7 @@ curl -s -X POST http://localhost:4000/api/v0/environments/examples/packages \
 
 | What you publish                                                                         | Answer                                                                                                                                                                                         |
 | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A new version                                                                            | 200. It is recorded, loaded and checked like any publish. A version that fails the checks is refused with 400, and the versions already published keep serving.                                |
+| A new version                                                                            | 200. It is recorded, loaded and checked like any publish. A version that fails the checks is refused, and the versions already published keep serving: 400 for an invalid package, 422 `VERSION_LOAD_REFUSED` when its `index.malloy` does not compile, 424 `INPUTS_REFUSED` on a strict publish whose inputs fail their binding check, and 400 `CONTRACT_UNREADABLE` for a `contractLocation` that holds no readable contract ([api-overview](api-overview.md)). |
 | A version already published, with the same content                                       | 200, and nothing is written: `latest` stays where it is. Placing a version onto a server that already holds it is safe to retry. A `manifestLocation` on that request binds the version to it. |
 | A version already published, with different content                                      | 409 `VERSION_CONFLICT`. Bump the version.                                                                                                                                                      |
 | A version that differs from a published one only by letter case                          | 409 `VERSION_CONFLICT`: a case-insensitive filesystem cannot keep the two apart.                                                                                                               |
@@ -166,7 +166,7 @@ A delete is refused with 409 when:
 
 An unknown version is 404 `VERSION_NOT_FOUND`, and a malformed one 400 `VERSION_ID_INVALID`.
 
-There is no error state: a version that cannot load is simply refused as a `latest` target, and an orchestrator that tracks failures keeps its own.
+A version has no error state in the registry: a version that cannot load is refused as a publish or a `latest` target, and an orchestrator that tracks failures keeps its own. A version that loaded can still serve with parts refused; that is reported under `GET /api/v0/status`, not on the version: `degraded` for refused sources, `inputFindings` for the binding check's findings, and `loadErrors` for what did not load.
 
 ## Materializations
 
