@@ -134,8 +134,10 @@ const TABLE_ABSENT: readonly RegExp[] = [
    /\bno such table\b/i,
    // BigQuery.
    /\bNot found: Table\b/i,
-   // SQL Server.
+   // SQL Server: the server's error 208, and db-sqlserver's rewording of it
+   // ("Table dbo.t not found").
    /\bInvalid object name\b/i,
+   /^(?:.*:\s*)?Table \S+ not found\.?$/im,
    // Databricks.
    /\bTABLE_OR_VIEW_NOT_FOUND\b/,
    // A local file a DuckDB table path names (a remote one is excluded above).
