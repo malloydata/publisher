@@ -92,7 +92,8 @@ a structural chain link, which stays a warning:
 
 Some cases already fail the load with an older code, unchanged: `freshness.max` shorter than the
 window the same declaration gives (the route's `-invalid` code, and `extract-invalid` for an
-extract against its resolved window), an unknown key in an annotation's `freshness` group (the
+extract against its own tag's window; against the package default an extract warns
+`freshness-max-below-window` in 0.26.0, as a table does), an unknown key in an annotation's `freshness` group (the
 route's unknown-key code), and `freshness.fallback` on `#(extract)` (`extract-unknown-key`).
 
 ### 2.3 What refreshes a table
@@ -292,6 +293,13 @@ before it fails.
    warning. `freshness.max` there gets its own message, pointing to the table's annotation.
 8. Any other key in the freshness group, `freshness.check` included.
 9. Under a schedule, `freshness.max` shorter than the longest gap between cron firings.
+
+**Checks before enforcement** (before 0.27.0 turns the warnings into load failures): scan schedule
+packages for per-source, rollup or index windows; scan for tables shared with different freshness;
+confirm nothing acts on an index's `fallback` or `refresh`; count packages that index a live source
+under a default window or a schedule; run the chain check on real build plans; check whether drafts
+refresh on windows; and scan production for unknown keys under `materialization` (such as
+`"$comment"`), which check 7 fails from 0.27.0.
 
 ### 3.7 Use cases
 

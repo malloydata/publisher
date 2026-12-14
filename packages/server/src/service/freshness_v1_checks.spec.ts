@@ -9,7 +9,9 @@
  * a case that fires and a case that does not.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { CronEvaluator } from "./materialization/run/cron_evaluator";
+import { scheduleGapSeconds } from "./materialization/package_warnings";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -165,6 +167,25 @@ source: ext is daily extend { dimension: z is 1 }
       const [w] = warnings(pkg, KEY_ON_FOLLOWER);
       expect(w?.subject).toBe("ext");
       expect(w?.message).toContain('served from the stored table of "daily"');
+   });
+
+   it("fills a key the extension does not write from its base's own declaration before the package default, as 0.25.0 did", async () => {
+      // Base 24h, extension fallback=refuse, package 1h: the fold's window
+      // is the base's 24h, never the package's 1h (which would rebuild the
+      // table 24 times as often).
+      const pkg = await load(
+         `${HEAD}
+#(materialize) freshness.window="24h"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+#@ freshness.fallback="refuse"
+source: ext is daily extend { dimension: z is 1 }
+`,
+         { freshness: { window: "1h" } },
+      );
+      expect(entry(pkg, "daily")?.freshness).toEqual({
+         window: "24h",
+         fallback: "refuse",
+      });
    });
 
    it("does not fold the freshness of sources sharing one table: each keeps its own", async () => {
@@ -574,5 +595,35 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
          schedule: "0 0 * * 0",
       });
       expect(warnings(pkg, MAX_BELOW_GAP)).toEqual([]);
+   });
+});
+
+describe("the checks are cheap on every package read", () => {
+   it("answers a package's findings once per plan generation", async () => {
+      const pkg = await load(
+         `${HEAD}
+#(materialize) freshness.max="1d"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`,
+         { scope: "version", schedule: "0 0 * * 0" },
+      );
+      const mz = (
+         pkg as unknown as { mz: { freshnessCheckFindings(): unknown } }
+      ).mz;
+      const first = mz.freshnessCheckFindings();
+      pkg.getPackageMetadata();
+      expect(mz.freshnessCheckFindings()).toBe(first);
+   });
+
+   it("reads a schedule's gaps once per schedule and bound", () => {
+      const scan = spyOn(CronEvaluator.prototype, "longestGapSeconds");
+      try {
+         const schedule = "7 3 * * 1";
+         const once = scheduleGapSeconds(schedule, 3600);
+         expect(scheduleGapSeconds(schedule, 3600)).toBe(once);
+         expect(scan).toHaveBeenCalledTimes(1);
+      } finally {
+         scan.mockRestore();
+      }
    });
 });
