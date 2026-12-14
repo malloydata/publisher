@@ -157,8 +157,9 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   window has passed, so it answers only `/health*` and `/metrics` until it exits. The request is fine; send it to
   another replica. Before 0.26.0 this body carried no `reason`.
 - **429 with `reason: RATE_LIMITED`:** this client passed the opt-in per-client rate limit (the `rateLimit`
-  setting), and `RateLimit-*` headers say when the minute rolls over. `/health*`, `/metrics` and
-  `/api/v0/status` are never limited. Before 0.26.0 this body carried no `reason`.
+  setting). The `RateLimit` header's `reset` parameter is the seconds until this client's one-minute window
+  ends; `RateLimit-Policy` is the limit and the window. `/health*`, `/metrics` and `/api/v0/status` are never
+  limited. Before 0.26.0 this body carried no `reason`.
 - **504 with `reason: PACKAGE_LOAD_TIMEOUT`:** a package load (a publish, a dry run, a reload) did not finish
   within `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`, or its compile ran past twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`.
   It was cancelled (its git clone or S3 request, its worker job, its Postgres statements; a GCS download is
