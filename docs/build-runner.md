@@ -136,11 +136,11 @@ entry point.
 
 *Proposed (by the ingest design's authors; see [ingest
 §10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* a Publisher server the host starts for one build
-with `role: runner`. `role` (`serve` | `runner` | `admin`) is the setting a separate Publisher PR adds, in place of
+with `role: build`. `role` (`serve` | `build` | `admin`, name pending: Kyle) is the setting a separate Publisher PR adds, in place of
 `servingApiEnabled`. A runner also runs with `adminApiEnabled: false`, since the admin API's catalog credential
 reaches every catalog. The host drives it over today's API:
 it publishes the version from a location the host names and starts the run with `buildInstructions`
-in the run request body. With `role: runner`, an explicit allowlist keeps open every route a host
+in the run request body. With `role: build`, an explicit allowlist keeps open every route a host
 drives a build through: the environment push, the package publish and read, the build plan a host
 reads before it builds, the run's start, read and cancel, a manifest bind, and the health, status
 and metrics reads; every other route answers 403. This is closest to (b), except
@@ -193,7 +193,7 @@ holds a warehouse credential, not a lake-only identity, until dbt writes into th
 - **Network.** Origins are warehouses at public hosts whose addresses move, so the runner reaches
   public addresses plus the private destinations the host names; an egress host allowlist is the
   path to narrowing it to its origins and destinations.
-- **Image.** The runner runs the plain Publisher image with `role: runner`; a dlt child runs the
+- **Image.** The runner runs the plain Publisher image with `role: build`; a dlt child runs the
   `-dlt` variant, which adds Python and `uv`.
 - **The dlt child runs only in a runner** behind a host, in its own container, mount and PID
   namespace, behind a network boundary that allows public addresses only, and under the rules of
