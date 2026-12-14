@@ -517,8 +517,7 @@ the first build and `load-table-expired` two hours after it.
 | Unit | range and boundary rules; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
 | Load | each Appendix C finding; binding and pinning; a stored reader's refusal |
-| Integration (Postgres 16) | Appendix H; adoption of a skill-made table; a fresh setup where the builder creates the schema and a pinned read succeeds with no restart; a second package reading the marked table by path, unpinned, with no read-scope refusal; the race: two packages
-declare two streams of one fresh sync, and exactly one first build commits; the retention test: two versions bound to two generations stay readable after cleanup, and an explicit expiry of one turns that version `awaiting_build`, never "No snapshot found" |
+| Integration (Postgres 16) | Appendix H; adoption of a skill-made table; a fresh setup where the builder creates the schema and a pinned read succeeds with no restart; a second package reading the marked table by path, unpinned, with no read-scope refusal; the race: two packages declare two streams of one fresh sync, and exactly one first build commits; the retention test: two versions bound to two generations stay readable after cleanup, and an explicit expiry of one turns that version `awaiting_build`, never "No snapshot found" |
 | Image | the relay and the supervisor across a real socket |
 
 ## Appendix J. Pins and sources
