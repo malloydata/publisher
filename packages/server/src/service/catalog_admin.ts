@@ -510,51 +510,68 @@ export class CatalogAdmin {
    }
 
    /**
-    * The table's live row count. The catalog's metadata gives it exactly with
-    * no scan (the stats route's read), when no commit landed while it was read
-    * (its statements are separate reads). Otherwise the rows are counted, a
-    * scan that holds a load slot and stops with `signal`.
+    * The table's live row count from the catalog's metadata alone (the stats
+    * route's read), or undefined when that gives no exact count. Its statements
+    * are separate reads, so it is read twice and kept only when this table's
+    * last modification is the same in both: a commit that touched the table in
+    * between could make the numbers describe no one state.
     */
-   private async tableRowCount(
+   private async metadataRowCount(
       session: DuckDBConnection,
+      catalog: string,
+      schema: string,
+      table: string,
+   ): Promise<number | undefined> {
+      const read = () =>
+         readDuckLakeTableStats(
+            (sql) => rows(session, sql),
+            [catalog, schema, table],
+            catalog,
+            "duckdb",
+         );
+      try {
+         const before = await read();
+         const stats = await read();
+         if (
+            stats &&
+            "rowCount" in stats &&
+            stats.rowCount !== null &&
+            !stats.rowCountBand &&
+            before &&
+            "lastModified" in before &&
+            before.lastModified === stats.lastModified
+         ) {
+            return stats.rowCount;
+         }
+      } catch (error) {
+         logger.warn("The catalog's metadata gave no row count", {
+            error: redactSecrets(errMessage(error), "operator"),
+         });
+      }
+      return undefined;
+   }
+
+   /**
+    * Counts the table's rows by scanning it, under a load slot and a session of
+    * its own, opened once the slot is held: a busy slot opens no catalog
+    * connection. Stops with `signal`.
+    */
+   private countRows(
       catalog: string,
       schema: string,
       table: string,
       signal?: AbortSignal,
    ): Promise<number> {
-      const latest = async () =>
-         String(
-            (
-               await rows(
-                  session,
-                  `SELECT max(snapshot_id) AS id FROM ${metadataCatalogRef(catalog, catalog)}.ducklake_snapshot`,
-               )
-            )[0]?.id,
-         );
-      const before = await latest();
-      const stats = await readDuckLakeTableStats(
-         (sql) => rows(session, sql),
-         [catalog, schema, table],
-         catalog,
-         "duckdb",
-      );
-      if (
-         stats &&
-         "rowCount" in stats &&
-         stats.rowCount !== null &&
-         !stats.rowCountBand &&
-         (await latest()) === before
-      ) {
-         return stats.rowCount;
-      }
       return this.withLoadSlot(async () => {
          signal?.throwIfAborted();
-         const [counted] = await rows(
-            session,
-            `SELECT count(*) AS n FROM ${q(catalog)}.${q(schema)}.${q(table)}`,
-            signal,
-         );
-         return Number(counted?.n ?? 0);
+         return this.withAttached(catalog, "read", async (session) => {
+            const [counted] = await rows(
+               session,
+               `SELECT count(*) AS n FROM ${q(catalog)}.${q(schema)}.${q(table)}`,
+               signal,
+            );
+            return Number(counted?.n ?? 0);
+         });
       });
    }
 
@@ -843,11 +860,12 @@ export class CatalogAdmin {
       name: string,
       schema: string,
       table: string,
-      signal?: AbortSignal,
+      /** `rowCount`: the count a write just committed, so the read counts nothing. `signal` stops a counting scan. */
+      options: { signal?: AbortSignal; rowCount?: number } = {},
    ): Promise<CatalogTable> {
       identifier(schema, "schema");
       identifier(table, "table");
-      return this.withAttached(name, "read", async (s) => {
+      const read = await this.withAttached(name, "read", async (s) => {
          const found = (await rows(
             s,
             `SELECT 1 FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' ` +
@@ -860,13 +878,9 @@ export class CatalogAdmin {
                column_type: string;
             }[]
          ).map((c) => ({ name: c.column_name, type: c.column_type }));
-         const rowCount = await this.tableRowCount(
-            s,
-            name,
-            schema,
-            table,
-            signal,
-         );
+         const rowCount =
+            options.rowCount ??
+            (await this.metadataRowCount(s, name, schema, table));
          // Every catalog this API manages keeps its metadata in the schema
          // named after it (see `ducklake`).
          const partitionedBy = await tablePartitionKeys(
@@ -876,14 +890,17 @@ export class CatalogAdmin {
             schema,
             table,
          );
-         return {
-            schema,
-            name: table,
-            columns,
-            rowCount,
-            partitionedBy,
-         };
+         return { columns, rowCount, partitionedBy };
       });
+      return {
+         schema,
+         name: table,
+         columns: read.columns,
+         rowCount:
+            read.rowCount ??
+            (await this.countRows(name, schema, table, options.signal)),
+         partitionedBy: read.partitionedBy,
+      };
    }
 
    /**
@@ -900,7 +917,6 @@ export class CatalogAdmin {
       body: unknown,
       ifAbsent: boolean,
       idempotencyKey?: string,
-      signal?: AbortSignal,
    ): Promise<{ table: CatalogTable; created: boolean }> {
       refuseUnderSimulation("writing a catalog table");
       // Before the load slot, so a reserved name never waits for one.
@@ -940,6 +956,8 @@ export class CatalogAdmin {
             return earlier.created;
          };
       };
+      /** The table's rows as the committed load counted them; unknown for a replay. */
+      let loadedRows: number | undefined;
       const created = await this.admitted(
          name,
          schema,
@@ -962,7 +980,7 @@ export class CatalogAdmin {
             }
             const mode = ifAbsent ? "create" : "replace";
             try {
-               await withStatementUsage(
+               ({ rowCount: loadedRows } = await withStatementUsage(
                   {
                      environment: "",
                      connection: name,
@@ -994,7 +1012,7 @@ export class CatalogAdmin {
                         assertLockHeld,
                      }),
                   (r) => r.rowCount,
-               );
+               ));
             } catch (error) {
                // Another create-only PUT won the race between the existence check
                // and the load: the same answer as if it had come first.
@@ -1021,8 +1039,11 @@ export class CatalogAdmin {
             return !exists;
          },
       );
+      // A committed write answers with the rows its load counted: no scan, so no slot to be refused.
       return {
-         table: await this.getTable(name, schema, table, signal),
+         table: await this.getTable(name, schema, table, {
+            rowCount: loadedRows,
+         }),
          created,
       };
    }
@@ -1109,7 +1130,7 @@ export class CatalogAdmin {
          objects: definition.objects.length,
       });
       return {
-         table: await this.getTable(name, schema, table),
+         table: await this.getTable(name, schema, table, { rowCount: 0 }),
          created: true,
       };
    }

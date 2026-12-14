@@ -185,7 +185,7 @@ export function registerAdminRoutes(
             req.params.catalogName,
             req.params.schemaName,
             req.params.tableName,
-            disconnectSignal(res),
+            { signal: disconnectSignal(res) },
          ),
       ),
    );
@@ -199,7 +199,6 @@ export function registerAdminRoutes(
             req.body ?? {},
             req.get("If-None-Match") === "*",
             req.get("Idempotency-Key"),
-            disconnectSignal(res),
          );
          res.status(created ? 201 : 200).json(result);
       }),

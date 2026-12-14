@@ -21,7 +21,7 @@ import {
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import type { components } from "../../../src/api";
-import { ConflictError } from "../../../src/errors";
+import { ConflictError, QueryCancelledError } from "../../../src/errors";
 import { logger } from "../../../src/logger";
 import { resetInstrumentsForTesting } from "../../../src/telemetry";
 import { startMetricsHarness } from "../../../src/test_helpers/metrics_harness";
@@ -1331,8 +1331,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
       });
 
       describe("when the metadata gives no exact count", () => {
-         const FALLBACK = (table: string) =>
-            new RegExp(`count\\(\\*\\) AS n FROM "lake"\\."s"\\."${table}"`);
+         const FALLBACK = (table: string, catalog = CATALOG) =>
+            new RegExp(
+               `count\\(\\*\\) AS n FROM "${catalog}"\\."s"\\."${table}"`,
+            );
 
          /** Five rows, two of them rewritten. */
          async function seeded(table: string): Promise<void> {
@@ -1348,24 +1350,26 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             ]);
          }
 
-         /** Runs `run` with the catalog's file totals unreadable, so the metadata gives no count; the statements it ran come back. */
+         /** Runs `run`, `onStatement` called before each DuckDB statement, and with `failing` the catalog's file totals unreadable so the metadata gives no count; the statements it ran come back. */
          async function unreadable<T>(
             run: () => Promise<T>,
-            onStatement: (sql: string) => void = () => undefined,
+            onStatement: (sql: string) => void | Promise<void> = () =>
+               undefined,
+            failing = true,
          ) {
             const original = DuckDBConnection.prototype.runSQL;
             const seen: string[] = [];
             const spy = spyOn(
                DuckDBConnection.prototype,
                "runSQL",
-            ).mockImplementation(function (
+            ).mockImplementation(async function (
                this: DuckDBConnection,
                ...args: Parameters<typeof original>
             ) {
                seen.push(args[0]);
-               onStatement(args[0]);
-               if (args[0].includes("uncounted_files")) {
-                  return Promise.reject(new Error("metadata unreadable"));
+               await onStatement(args[0]);
+               if (failing && args[0].includes("uncounted_files")) {
+                  throw new Error("metadata unreadable");
                }
                return original.apply(this, args);
             });
@@ -1376,41 +1380,51 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             }
          }
 
-         it("counts the rows, holding a load slot", async () => {
+         it("counts the rows, holding a load slot and opening no session while it waits", async () => {
             await seeded("rc_scan");
-            const read = await unreadable(async () => {
-               const counted = await countOf("rc_scan");
-               // The one slot is held, so the scan is refused as a load is.
-               await admin.withLoadSlot(async () => {
-                  const error = await refusal(countOf("rc_scan"));
-                  expect([error.status, error.reason]).toEqual([
-                     503,
-                     "LOAD_BUSY",
-                  ]);
-               });
-               return counted;
-            });
+            let attaches = 0;
+            const read = await unreadable(
+               async () => {
+                  const counted = await countOf("rc_scan");
+                  const scanned = attaches;
+                  attaches = 0;
+                  // The one slot is held, so the scan is refused as a load is.
+                  await admin.withLoadSlot(async () => {
+                     const error = await refusal(countOf("rc_scan"));
+                     expect([error.status, error.reason]).toEqual([
+                        503,
+                        "LOAD_BUSY",
+                     ]);
+                  });
+                  // The refused read opened the metadata session only; the scan's own comes after the slot.
+                  expect(attaches * 2).toBe(scanned);
+                  return counted;
+               },
+               (sql) => {
+                  if (/^\s*ATTACH/i.test(sql)) attaches++;
+               },
+            );
             expect(read.value).toBe(5);
             expect(
                read.seen.filter((t) => FALLBACK("rc_scan").test(t)),
             ).toHaveLength(1);
             // A table the metadata counts takes no slot: it reads while the one slot is held.
-            expect(await admin.withLoadSlot(() => countOf("rc_merge"))).toBe(7);
+            await seeded("rc_slot_free");
+            expect(
+               await admin.withLoadSlot(() => countOf("rc_slot_free")),
+            ).toBe(5);
          });
 
-         it("stops with the request, and frees the slot", async () => {
+         it("stops with the request once the count has started, and frees the slot", async () => {
             await seeded("rc_abort");
             const controller = new AbortController();
             await unreadable(
                () =>
                   expect(
-                     admin.getTable(
-                        CATALOG,
-                        "s",
-                        "rc_abort",
-                        controller.signal,
-                     ),
-                  ).rejects.toBeDefined(),
+                     admin.getTable(CATALOG, "s", "rc_abort", {
+                        signal: controller.signal,
+                     }),
+                  ).rejects.toBeInstanceOf(QueryCancelledError),
                (sql) => {
                   if (FALLBACK("rc_abort").test(sql)) controller.abort();
                },
@@ -1418,39 +1432,67 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             await admin.withLoadSlot(async () => undefined);
          });
 
-         it("counts the rows when a commit lands while the metadata is read", async () => {
-            await merge("rc_race", [
-               await parquet(
-                  "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
+         it("answers a committed PUT with the rows its load counted, never reading the metadata or taking a slot", async () => {
+            const uri = await parquet(
+               "SELECT i AS id, 'w' || i AS v FROM range(1, 5) t(i)",
+            );
+            const put = await unreadable(() =>
+               admin.putTable(
+                  CATALOG,
+                  "s",
+                  "rc_put_known",
+                  { source: { uri, format: "parquet" } },
+                  true,
                ),
-            ]);
-            const original = DuckDBConnection.prototype.runSQL;
-            let committed = false;
-            // After every count is read, before the last modification is.
-            const spy = spyOn(
-               DuckDBConnection.prototype,
-               "runSQL",
-            ).mockImplementation(async function (
-               this: DuckDBConnection,
-               ...args: Parameters<typeof original>
-            ) {
-               if (!committed && args[0].includes("snapshot_time")) {
-                  committed = true;
-                  await sql(
-                     writer,
-                     `DELETE FROM ${CATALOG}.s.rc_race WHERE id = 1`,
-                  );
-               }
-               return original.apply(this, args);
+            );
+            expect(put.value.table.rowCount).toBe(4);
+            expect(
+               put.seen.filter((t) => t.includes("uncounted_files")),
+            ).toEqual([]);
+         });
+
+         it("counts the rows when a flush of inlined rows lands while the metadata is read", async () => {
+            // A catalog that keeps small inserts as rows in the catalog database.
+            await admin.createCatalog({
+               name: "inl_rc",
+               dataPath: join(root, "inl_rc"),
+               encrypted: false,
+               dataInliningRowLimit: 100,
+               schemas: ["s"],
             });
-            let table;
-            try {
-               table = await admin.getTable(CATALOG, "s", "rc_race");
-            } finally {
-               spy.mockRestore();
-            }
-            expect(committed).toBe(true);
-            expect(table.rowCount).toBe(2);
+            const inl = await attached("loads_inl_rc", "write", "inl_rc");
+            await sql(
+               inl,
+               "CREATE TABLE inl_rc.s.rc_race (id INTEGER, v VARCHAR)",
+            );
+            await sql(
+               inl,
+               "INSERT INTO inl_rc.s.rc_race VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+            );
+            expect(await inlinedRows("inl_rc", "rc_race")).toBe(3);
+            // Between the second read's file totals and its inlined rows: the rows move into a file.
+            let reads = 0;
+            const read = await unreadable(
+               async () =>
+                  (await admin.getTable("inl_rc", "s", "rc_race")).rowCount,
+               async (statement) => {
+                  if (
+                     statement.includes("ducklake_inlined_data_tables") &&
+                     ++reads === 2
+                  ) {
+                     await sql(
+                        inl,
+                        "CALL ducklake_flush_inlined_data('inl_rc', schema_name => 's', table_name => 'rc_race')",
+                     );
+                  }
+               },
+               false,
+            );
+            expect(reads).toBe(2);
+            expect(read.value).toBe(3);
+            expect(
+               read.seen.filter((t) => FALLBACK("rc_race", "inl_rc").test(t)),
+            ).toHaveLength(1);
          });
       });
    });

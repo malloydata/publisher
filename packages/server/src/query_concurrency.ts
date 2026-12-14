@@ -47,7 +47,7 @@ const queryConcurrencyRejections = lazyCounter(
 
 const loadRejections = lazyCounter(
    "publisher_load_rejections_total",
-   "Admin table writes refused with 503 LOAD_BUSY or 409 LOAD_IN_PROGRESS, by what was busy",
+   "Admin table writes, and table reads that fall back to a counting scan, refused with 503 LOAD_BUSY or 409 LOAD_IN_PROGRESS, by what was busy",
 );
 
 /**

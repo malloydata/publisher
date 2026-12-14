@@ -159,10 +159,10 @@ describe("the admin listener", () => {
       const read = new Promise<AbortSignal>((resolve) => (arrived = resolve));
       const app = createAdminApp(
          catalogs({
-            getTable: async (_c, _s, t, signal) => {
-               arrived(signal!);
+            getTable: async (_c, _s, t, options) => {
+               arrived(options!.signal!);
                await new Promise<void>((resolve) =>
-                  signal!.addEventListener("abort", () => resolve()),
+                  options!.signal!.addEventListener("abort", () => resolve()),
                );
                return {
                   schema: "s",

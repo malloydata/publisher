@@ -355,7 +355,7 @@ paths:
       tags: [tables]
       operationId: get-table
       summary: Get a table
-      description: The table's columns, its partition spec, and its row count when the catalog records one.
+      description: The table's columns, its partition spec, and its row count. The count is read from the catalog's metadata; when that gives no exact count (it cannot account for every delete, does not answer, or the table changed while it was read) the table is scanned and counted, which holds a load slot like other heavy work.
       responses:
         "200":
           description: The table
@@ -372,7 +372,11 @@ paths:
         "409":
           $ref: "#/components/responses/OwnerUnsupported"
         "503":
-          $ref: "#/components/responses/NotConfigured"
+          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the read needed a counting scan and was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`): no load slot freed within 60 seconds. Nothing was changed, so retry"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
     put:
