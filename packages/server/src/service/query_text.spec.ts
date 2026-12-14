@@ -390,6 +390,15 @@ describe("service/query_text", () => {
          expect(strip("a /* 'x'")).toBe("a /* ' '");
       });
 
+      it("reads many unterminated block comment openers in one pass", () => {
+         // Each opener after the first that finds no closer does not search
+         // again: a megabyte of them strips at once.
+         const text = "/* x ".repeat(200_000);
+         const started = performance.now();
+         expect(strip(text)).toBe(text);
+         expect(performance.now() - started).toBeLessThan(2_000);
+      });
+
       it("blanks a string-literal body but keeps both delimiters", () => {
          expect(strip("where: s = 'run: hidden'")).toBe(
             "where: s = '           '",

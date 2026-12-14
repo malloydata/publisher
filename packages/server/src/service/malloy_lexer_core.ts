@@ -122,6 +122,7 @@ export function stripMalloyCommentsAndLiterals(text: string): string {
       copied = to;
    };
    const scan = new StringScan(text);
+   const blockClose = blockCommentCloser(text);
    // Brace depths at which a `%{ … }` returns to its enclosing SQL block.
    const sqlResume: number[] = [];
    let depth = 0;
@@ -166,7 +167,7 @@ export function stripMalloyCommentsAndLiterals(text: string): string {
          }
       } else if (text.startsWith("/*", i)) {
          // Unterminated, it is no comment: the lexer reads `/`, `*`, then code.
-         const close = text.indexOf("*/", i + 2);
+         const close = blockClose(i);
          if (close >= 0) {
             trivia(i, close + 2);
             i = close + 2;
@@ -236,6 +237,22 @@ export function stripMalloyCommentsAndLiterals(text: string): string {
    let out = parts.join("");
    for (const at of marks) out = `${out.slice(0, at)}~${out.slice(at + 1)}`;
    return out;
+}
+
+/**
+ * Where the block comment opened at `i` closes (the index of its `*` `/`),
+ * or -1 when nothing after it closes it. Once a search finds no closer, none
+ * exists past that point, so no later opener searches again: one pass over
+ * the text however many openers it holds.
+ */
+function blockCommentCloser(text: string): (i: number) => number {
+   let noCloserFrom = Infinity;
+   return (i) => {
+      if (i + 2 >= noCloserFrom) return -1;
+      const close = text.indexOf("*/", i + 2);
+      if (close < 0) noCloserFrom = i + 2;
+      return close;
+   };
 }
 
 /** Blanks the `--` / `//` comment at `i`, returning the index after it, or -1. */
@@ -350,6 +367,7 @@ function annotationsBefore(
 ): AnnotationSpan[] {
    let found: AnnotationSpan[] = [];
    const keep = (): void => undefined;
+   const blockClose = blockCommentCloser(text);
    let i = from;
    while (i < to) {
       const code = text.charCodeAt(i);
@@ -367,7 +385,7 @@ function annotationsBefore(
          end = toEndOfLine(text, i);
       } else if (text.startsWith("/*", i)) {
          // An unterminated one is code, which ends the run.
-         const close = text.indexOf("*/", i + 2);
+         const close = blockClose(i);
          end = close === -1 ? -1 : close + 2;
       }
       if (end < 0) {

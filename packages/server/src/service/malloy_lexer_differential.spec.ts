@@ -116,21 +116,33 @@ describe("the pre-compile name scan reads names as Malloy's lexer does", () => {
          "{",
          "}",
       ];
-      // A fixed seed, so a failure names its text and replays.
+      // xorshift32 from a fixed seed, in 32-bit integers throughout, so a
+      // failure names its text and replays.
       let seed = 0x2a;
       const next = (n: number): number => {
-         seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-         return seed % n;
+         seed ^= seed << 13;
+         seed ^= seed >>> 17;
+         seed ^= seed << 5;
+         return (seed >>> 0) % n;
       };
+      const texts = new Set<string>();
+      const lengths = new Set<number>();
       for (let k = 0; k < 2000; k++) {
          let text = "run: w0 ";
          let word = 1;
          const length = 2 + next(8);
+         lengths.add(length);
          for (let p = 0; p < length; p++) {
             text += pieces[next(pieces.length)];
             if (next(2) === 0) text += ` w${word++} `;
          }
+         texts.add(text);
          expectAgrees(text);
       }
+      // The corpus is varied: every length, and nearly every text distinct.
+      expect([...lengths].sort((a, b) => a - b)).toEqual([
+         2, 3, 4, 5, 6, 7, 8, 9,
+      ]);
+      expect(texts.size).toBeGreaterThan(1500);
    });
 });
