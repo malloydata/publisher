@@ -243,10 +243,19 @@ export async function readLocationBounded(
          stream = res.Body as NodeJS.ReadableStream;
       } else {
          const local = uri.startsWith("file://") ? fileURLToPath(uri) : uri;
-         const handle = await fs.open(
-            local,
-            fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
-         );
+         const handle = await fs
+            .open(local, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)
+            .catch(async (error: unknown) => {
+               // Some non-files refuse the open itself (a UNIX socket:
+               // ENXIO on Linux, EOPNOTSUPP on macOS; a directory on
+               // Windows): told apart from a missing or unreadable file by
+               // what is there.
+               const stat = await fs.stat(local).catch(() => undefined);
+               if (stat && !stat.isFile()) {
+                  throw new LocationNotAFileError(uri, stat.isDirectory());
+               }
+               throw error;
+            });
          try {
             const stat = await handle.stat();
             if (!stat.isFile()) {
