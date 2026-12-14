@@ -166,6 +166,10 @@ never stored the round it asked for (`rerun_plan_json` stays empty): a
 resume of a round half done asks R decide for the round again. An old record
 holds no `run_copy` row either: a resume reads the copies judged again from
 their run folders, where they are on this machine.
+An old workflow row has no `start_tree`, and an old candidate row no
+`base_commit`, `base_tree` or `tree`: the git trees were kept in R's state
+alone, so a resume of a converted latency run cannot tell which model it
+keeps, and its kept-model guard says nothing.
 
 Other columns. A measurement with no status is complete, as the old reader
 read it; one box.py made, named by its id, gets that id as its measurement_id. A decision question or pooled Comparison item with no fail counts

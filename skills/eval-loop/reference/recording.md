@@ -184,8 +184,11 @@ dropped with `R check --abandon`.
 
 What a decision reads of a candidate comes back from its rows: the runs it
 is compared with (its `candidate_run` rows), the round its next decision is,
-a round of reruns half done (stored on the decision that asked for it), and
-the confirm check as the base once it kept the edits of a search run.
+a round of reruns half done (stored on the decision that asked for it), the
+copies judged again after a repair (`run_copy` rows), and the confirm check
+as the base once it kept the edits of a search run. A latency run gets back
+the model it keeps (the git trees on its workflow and candidate rows), the
+replays of that model, and each candidate's base and noise replays.
 
 What the run pinned when it began comes back from its rows too: each golden's
 hash (`golden_pin` rows, written when its improve-quality step began) and who

@@ -1254,6 +1254,100 @@ class LatencyRetryTest(ModelRepoBase):
 
 
 
+class ResumeKeepsLatencyTest(LatencyRetryTest):
+    """P1-4's class, for a latency run: the model the run keeps, the replays of it, and what a candidate
+    is compared with are in the record, so a resume keeps them."""
+
+    def kept(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.option()
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
+        wf = self.state()["workflow"]
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"]}}
+        self.R("measure", "--confirm", f"{wf}_c1")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        self.fake.replay_extra = {}
+        return wf
+
+    def test_the_kept_model_guard_still_speaks_after_a_dropped_candidate(self):
+        """The dropped edit is still in the files: a base replay after a resume would measure it as the base."""
+        self.dropped()
+        before = self.resume()
+        st = self.state()
+        self.assertEqual(st["start_tree"], before["start_tree"])
+        self.assertEqual((st["candidates"]["1"]["option"], st["candidates"]["1"]["base_tree"]),
+                         (before["candidates"]["1"]["option"], before["candidates"]["1"]["base_tree"]))
+        msg = self.refused("measure")
+        self.assertIn("the model's files are not the model this run keeps", msg)
+        self.assertIn(f"restore --source={before['start_tree']}", msg)
+        # And the same option again is still asked what is different.
+        self.git("restore", "--staged", "--worktree", "--", ".")
+        self.R("measure")
+        self.assertIn("option o1 was tried in this workflow run and dropped",
+                      self.refused("candidate", "--option", "o1", "--title", "t2", "--targets", "w0"))
+
+    def test_the_kept_candidates_model_is_still_the_one_the_run_keeps(self):
+        wf = self.kept()
+        before = self.resume()
+        st = self.state()
+        for k in ("base_replays", "baseline_replay", "base_n", "confirm_n"):
+            self.assertEqual(st.get(k), before.get(k), k)
+        c0, c = before["candidates"]["1"], st["candidates"]["1"]
+        self.assertTrue(c0["cand_tree"])
+        for k in ("cand_tree", "base_tree", "base_commit", "baseline", "noise_runs", "option", "confirm_replay"):
+            self.assertEqual(c.get(k), c0.get(k), k)
+        self.assertEqual(record.kept_tree(record.State.load(self.out))[0], c0["cand_tree"])
+        # Put back to the start, the files are no longer the kept model: a base replay is refused.
+        self.git("restore", f"--source={before['start_tree']}", "--staged", "--worktree", "--", ".")
+        msg = self.refused("measure")
+        self.assertIn(f"the model with {wf}_c1 kept", msg)
+        self.assertIn(f"restore --source={c0['cand_tree']}", msg)
+        # The kept model again: one more replay beside the confirm, and the next candidate has its base.
+        self.git("restore", f"--source={c0['cand_tree']}", "--staged", "--worktree", "--", ".")
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(self.state()["base_replays"], [f"l-{wf}-3", f"l-{wf}-4"])
+
+    def test_an_open_candidate_is_still_confirmed_against_its_base_and_its_noise(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.R("measure"), self.R("measure"), self.R("measure")
+        self.option()
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
+        before = self.resume()
+        c0, c = before["candidates"]["1"], self.state()["candidates"]["1"]
+        self.assertEqual((c0["baseline"], c0["noise_runs"]), (f"l-{wf}-3", [f"l-{wf}-1", f"l-{wf}-2"]))
+        for k in ("baseline", "noise_runs", "option", "simulation", "base_tree", "base_commit", "targets"):
+            self.assertEqual(c.get(k), c0.get(k), k)
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"]}}
+        self.assertEqual(self.R("measure", "--confirm", f"{wf}_c1")[0], 0)
+        call = [x for x in self.fake.calls if x[:2] == ["EVAL", "query-replay"]][-1]
+        self.assertEqual(pathlib.Path(call[call.index("--baseline") + 1]).name, f"l-{wf}-3")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+
+
+    def test_a_candidate_an_earlier_run_opened_is_still_confirmed_against_its_baseline(self):
+        """A published candidate is confirmed in a later run, which knew its baseline from the state alone."""
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf1 = self.state()["workflow"]
+        self.R("measure"), self.R("measure")
+        self.option()
+        self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
+        self.R("candidate-status", "--candidate", f"{wf1}_c1", "--published", "--version", "2")
+        self.R("end")
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertNotEqual(self.state()["workflow"], wf1)
+        self.resume()
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"]}}
+        self.assertEqual(self.R("measure", "--confirm", f"{wf1}_c1")[0], 0)
+        call = [x for x in self.fake.calls if x[:2] == ["EVAL", "query-replay"]][-1]
+        self.assertEqual(pathlib.Path(call[call.index("--baseline") + 1]).name, f"l-{wf1}-2")
+
+
 class LatencyNextStepsTest(ModelRepoBase):
     """R show's "next" and each latency command's "Next:" line name the step
     improve-latency.md (and measure-latency.md) takes, at every state from R

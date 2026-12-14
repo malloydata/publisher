@@ -542,8 +542,7 @@ def proposed_edit(run: Run, origin_tree: str | None):
             return True
         if c is not None and c.get("last") == "open":
             if not c.get("cand_tree"):
-                c["cand_tree"] = record.snapshot_tree(run.ns)
-                st.save()
+                record.record_tree(run.ns, st, c)
             run.say(f"{edit.cid}: left open" + (" as the run stops" if stopping else "") + ", so it is not kept")
         return restore_base(run, edit.cid, edit.base_tree)
     with undone_unless_kept(run, settle, lambda: edit.cid or "the edit"):
@@ -565,8 +564,7 @@ def unconfirmed_edits(run: Run, due: list[str], origin_tree: str | None):
         by_id = {c["id"]: c for c in st.cands().values()}
         first, top = by_id.get(due[0]) or {}, by_id.get(due[-1]) or {}
         if top and not top.get("cand_tree"):
-            top["cand_tree"] = record.snapshot_tree(run.ns)
-            st.save()
+            record.record_tree(run.ns, st, top)
         if first and record.serve_command(run.ns):
             ok = record.serve_model(run.ns, st, first, "baseline")
         else:

@@ -482,7 +482,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # caveat copies it. A resume reads it back, so a setting changed since
         # is still refused (signoff_guard). Empty on a row written before it
         # was stored: the run is then read as the strictest, a person signs.
-        ("signoff_by", "varchar", (*golden_rules.SIGNERS, "")), ("signoff_turned_on_by", "varchar", V)]),
+        ("signoff_by", "varchar", (*golden_rules.SIGNERS, "")), ("signoff_turned_on_by", "varchar", V),
+        # The model's files when an improve-latency run began, as a git tree
+        # (snapshot_tree): the model the run keeps until a candidate is kept
+        # (kept_tree). Empty with no model repository, and on another task.
+        ("start_tree", "varchar", V)]),
     "step": (("workflow_run_id", "seq", "event"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("seq", "integer", V),
         ("task", "varchar", tuple(TASK_KIND)), ("kind", "varchar", KINDS),
@@ -730,7 +734,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The questions whose routes the golden agent wrote again on this edit (routes_on_edit), qids
         # comma-joined: their routes on the edit's model version are the ones written for it. Empty for
         # an edit that changed none of the model's fields.
-        ("routes_written", "varchar", V)]),
+        ("routes_written", "varchar", V),
+        # Where the edit starts, when R candidate opened it: the commit, and
+        # the model's files as a git tree. And the edit's own files as a git
+        # tree (`tree`), written when R first recorded them: when it served
+        # the edit for a rerun, or kept it. A resume reads them back, so R can
+        # still serve each model and the kept-model guard still speaks. Empty
+        # with no model repository.
+        ("base_commit", "varchar", V), ("base_tree", "varchar", V), ("tree", "varchar", V)]),
     # `beside_confirm`: the baseline replayed beside a confirm replay on the
     # same host, which that confirm (`paired_with`) is compared with.
     "candidate_run": (("candidate_id", "run_id"), [
@@ -2770,7 +2781,8 @@ def begin(a) -> int:
            "request": a.request, "agents_version": a.agents_version,
            "harness_commit": harness.removesuffix("-dirty") or None,
            "harness_dirty": harness.endswith("-dirty") if harness else None, "caveat": a.caveat or None,
-           "signoff_by": st["signoff"]["by"], "signoff_turned_on_by": st["signoff"].get("turnedOnBy") or None}
+           "signoff_by": st["signoff"]["by"], "signoff_turned_on_by": st["signoff"].get("turnedOnBy") or None,
+           "start_tree": st.get("start_tree") or None}
     write(a.out, "workflow", wf, [row])
     st["workflow_row"] = row  # `R caveat` writes it again, with its caveat
     if a.task == "improve-quality":
@@ -3275,7 +3287,9 @@ def resume(a) -> int:
     st.path = a.out / "state.json"
     st.update(workflow=wf, target=target, base_version=wfrow.get("base_version") or "", checks={}, candidates={},
               check_n=0, replay_n=0, option_n=0, resumed=True, tag=random_hex()[:4],
-              started_at=wfrow.get("started_at") or "", rows_dir=str(rows_dir))
+              started_at=wfrow.get("started_at") or "", rows_dir=str(rows_dir),
+              # The model an improve-latency run started from (kept_tree).
+              **({"start_tree": wfrow["start_tree"]} if wfrow.get("start_tree") else {}))
     # Steps: the highest number used, the workflow steps begun, those ended.
     seq_max, started, ended = 0, {}, set()
     for r in R["step"]:
@@ -3300,6 +3314,13 @@ def resume(a) -> int:
         gates = [g for g in str(r.get("gates") or "").split(",") if g]
         st.cands()[str(n)] = {"id": r["candidate_id"], "last": "open", "kind": r.get("kind") or "",
                               **({"targets": sorted(targets)} if targets else {}),
+                              # A latency candidate's option and its simulation; where the edit starts and
+                              # its own files, as R recorded them (cmd_candidate, record_tree).
+                              **({"option": r["option_id"], "simulation": r.get("simulation_id") or ""}
+                                 if r.get("option_id") else {}),
+                              **{k: r[col] for k, col in (("base_commit", "base_commit"), ("base_tree", "base_tree"),
+                                                          ("cand_tree", "tree"), ("base_candidate", "base_candidate_id"))
+                                 if r.get(col)},
                               # The edit's kind and source, and the checks of its kind it went past: R show
                               # and R end name them, and a check passed with a reason is not asked again.
                               **({"edit_kind": r["edit_kind"], "attested_source": r.get("attested_source") or ""}
@@ -3449,6 +3470,8 @@ def resume(a) -> int:
         st["baseline_check"], st["base_labels"] = n, list(ck["a"]) + list(ck["b"])
     rebuild_candidates(st, R, events)
     restore_copies(a, st, R["run_copy"])
+    if kind == "latency":
+        rebuild_replays(st, R, events, voided)
     # A confirm check measured before a later candidate's check confirms
     # nothing now: R candidate after it starts one again (cmd_candidate).
     last_cand = max((int(c.get("check") or 0) for c in st.cands().values()), default=0)
@@ -3588,6 +3611,55 @@ def rebuild_candidates(st: State, R: dict[str, list[dict]], events: dict[str, di
             if isinstance(plan, dict) and plan.get("round"):
                 c["plan"] = {**plan, "done": {side: done.get((c["id"], int(plan["round"]), side), 0)
                                               for side in ("baseline", "candidate")}}
+
+
+def rebuild_replays(st: State, R: dict[str, list[dict]], events: dict[str, dict[str, dict]], voided: set[str]) -> None:
+    """Rebuild, on resume, what a latency decision reads, from the record: the replays of the model the
+    run keeps (measure_latency: each complete baseline replay, and a kept candidate's confirm replay
+    starts the list again), in the order R numbered them; for each candidate, the replays that measure
+    its noise (the ones before its base, base_pair); its confirm replay; and what its events say of its
+    dry run and pull request. A baseline replayed beside a confirm is no base."""
+    beside = {r["run_id"] for r in R["candidate_run"] if r.get("role") == "beside_confirm"}
+    number = lambda run: int(run.rsplit("-", 1)[1]) if run.rsplit("-", 1)[-1].isdigit() else 0  # noqa: E731
+    by_id = {c["id"]: c for c in st.cands().values()}
+    lat = sorted((r for r in R["measurement"] if r.get("kind") == "latency" and r["run_id"] not in voided
+                  and number(r["run_id"])), key=lambda r: number(r["run_id"]))
+    last_confirm = {r["candidate_id"]: r["run_id"] for r in lat if r.get("role") == "confirm"
+                    and (r.get("status") or "complete") == "complete"}
+    base: list[str] = []
+    stood: dict[str, list[str]] = {}  # a base replay -> the replays of the kept model up to it
+    base_n = confirm_n = 0
+    for r in lat:
+        run, done = r["run_id"], (r.get("status") or "complete") == "complete"
+        if r.get("role") == "baseline" and done and run not in beside:
+            base.append(run)
+            base_n = number(run)
+            stood[run] = list(base)
+        elif r.get("role") == "confirm":
+            confirm_n = number(run)
+            c = by_id.get(r.get("candidate_id") or "")
+            if c is not None:
+                c["confirm_replay"] = run
+                if c.get("last") in KEPT_STATES and last_confirm.get(c["id"]) == run:
+                    base, base_n = [run], number(run)  # the kept model is the base now
+                    stood[run] = list(base)
+    if base:
+        st.update(base_replays=base, baseline_replay=base[-1], base_n=base_n)
+    if confirm_n:
+        st["confirm_n"] = confirm_n
+    if R.get("option"):
+        st["simulation_id"] = R["option"][-1].get("simulation_id") or ""
+        st["options_at"] = base_n
+    for c in st.cands().values():
+        if c.get("kind") != "latency":
+            continue
+        if c.get("baseline") in stood:
+            c["noise_runs"] = stood[c["baseline"]][:-1]
+        ev = events.get(c["id"], {})
+        if (ev.get("predicted") or {}).get("dry_run"):
+            c["dry_run"] = ev["predicted"]["dry_run"]
+        if (ev.get("pr_opened") or {}).get("pr_url"):
+            c["pr_url"] = ev["pr_opened"]["pr_url"]
 
 
 def rerun_plan_of(r: dict, round_: int) -> dict | None:
@@ -7343,6 +7415,16 @@ def simulated_run(run: pathlib.Path) -> bool:
     return False
 
 
+def stored_pin(a, cid: str) -> dict:
+    """What the record holds of a candidate this state does not know (one an earlier workflow run opened,
+    confirmed after a resume): its baseline replay, from its `candidate_run` rows. The replays that
+    measured its noise and the workload its base replayed were kept in the state alone: the confirm is
+    compared with the baseline and the set's own workload, and its noise is measured from that base."""
+    base = [r["run_id"] for r in stored_rows(a, "candidate_run")
+            if r.get("candidate_id") == cid and r.get("role") == "baseline"]
+    return {"baseline": base[0]} if base else {}
+
+
 def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
     if a.quick or a.slice:
         raise Refused("--quick and --slice are for quality runs.", "drop them")
@@ -7355,7 +7437,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                       "served, for its confirm replay.",
                       "R measure --confirm <candidate> --candidate-package <test package>")
     mine = st.cands().get(str(cand)) if role == "confirm" and cid.startswith(st.wf + "_c") else None
-    pinned = (mine or st.get("known", {}).get(cid) or {}) if role == "confirm" else {}
+    pinned = (mine or st.get("known", {}).get(cid) or stored_pin(a, cid)) if role == "confirm" else {}
     # A confirm replays the workload its base replayed, unless one is named.
     workload = a.workload or pinned.get("workload") or a.set_dir / "workload.jsonl"
     if not pathlib.Path(workload).is_file():
@@ -7495,7 +7577,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             # The kept model is the base now: this replay is its first, and the
             # next candidate needs one more beside it (base_pair).
             st["base_replays"], st["baseline_replay"], st["base_n"] = [label], label, st["replay_n"]
-            st.cands()[str(cand)]["cand_tree"] = snapshot_tree(a)
+            record_tree(a, st, st.cands()[str(cand)])
             st.setdefault("replay_workloads", {})[label] = str(workload)
         if reason == "none_from_storage":
             # The replay ran on the live tables only, so it measured the model
@@ -9053,7 +9135,14 @@ def cmd_candidate(a) -> int:
             abandon_check(a, st, st["pending"])
         st["confirm"] = None
     base_cand = st.get("base_candidate") if kind == "quality" else ""
+    # Where the edit starts: its change is the diff from here (record_change), and R serves its base from here.
+    repo = model_repo(a)
+    point = repo_point(repo) if repo else {}
+    starts = {"base_commit": point.get("commit"), "branch": point.get("branch"),
+              "base_tree": getattr(a, "base_tree", None) or snapshot_tree(a)} if repo else {}
     write(a.out, "candidate", cid, [{**base_row(st), "candidate_id": cid, "kind": kind, "n": n,
+                                     "base_commit": starts.get("base_commit") or None,
+                                     "base_tree": starts.get("base_tree") or None,
                                      "base_version": st.get("base_version"), "option_id": a.option or "",
                                      "simulation_id": (st.get("simulation_id") or "") if a.option else "",
                                      "base_candidate_id": base_cand or "",
@@ -9091,13 +9180,8 @@ def cmd_candidate(a) -> int:
                           **({"noise_runs": noise, "workload": (st.get("replay_workloads") or {}).get(base_runs[0]),
                               "simulation": st.get("simulation_id") or ""}
                              if kind == "latency" else {})}
-    # Where the edit starts: its change is the diff from here (record_change).
     record_commits(a, st)
-    repo = model_repo(a)
-    if repo:
-        point = repo_point(repo)
-        st.cands()[str(n)].update(base_commit=point["commit"], branch=point["branch"],
-                                  base_tree=getattr(a, "base_tree", None) or snapshot_tree(a))
+    st.cands()[str(n)].update(starts)
     notes(a, cid, f"# {a.title}\n\n{a.what or ''}" + (
         f"\n\nKind of edit: {edit_kind}" + (f". Attested source: {attested}" if attested else "") + "."
         + (f" {propose_rules.UNATTESTED_WORDS}." if propose_rules.unattested(edit_kind, attested) else "")
@@ -9363,12 +9447,10 @@ def kind_checks_line(c: dict, kind: str, when: str, diff: str | None, got: list[
 
 
 def candidate_update(a, cid: str, **cols) -> None:
-    """Write a candidate's stored row again with some of its columns changed."""
-    path = a.out / f"{table_name('candidate', cid)}.csv"
-    if not path.is_file():
-        return
-    with path.open(newline="") as f:
-        rows = [{k: (v if v != "" else None) for k, v in r.items() if k != "key"} for r in csv.DictReader(f)]
+    """Write a candidate's stored row again with some of its columns changed: the row as it was last
+    written here (a batch already loaded is written again under a new name, and the newest is the row)."""
+    rows = [{k: (v if v != "" else None) for k, v in r.items() if k in columns("candidate") and k != "key"}
+            for r in read_rows(a.out, "candidate", candidate_id=cid)[-1:]]
     for r in rows:
         r.update(cols)
     write(a.out, "candidate", cid, rows)
@@ -10306,6 +10388,16 @@ def serve_command(a) -> str | None:
         return None
 
 
+def record_tree(a, st: State, c: dict) -> str | None:
+    """Record candidate c's own model files as they are now, as a git tree: in the state, and on its row
+    (`tree`), so a resume still has the edit when the files hold something else. Returns the tree."""
+    c["cand_tree"] = snapshot_tree(a)
+    st.save()
+    if c.get("cand_tree") and c.get("id"):
+        candidate_update(a, c["id"], tree=c["cand_tree"])
+    return c["cand_tree"]
+
+
 def serve_model(a, st: State, c: dict, side: str) -> bool:
     """Serve candidate c's edit (`candidate`) or the model its base runs
     measured (`baseline`). True when served. The candidate's own tree is
@@ -10315,8 +10407,7 @@ def serve_model(a, st: State, c: dict, side: str) -> bool:
     so `baseline` always means the model before any edit of this workflow
     run."""
     if side == "candidate" and not c.get("cand_tree"):
-        c["cand_tree"] = snapshot_tree(a)
-        st.save()
+        record_tree(a, st, c)
     under = base_candidate_of(st, c) if side == "baseline" and c.get("id") else None
     if side == "candidate":
         tree = c.get("cand_tree")
@@ -10885,7 +10976,7 @@ def decide_confirm(a, st: State, cf: dict) -> int:
             # the model's files now, recorded as that edit's tree so R can serve it again.
             top = kept[-1] if kept else {}
             if top and not top.get("cand_tree"):
-                top["cand_tree"] = snapshot_tree(a)
+                record_tree(a, st, top)
             st["origin"] = {"check": cf["check"], "a": list(cf["a"]), "b": list(cf["b"]), "candidate": top.get("id", "")}
             st["baseline_check"], st["base_labels"] = cf["check"], list(cf["a"]) + list(cf["b"])
         else:
@@ -12915,7 +13006,7 @@ def serve_origin_model(a, st: State) -> dict | None:
     if under and kept:
         # After a confirm check kept the search edits, the baseline check measured them.
         if not kept.get("cand_tree"):
-            kept["cand_tree"] = snapshot_tree(a)
+            record_tree(a, st, kept)
             st.save()
         if not serve_model(a, st, under, "candidate"):
             print(f"# the kept edits the baseline check measured ({under['id']}) could not be served: its runs "
@@ -12927,7 +13018,7 @@ def serve_origin_model(a, st: State) -> dict | None:
               "its runs answer the reworded question on the model served now", file=sys.stderr)
         return None
     if not kept.get("cand_tree"):
-        kept["cand_tree"] = snapshot_tree(a)  # the model served now: the kept edits
+        record_tree(a, st, kept)  # the model served now: the kept edits
         st.save()
     if not serve_model(a, st, {"id": first["id"], "base_tree": first["base_tree"]}, "baseline"):
         print("# the model before the kept edits could not be served: the baseline check's runs answer the "
