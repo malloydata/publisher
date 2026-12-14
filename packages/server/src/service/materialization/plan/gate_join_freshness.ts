@@ -50,7 +50,6 @@ type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]
 >[number];
 
-/** The warning's code. */
 export const GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE =
    "gate-field-through-join-no-freshness";
 

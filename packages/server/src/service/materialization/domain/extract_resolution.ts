@@ -20,11 +20,7 @@
  * (docs/binding-unification-design.md).
  */
 
-import {
-   freshnessOf,
-   effectiveFreshnessMax,
-   freshnessWindowSeconds,
-} from "./freshness";
+import { freshnessOf, freshnessWindowSeconds } from "./freshness";
 import {
    generationTable,
    namedGeneration,
@@ -41,12 +37,6 @@ export interface ExtractManifestEntry {
    physicalTableName?: string;
    destination?: string;
    dataAsOf?: string;
-   /**
-    * A host's tightening of the extract's freshness bound, in seconds: it
-    * may only tighten the declaration's `freshness.max`, never loosen it
-    * (domain/freshness.ts, `effectiveFreshnessMax`).
-    */
-   freshnessMaxSeconds?: number;
    extract?: {
       target?: string;
       address?: string;
@@ -90,12 +80,6 @@ export interface ServedGeneration {
    snapshot: number;
    /** An incremental generation (its entry names a base). */
    incremental?: true;
-   /**
-    * The `freshnessMaxSeconds` the host sent on its manifest entry when it
-    * was last named: kept with a generation that serves as the fallback
-    * after the manifest moves on, so the host's tightening still holds it.
-    */
-   hostMaxSeconds?: number;
 }
 
 /** A refusal an extract carries: its finding's code and message, and more the caller reads. */
@@ -258,26 +242,6 @@ export function generationOf(
    };
 }
 
-/**
- * The host's `freshnessMaxSeconds` on the entry of `target`'s generation
- * `generation`, when it is a positive whole number of seconds.
- */
-export function hostMaxOfEntry(
-   entries: readonly ExtractManifestEntry[],
-   target: string,
-   generation: number,
-): number | undefined {
-   const max = entries.find(
-      (e) =>
-         typeof e.extract?.target === "string" &&
-         e.extract.target.toLowerCase() === target.toLowerCase() &&
-         e.extract.generation === generation,
-   )?.freshnessMaxSeconds;
-   return typeof max === "number" && Number.isSafeInteger(max) && max > 0
-      ? max
-      : undefined;
-}
-
 /** An extract's freshness facts, as `domain/freshness.ts` reads them. */
 export interface ExtractFreshnessFacts {
    dataAsOf?: string;
@@ -289,17 +253,16 @@ export interface ExtractFreshnessFacts {
 /**
  * An extract generation's freshness facts from its declaration's window and
  * max in seconds, by the one rule every stored table follows
- * (`effectiveFreshnessMax`): its window, and the bound its declared max
- * gives (tightened by the host's), or twice the window when it declares
- * none, aged from the generation's `dataAsOf`.
+ * (`domain/freshness.ts`): its window, and the bound its declared max
+ * gives, or twice the window when it declares none, aged from the
+ * generation's `dataAsOf`. The declaration alone decides them; its
+ * manifest entry gives only the `dataAsOf`.
  */
 export function extractFreshnessFactsOf(
    window: number | undefined,
-   declared: number | undefined,
+   max: number | undefined,
    dataAsOf: string | undefined,
-   hostMaxSeconds: number | undefined,
 ): ExtractFreshnessFacts {
-   const max = effectiveFreshnessMax(declared, hostMaxSeconds, window);
    return {
       ...(dataAsOf !== undefined ? { dataAsOf } : {}),
       ...(window !== undefined ? { freshnessWindowSeconds: window } : {}),
@@ -312,8 +275,8 @@ export function extractFreshnessFactsOf(
 /**
  * Whether `entries` bind a generation of `planned` that its readers accept
  * now ({@link generationOf}, and not past its bound by the rule its readers
- * apply: its declared max tightened by the host's on the generation's
- * entry, else twice its window; past it they answer `SOURCE_REFUSED` with
+ * apply: its declared max, else twice its declared window; past it they
+ * answer `SOURCE_REFUSED` with
  * `load-table-expired`): what a package's materialization summary and
  * serve verdicts read as bound and serving. Read from the manifest alone;
  * the catalog's snapshot is checked only when a reader runs.
@@ -348,7 +311,6 @@ export function plannedExtractGenerationBound(
       window,
       planned.freshnessMaxSeconds,
       found.dataAsOf,
-      hostMaxOfEntry(entries, planned.target, found.generation),
    );
    return freshnessOf(facts, new Date(now)) !== "expired";
 }
@@ -436,8 +398,6 @@ export interface ResolveExtractsContext<R extends ExtractRefusalLike> {
    problem: (address: string, problem: string) => void;
    /** The load-time finding a bound generation outlasts, or none. */
    outlasted: (address: string, finding?: R) => void;
-   /** The host's max on the bound entry of a target's generation. */
-   hostMaxOf: (declared: string, generation: number) => number | undefined;
 }
 
 /**
@@ -576,13 +536,7 @@ export async function resolveExtracts<R extends ExtractRefusalLike>(
       }
       ctx.outlasted(handle.address, outlasted);
       if (holds(named, handle.address)) {
-         const hostMax = ctx.hostMaxOf(handle.declared, named!.generation);
-         ctx.served.set(
-            handle.address,
-            hostMax !== undefined
-               ? { ...named!, hostMaxSeconds: hostMax }
-               : named!,
-         );
+         ctx.served.set(handle.address, named!);
          states.set(handle.address, { state: "bound", served: named! });
       } else if (holds(last, handle.address)) {
          ctx.problem(

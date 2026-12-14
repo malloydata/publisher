@@ -1082,7 +1082,7 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
       });
    });
 
-   it("takes a host's freshnessMaxSeconds only as a tightening of the declared bound (divergence 5)", async () => {
+   it("ignores a host's freshnessMaxSeconds: the declared bound alone decides (divergence 5)", async () => {
       const dir = writePackage("hostmax", {
          "h.malloy": `#(extract) into="credible.tight" freshness.window="2h"
 query: tight_extract is pg.table('main.src_orders') -> { select: id }
@@ -1100,30 +1100,22 @@ query: loose_extract is pg.table('main.src_orders') -> { select: id }
       const old = new Date(Date.now() - 3 * 3600_000).toISOString();
       await generation(tight, 1, `SELECT 1 AS id`);
       await generation(loose, 1, `SELECT 1 AS id`);
+      // The field a host sent before 0.25.0, which no longer moves a bound.
+      const hostMax = (seconds: number) =>
+         ({ freshnessMaxSeconds: seconds }) as object;
       manifest.push(
-         // A host tightens tight's bound to 1h: it is past it.
-         {
-            ...entryOf("credible.tight", tight, 1, old),
-            freshnessMaxSeconds: 3600,
-         },
-         // A host's looser 10h is clamped to the declared 4h: it serves.
-         {
-            ...entryOf("credible.loose", loose, 1, old),
-            freshnessMaxSeconds: 36_000,
-         },
+         // A host's 1h does not tighten tight's declared 4h: it serves.
+         { ...entryOf("credible.tight", tight, 1, old), ...hostMax(3600) },
+         // A host's 10h does not loosen loose's declared 4h.
+         { ...entryOf("credible.loose", loose, 1, old), ...hostMax(36_000) },
       );
       expect(
-         errorReason(
-            await failureOf(
-               bound.runSQL(`SELECT * FROM credible.extracts.${tight}`),
-            ),
-         ),
-      ).toBe("SOURCE_REFUSED");
+         (await bound.runSQL(`SELECT * FROM credible.extracts.${tight}`)).rows,
+      ).toEqual([{ id: 1 }]);
       expect(
          (await bound.runSQL(`SELECT * FROM credible.extracts.${loose}`)).rows,
       ).toEqual([{ id: 1 }]);
-      // Five hours old: past the declared 4h, which the host's 10h cannot
-      // loosen.
+      // Five hours old: past the declared 4h, whatever the host's 10h says.
       try {
          setSystemTime(new Date(Date.now() + 2 * 3600_000));
          expect(
@@ -1133,45 +1125,6 @@ query: loose_extract is pg.table('main.src_orders') -> { select: id }
                ),
             ),
          ).toBe("SOURCE_REFUSED");
-      } finally {
-         setSystemTime();
-      }
-   });
-
-   it("holds a last-served generation to the host's max after the manifest names a newer one not yet built", async () => {
-      const dir = writePackage("hostmax_fallback", {
-         "h.malloy": `#(extract) into="credible.held" freshness.window="2h"
-query: held_extract is pg.table('main.src_orders') -> { select: id }
-`,
-      });
-      const binder = binderFor("hostmax_fallback", dir);
-      const manifest = manifestOf(binder);
-      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const held = [...bound.addresses].find((p) => p.startsWith("held__x"))!;
-      const start = Date.now();
-      await generation(held, 1, `SELECT 1 AS id`);
-      // Generation 1, 30 minutes old, its bound tightened by the host to 1h.
-      manifest.push({
-         ...entryOf(
-            "credible.held",
-            held,
-            1,
-            new Date(start - 30 * 60_000).toISOString(),
-         ),
-         freshnessMaxSeconds: 3600,
-      });
-      const read = () =>
-         bound.runSQL(`SELECT * FROM credible.extracts.${held}`);
-      expect((await read()).rows).toEqual([{ id: 1 }]);
-      // The manifest names generation 2, not in the destination yet: 1
-      // serves as the fallback, still under the host's 1h, now 90m old.
-      manifest.splice(0, 1, {
-         ...entryOf("credible.held", held, 2),
-         freshnessMaxSeconds: 3600,
-      });
-      try {
-         setSystemTime(new Date(start + 60 * 60_000));
-         expect(errorReason(await failureOf(read()))).toBe("SOURCE_REFUSED");
       } finally {
          setSystemTime();
       }

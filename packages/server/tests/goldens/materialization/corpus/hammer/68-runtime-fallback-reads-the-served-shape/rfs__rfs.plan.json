@@ -34,6 +34,7 @@
           }
         ],
         "persist": {
+          "freshness.fallback": "live",
           "name": "rfs_daily"
         },
         "sourceID": "daily@<hammer>/rfs/rfs.malloy",
@@ -65,6 +66,7 @@
           }
         ],
         "persist": {
+          "freshness.fallback": "refuse",
           "name": "rfs_weekly"
         },
         "sourceID": "weekly@<hammer>/rfs/rfs.malloy",
@@ -137,7 +139,9 @@
         ],
         "connectionName": "orders_pg",
         "dialect": "duckdb",
-        "freshness": null,
+        "freshness": {
+          "fallback": "live"
+        },
         "modelPath": "rfs.malloy",
         "name": "daily",
         "origin": "materialize",
@@ -170,9 +174,12 @@
         ],
         "connectionName": "orders_pg",
         "dialect": "duckdb",
-        "freshness": null,
+        "freshness": {
+          "fallback": "refuse"
+        },
         "modelPath": "rfs.malloy",
         "name": "weekly",
+        "neverLive": true,
         "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,

@@ -207,7 +207,7 @@ describe("a package whose only stored sources are extracts", () => {
       ]);
    });
 
-   it("reads an extract past its bound as its readers do: twice its window with no max, or a host's tighter max", async () => {
+   it("reads an extract past its bound as its readers do: twice its window with no max, its declared max, never a host's", async () => {
       const m = facade();
       const destination = { name: "lake_dest", schema: "extracts" };
       // Each generation is a day old.
@@ -221,7 +221,7 @@ describe("a package whose only stored sources are extracts", () => {
             freshnessWindow: "1h",
             freshnessWindowSeconds: 3600,
          },
-         // A declared max of a week, which the host tightens to a minute.
+         // A declared max of a week, which a host's minute does not move.
          { ...extract("hosted"), destination, freshnessMaxSeconds: 604_800 },
          // A week's window: two weeks' bound, so still fresh.
          {
@@ -266,7 +266,7 @@ describe("a package whose only stored sources are extracts", () => {
                freshnessWindowSeconds: 604_800,
             }),
          ].map((p) => plannedExtractGenerationBound(entries, p, now)),
-      ).toEqual([false, false, true]);
+      ).toEqual([false, true, true]);
       // The summary and the serve verdicts read it so too.
       (
          m as unknown as {
@@ -281,12 +281,12 @@ describe("a package whose only stored sources are extracts", () => {
             ?.items.map((i) => [i.name, i.state, i.serves]),
       ).toEqual([
          ["windowed_extract", "awaiting_build", "after_build"],
-         ["hosted_extract", "awaiting_build", "after_build"],
+         ["hosted_extract", "bound", "serves"],
          ["fresh_extract", "bound", "serves"],
       ]);
       expect(m.serveVerdicts().map((v) => [v.sourceName, v.verdict])).toEqual([
          ["windowed_extract", "awaiting_build"],
-         ["hosted_extract", "awaiting_build"],
+         ["hosted_extract", "serves"],
          ["fresh_extract", "serves"],
       ]);
    });

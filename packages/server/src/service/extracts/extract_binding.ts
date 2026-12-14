@@ -146,7 +146,6 @@ import {
    dateOf,
    extractFreshnessFactsOf,
    generationOf,
-   hostMaxOfEntry,
    resolveExtracts,
    ServedGenerations,
    type ExtractFreshnessFacts,
@@ -221,10 +220,6 @@ import {
 } from "./extract_target_shape";
 import { extractPhysicalName, scrubPhysicalNames } from "./extract_name";
 import { renameIdentifiers } from "./extract_rename";
-import { databricksNameParts } from "./databricks_names";
-import { snowflakeNameParts } from "./snowflake_table_path";
-import { sqlserverTableParts } from "./sqlserver_table_path";
-import { trinoNameParts } from "./trino_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
    DEFAULT_DESCRIBE_TIMEOUT_MS,
@@ -269,15 +264,14 @@ type ApiConnection = components["schemas"]["Connection"];
 
 /**
  * An extract generation's freshness facts, by the one rule every stored
- * table follows (domain/freshness.ts, `effectiveFreshnessMax`): its window,
- * and the bound its declaration's `freshness.max=` gives, or twice the
- * window when it declares none, aged from the generation's `dataAsOf`.
+ * table follows (domain/freshness.ts): its declared window, and the bound
+ * its declaration's `freshness.max=` gives, or twice the window when it
+ * declares none, aged from the generation's `dataAsOf`. The declaration
+ * alone decides them; its manifest entry gives only the `dataAsOf`.
  */
 export function extractFreshnessFacts(
    declaration: Pick<ExtractDeclaration, "freshnessWindow" | "freshnessMax">,
    dataAsOf: string | undefined,
-   /** The host's `freshnessMaxSeconds` on the bound entry: tightens only. */
-   hostMaxSeconds?: number,
 ): ExtractFreshnessFacts {
    return extractFreshnessFactsOf(
       declaration.freshnessWindow !== undefined
@@ -287,7 +281,6 @@ export function extractFreshnessFacts(
          ? freshnessWindowSeconds(declaration.freshnessMax)
          : undefined,
       dataAsOf,
-      hostMaxSeconds,
    );
 }
 
@@ -873,14 +866,10 @@ export function unqualifiedRead(
       path === undefined
          ? []
          : snowflake
-           ? snowflakeNameParts(path)
-           : type === "databricks"
-             ? (databricksNameParts(path) ?? [])
-             : type === "trino"
-               ? trinoNameParts(path)
-               : type === "sqlserver"
-                 ? (sqlserverTableParts(path) ?? [])
-                 : path.split(".");
+           ? TablePath.catalogParse(path, "snowflake")
+           : type === "databricks" || type === "trino" || type === "sqlserver"
+             ? (TablePath.catalogParse(path, type)?.map((p) => p.value) ?? [])
+             : path.split(".");
    if (named === undefined) {
       return {
          code: "extract-table-unqualified",
@@ -1438,11 +1427,7 @@ export class ExtractBoundConnection implements Connection {
          }
          const served = state.served;
          const asOf = dateOf(served.dataAsOf)!.getTime();
-         const facts = extractFreshnessFacts(
-            declaration,
-            served.dataAsOf,
-            this.hostMaxOfServed(target.declared, served),
-         );
+         const facts = extractFreshnessFacts(declaration, served.dataAsOf);
          const expired = freshnessOf(facts, new Date(now)) === "expired";
          const bound = freshnessBoundSeconds(facts);
          const lagging =
@@ -1471,27 +1456,6 @@ export class ExtractBoundConnection implements Connection {
                  : {}),
          };
       });
-   }
-
-   /**
-    * The `freshnessMaxSeconds` a host sent on the bound manifest entry of
-    * `target`'s `generation`, if any: a tightening of the declaration's
-    * bound, never a loosening (`effectiveFreshnessMax` clamps it).
-    */
-   private hostMaxOf(target: string, generation: number): number | undefined {
-      return hostMaxOfEntry(this.args.manifestEntries(), target, generation);
-   }
-
-   /**
-    * The host's max for a generation that serves: its entry's in the bound
-    * manifest, else the one kept when it was last named (a fallback the
-    * manifest no longer names).
-    */
-   private hostMaxOfServed(
-      target: string,
-      served: ServedGeneration,
-   ): number | undefined {
-      return this.hostMaxOf(target, served.generation) ?? served.hostMaxSeconds;
    }
 
    /** The schemas the managed connection may read, lower case, the extract schema never among them. */
@@ -2122,11 +2086,7 @@ export class ExtractBoundConnection implements Connection {
          // to, so its readers are refused (docs/inputs.md, §5).
          if (
             freshnessOf(
-               extractFreshnessFacts(
-                  target.declaration,
-                  state.served.dataAsOf,
-                  this.hostMaxOfServed(target.declared, state.served),
-               ),
+               extractFreshnessFacts(target.declaration, state.served.dataAsOf),
                at,
             ) === "expired"
          ) {
@@ -2273,8 +2233,6 @@ export class ExtractBoundConnection implements Connection {
                   byAddress.get(address)!.declaration,
                   finding,
                ),
-            hostMaxOf: (declared, generation) =>
-               this.hostMaxOf(declared, generation),
          },
       );
    }

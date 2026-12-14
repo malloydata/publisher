@@ -26,7 +26,6 @@ import {
 import type { SourceBuild } from "../domain/compiled_build_plan";
 import { reachableSourceIDs } from "../text/source_map";
 
-/** What a planned table's definition reads. */
 interface TableReads {
    /**
     * Every sourceID its definition reaches ({@link reachableSourceIDs}), or
@@ -38,7 +37,6 @@ interface TableReads {
 /** Each compiled source's reads: a compiled source never changes. */
 const readsBySource = new WeakMap<PersistSource, TableReads>();
 
-/** {@link TableReads} of `source`, walked on first use. */
 function tableReadsOf(source: PersistSource): TableReads {
    let reads = readsBySource.get(source);
    if (!reads) {

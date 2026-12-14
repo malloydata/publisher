@@ -3,11 +3,12 @@
 
 /**
  * The package runner's build (package_runner.ts, `buildAll`) stamps each
- * table's declared freshness on its manifest entry as a standalone run does
- * (freshness_stamp.ts), so a fixture's table lapses past its window and a
- * freshness probe through the runner answers as a server would: past the
- * window, `fallback="live"` answers live and `fallback="refuse"` keeps
- * the table; a table that declares no window never lapses.
+ * table's anchor on its manifest entry as a run does (freshness_stamp.ts),
+ * and the bind holds it to its declarations alone, so a fixture's table
+ * lapses past its window and a freshness probe through the runner answers
+ * as a server would: past the window, `fallback="live"` answers live and
+ * `fallback="refuse"` keeps the table; a table that declares no window
+ * never lapses.
  */
 
 import {
@@ -75,14 +76,13 @@ describe("the package runner stamps declared freshness", () => {
       await freshLoadPool();
    });
 
-   it("stamps an entry's window, fallback and anchor; a table that declares none gets only the anchor", () => {
+   it("stamps every entry with its anchor alone, whatever its table declares", () => {
       const byName = Object.fromEntries(
          Object.values(fixture.database).map((e) => [e.tableName, e]),
       );
-      expect(byName.db_ok).toMatchObject({
-         freshnessWindowSeconds: 3600,
-         freshnessFallback: "refuse",
-      });
+      for (const key of ["freshnessWindowSeconds", "freshnessFallback"]) {
+         expect(byName.db_ok).not.toHaveProperty(key);
+      }
       const anchor = Date.parse(String(byName.db_ok.dataAsOf));
       expect(anchor).toBeGreaterThanOrEqual(builtBefore - 1000);
       expect(anchor).toBeLessThanOrEqual(builtAfter);
