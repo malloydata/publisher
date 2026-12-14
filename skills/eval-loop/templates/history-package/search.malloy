@@ -317,7 +317,7 @@ source: scorecard_run is scorecard extend {
 } -> {
   group_by: scorecard_id, instrument, routes_id, run_id is m.run_id, workflow_run_id is m.workflow_run_id,
     target is m.target, started_at is m.started_at, candidate_id is m.candidate_id, model_version is sb.content_hash,
-    ranked_by
+    ranked_by, measurement_id
 } extend {
   primary_key: scorecard_id
 }
@@ -330,6 +330,8 @@ source: search_tries is search_try extend {
     model_version is k.model_version
     started_at is k.started_at
     candidate_id is k.candidate_id
+    #(doc) The `run_id` this try's calls are stored under in `search_calls` and `search_cards`: a search check's calls are stored under its measurement, an answer run's under the run. There, `attempt` is the try (`try_n`) for a search check.
+    calls_run_id is pick k.measurement_id when instrument = 'search' else run
     on_ladder is ladder = 'first_search' | 'later_search' | 'listing' | 'never'
   #(doc) Questions that have a route and were judged: what the first number of the headline is over.
   measure: questions is count() { where: on_ladder }
@@ -368,7 +370,7 @@ source: search_tries is search_try extend {
   }
   #(doc) Every try of one question (filter by qid), oldest check first.
   view: of_question is {
-    select: check_run, instrument, run, try_n, qid, ladder, lacks, `source`, source_rank, missing, first_missing,
+    select: check_run, instrument, run, calls_run_id, try_n, qid, ladder, lacks, `source`, source_rank, missing, first_missing,
       by_listing, first_search, fell_short, fell_short_scope, fell_short_returned, ranked_by, searches, listings,
       model_version, started_at, working
     order_by: started_at, check_run, try_n
@@ -445,7 +447,7 @@ source: search_cards is search_hit -> {
 } extend {
   primary_key: card_key
   dimension: card_key is concat(run_id, '|', qid, '|', attempt::string, '|', seq::string, '|', `source`)
-  #(doc) One call's cards, best first (filter by run_id and qid).
+  #(doc) One call's cards, best first. Filter by run_id and qid: run_id is a try's `calls_run_id` in `search_tries`.
   view: of_call is {
     select: run_id, qid, attempt, seq, `source`, source_rank, fields, field_list
     order_by: run_id, qid, attempt, seq, source_rank
@@ -461,7 +463,7 @@ source: search_calls is tool_call extend {
     scoped is (scope_source ?? '') != ''
   measure: calls is count()
   measure: scoped_calls is count() { where: scoped }
-  #(doc) Per run: ranked searches, listings and enumerations, and how many named one source.
+  #(doc) Per run: ranked searches, listings and enumerations, and how many named one source. run_id is a try's `calls_run_id` in `search_tries`.
   view: by_run is {
     group_by: run_id, how
     aggregate: calls, scoped_calls

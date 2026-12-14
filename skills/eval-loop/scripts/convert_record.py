@@ -831,6 +831,29 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
     for c in comps.values():
         mine = [i for i in rows("comparison_item") if i.get("comparison_id") == c["comparison_id"]]
         c.update({w: sum(1 for i in mine if i.get("moved") == w) for w in ("gained", "lost", "same", "undecided")})
+    # A change kept at the search check stored the loop's standing from its base (search_loop.bar). Its
+    # base counts are said again in the new measure, so the page sets like beside like. Whether the gain
+    # reached the bar stays as the rule of its day decided it.
+    working = {(c["scorecard_id"], q) for c in cards for q in
+               (v["qid"] for v in rows("verdict") if v.get("scorecard_id") == c["scorecard_id"])
+               if search_loop.is_working({"split": splits.get((c.get("workload_id"), q))})}
+    on = lambda sid, group: {q for (s, q), (st, _) in status.items() if s == sid and st in group  # noqa: E731
+                             and (s, q) in working}
+    kept = {comps[d["comparison_id"]]["candidate_scorecard_id"]: comps[d["comparison_id"]]["base_scorecard_id"]
+            for d in rows("decision") if d.get("comparison_id") in comps and d.get("result") == "kept"}
+    for d in rows("decision"):
+        c = comps.get(d.get("comparison_id"))
+        if not c or d.get("result") != "kept" or d.get("loop_base_found") in (None, ""):
+            continue
+        base, seen = c["base_scorecard_id"], set()
+        while base in kept and base not in seen:
+            seen.add(base)
+            base = kept[base]
+        if not any(s == base for s, _ in status):
+            continue
+        was, now = on(base, score_rules.SEARCH_FOUND), on(c["candidate_scorecard_id"], score_rules.SEARCH_FOUND)
+        d.update(loop_base_found=len(was), loop_base_items=len(on(base, score_rules.SEARCH_LADDER)),
+                 loop_lost=len(was - now))
 
 
 def first_answer_scorecards(meas: list[dict], cards: list[dict]) -> dict[str, str]:

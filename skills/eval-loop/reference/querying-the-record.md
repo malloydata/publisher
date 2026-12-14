@@ -132,9 +132,11 @@ got its fields: `first_search`, `later_search`, `listing`, `never`,
 
        run: try_fields -> rescued
 
-10. How many second searches named one source:
+10. How many calls named one source. A search check's calls are stored
+    under its measurement, so take `<id>` from a try's `calls_run_id` in
+    `search_tries`:
 
-        run: search_calls -> by_run + { where: run_id = '<run>' }
+        run: search_calls -> by_run + { where: run_id = '<id>' }
 
 11. Did one source hold everything, and how high was it ranked:
 

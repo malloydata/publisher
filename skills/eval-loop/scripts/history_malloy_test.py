@@ -1053,6 +1053,49 @@ class SearchFamily(Served):
             if not r["is_base"]:
                 self.assertIsNotNone(r["base_no_route"])
 
+    def test_the_one_measure_reads_try_by_try_from_the_stored_rows(self):
+        """search_tries, search_try_pairs, try_fields, search_cards, search_calls and question_routes: the
+        sources a person asks the study's questions of, over a record R wrote."""
+        wf = self.wf
+        checks = {r["run_id"]: r for r in self.run_view("done", "search_checks", "over_time")}
+        said = SERVER.rows("done", "run: search_tries -> sentence + { where: instrument = 'search' }")
+        self.assertEqual({r["check_run"] for r in said}, set(checks))
+        for r in said:
+            # The sentence counts working questions, and its parts add up to the check's own counts.
+            self.assertEqual(r["by_first_search"] + r["by_later_search"] + r["by_listing_only"] + r["never_returned"],
+                             r["questions"], r)
+            self.assertEqual(r["questions"] + r["no_route"] + r["not_judged"], checks[r["check_run"]]["working_items"], r)
+            self.assertEqual((r["by_first_search"], r["ranked"]), (checks[r["check_run"]]["working_found"], "lexical"), r)
+            self.assertLessEqual(r["on_first_source"], r["by_first_search"], r)
+        # The answer run's own reading is a row of the same source, one per try and question.
+        own = SERVER.rows("done", "run: search_tries -> { where: instrument = 'answer'; group_by: check_run; "
+                                  "aggregate: tries is count(), questions is count(qid) }")
+        self.assertTrue(own and all(r["tries"] == r["questions"] for r in own), own)
+        # One question at one check: its rung, the source that held everything and its rank.
+        tries = SERVER.rows("done", f"run: search_tries -> of_question + {{ where: check_run = 's-{wf}-base1' "
+                                    f"and qid = 'q0' }}")
+        # The base's searches returned the measure and never the dimension: the try says which field, and the
+        # search that fell short with what it returned.
+        self.assertEqual([(t["try_n"], t["run"], t["ladder"], t["missing"], t["fell_short"], t["fell_short_scope"],
+                           t["fell_short_returned"], t["searches"], t["listings"]) for t in tries],
+                         [(n, f"q-{wf}-1{side}", "never", "dimension:s:region", "measure: total q0; dimension: region q0",
+                           "the package", "measure:s:total", 1, 0) for n, side in ((1, "a"), (2, "b"))])
+        # The cards of the call that try sent: each source with its rank among the sources returned.
+        # A try names where its calls are stored (a check's under its measurement), and `attempt` is the try.
+        cards = SERVER.rows("done", f"run: search_cards -> of_call + {{ where: qid = 'q0' and run_id = "
+                                    f"'{tries[0]['calls_run_id']}' }}")
+        self.assertEqual([(c["attempt"], c["seq"], c["source"], c["source_rank"], c["field_list"]) for c in cards],
+                         [(1, 1, "s", 1, "measure:s:total"), (2, 1, "s", 1, "measure:s:total")])
+        calls = SERVER.rows("done", "run: search_calls -> by_run")
+        self.assertTrue(calls and all(c["calls"] >= c["scoped_calls"] for c in calls), calls)
+        # Each route of a question, with where it came from and whether it gives the golden's value.
+        routes = SERVER.rows("done", "run: question_routes -> of_question + { where: qid = 'q0' }")
+        self.assertTrue(routes and all(r["origin"] == "golden_agent" and r["state"] == "reproduces" for r in routes), routes)
+        # The other three run on a record with nothing for them to say.
+        for q in ("search_try_pairs -> differences", "try_fields -> by_run", "try_fields -> rescued",
+                  "question_routes -> by_origin"):
+            self.assertIsInstance(SERVER.rows("done", f"run: {q}"), list, q)
+
     def test_the_headline_compares_the_first_and_latest_check_made_the_same_way(self):
         """A base measured twice leaves an earlier check the later one replaces. A check made before an answer
         run decides nothing: it is the newest check of the model in use, and never the latest the headline

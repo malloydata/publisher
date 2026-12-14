@@ -399,6 +399,11 @@ class SearchLadder(unittest.TestCase):
             P("verdict/a.csv"): ("verdict", [verdict("sc-1", "a", "shaky"), verdict("sc-1", "b", "miss"),
                                              verdict("sc-1", "c", "nothing_to_find")]),
             P("search_need/a.csv"): ("search_need", [{"scorecard_id": "sc-1", "qid": "a", "need": self.TOTAL, "delivery": "exact"}]),
+            P("comparison/a.csv"): ("comparison", [{"comparison_id": "cm-1", "instrument": "search",
+                                                    "base_scorecard_id": "sc-1", "candidate_scorecard_id": "sc-1"}]),
+            P("decision/a.csv"): ("decision", [{"decision_id": "d-1", "comparison_id": "cm-1", "result": "kept",
+                                                "loop_base_found": "2", "loop_base_items": "3", "loop_lost": "0",
+                                                "bar_reached": "false"}]),
         }
 
     def test_an_old_check_becomes_one_try_of_one_call_and_its_verdicts_the_ladder_s(self):
@@ -420,6 +425,10 @@ class SearchLadder(unittest.TestCase):
         # The needs are written again, each with the call that delivered it; the old word is gone.
         self.assertEqual({(n["qid"], n["need"], n["delivery"]) for n in rows("search_need")},
                          {("a", self.TOTAL, "first_search"), ("b", self.REGION, "missing")})
+        # A kept change's count at the loop's base is said in the new measure: found by the first search, of
+        # the working items that have a route. What the rule of its day decided stays.
+        (d,) = rows("decision")
+        self.assertEqual((d["loop_base_found"], d["loop_base_items"], d["loop_lost"], d["bar_reached"]), (1, 2, 0, "false"))
         # A record already read by the measure is left as it is.
         again = {}
         convert_record.fill_search_ladder(out, again)
