@@ -21,6 +21,7 @@ import {
    checkInferred,
    checkReadInput,
    declaredDrafts,
+   extractUnavailableFinding,
    incompleteInputCount,
    inputCheckMode,
    loadFindingId,
@@ -1169,5 +1170,21 @@ describe("load-contract-large", () => {
       );
       expect(large?.code).toBe("load-contract-large");
       expect(large?.detail).toEqual({ columns: 11, tables: 1 });
+   });
+});
+
+describe("load-table-unreadable's wording", () => {
+   it("does not say the database refused the read, which is load-check-incomplete since 0.25.1", () => {
+      const finding = extractUnavailableFinding(
+         "EXTRACT_REFUSED",
+         "duckdb.orders",
+         undefined,
+         { environment: "e", package: "p" },
+         new Date(),
+      );
+      expect(finding.code).toBe("load-table-unreadable");
+      expect(finding.message).toContain("could not be checked");
+      expect(finding.why).not.toContain("refused to read");
+      expect(finding.why).toContain("load-check-incomplete");
    });
 });

@@ -258,6 +258,11 @@ function wording(
             message: `No stored table of ${source} is built yet.`,
             why: "It never answers live (it is an extract, or its freshness.fallback is refuse), and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
          };
+      case "load-table-unreadable":
+         return {
+            message: `The input of source ${source} could not be checked.`,
+            why: "The binding check could not check the table the version's contract is bound to against its declared type, for a reason other than a missing column or a type mismatch, or an extract it reads was refused with no code of its own. A read the database refused (a revoked grant, a table no longer visible) is load-check-incomplete, not this. It is checked again on the next load.",
+         };
       case "load-nothing-servable":
          return {
             message: "Every source of the version is refused.",
@@ -277,7 +282,7 @@ function wording(
          }
          return {
             message: `The input of source ${source} could not be read.`,
-            why: "The database refused to read the table the version's contract is bound to: a grant was revoked, or it is no longer visible to the connection.",
+            why: "The binding check could not hold the table the version's contract is bound to against its contract. The finding's code says why.",
          };
    }
 }
