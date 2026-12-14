@@ -148,13 +148,21 @@ def replay_comparison(st: box_store.Store, run_dir: pathlib.Path, base: str | No
     from boxes import compare, decide
 
     def own(label: str) -> values.Scorecard | None:
-        """A replay of the base's model scored against its own rows."""
+        """A replay of the base's model scored against its own rows. It is stored when its Measurement is:
+        the Comparison names it (its base, and the replays its noise was measured over), so the decision
+        made on that Comparison can be made again from the record (box.py redo)."""
         m = replay_base(st, run_dir, label)
         if m is None:
             return None
         w = st.workload(m.workload_id) if st.rows("workload", workload_id=m.workload_id) else \
             pin_replay.workload_of_run(run_dir.parent / str(label))
-        return score_replay.score(m, score_replay.goldens(m, w.id), w)
+        by = score_replay.scorer()
+        sc = score_replay.score(m, score_replay.goldens(m, w.id), w, by=by)
+        if st.rows("measurement", measurement_id=m.id) and not st.rows("scorecard", scorecard_id=sc.id):
+            if not st.rows("scorer", scorer_id=by.id):
+                st.write_scorer(by)
+            st.write_scorecard(sc)
+        return sc
     bsc = own(base) if base else None
     if bsc is None:
         return None
@@ -170,7 +178,8 @@ def replay_comparison(st: box_store.Store, run_dir: pathlib.Path, base: str | No
         else:
             others.append(nsc)
             runs.append(label)
-    c = compare.with_noise(c, bsc, others, sc, runs=[*runs, pathlib.Path(str(base)).name])
+    # The instrument's own noise (score_replay.SPEC.noise, which box.py compare calls too).
+    c = score_replay.SPEC.noise(c, bsc, others, sc, runs=[*runs, pathlib.Path(str(base)).name])
     if refused:
         c = dataclasses.replace(c, base_totals={**c.base_totals, "noise": {
             **c.base_totals["noise"], "refused": refused}})

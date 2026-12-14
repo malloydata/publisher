@@ -53,7 +53,20 @@ class Value:
 
     @property
     def id(self) -> str:
-        return make_id(self.PREFIX, self.content(), self.parents())
+        return self.__dict__.get("_read_as") or make_id(self.PREFIX, self.content(), self.parents())
+
+
+def read_as(value: "Value", vid: str) -> "Value":
+    """`value`, read from the record under the id `vid`: it keeps that id. A
+    workflow stores a value's row with its own columns beside the value's (R
+    writes a run's status and end time over a Measurement's), so the fields
+    read back are not always the ones the id was made from. What was read by
+    an id is that value: every row that names it names this id, and the
+    lineage joins up. A changed copy (dataclasses.replace) is a new value with
+    its own id."""
+    if vid:
+        object.__setattr__(value, "_read_as", vid)
+    return value
 
 
 @dataclasses.dataclass(frozen=True)

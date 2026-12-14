@@ -380,7 +380,13 @@ def context(a: Any) -> dict[str, Any]:
 
 def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Scorer,
               ctx: dict[str, Any]) -> values.Scorecard:
-    return score(m, goldens(st.measurement(ctx["goldens_from"]), w.id), w, by=by)
+    """`box.py score` and `box.py redo` of a replay: the Measurement against the base replay's rows, keyed
+    as R keys them when it records a replay (boxes/chain.replay_keys): each query by its id, whatever
+    Workload the base replayed (a narrowed one, a rewritten one, or the same queries pinned from another
+    run's folder). Score says of each query whether its text is the base's. So a confirm R recorded can be
+    scored again from the record, and gives the Scorecard R stored."""
+    from boxes import chain  # here: chain reads this module
+    return score(m, chain.replay_keys(st.measurement(ctx["goldens_from"]), w), w, by=by)
 
 
 def line(sc: values.Scorecard) -> str:
@@ -407,6 +413,12 @@ def keep_rule(a: Any) -> dict[str, Any]:
     return decide.replay_rule(a.latency_band, a.min_delta_ms)
 
 
+def with_noise(c: values.Comparison, base: values.Scorecard, others: list[values.Scorecard],
+               cand: values.Scorecard, runs: list[str] | None = None) -> values.Comparison:
+    from boxes import compare  # here: compare reads the instruments
+    return compare.with_noise(c, base, others, cand, runs=runs)
+
+
 def _spec():
     from boxes.instruments import Instrument, by_status
     return Instrument(
@@ -414,7 +426,10 @@ def _spec():
         workload_now=workload_now, scorer=lambda a, st, m, w: scorer(), context=context,
         context_of=lambda sc, w: {"goldens_from": sc.totals.get("goldens_from")}, score=score_cli, line=line,
         headline=("weighted ms", "weighted_ms"), keep_rule=keep_rule,
-        readings={"answer_held": by_status(("same",), ("changed", "failed", "missing")), "stored": stored})
+        readings={"answer_held": by_status(("same",), ("changed", "failed", "missing")), "stored": stored},
+        # Each query's noise: its timed calls within the two replays, and its time across the other replays
+        # of the base's unchanged model (compare.with_noise). R attaches it the same way (chain.replay_comparison).
+        noise=with_noise)
 
 
 SPEC = _spec()

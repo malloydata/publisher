@@ -96,6 +96,11 @@ class Instrument:
     redo_refusal: Callable[[values.Scorer, values.Scorer], str | None] = lambda old, new: None
     # Diagnose, when it has one: the name of a module with `diagnose` and `lines`.
     diagnose: str | None = None
+    # What each item moved with nothing changed, attached to a Comparison before it is decided: (the
+    # comparison, the base Scorecard, the other Scorecards of the base's unchanged model, the candidate's)
+    # -> the Comparison with its noise. None: the instrument measures no noise (a replay does: a time moves
+    # from call to call and from replay to replay, and the keep rule holds a move to it).
+    noise: Callable[..., values.Comparison] | None = None
     # What a Decision of this instrument stores beside itself, for the history to read: (decision,
     # comparison, the keep rule's reading when the caller holds it) -> columns of its row, with `questions`
     # for the rows of its decision_item table. None: the store's own counts (items gained, items lost).

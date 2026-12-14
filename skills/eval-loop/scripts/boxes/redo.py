@@ -7,7 +7,8 @@ Given a Scorecard and a changed Scorer or keep rule, `redo` makes:
      Scorer, from its STORED Measurement (instruments.Instrument.score with
      the context read back from the old Scorecard, `context_of`). Both sides
      are scored the same way, so the new Comparison compares like with like;
-  2. a new Comparison of the new Scorecards;
+  2. a new Comparison of the new Scorecards, with the noise the old one was
+     decided with when the instrument measures noise (the replay);
   3. a new Decision for each Decision made on the old Comparison, under the
      new keep rule when one is given, else the rule the old Decision stored.
 
@@ -91,6 +92,12 @@ def redo(st: Any, scorecard_id: str, scorer_for: Callable[..., values.Scorer],
         bases = [made[s] for s in (c.base_scorecard_ids or [c.base_scorecard_id])]
         cands = [made[s] for s in (c.candidate_scorecard_ids or [c.candidate_scorecard_id])]
         c2 = compare.pool(bases, cands) if inst.pooled else compare.compare(bases[0], cands[0])
+        if inst.noise is not None:
+            # The noise the old Comparison was decided with: over the same other replays of the base's
+            # model (its base totals name their Scorecards), each read from the record.
+            was = (c.base_totals or {}).get("noise") or {}
+            others = [st.scorecard(x) for x in was.get("scorecard_ids") or [] if st.rows("scorecard", scorecard_id=x)]
+            c2 = inst.noise(c2, bases[0], others, cands[0], runs=was.get("runs"))
         st.write_comparison(c2)
         steps.append(Step("comparison", c2, c.id))
         for t, did in st.children(c.id):

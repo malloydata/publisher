@@ -124,7 +124,8 @@ class NoComparison(unittest.TestCase):
 
     def test_every_other_rule_is_unread(self):
         d = decide.without_comparison(decide.SEARCH_RULE, None, ["q"], "cd-1", "the pair was refused")
-        self.assertEqual((d.result, [x["held"] for x in d.conditions]), ("undecided", [None] * 4))
+        self.assertEqual((d.result, [x["held"] for x in d.conditions]),
+                         ("undecided", [None] * len(decide.SEARCH_RULE["conditions"])))
         self.assertEqual(decide.reason_code(d), "every_item_judged")
 
 

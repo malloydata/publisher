@@ -82,8 +82,15 @@ def subject_of_run(meta: dict) -> values.Subject:
 
 
 def rehash(w: values.Workload) -> tuple[bool, str]:
-    """(unchanged, the version now) of the file the workload was pinned from."""
-    now = workload_sha(pathlib.Path(w.set_dir))
+    """(unchanged, the version now) of the file the workload was pinned from.
+    A Workload pinned from a finished replay (workload_of_run: its `set_dir`
+    is the run's folder) is the queries that replay ran, which cannot move:
+    it is unchanged. So a replay R recorded can be scored again from the
+    record (box.py score, box.py redo)."""
+    where = pathlib.Path(w.set_dir)
+    if where.is_dir() or (not where.is_file() and str(w.version).startswith("run:")):
+        return True, w.version
+    now = workload_sha(where)
     return now == w.version, now
 
 

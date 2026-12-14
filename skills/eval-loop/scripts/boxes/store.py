@@ -610,12 +610,14 @@ class Store:
                   **({"searches_from": whose[x["qid"]]} if x["qid"] in whose and x["request_json"] != "null"
                      else {})}
                  for x in self.rows("measurement_item", run_id=r["run_id"])]
-        return values.Measurement(instrument=r["instrument"], workload_id=r["workload_id"],
-                                  subject_id=r["subject_id"], search_mode=r["retrieval_mode"],
-                                  started_at=r["started_at"], ended_at=r["ended_at"],
-                                  finished=r["status"] == "complete", items=items,
-                                  settings=json.loads(r["settings_json"]) if r.get("settings_json") else {},
-                                  finishes=r.get("finishes") or "")
+        # Read by its id, it keeps it: R's row holds the run's own status and end time over the value's.
+        return values.read_as(values.Measurement(
+            instrument=r["instrument"], workload_id=r["workload_id"],
+            subject_id=r["subject_id"], search_mode=r["retrieval_mode"],
+            started_at=r["started_at"], ended_at=r["ended_at"],
+            finished=r["status"] == "complete", items=items,
+            settings=json.loads(r["settings_json"]) if r.get("settings_json") else {},
+            finishes=r.get("finishes") or ""), r.get("measurement_id") or "")
 
     def scorecard(self, sid: str) -> values.Scorecard:
         r = self.one("scorecard", "scorecard", scorecard_id=sid)

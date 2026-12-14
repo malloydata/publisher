@@ -31,6 +31,7 @@ The latency instruments (reference/boxes.md, "The replay and the simulation"):
                            --option <name> [--aim <qid> ...]
   python3 box.py score     --instrument simulation --record <dir> --measurement <base measurement id>
                            [--candidate <candidate-id>] [--set <set>]
+  python3 box.py compare   --record <dir> --base <scorecard> --candidate <scorecard> [--noise <scorecard> ...]
   python3 box.py decide    --record <dir> --comparison <id> --candidate <id>
                            [--latency-band <fraction>] [--min-delta-ms <ms>]
 
@@ -276,8 +277,16 @@ def cmd_compare(a: argparse.Namespace) -> int:
         print(f"Refused: the {base.instrument} instrument compares one scorecard a side.\n"
               f"Fix: name one --base and one --candidate.")
         return 1
+    others = [st.scorecard(x) for x in a.noise or []]
+    if others and inst.noise is None:
+        print(f"Refused: the {base.instrument} instrument measures no noise, so --noise names nothing it reads.\n"
+              f"Fix: leave --noise out.")
+        return 1
     try:
         c = compare_box.pool(bases, cands) if inst.pooled else compare_box.compare(base, cand)
+        if inst.noise is not None:
+            # What each item moved with nothing changed, as R attaches it before it decides a confirm.
+            c = inst.noise(c, base, others, cand)
     except compare_box.CompareRefused as e:
         print(e)
         return 1
@@ -506,6 +515,10 @@ def main(argv: list[str] | None = None) -> int:
     x = p("compare")
     x.add_argument("--base", required=True, action="append", help="repeat to pool tries (answer)")
     x.add_argument("--candidate", required=True, action="append", help="repeat to pool tries (answer)")
+    x.add_argument("--noise", action="append", metavar="SCORECARD",
+                   help="replay: another replay of the base's unchanged model, scored against its own rows; "
+                        "repeat. Each query's noise is its move across them and the base, and across the timed "
+                        "calls of the base and the candidate, as R measure --confirm measures it")
     x = p("decide")
     x.add_argument("--comparison", required=True)
     x.add_argument("--candidate", required=True)
