@@ -616,6 +616,11 @@ function servesTablesFromItsSandbox(pkg: Package): boolean {
    return connections === null || connections.has(PACKAGE_SANDBOX_CONNECTION);
 }
 
+/** A version's key in the host-owned sets (hostOwnedVersionKeys). */
+function hostOwnedKey(packageName: string, versionId: string): string {
+   return `${packageName}@${versionId}`;
+}
+
 /** A version's key in the build registry (registerVersionBuild). */
 function versionBuildKey(packageName: string, versionId: string): string {
    return `${packageName}@${versionId}`;
@@ -5934,8 +5939,8 @@ export class Environment {
 
    /** Forget that a host owns `versionId`: a version published again starts unmarked. */
    private forgetHostMark(packageName: string, versionId: string): void {
-      this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
-      this.hostOwnedUnrecorded.delete(`${packageName}@${versionId}`);
+      this.hostOwnedVersionKeys.delete(hostOwnedKey(packageName, versionId));
+      this.hostOwnedUnrecorded.delete(hostOwnedKey(packageName, versionId));
    }
 
    /**
@@ -5952,7 +5957,7 @@ export class Environment {
    ): Promise<void> {
       const versions = this.versionService;
       if (!versions) return;
-      const key = `${packageName}@${versionId}`;
+      const key = hostOwnedKey(packageName, versionId);
       try {
          await versions.markHostOwned(packageName, versionId);
          this.hostOwnedUnrecorded.delete(key);
@@ -5978,7 +5983,7 @@ export class Environment {
       const versionId = pkg.getVersionId();
       const mz = pkg.materialization();
       if (versionId === undefined) return;
-      const key = `${pkg.getPackageName()}@${versionId}`;
+      const key = hostOwnedKey(pkg.getPackageName(), versionId);
       if (mz.isHostOwned() && !this.hostOwnedUnrecorded.has(key)) return;
       mz.markHostOwned();
       this.hostOwnedVersionKeys.add(key);
@@ -6000,7 +6005,7 @@ export class Environment {
       if (!versions) return;
       await this.trackPackageLoad(packageName, () =>
          versions.withVersionLock(packageName, versionId, async () => {
-            this.hostOwnedVersionKeys.add(`${packageName}@${versionId}`);
+            this.hostOwnedVersionKeys.add(hostOwnedKey(packageName, versionId));
             const loaded = versions.cache.peek(packageName, versionId);
             // Strict: a run whose host mark is not on the row fails before
             // it commits, rather than leave tables a restart would bind
@@ -6052,7 +6057,7 @@ export class Environment {
          pkg.materialization().isHostOwned() ||
          (versionId !== undefined &&
             this.hostOwnedVersionKeys.has(
-               `${pkg.getPackageName()}@${versionId}`,
+               hostOwnedKey(pkg.getPackageName(), versionId),
             ))
       );
    }

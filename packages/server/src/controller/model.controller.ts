@@ -9,6 +9,7 @@ import { withAnnotationFacts } from "../service/annotation_facts";
 import { lockedForCaller } from "../service/discovery_lock";
 import { isUnconditionalDenyAuthorize } from "../service/entities/access_gates";
 import { malloyIdentifiers } from "../service/query_text";
+import { parseSourceID } from "../service/source_identity";
 import type { GivenValue } from "@malloydata/malloy";
 import type { VersionRef } from "../service/identity";
 import type { Model } from "../service/model";
@@ -166,9 +167,11 @@ function modelDefWithout(
               const entry = (
                  value as { entry?: { name?: unknown; as?: unknown } }
               )?.entry;
-              const names = [key.split("@")[0], entry?.name, entry?.as].filter(
-                 (n): n is string => typeof n === "string",
-              );
+              const names = [
+                 parseSourceID(key)?.name ?? key,
+                 entry?.name,
+                 entry?.as,
+              ].filter((n): n is string => typeof n === "string");
               return !names.some((n) => hidden.has(n));
            }),
         )
