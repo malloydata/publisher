@@ -65,8 +65,23 @@ commands among them are exempt, so `R status && cat held-out/cases.jsonl`
 is a read. `cd held-out` names the sealed folder as a bare word and counts. The report
 never prints a golden: it names the file, the line and the tool call.
 
+**Text a command only writes is not a place read.** The body of a
+here-document fed to `cat` or `tee` (`cat > notes.md <<'EOF' ... EOF`) is
+left out before anything is checked, because that command opens nothing its
+text names. This is the one thing that changed on 2026-12-14: until then
+every line of such a body was checked as a command, so notes that held the
+sealed folder's name voided a run that had read nothing (paid run 9). It is
+narrow on purpose (`without_written_text` holds the rule): the body still
+counts when it is fed to anything else (`python3 - <<EOF`, `bash <<EOF`,
+`sh`, `node`, any command not proven to only write), when the command is
+piped on or sits in a substitution, when an unquoted body holds `$(` or a
+backtick, when the file written is named again in the same command (it may
+be run there), or when the end line is missing. The command's own line is
+checked as before. Every other rule here is as strict as it was.
+
 What it cannot catch: a script that reads a golden and prints something
-derived from it, or a copy of the sealed folder made under another name. On a laptop the conductor and the
+derived from it (written with the Write tool or a here-document, and run by
+a later command), or a copy of the sealed folder made under another name. On a laptop the conductor and the
 scripts run as one user, so the seal is a separate folder and this check,
 not a file permission. A hosted transcript is mirrored only up to 50 MiB,
 so run this on the machine the agent ran on.
@@ -168,12 +183,10 @@ def wrapper_vars(cmd: str) -> str:
     return cmd
 
 
-def shell_parts(cmd: str) -> list[str]:
-    """A shell command split into the commands it runs: on `;`, `&&`, `||`,
-    `|`, `&` and newlines outside quotes. `R status && cat held-out/x` is two
-    commands, and only the first is a harness command. A variable the
-    command sets to a harness wrapper reads as its path (`wrapper_vars`)."""
-    cmd = wrapper_vars(cmd)
+def shell_split(cmd: str) -> list[tuple[str, str]]:
+    """A shell command split into the commands it runs, each with the
+    separator that ended it: `;`, `&&`, `||`, `|`, `&` or a newline, outside
+    quotes ("" for the last)."""
     parts, cur, quote, i = [], [], None, 0
     while i < len(cmd):
         ch = cmd[i]
@@ -191,15 +204,157 @@ def shell_parts(cmd: str) -> list[str]:
             cur += [ch, cmd[i + 1]]
             i += 1
         elif ch in ";|&\n":
-            parts.append("".join(cur))
-            cur = []
+            sep = ch
             while i + 1 < len(cmd) and cmd[i + 1] in "|&":
                 i += 1
+                sep += cmd[i]
+            parts.append(("".join(cur), sep))
+            cur = []
         else:
             cur.append(ch)
         i += 1
-    parts.append("".join(cur))
-    return [p.strip() for p in parts if p.strip()]
+    parts.append(("".join(cur), ""))
+    return parts
+
+
+def shell_parts(cmd: str) -> list[str]:
+    """A shell command split into the commands it runs: on `;`, `&&`, `||`,
+    `|`, `&` and newlines outside quotes. `R status && cat held-out/x` is two
+    commands, and only the first is a harness command. A variable the
+    command sets to a harness wrapper reads as its path (`wrapper_vars`).
+    The text a command only writes out is not a command and is left out
+    (`without_written_text`)."""
+    return [p.strip() for p, _ in shell_split(without_written_text(wrapper_vars(cmd))) if p.strip()]
+
+
+# `<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`, `<<\WORD`: a here-document. Not
+# `<<<`, a here-string.
+_HEREDOC = re.compile(r"""<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?)([A-Za-z_][\w.-]*))""")
+# The commands that copy what they are fed to a file or to the screen, and can
+# open nothing it names. Every other command may read what its input says.
+ONLY_WRITES = {"cat", "tee"}
+# Anything on the command's own line that could hand the text to another
+# program: a pipe is checked apart.
+_RUNS_SOMETHING = ("$(", "`", "<(", ">(")
+_REDIRECT_OUT = re.compile(r"^\d*(?:>>?\|?|&>>?)(.*)$")
+
+
+def _heredocs(line: str, quote: str | None) -> tuple[list[tuple[int, int, bool, str, bool]], str | None]:
+    """The here-documents one shell line opens outside quotes and comments:
+    (where `<<` starts, where its word ends, whether leading tabs are
+    stripped, the word that ends it, whether that word is quoted), and the
+    quote still open when the line ends."""
+    found, i = [], 0
+    while i < len(line):
+        ch = line[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "\\":
+            i += 1
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t;&|("):
+            break  # a comment: the rest of the line runs nothing
+        elif line.startswith("<<", i) and not line.startswith("<<<", i) and (i == 0 or line[i - 1] != "<"):
+            m = _HEREDOC.match(line, i)
+            if m:
+                word = m[2] or m[3] or m[5]
+                found.append((i, m.end(), bool(m[1]), word, bool(m[2] or m[3] or m[4])))
+                i = m.end() - 1
+        i += 1
+    return found, quote
+
+
+def _only_written(line: str, start: int, end: int, quoted: bool, body: list[str], outside: str) -> bool:
+    """Whether the here-document `line` opens at `start` is only written out:
+    see `without_written_text` for the rule. `outside` is the whole command
+    less this here-document's text."""
+    import shlex
+    if any(x in line for x in _RUNS_SOMETHING):
+        return False
+    if not quoted and any("$(" in b or "`" in b for b in body):
+        return False  # an unquoted here-document runs the commands its text holds
+    # The one command on the line that is fed the text, and what follows it.
+    at, segment, sep = 0, None, ""
+    for part, s in shell_split(line):
+        if at <= start < at + len(part) + 1:
+            segment, sep = (line[at:start] + " " + line[end:at + len(part)]), s
+            break
+        at += len(part) + len(s)
+    if segment is None or sep.startswith("|") and sep != "||":
+        return False  # piped on: the next command reads it
+    try:
+        words = shlex.split(segment, comments=True)
+    except ValueError:
+        return False
+    plain, targets, k = [], [], 0
+    while k < len(words):
+        m = _REDIRECT_OUT.match(words[k])
+        if m:
+            if not m[1]:
+                k += 1
+            targets.append(m[1] or (words[k] if k < len(words) else ""))
+        elif words[k] in ("<", "0<"):
+            k += 1
+        else:
+            plain.append(words[k])
+        k += 1
+    if not plain or pathlib.PurePath(plain[0]).name not in ONLY_WRITES:
+        return False
+    if pathlib.PurePath(plain[0]).name == "tee":
+        targets += [w for w in plain[1:] if not w.startswith("-")]
+    # A file written here and named again in the same command may be run there.
+    names = [pathlib.PurePath(t).name for t in targets]
+    return all(n and outside.count(n) == 1 for n in names)
+
+
+def without_written_text(cmd: str) -> str:
+    """`cmd` without the body of each here-document that a command only
+    writes out. That body is text the agent wrote, not a place it read:
+    `cat > notes.md <<'EOF' ... EOF` opens nothing its text names, however
+    many paths the text holds. The body is left out only when all of this
+    holds, and counts like any other command text otherwise:
+
+    - the command it is fed to is `cat` or `tee` (ONLY_WRITES), as the first
+      word of its command. `python3 - <<EOF`, `bash <<EOF`, `sh`, `node`,
+      `sqlite3`, `xargs` and every other command may read what the text
+      names, so their text counts;
+    - that command is not piped on (`cat <<EOF | sh`), and its line holds no
+      `$(`, backtick, `<(` or `>(`;
+    - the end word is quoted (`<<'EOF'`), or the text holds no `$(` and no
+      backtick: an unquoted here-document runs the commands in its text;
+    - the file it writes is not named again in the same command (`cat > x.py
+      <<'EOF' ... EOF` and then `python3 x.py` runs the text);
+    - the line opens one here-document, and its end line is found.
+
+    The command's own line is still checked whole, so `cat > held-out/x
+    <<EOF` and `cat held-out/x - <<EOF` count. A script written this way and
+    run by a later command is not caught, as one written with the Write tool
+    is not (the module's "What it cannot catch")."""
+    lines = cmd.split("\n")
+    drop: set[int] = set()
+    quote, i = None, 0
+    while i < len(lines):
+        found, quote = _heredocs(lines[i], quote)
+        j, bodies = i + 1, []
+        for _, _, tabs, word, _ in found:
+            end = next((k for k in range(j, len(lines))
+                        if (lines[k].lstrip("\t") if tabs else lines[k]) == word), None)
+            if end is None:
+                return cmd  # no end line: nothing here is proven to be text
+            bodies.append((j, end))
+            j = end + 1
+        if len(found) == 1:
+            start, stop, _, _, quoted = found[0]
+            b0, b1 = bodies[0]
+            outside = "\n".join(x for k, x in enumerate(lines) if not b0 <= k <= b1)
+            if _only_written(lines[i], start, stop, quoted, lines[b0:b1], outside):
+                drop.update(range(b0, b1 + 1))
+        i = j
+    return "\n".join(x for k, x in enumerate(lines) if k not in drop)
 
 
 def bare_sealed(part: str) -> bool:

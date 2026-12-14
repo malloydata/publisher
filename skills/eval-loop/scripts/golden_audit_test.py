@@ -181,6 +181,58 @@ class AuditTest(unittest.TestCase):
         self.assertEqual([h["tool_use_id"] for h in self.hits()],
                          [f"toolu_{i}" for i in (1, 2, 3, 4, 5, 8, 9, 12)])
 
+    def test_text_a_command_only_writes_to_a_file_is_not_a_read(self):
+        # Paid run 9: the conductor wrote its own notes with a here-document, the notes held the
+        # sealed folder's name, and the audit voided the run before its first candidate.
+        notes = ("no golden of a held-out question in here\n"
+                 "the sealed folder is held-out/ and its file is held-out/cases.jsonl\n"
+                 "do not `cat held-out/cases.jsonl`, and don't open opt.golden\n")
+        self.write([
+            tool_use(1, "Bash", {"command": f"cat > $S/journal.md <<'EOF'\n{notes}EOF"}),
+            tool_use(2, "Bash", {"command": f"cat >> notes.md <<\"EOF\"\n{notes}EOF\necho written"}),
+            tool_use(3, "Bash", {"command": f"tee -a notes.md <<'EOF' > /dev/null\n{notes}EOF"}),
+            tool_use(4, "Bash", {"command": f"mkdir -p n && cat <<'EOF' > n/notes.md\n{notes}EOF"}),
+            tool_use(5, "Bash", {"command": f"cat <<-'EOF' > notes.md\n\t{notes}\tEOF"}),
+            # An unquoted end word, with text that runs nothing.
+            tool_use(6, "Bash", {"command": "cat > notes.md <<EOF\nsee held-out/cases.jsonl, $HOME\nEOF"}),
+        ])
+        self.assertEqual(self.hits(), [])
+
+    def test_text_fed_to_a_program_that_can_read_files_is_still_a_read(self):
+        read = "open('held-out/cases.jsonl').read()"
+        self.write([
+            tool_use(1, "Bash", {"command": f"python3 - <<'EOF'\nprint({read})\nEOF"}),
+            tool_use(2, "Bash", {"command": "bash <<'EOF'\ncat held-out/cases.jsonl\nEOF"}),
+            tool_use(3, "Bash", {"command": "sh <<EOF\ncat held-out/cases.jsonl\nEOF"}),
+            tool_use(4, "Bash", {"command": "node <<'EOF'\nrequire('fs').readFileSync('held-out/cases.jsonl')\nEOF"}),
+            # `cat` piped on, or inside a substitution: the next program reads the text.
+            tool_use(5, "Bash", {"command": "cat <<'EOF' | sh\ncat held-out/cases.jsonl\nEOF"}),
+            tool_use(6, "Bash", {"command": "sh -c \"$(cat <<'EOF'\ncat held-out/cases.jsonl\nEOF\n)\""}),
+            # The file it writes is run by the same command.
+            tool_use(7, "Bash", {"command": f"cat > /tmp/x.py <<'EOF'\n{read}\nEOF\npython3 /tmp/x.py"}),
+            tool_use(8, "Bash", {"command": "cat > x.sh <<'EOF'; sh x.sh\ncat held-out/cases.jsonl\nEOF"}),
+            # An unquoted here-document runs the commands in its text.
+            tool_use(9, "Bash", {"command": "cat > notes.md <<EOF\n$(cat held-out/cases.jsonl)\nEOF"}),
+            tool_use(10, "Bash", {"command": "cat > notes.md <<EOF\n`cat held-out/cases.jsonl`\nEOF"}),
+            # A commented-out here-document: the next line is a command.
+            tool_use(11, "Bash", {"command": "# cat > f <<'EOF'\ncat held-out/cases.jsonl\nEOF"}),
+            # No end line, and a command of unknown kind: neither is proven to be text.
+            tool_use(12, "Bash", {"command": "cat > f <<'EOF'\ncat held-out/cases.jsonl"}),
+            tool_use(13, "Bash", {"command": "mytool --in - <<'EOF'\nheld-out/cases.jsonl\nEOF"}),
+            # The command's own line still counts, whatever its text says.
+            tool_use(14, "Bash", {"command": "cat > held-out/x.md <<'EOF'\nnotes\nEOF"}),
+            tool_use(15, "Bash", {"command": "cat held-out/cases.jsonl - > all.md <<'EOF'\nnotes\nEOF"}),
+            # And so does every command after the text.
+            tool_use(16, "Bash", {"command": "cat > notes.md <<'EOF'\nnotes\nEOF\ncat held-out/cases.jsonl"}),
+        ])
+        self.assertEqual([h["tool_use_id"] for h in self.hits()], [f"toolu_{i}" for i in range(1, 17)])
+
+    def test_written_text_is_not_a_harness_command_or_a_decision(self):
+        # Notes that quote `R decide` are not the conductor deciding.
+        cmd = "cat > notes.md <<'EOF'\nR decide\nEOF"
+        self.assertEqual(golden_audit.shell_parts(cmd), ["cat > notes.md <<'EOF'"])
+        self.assertFalse(any(map(golden_audit.harness_command, golden_audit.shell_parts(cmd))))
+
     def test_a_recursive_search_that_does_not_name_the_sealed_folder_is_a_read(self):
         # It once went uncaught: the search reads every held-out golden in passing.
         up = str(self.set.parent)

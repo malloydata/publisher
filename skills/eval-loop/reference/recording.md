@@ -224,9 +224,21 @@ refuses, and `R end` refuses (exit 1) and ends the step as stopped with reason
   and `--show-values`. A shell line is checked one command at a time, split on
   `;`, `&&`, `||` and `|`; only `R`, `record.py` and `eval.py` commands are
   exempt, so `cd held-out` is a read.
-- **What it cannot catch**: a command that reads the sealed folder without
-  naming it (a recursive search of the set folder), or a script that prints
-  only something derived from a golden. **What it gets wrong**: a code search
-  naming a golden's file or column (`grep judge_reason *.py`) counts as a read.
+- **Text a command only writes is not a read** (changed 2026-12-14). The
+  body of a here-document fed to `cat` or `tee`, as in `cat > notes.md
+  <<'EOF' ... EOF`, is not checked: that command opens nothing its text
+  names. Before, each line of the body was checked as a command, so notes
+  that held the sealed folder's name voided a run that had read nothing.
+  The body still counts when it is fed to any other command (`python3 -
+  <<EOF`, `bash <<EOF`, `sh`, `node`), when the command is piped on, when an
+  unquoted body holds `$(` or a backtick, when the file it writes is named
+  again in the same command, or when its end line is missing. The command's
+  own line is checked as before, and no other rule changed. A file tool is
+  still the way to write notes: `echo held-out >> notes.md` counts.
+- **What it cannot catch**: a script that reads a golden and prints only
+  something derived from it, or a copy of the sealed folder under another
+  name. **What it gets wrong**: a code search naming a golden's file or
+  column (`grep judge_reason *.py`) counts as a read, and so does any other
+  command that names one of those places without opening it.
 - **On a remote machine**, run the audit there, in the same turn as `R end`,
   where the session's files are whole.
