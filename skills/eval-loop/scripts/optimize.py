@@ -37,9 +37,11 @@ rules, boxes/loop_rules.py): `--max-candidates` were tried; every working
 question passes; no open failure cluster is owned by the model or a package
 skill; or the conductor says nothing is worth trying. It stops the whole run
 early for two reasons: the budget (`--budget-usd`, checked before every
-step that spends), or a safety breach (a held-out golden read, another
-conductor holding the lock). Either way the run is ended and its rows are
-pushed, so the history shows why it stopped.
+step that spends), or a safety stop: a refusal of R's whose reason code is
+in record.SAFETY_REFUSALS (a held-out golden read, the golden audit unable
+to run, another conductor holding the lock, a lock that cannot be written).
+It reads the code, never the refusal's words. Either way the run is ended
+and its rows are pushed, so the history shows why it stopped.
 
 A candidate ends kept, dropped or undecided (boxes/decide_rules.py). It is
 undecided, never dropped, when the keep rule asks for reruns that R cannot
@@ -76,8 +78,6 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import record  # noqa: E402
 from boxes import loop_rules, propose_rules  # noqa: E402
 
-SAFETY = ("read a held-out golden", "another conductor holds", "key audit could not run")
-JUDGEMENT = "asks for your judgement"
 EXIT_DONE, EXIT_SAFETY, EXIT_BUDGET, EXIT_CANNOT, EXIT_REFUSED = 0, 1, 2, 3, 4
 
 
@@ -85,6 +85,12 @@ class Stop(Exception):
     def __init__(self, code: int, reason: str, why: str):
         super().__init__(why)
         self.code, self.reason = code, reason
+
+
+class Refusal(str):
+    """A refusal's words, with its reason code (record.Refused.reason): what
+    this command acts on is the code."""
+    reason = ""
 
 
 class Run:
@@ -97,25 +103,27 @@ class Run:
         self.log: list[str] = []
 
     def R(self, verb: str, *argv: str) -> int:
-        """One R verb. A refusal is raised as Stop when it is a safety breach
-        or the budget, and returned as the refusal text otherwise."""
+        """One R verb. A refusal is raised as Stop when it is a safety stop
+        (record.SAFETY_REFUSALS) or the budget, and raised as it is otherwise.
+        Which it is comes from the refusal's reason code, never its words."""
         try:
             return record.r_verb(self.ns, verb, *argv)
         except record.Refused as exc:
-            text = str(exc)
-            if any(w in text for w in SAFETY):
-                raise Stop(EXIT_SAFETY, "golden_read" if "held-out" in text else "refused", text) from exc
-            if "budget" in text and "budget_reached" in text:
-                raise Stop(EXIT_BUDGET, "budget_reached", text) from exc
+            if exc.reason in record.SAFETY_REFUSALS:
+                raise Stop(EXIT_SAFETY, exc.reason, str(exc)) from exc
+            if exc.reason == "budget_reached":
+                raise Stop(EXIT_BUDGET, "budget_reached", str(exc)) from exc
             raise
 
-    def try_R(self, verb: str, *argv: str) -> str | None:
-        """R, with a plain refusal returned as its text (None when it ran)."""
+    def try_R(self, verb: str, *argv: str) -> Refusal | None:
+        """R, with a plain refusal returned as its text and code (None when it ran)."""
         try:
             self.R(verb, *argv)
             return None
         except record.Refused as exc:
-            return str(exc)
+            got = Refusal(str(exc))
+            got.reason = exc.reason
+            return got
 
     def try_R_code(self, verb: str, *argv: str) -> str | None:
         """try_R, with a nonzero exit also returned as text."""
@@ -259,7 +267,7 @@ def decide(run: Run, cid: str) -> str:
             # can, so the candidate is undecided, never dropped for it.
             record.leave_undecided(run.ns, st, c, "reruns_not_served")
             return "undecided"
-        if refused and JUDGEMENT in refused:
+        if refused and refused.reason == "needs_reason":
             got = run.conductor("explain", {"candidate": cid, "message": refused, "show": record.show_report(run.ns, st)},
                                 f"{cid}-explain")
             if len(str(got.get("explain") or "").strip()) >= record.decide_rules.EXPLANATION_MIN_CHARS:
@@ -422,7 +430,7 @@ def candidates(run: Run, why_gate: list[str]) -> None:
             try:
                 check(run)
             except record.Refused as exc:
-                if propose_rules.UNREACHED_WORDS not in str(exc):
+                if exc.reason != propose_rules.SEARCH_REACH_GATE:
                     raise
                 # R measure stopped before the answer run, for free: the searches already sent do not reach a
                 # field the edit added. Nobody here can give a reason to go past it, so the edit is undone and

@@ -1347,11 +1347,46 @@ def measure_label(role: str, cand: int | None, check_n: int, side: str, slice_: 
             + (f" ({', '.join(parts)})" if parts else ""))
 
 
-class Refused(SystemExit):
-    """A verb refused: exit 1 with the reason and a Fix line."""
+# A refusal a script acts on carries a reason code, and the script reads the
+# code, never the words: words are rewritten, and a script that matched them
+# then lets the refusal through (optimize.py looked for "key audit could not
+# run" after R said "golden audit could not run", and a run whose last audit
+# failed exited 0).
+#
+# SAFETY_REFUSALS: the ones an unattended run must stop for and report as a
+# safety stop (optimize.EXIT_SAFETY). A refusal whose words name a safety
+# matter (SAFETY_WORDS) must carry one of these codes (record_test
+# RefusalCodeTest), and each is raised through R's own code in
+# optimize_test SafetyStopTest. Add a code here, its words to SAFETY_WORDS
+# when they are new, and its case to that test.
+SAFETY_REFUSALS = {
+    "golden_read": "the golden audit found a call that named a place a held-out golden is kept: the run is void",
+    "golden_audit_failed": "the golden audit could not run, so nothing shows the held-out goldens were left alone",
+    "lock_held": "another conductor holds the run's lock",
+    "lock_unwritable": "the run's lock could not be written, so nothing keeps a second conductor out",
+}
+SAFETY_WORDS = ("held-out golden", "golden audit", "run is void", "conductor holds", "the lock")
+# The other codes a script reads: the budget (a step's stop reason), the keep
+# rule asking for a written reason (decide_rules.REASONS), and each gate a
+# reason may pass (CANDIDATE_GATES), which a refusal at that gate carries.
+REFUSAL_CODES = {**SAFETY_REFUSALS,
+                 "budget_reached": "the step would pass the run's budget",
+                 "needs_reason": "the keep rule asks for a written reason before it keeps the edit",
+                 **{g: "a gate a reason may pass" for g in CANDIDATE_GATES}}
 
-    def __init__(self, why: str, fix: str):
-        super().__init__(f"Refused: {why}\nFix: {fix}")
+
+class Refused(SystemExit):
+    """A verb refused: exit 1 with the reason and a Fix line. `reason` is its
+    reason code (REFUSAL_CODES) when a script acts on this refusal; it is the
+    last line of the message too, for a script that runs R as a command.
+    (SystemExit's own `code` is the message, so the code is not named that.)"""
+
+    def __init__(self, why: str, fix: str, reason: str = ""):
+        if reason and reason not in REFUSAL_CODES:
+            raise ValueError(f"Invalid refusal reason code {reason!r}: expected one of record.REFUSAL_CODES. "
+                             f"Fix: add it to the list, with its test, or use one that is there.")
+        super().__init__(f"Refused: {why}\nFix: {fix}" + (f"\nReason code: {reason}" if reason else ""))
+        self.reason = reason
 
 
 def columns(table: str) -> list[str]:
@@ -2432,7 +2467,7 @@ def lock_refusal(held: list[tuple[pathlib.Path, dict]], verb: str = "") -> Refus
                    f"{lk.get('workflow') or 'not begun'}, out folder {lk.get('out')}, last active {mins} min ago; "
                    f"lock in {place}). Two conductors in one run or worktree build the same thing twice.",
                    f"{agent}let it finish; if it is gone, R unlock --force (the lock also expires after "
-                   f"{LOCK_TTL_S // 3600} hours without an R command)")
+                   f"{LOCK_TTL_S // 3600} hours without an R command)", reason="lock_held")
 
 
 def take_lock(a, wf: str | None) -> None:
@@ -2474,7 +2509,8 @@ def take_lock(a, wf: str | None) -> None:
                 if place == pathlib.Path(a.out):
                     # The out folder's lock is the one every R command checks.
                     raise Refused(f"could not write the lock in {place}: {exc}.",
-                                  "make the out folder writable, then run the command again") from exc
+                                  "make the out folder writable, then run the command again",
+                                  reason="lock_unwritable") from exc
                 print(f"# could not write the lock in {place}: {exc}", file=sys.stderr)
     except Refused:
         # Refused part way: give back what this call took, so a conductor that
@@ -3523,8 +3559,8 @@ def cmd_end(a) -> int:
     if strong:
         raise void_refusal(a, st, "The step is ended as stopped, golden_read.")
     if unaudited:
-        raise Refused(f"the golden audit could not run, so nothing shows this run left the held-out goldens alone: "
-                      f"{unaudited} The step is ended as stopped, golden_audit_failed.", unaudited.fix)
+        raise audit_refusal(unaudited, "nothing shows this run left the held-out goldens alone",
+                            "The step is ended as stopped, golden_audit_failed.")
     if step["task"] == "improve-quality":
         store_overfit(a, st)
         store_unstable(a, st)
@@ -3911,7 +3947,14 @@ def void_refusal(a, st: State, then: str) -> Refused:
     the run is void, and what does not happen (`then`). Its fix is the one thing to do next."""
     v = void_of(a, st) or {}
     return Refused(f"this run is void: {v.get('found') or 'the golden audit found a hit'}, and {AUDIT_COUNTS}. "
-                   f"{then}", void_next(a, st))
+                   f"{then}", void_next(a, st), reason="golden_read")
+
+
+def audit_refusal(exc: Exception, so: str, then: str = "") -> Refused:
+    """The one refusal when the golden audit cannot run (AuditUnavailable), from every command that audits:
+    what does not happen (`so`), why the audit could not run, and its fix."""
+    return Refused(f"the golden audit could not run, so {so}: {exc}" + (f" {then}" if then else ""),
+                   getattr(exc, "fix", ""), reason="golden_audit_failed")
 
 
 def void_next(a, st: State) -> str:
@@ -3945,8 +3988,7 @@ def audit_first(a) -> None:
     try:
         strong = golden_audit_gate(a, st)
     except AuditUnavailable as exc:
-        raise Refused(f"the golden audit could not run, so nothing that costs money starts: {exc} {then}",
-                      exc.fix) from exc
+        raise audit_refusal(exc, "nothing that costs money starts", then) from exc
     if strong:
         raise void_refusal(a, st, then)
 
@@ -5195,7 +5237,8 @@ def budget_refusal(a, st: State, need: float, what: str) -> None:
     left = float(b) - spent_usd(a, st)
     if need > left:
         raise Refused(f"{what} would cost about ${need:.2f}, and the run's budget has ${max(left, 0):.2f} left "
-                      f"(${float(b):.2f} in all).", "R end --status stopped --reason budget_reached")
+                      f"(${float(b):.2f} in all).", "R end --status stopped --reason budget_reached",
+                      reason="budget_reached")
 
 
 def with_cap(a, words: list[str], questions: int) -> list[str]:
@@ -9513,7 +9556,7 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
         try:
             return golden_audit_gate(a, st)
         except AuditUnavailable as exc:
-            raise Refused(f"the golden audit could not run, so no candidate is opened: {exc}", exc.fix) from exc
+            raise audit_refusal(exc, "no candidate is opened") from exc
     got = propose_rules.check_candidate(
         targets=targets, splits=case_splits(a.set_dir), findings=findings, diff=diff,
         leaks_of=lambda d: propose_rules.leaks(d, a.set_dir), rejected=rejected_edits(a), golden_read=read,
@@ -9601,7 +9644,7 @@ def cmd_decide(a) -> int:
     try:
         read = golden_audit_gate(a, st)
     except AuditUnavailable as exc:
-        raise Refused(f"the golden audit could not run, so no candidate is decided: {exc}", exc.fix) from exc
+        raise audit_refusal(exc, "no candidate is decided") from exc
     if read:
         raise void_refusal(a, st, "No candidate is decided.")
     oc = st.open_candidate()
@@ -9697,7 +9740,7 @@ def cmd_decide(a) -> int:
                       "(never their answers: that reads a held-out golden), then either R decide --explain "
                       "\"<what changed in behaviour, and why the gains outweigh the losses; with a lot of movement, "
                       "each lost question by its id>\", or R reject "
-                      "--reason trade when it only reshuffles which questions pass")
+                      "--reason trade when it only reshuffles which questions pass", reason="needs_reason")
     if rc in (0, 1, 5):
         siblings(a, st, c)
     aside = set_aside_findings(a, st, c, base, r)
@@ -11900,7 +11943,8 @@ def past_gate(a, gate: str, said: str, fix: str, kept: str = "") -> None:
     other's, and nothing said so)."""
     if not why_given(a):
         raise Refused(f"{said} {kept or 'Nothing is recorded.'}",
-                      f'{fix}; or, with a strong reason to go ahead, --why "<the reason>", stored on the row')
+                      f'{fix}; or, with a strong reason to go ahead, --why "<the reason>", stored on the row',
+                      reason=gate if gate in REFUSAL_CODES else "")
     earlier = list(getattr(a, "gates_passed", None) or [])
     a.gates_passed = [*earlier, gate]
     print(f"# going past a gate ({GATE_WORDS[gate]}): {said} Your reason is stored: {why_given(a)}"

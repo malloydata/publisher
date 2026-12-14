@@ -251,6 +251,11 @@ before its first candidate.
   `2>/dev/null`), then the command again. With no transcript at all (another
   agent CLI, a hosted conductor), nothing is refused: the step ends with
   `golden_audit_skipped` and the audit file says `{"skipped": true, ...}`.
+- **A script reads the code, not the words.** A refusal a script acts on
+  ends with a line `Reason code: <code>`. The ones an unattended run stops
+  for as a safety stop are one list, `SAFETY_REFUSALS` in `record.py`:
+  `golden_read`, `golden_audit_failed`, `lock_held` (another conductor holds
+  the lock) and `lock_unwritable`. `eval.py optimize` exits 1 on each.
 - **A sub-agent's calls are its own** and are not audited; its reply is not
   scanned.
 - **A golden read voids the session.** The read stays in the transcript, so a

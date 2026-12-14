@@ -333,8 +333,10 @@ class SearchBeforeAnswersOptimizeTest(SearchOptimizeBase):
         def check(run, *select):
             if not raised and run.st().open_candidate():  # the answer edit's check, not the base's
                 raised.append(len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]))
+                # As R measure's gate raises it (record.past_gate): read by its reason code, not its words.
                 raise record.Refused(f"c, before its answer run: {propose_rules.UNREACHED_WORDS}. q2: "
-                                     f"dimension:s:season did not come back.", "make those words reach the field")
+                                     f"dimension:s:season did not come back.", "make those words reach the field",
+                                     reason=propose_rules.SEARCH_REACH_GATE)
             return real(run, *select)
         with mock.patch.object(optimize, "check", check):
             self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
@@ -690,6 +692,103 @@ class OptimizeTest(OptimizeBase):
         record.call = call
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         self.assertEqual(self.state()["checks"]["1"]["verdict"], "VALID")
+
+
+class SafetyStopTest(OptimizeBase):
+    """P2-e: the unattended run stops for safety by a refusal's code, never its words. Each refusal of
+    record.SAFETY_REFUSALS is raised here through R's own code, and the run returns its safety exit."""
+
+    def stopped_for(self, code: str, started: bool = True):
+        self.assertEqual(self.rc, optimize.EXIT_SAFETY, self.err)
+        if started:
+            summary = json.loads((self.out / "optimize.json").read_text())
+            self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, code))
+        self.seen.add(code)
+
+    def another_conductor(self):
+        (self.out / record.LOCK_NAME).write_text(json.dumps(
+            {"holder": "conductor-2", "workflow": "w", "out": str(self.out), "at": record.now(), "pid": 1}))
+
+    def no_audit(self, verbs: tuple[str, ...]):
+        """The golden audit cannot find the conductor's transcript, at each of these verbs."""
+        from boxes import propose_rules
+        real = record.golden_audit_gate
+
+        def gate(a, st):
+            if a.command in verbs:
+                raise propose_rules.AuditUnavailable("the conductor's transcript is not among those searched.",
+                                                     "pass --transcript")
+            return real(a, st)
+        return mock.patch.object(record, "golden_audit_gate", gate)
+
+    def test_every_safety_refusal_stops_the_run_with_the_safety_exit(self):
+        self.seen: set[str] = set()
+        # A held-out golden was read: the audit at R candidate finds the conductor's call.
+        self.read_held_out = True
+        self.rc = self.optimize()
+        self.stopped_for("golden_read")
+        self.read_held_out = False
+        # The audit could not run, before anything is paid for.
+        self.fake.calls.clear()
+        with self.no_audit(("measure",)):
+            self.rc = self.optimize()
+        self.stopped_for("golden_audit_failed")
+        self.assertFalse([w for w in self.fake.calls if w[:2] == ["EVAL", "run"]])
+        # Another conductor holds the lock when the run begins: it cannot start.
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.another_conductor()
+        self.rc = self.optimize()
+        self.stopped_for("lock_held", started=False)
+        self.assertIn("another conductor holds this run's lock: conductor-2", self.err)
+        (self.out / record.LOCK_NAME).unlink()
+        # The lock cannot be written: nothing keeps a second conductor out.
+        (self.out / record.LOCK_NAME).mkdir()
+        self.rc = self.optimize()
+        self.stopped_for("lock_unwritable", started=False)
+        (self.out / record.LOCK_NAME).rmdir()
+        # Every code of the list was raised here: a new one needs its case above.
+        self.assertEqual(self.seen, set(record.SAFETY_REFUSALS))
+
+    def test_an_audit_that_cannot_run_when_the_run_ends_is_a_safety_stop(self):
+        """The reviewer's case: only the final audit fails. The run matched words R no longer printed
+        ("key audit could not run"), so it exited 0."""
+        self.seen = set()
+        with self.no_audit(("end",)):
+            self.rc = self.optimize()
+        self.stopped_for("golden_audit_failed")
+        self.assertIn("the golden audit could not run", self.err)
+
+    def test_another_conductor_taking_the_lock_mid_run_is_a_safety_stop(self):
+        self.seen = set()
+        real = self.agent
+
+        def agent(words):
+            self.another_conductor()  # while the conductor's call runs
+            return real(words)
+        record.run_agent = agent
+        self.rc = self.optimize()
+        self.stopped_for("lock_held")
+
+    def test_the_budget_and_the_judgement_are_read_by_code_too(self):
+        st = record.State()
+        st.update(budget_usd=1.0)
+        a = record_test.argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        with self.assertRaises(record.Refused) as e:
+            record.budget_refusal(a, st, 5.0, "a check")
+        self.assertEqual(e.exception.reason, "budget_reached")
+        self.assertIn("Reason code: budget_reached", str(e.exception))
+        run = optimize.Run(record_test.argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work,
+                                                          env_file=None, budget_usd=1.0))
+        with mock.patch.object(record, "r_verb", side_effect=e.exception):
+            with self.assertRaises(optimize.Stop) as stop:
+                run.R("measure")
+        self.assertEqual((stop.exception.code, stop.exception.reason), (optimize.EXIT_BUDGET, "budget_reached"))
+        # Words alone stop nothing: a refusal that only talks like a safety stop is an ordinary refusal.
+        talk = record.Refused("another conductor holds this run's lock, read a held-out golden, budget "
+                              "budget_reached, asks for your judgement.", "nothing")
+        with mock.patch.object(record, "r_verb", side_effect=talk):
+            got = run.try_R("decide")
+        self.assertEqual(got.reason, "")
 
 
 class GitOptimizeTest(OptimizeBase):

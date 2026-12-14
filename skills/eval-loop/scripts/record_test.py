@@ -2879,6 +2879,8 @@ class SearchFirstTest(Base):
             self.assertIn("For a field the edit added: add the words to its #(doc)", said)
             self.assertIn("For a field the model already had:", said)
             self.assertIn("No answer run was started and nothing was paid.", said)
+            # A script reads this refusal by its reason code (eval.py optimize undoes the edit for free).
+            self.assertTrue(said.endswith("Reason code: search_unreached"), said[-80:])
             self.assertIn('--why "<the reason>"', said)
             # Nothing was paid for, and no half-measured check is left behind.
             self.assertEqual(len(self.answer_runs()), paid)
@@ -8446,6 +8448,7 @@ class JudgementTest(Base):
         msg = self.refused("decide")
         self.assertIn("asks for your judgement", msg)
         self.assertIn("a lot of movement", msg)
+        self.assertTrue(msg.endswith("Reason code: needs_reason"), msg[-80:])
         # The owner's ruling Q1: every question gained and lost is handed over.
         self.assertIn("l198", msg)
         self.assertNotIn("and 179 more", msg)
@@ -9903,6 +9906,55 @@ class RefusalMessageTest(unittest.TestCase):
         self.assertIsNotNone(record.inherited_filter_reason(self.DENIED))
 
 
+
+
+class RefusalCodeTest(unittest.TestCase):
+    """P2-e: a refusal a script acts on carries a code. One whose words name a safety matter
+    (record.SAFETY_WORDS) must carry a code of record.SAFETY_REFUSALS, so an unattended run stops for it
+    whatever its words become."""
+
+    def refusals(self):
+        """Every `Refused(...)` in record.py: (line, the literal text of its reason, its code or None)."""
+        import ast
+        tree = ast.parse((HERE / "record.py").read_text())
+        consts = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign)
+                  and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)
+                  for t in n.targets if isinstance(t, ast.Name)}
+
+        def text(node) -> str:
+            # The words written in the call: string constants, and module constants named in an f-string.
+            return " ".join(consts.get(n.id, "") if isinstance(n, ast.Name) else n.value
+                            for n in ast.walk(node)
+                            if isinstance(n, ast.Name) or (isinstance(n, ast.Constant) and isinstance(n.value, str)))
+        out = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Refused" and node.args:
+                code = next((k.value for k in node.keywords if k.arg == "reason"), None)
+                out.append((node.lineno, text(node.args[0]), code))
+        return out
+
+    def test_a_refusal_that_names_a_safety_matter_carries_a_safety_code(self):
+        import ast
+        found = self.refusals()
+        self.assertGreater(len(found), 200)
+        named = [(line, words, code) for line, words, code in found
+                 if any(w in words for w in record.SAFETY_WORDS)]
+        self.assertGreaterEqual(len(named), 4)
+        for line, words, code in named:
+            self.assertIsNotNone(code, f"record.py line {line}: a refusal that says {words[:80]!r} has no code")
+            if isinstance(code, ast.Constant):
+                self.assertIn(code.value, record.SAFETY_REFUSALS, f"record.py line {line}")
+        # Every safety code is raised somewhere, and no refusal names a code that is not in a list.
+        codes = {c.value for _, _, c in found if isinstance(c, ast.Constant)}
+        self.assertEqual(set(record.SAFETY_REFUSALS) - codes, set())
+        self.assertEqual(codes - set(record.REFUSAL_CODES), set())
+
+    def test_a_code_outside_the_lists_is_refused_when_it_is_raised(self):
+        with self.assertRaises(ValueError):
+            record.Refused("why.", "fix", reason="made_up")
+        r = record.Refused("why.", "fix", reason="golden_read")
+        self.assertEqual((r.reason, str(r)), ("golden_read", "Refused: why.\nFix: fix\nReason code: golden_read"))
+        self.assertEqual(str(record.Refused("why.", "fix")), "Refused: why.\nFix: fix")
 
 
 class LockRaceTest(unittest.TestCase):
