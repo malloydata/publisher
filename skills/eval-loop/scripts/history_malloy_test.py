@@ -1067,6 +1067,10 @@ class SearchFamily(Served):
             self.assertEqual(r["questions"] + r["no_route"] + r["not_judged"], checks[r["check_run"]]["working_items"], r)
             self.assertEqual((r["by_first_search"], r["ranked"]), (checks[r["check_run"]]["working_found"], "lexical"), r)
             self.assertLessEqual(r["on_first_source"], r["by_first_search"], r)
+            # Of the never: those that read the field's name in a description. And a check R made is no
+            # converted one.
+            self.assertLessEqual(r["named_in_description"], r["never_returned"], r)
+            self.assertEqual(r["converted_tries"], 0, r)
         # The answer run's own reading is a row of the same source, one per try and question.
         own = SERVER.rows("done", "run: search_tries -> { where: instrument = 'answer'; group_by: check_run; "
                                   "aggregate: tries is count(), questions is count(qid) }")
@@ -1093,7 +1097,7 @@ class SearchFamily(Served):
         self.assertTrue(routes and all(r["origin"] == "golden_agent" and r["state"] == "reproduces" for r in routes), routes)
         # The other three run on a record with nothing for them to say.
         for q in ("search_try_pairs -> differences", "try_fields -> by_run", "try_fields -> rescued",
-                  "question_routes -> by_origin"):
+                  "question_routes -> by_origin", "question_routes -> attested"):
             self.assertIsInstance(SERVER.rows("done", f"run: {q}"), list, q)
 
     def test_the_headline_compares_the_first_and_latest_check_made_the_same_way(self):

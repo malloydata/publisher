@@ -31,6 +31,30 @@ the set's set.json truth package name, and its attempts.jsonl outcome words.
 event shapes, Diagnose's run.json fields, the judge check report).
 `--workdir` converts its routines/*.json outcome words.
 
+FRESH SEARCH READINGS FOR AN OLD RECORD
+
+A search check stored before the one search measure sent one merged request
+a question, so a plain conversion can only read it as that: one try of one
+call, marked `converted`, with no second search and no listing. To give an
+old record what a check made today holds, serve each model version the
+record measured, in turn, and for each:
+
+  python3 golden_routes.py rerun --set SET --publisher URL      # today's routes for the served version
+  python3 golden_routes.py answers --set SET --publisher URL --run RUN   # each run measured on it
+  python3 convert_record.py --gather FRESH --set SET --run BASE_RUN_A --run BASE_RUN_B \
+      --publisher URL --mcp URL --environment ENV --package PACKAGE
+
+`--gather` sends every call the answerers of the base check's runs made, as
+a search check does, and keeps the set's routes for that version. All of it
+is free. Then convert an unconverted copy of the record once:
+
+  python3 convert_record.py ROWS --into STORE --fresh FRESH
+
+Each old search check of a model version FRESH holds is scored from the
+fresh sends, and each stored Routes value of that version takes today's
+routes, under the ids they had. A version FRESH does not hold is converted
+as before. Decisions keep what the rule of their day decided.
+
 WHAT IT CONVERTS, AND HOW IT READS WHAT AN OLD ROW CANNOT SAY
 
 One writer for every decision. A decision row written before every decision
@@ -794,7 +818,8 @@ OLD_SEARCH_STATUSES = ("ready", "shaky", "copy", "nothing_to_find", "miss")
 
 
 def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
-                       new_files: dict[pathlib.Path, tuple[str, list[dict]]]) -> None:
+                       new_files: dict[pathlib.Path, tuple[str, list[dict]]],
+                       fresh: dict[str, dict[str, Any]] | None = None) -> None:
     """A search check stored before the one search measure (score_rules, "the
     search ladder") is read again by it, from what the record holds. The old
     check sent ONE request per question: every target of the first try, under
@@ -808,8 +833,34 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
     item moved by them; its Decision keeps what the rule of its day decided.
     What the old check never sent (a later call under its own scope, a
     listing, a second try) cannot be recovered: a converted check reads as
-    its one merged request did."""
-    from boxes import compare, score_search
+    its one merged request did, and each of its tries is marked `converted`.
+
+    `fresh` recovers it. It is {content hash: {"items": the items of a search
+    Measurement made today on that model version (measure_search.measure),
+    "routes": that version's Routes items today}} (`gather_fresh` writes one
+    per served version). For a model version it holds, every stored Routes
+    value of that version takes today's routes under its own id; each old
+    search check of that version takes the fresh items in place of its one
+    merged request (its measurement_item, tool_call, search_target and
+    search_hit rows), and is scored from them. Its tries are then a check's
+    of today, and are not marked. An answer run's verdicts of that version
+    are read again from its own stored calls against today's routes."""
+    from boxes import compare, score_search, store as box_store
+    fresh = fresh or {}
+    if fresh:
+        # Today's routes for a model version, under each stored Routes id of that version.
+        for f, (t, rs) in out.items():
+            if t != "route":
+                continue
+            first: dict[str, dict] = {}
+            for r in rs:
+                if r.get("content_hash") in fresh:
+                    first.setdefault(r.get("routes_id"), r)
+            made = [x for rid, r in first.items() for x in box_store.route_rows(
+                fresh[r["content_hash"]]["routes"],
+                {k: r.get(k) for k in ("routes_id", "target", "workload_id", "subject_id", "content_hash", "at",
+                                       "workflow_run_id") if k in r})]
+            rs[:] = [r for r in rs if r.get("routes_id") not in first] + made
     rows = lambda t: [r for _, (tt, rs) in [*out.items(), *new_files.items()] if tt == t for r in rs]  # noqa: E731
     file_of = lambda t: next((f for f, (tt, _) in out.items() if tt == t), None)  # noqa: E731
     cards = [c for c in rows("scorecard") if c.get("instrument") == "search"]
@@ -817,18 +868,41 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
            and v.get("status") in OLD_SEARCH_STATUSES}
     cards = [c for c in cards if c.get("scorecard_id") in old]
     runs = {m.get("measurement_id"): m.get("run_id") for m in rows("measurement") if m.get("instrument") == "search"}
+    version = {x.get("subject_id"): x.get("content_hash") for x in rows("subject")}
+    # The old checks of a model version with a fresh reading: run -> that version's fresh items, by question.
+    renewed = {runs.get(c.get("measurement_id")): {i["qid"]: i for i in fresh[version[c.get("subject_id")]]["items"]}
+               for c in cards if version.get(c.get("subject_id")) in fresh}
+    renewed_ids = {mid: run for mid, run in runs.items() if run in renewed}
     items: dict[str, dict[str, dict]] = {}
     for r in rows("measurement_item"):
         if r.get("run_id") not in runs.values():
             continue
         req, ev = json.loads(r.get("request_json") or "null"), json.loads(r.get("event_json") or "null")
-        if isinstance(req, dict) and "tries" not in req:
+        new = (renewed.get(r["run_id"]) or {}).get(r["qid"])
+        if new is not None:
+            # What a check made today sent and got, in place of the one merged request.
+            req, ev = new.get("request"), new.get("event")
+            r["request_json"] = json.dumps(req, sort_keys=True, ensure_ascii=False)
+            r["event_json"] = json.dumps(ev, sort_keys=True, ensure_ascii=False)
+            r.update(measure_search.item_summary(req, ev), error=new.get("error") or "",
+                     latency_s=new.get("latency_s"))
+        elif isinstance(req, dict) and "tries" not in req:
             req, ev = {"tries": [{"run": "", "calls": [req]}]}, {"tries": [{"run": "", "calls": [ev] if ev else []}]}
             r["request_json"] = json.dumps(req, sort_keys=True, ensure_ascii=False)
             r["event_json"] = json.dumps(ev, sort_keys=True, ensure_ascii=False)
             r.update(measure_search.item_summary(req, ev))
         items.setdefault(r["run_id"], {})[r["qid"]] = {"qid": r["qid"], "request": req, "event": ev,
                                                          "error": r.get("error") or None}
+    # The calls of a check read fresh, one row a call, in place of the merged request's rows.
+    for f, (t, rs) in out.items():
+        if t not in ("tool_call", "search_target", "search_hit") or not renewed_ids:
+            continue
+        kept = [r for r in rs if r.get("run_id") not in renewed_ids]
+        gone = {r.get("run_id") for r in rs} & set(renewed_ids)
+        target = next((r.get("target") for r in rs if r.get("target")), "")
+        made = [x for mid in sorted(gone) for x in box_store.call_rows(
+            mid, target, [e for it in renewed[renewed_ids[mid]].values() for e in measure_search.events_of(it)])[t]]
+        rs[:] = kept + made
     routes: dict[str, dict[str, dict]] = {}
     for r in sorted(rows("route"), key=lambda r: int(r.get("seq") or 0)):
         it = routes.setdefault(r.get("routes_id"), {}).setdefault(r["qid"], {
@@ -836,7 +910,8 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
         if r.get("query"):
             it["routes"].append({"source": r.get("source"), "fields": json.loads(r.get("fields_json") or "[]"),
                                  "needs": json.loads(r.get("needs_json") or "[]"), "state": r.get("state"),
-                                 "origin": r.get("origin") or "", "from": r.get("origin_from") or ""})
+                                 "origin": r.get("origin") or "", "from": r.get("origin_from") or "",
+                                 "attested_by": r.get("attested_by") or ""})
     splits = {(w.get("workload_id"), w.get("qid")): w.get("split") for w in rows("workload_item")}
     status: dict[tuple, tuple] = {}
     made: dict[str, list[dict]] = {"search_try": [], "search_need": []}
@@ -848,6 +923,10 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
             item = (items.get(run) or {}).get(v["qid"]) or {"qid": v["qid"], "error": "nothing was measured"}
             got = {**score_search.verdict(item, {"qid": v["qid"]}, (routes.get(c.get("routes_id")) or {}).get(v["qid"])),
                    "split": splits.get((c.get("workload_id"), v["qid"]))}
+            for tr in got.get("tries") or []:
+                # The old check sent one merged request a question: said wherever the try is shown.
+                # One read fresh is a check of today.
+                tr["converted"] = run not in renewed
             verdicts.append(got)
             status[(sid, v["qid"])] = (got["status"], got["score"])
             v.update(status=got["status"], score=got["score"], found=got["status"] in score_rules.SEARCH_FOUND,
@@ -860,7 +939,8 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
         own = {"scorecard_id": sid, "measurement_id": c.get("measurement_id"), "target": c.get("target") or "",
                "workflow_run_id": c.get("workflow_run_id") or ""}
         for got in verdicts:
-            for n, tr in enumerate(got.get("tries") or [{"ladder": got["status"], "note": got.get("why")}], 1):
+            for n, tr in enumerate(got.get("tries") or [{"ladder": got["status"], "note": got.get("why"),
+                                                         "converted": run not in renewed}], 1):
                 made["search_try"].append({**own, "instrument": "search", "qid": got["qid"], "try_n": n,
                                            "split": got.get("split"), "working": search_loop.is_working(got),
                                            **score_search.try_row(tr)})
@@ -887,10 +967,12 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
         for v in mine:
             att = events[run].get(v["qid"]) or {}
             d = json.loads(v.get("detail_json") or "{}") or {}
-            found, needs = score_answer.retrieval({"qid": v["qid"]}, att,
-                                                  (routes.get(c.get("routes_id")) or {}).get(v["qid"]))
-            found["group"] = score_rules.answer_search_group(found.get("retrieval"), d.get("outcome") or v.get("outcome"))
+            # A try the judges called right is also read by the fields its own final query read.
             final = measure_rules.final_record(att.get("query_records") or [])
+            found, needs = score_answer.retrieval({"qid": v["qid"]}, att,
+                                                  (routes.get(c.get("routes_id")) or {}).get(v["qid"]), final,
+                                                  d.get("try_outcome") or v.get("try_outcome"))
+            found["group"] = score_rules.answer_search_group(found.get("retrieval"), d.get("outcome") or v.get("outcome"))
             d.update(search=found, need_rows=needs, field_rows=score_answer.field_rows(v["qid"], att, final))
             v["detail_json"] = json.dumps(d, sort_keys=True, ensure_ascii=False)
             v.update({k: found.get(k) for k in score_answer.SEARCH_COLUMNS}, search_group=found["group"],
@@ -948,6 +1030,66 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
         was, now = on(base, score_rules.SEARCH_FOUND), on(c["candidate_scorecard_id"], score_rules.SEARCH_FOUND)
         d.update(loop_base_found=len(was), loop_base_items=len(on(base, score_rules.SEARCH_LADDER)),
                  loop_lost=len(was - now))
+
+
+def gather_fresh(set_dir: pathlib.Path, run_dirs: list[pathlib.Path], publisher: str, mcp: str,
+                 environment: str, package: str, model_path: str, into: pathlib.Path,
+                 send: Any = None, content_hash: str | None = None) -> dict[str, Any]:
+    """What `fill_search_ladder` needs to read an old record's search checks afresh on ONE model version:
+    the version now served at `publisher`. Free: it sends searches and asks no agent.
+
+    It sends every get_context call the answerers of `run_dirs` made (the runs of the old record's base
+    check: chain.searched_workload), each as it was sent, exactly as a search check does
+    (measure_search.measure), and reads the set's routes for the served version (pin.routes; run
+    `golden_routes.py rerun` and `golden_routes.py answers` on that version first, so its line holds
+    today's routes). It writes both to `<into>/<content hash>.json`. Serve each model version of the
+    record in turn and run it once for each. It refuses to write when a call errored: an errored call
+    cannot be read, and a check with one decides nothing. Returns what it wrote."""
+    from boxes import chain, measure_rules, pin, values
+    import publisher_rest
+    import run_baseline as rb
+    served = content_hash or publisher_rest.package_identity(publisher, environment, package).get("sourceContentSha")
+    if not served:
+        raise SystemExit(f"Refused: {publisher} does not say which content {environment}/{package} serves. "
+                         f"Fix: serve the package and wait for it to load (GET {publisher}/api/v0/status).")
+    subject = values.Subject(content_hash=served, environment=environment, package=package, model_path=model_path,
+                             mcp_url=mcp, publisher=publisher, search_mode="")
+    w, _, where = chain.searched_workload(set_dir, run_dirs)
+    send = send or (lambda args: rb.mcp_call(mcp, "get_context", args, timeout=measure_rules.SEARCH_TIMEOUT_S))
+    try:
+        m = measure_search.measure(w.items, subject, w.id, send)
+    except measure_search.NotReady as e:
+        raise SystemExit(f"Refused: {e} Fix: {e.fix}.") from None
+    errored = [i for i in m.items if i.get("error") and not measure_rules.skipped(i)]
+    if errored:
+        raise SystemExit(f"Refused: {len(errored)} question(s) had a call that errored on {served[:12]} (the "
+                         f"first: {str(errored[0]['error'])[:200]}), so nothing was written. Fix: see the "
+                         f"error, then run it again; it is free.")
+    routes = pin.routes(set_dir, pin.workload(set_dir), subject)
+    if not routes.items:
+        raise SystemExit(f"Refused: the set has no routes for the served model version {served[:12]}. Fix: "
+                         f"python3 golden_routes.py rerun --set {set_dir} on this version, then "
+                         f"golden_routes.py answers --run <each run measured on it>, then this again.")
+    into.mkdir(parents=True, exist_ok=True)
+    out = {"content_hash": served, "runs": [r.name for r in run_dirs], "items": m.items, "routes": routes.items}
+    (into / f"{served}.json").write_text(json.dumps(out, sort_keys=True, ensure_ascii=False))
+    return {"content_hash": served, "file": into / f"{served}.json", "said": measure_search.said(m.items),
+            "from": {x: sum(1 for v in where.values() if v == x) for x in sorted(set(where.values()))},
+            "routes": sum(len(i.get("routes") or []) for i in routes.items)}
+
+
+def read_fresh(folder: pathlib.Path | None) -> dict[str, dict[str, Any]]:
+    """The fresh readings `gather_fresh` wrote, by content hash; {} with no folder."""
+    if folder is None:
+        return {}
+    if not folder.is_dir():
+        raise SystemExit(f"Refused: --fresh {folder} is not a folder. Fix: name the folder convert_record.py "
+                         f"--gather wrote into.")
+    out = {}
+    for f in sorted(folder.glob("*.json")):
+        d = json.loads(f.read_text())
+        out[d["content_hash"]] = d
+    return out
 
 
 def first_answer_scorecards(meas: list[dict], cards: list[dict]) -> dict[str, str]:
@@ -1419,7 +1561,8 @@ class AlreadyCurrent(SystemExit):
     """A record folder whose CSVs already have today's columns."""
 
 
-def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> dict[str, Any]:
+def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool,
+                 fresh: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     dropped = sorted(f for f in folder.rglob("*.csv") if not f.name.startswith(".") and dropped_table(f))
     files = sorted(f for f in folder.rglob("*.csv") if not f.name.startswith(".") and table_of(f))
     data = {f: (table_of(f), *read_csv(f)) for f in files}
@@ -1581,7 +1724,7 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         if made:
             new_files.setdefault(sibling(f, "finding_item"), ("finding_item", []))[1].extend(made)
     fill_route_origins(out)
-    fill_search_ladder(out, new_files)
+    fill_search_ladder(out, new_files, fresh)
     fill_check_values(out, new_files)
     fill_answer_values(out, new_files)
     fill_replay_values(out, new_files)
@@ -1859,7 +2002,33 @@ def main(argv: list[str] | None = None) -> int:
                          "it is the old local store (a folder of CSVs per table). R's out folder is converted "
                          "in place, and written into a store only when this names one")
     ap.add_argument("--dry-run", action="store_true", help="say what would change, write nothing")
+    ap.add_argument("--fresh", type=pathlib.Path, default=None,
+                    help="a folder --gather wrote into: each old search check of a model version it holds is "
+                         "read from that version's fresh sends and today's routes, in place of its one merged "
+                         "request")
+    ap.add_argument("--gather", type=pathlib.Path, default=None, metavar="FOLDER",
+                    help="write into FOLDER what --fresh needs for the model version now served: every call "
+                         "the answerers of --run made, sent again as a search check sends them, and the set's "
+                         "routes for that version. Free. Needs --set, --run, --publisher, --mcp, --environment "
+                         "and --package. Serve each model version of the record in turn and run it for each")
+    ap.add_argument("--run", dest="gather_runs", type=pathlib.Path, action="append", default=[],
+                    help="with --gather: a run folder of the old record's base check (repeat for each try)")
+    ap.add_argument("--publisher", help="with --gather: the model server's REST address")
+    ap.add_argument("--mcp", help="with --gather: the model server's MCP address")
+    ap.add_argument("--environment", help="with --gather: the environment the package is served in")
+    ap.add_argument("--package", help="with --gather: the package")
+    ap.add_argument("--model-path", default="", help="with --gather: the model file searches are scoped to, if any")
     a = ap.parse_args(argv)
+    if a.gather:
+        need = [f"--{k.replace('_', '-')}" for k in ("set_dir", "publisher", "mcp", "environment", "package")
+                if not getattr(a, k)] + ([] if a.gather_runs else ["--run"])
+        if need:
+            ap.error(f"--gather needs {', '.join(x.replace('--set-dir', '--set') for x in need)}")
+        got = gather_fresh(a.set_dir, a.gather_runs, a.publisher, a.mcp, a.environment, a.package, a.model_path,
+                           a.gather)
+        print(f"{got['content_hash'][:12]}: {got['said']}; {got['routes']} route(s) of the set for this version; "
+              f"searches from {got['from']}; wrote {got['file']}")
+        return 0
     if not (a.rows or a.runs or a.set_dir or a.workdir):
         ap.error("name a record folder, or --runs, --set or --workdir")
     got: dict[str, Any] = {"hashes": {}}
@@ -1867,7 +2036,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.rows:
         into = a.into or (a.rows if old_store(a.rows) else None)
         try:
-            got = convert_rows(a.rows, a.runs, a.dry_run)
+            got = convert_rows(a.rows, a.runs, a.dry_run, read_fresh(a.fresh))
         except AlreadyCurrent as e:
             if not into:
                 print(e, file=sys.stderr)

@@ -624,12 +624,12 @@ export function notScored(q, latest) {
  * The history model names each answer's group (`retrieval_group`); these are its words.
  */
 export const SEARCH_GROUPS = [
-  { key: 'found_right', label: 'Right, and search found everything it needed', who: 'Nothing to fix.' },
-  { key: 'found_wrong', label: 'Wrong, though search found everything it needed', who: 'The agent had the data and built or read the answer wrong.' },
-  { key: 'found_neither', label: 'Neither right nor wrong, and search found everything it needed', who: 'A person reads the answer beside the golden: the judges disagreed, or were not sure.' },
-  { key: 'missed_right', label: 'Right, though search missed something', who: 'The agent found the data another way, or the routes written for the question ask for more than the answer needs.' },
-  { key: 'missed_wrong', label: 'Wrong, and search missed something', who: 'The model’s docs did not let search find what the question needs. The model owner can fix this.' },
-  { key: 'missed_neither', label: 'Neither right nor wrong, and search missed something', who: 'The model’s docs may not have let search find what the question needs; a person reads the answer beside the golden.' },
+  { key: 'found_right', label: 'Right, and its calls returned the fields', who: 'Nothing to fix.' },
+  { key: 'found_wrong', label: 'Wrong, though its calls returned the fields', who: 'The agent had the data and built or read the answer wrong.' },
+  { key: 'found_neither', label: 'Neither right nor wrong, and its calls returned the fields', who: 'A person reads the answer beside the golden: the judges disagreed, or were not sure.' },
+  { key: 'missed_right', label: 'Right, though a field was never returned', who: 'A right answer is read by the fields its own final query read. So this answer read a field no call returned: its name came from a description that came back, or the server sent no report of what the query read.' },
+  { key: 'missed_wrong', label: 'Wrong, and a field was never returned', who: 'The model’s docs did not let search find what the question needs. The model owner can fix this.' },
+  { key: 'missed_neither', label: 'Neither right nor wrong, and a field was never returned', who: 'The model’s docs may not have let search find what the question needs; a person reads the answer beside the golden.' },
 ]
 export const SEARCH_WORDS = { ...Object.fromEntries(SEARCH_GROUPS.map((g) => [g.key, g.label])), not_checkable: 'Not checked: no route is written for this model version, or no search was recorded', not_scored: 'Not scored' }
 /**
@@ -719,14 +719,14 @@ export function notRightWords(points) {
     none ? `${none} not scored` : ''].filter(Boolean).join(', ')
   return { n: answers - right, text }
 }
-/** The answers not right whose search was checked, by whether search missed something: the search split's wrong and neither groups. */
+/** The answers not right whose search was checked, by whether a field was never returned: the search split's wrong and neither groups. */
 export function searchNotRightLine(p, tries = 1) {
   const missed = (Number(p.missed_wrong) || 0) + (Number(p.missed_neither) || 0)
   const found = (Number(p.found_wrong) || 0) + (Number(p.found_neither) || 0)
   // An answer to a question the model has nothing to find for is neither of the two: it is named as such.
   const nothing = (Number(p.nothing_wrong) || 0) + (Number(p.nothing_neither) || 0)
   const label = RULES?.framework?.answer_search?.nothing_to_find?.label
-  return `${plural(missed + found + nothing, 'answer')} not right at the latest measurement${tries > 1 ? `, over its ${numberWord(tries)} tries` : ''}: ${missed} where search missed something, ${found} where it found everything${nothing && label ? `, ${nothing} where search had ${label}` : ''}.`
+  return `${plural(missed + found + nothing, 'answer')} not right at the latest measurement${tries > 1 ? `, over its ${numberWord(tries)} tries` : ''}: ${missed} where a field was never returned, ${found} where its calls returned the fields${nothing && label ? `, ${nothing} where search had ${label}` : ''}.`
 }
 /** The rest of searchLine: the six groups as a breakdown, and what could not be checked. Empty when nothing. */
 export function searchRest(p, noun = 'question') {
@@ -2375,8 +2375,8 @@ export const addsUpLine = ({ parts, total }) => `${parts.map((p) => p.text).join
 /** Why an answer that was not right went wrong, in one line, from what search returned for it. */
 export function notRightReason(a) {
   const g = String(a?.retrieval_group || '')
-  if (g.startsWith('missed')) return 'Search missed something it needed'
-  if (g.startsWith('found')) return 'Search found everything it needed'
+  if (g.startsWith('missed')) return 'A field was never returned'
+  if (g.startsWith('found')) return 'Its calls returned the fields'
   if (g === 'not_checkable' && a.retrieval_state === 'nothing_to_find' && RULES?.framework?.answer_search?.nothing_to_find) return `Search had ${RULES.framework.answer_search.nothing_to_find.label}: ${RULES.framework.answer_search.nothing_to_find.words}`
   if (g === 'not_checkable') return 'Search was not checked for this question'
   return ''
@@ -2395,8 +2395,8 @@ export function searchSide(a) {
 }
 /** The sides in the order the failures page lists them, each with its heading. */
 export const SEARCH_SIDES = [
-  { key: 'missed', title: 'Search missed what it needed' },
-  { key: 'found', title: 'Search found what it needed, and the answer was still wrong' },
+  { key: 'missed', title: 'A field was never returned' },
+  { key: 'found', title: 'Its calls returned the fields, and the answer was still wrong' },
   { key: 'nothing', get title() { const n = RULES?.framework?.answer_search?.nothing_to_find; return n ? `${cap1(n.label)}: ${n.words}` : '' } },
   { key: 'unchecked', title: 'Search was not checked for these' },
 ]
@@ -3115,10 +3115,23 @@ export function searchSentence(c) {
   const r = searchRules()
   const n = (k) => Number(c?.[k] ?? 0)
   const fill = (text, vals) => Object.entries(vals).reduce((t, [k, v]) => t.replace(`{${k}}`, String(v)), text)
+  // A try that never got a field may still have read its name in a description that came back: said, when any did.
+  const never = fill(n('named_in_description') ? r.sentence.never_named : r.sentence.never, { never: n('never_returned'), named: n('named_in_description') })
   let out = fill(r.sentence.main, { first_search: n('by_first_search'), of: n('questions'), s: n('questions') === 1 ? '' : 's', rank1: n('on_first_source'),
-    later_search: n('by_later_search'), listing: n('by_listing_only'), never: n('never_returned'), no_route: n('no_route'), s_no: n('no_route') === 1 ? '' : 's', have: n('no_route') === 1 ? 'has' : 'have' })
+    later_search: n('by_later_search'), listing: n('by_listing_only'), never_said: never, no_route: n('no_route'), s_no: n('no_route') === 1 ? '' : 's', have: n('no_route') === 1 ? 'has' : 'have' })
   if (n('not_judged')) out += fill(r.sentence.undecided, { undecided: n('not_judged') })
-  return out + fill(r.sentence.ranked, { ranked: rankedWords(c?.ranked ?? c?.ranked_by) })
+  out += fill(r.sentence.ranked, { ranked: rankedWords(c?.ranked ?? c?.ranked_by) })
+  // A check converted from an older record says so wherever its sentence shows (rules.json search.sentence.converted).
+  return searchConverted(c) ? `${out} ${searchConvertedLine()}` : out
+}
+/** What a route that rests on the judges is called (rules.json search.attested): taken from a right answer, value not checked by a script. */
+export const attestedLabel = () => searchRules().attested
+/** Whether a sentence row is of a check convert_record.py made from one stored before this measure. */
+export const searchConverted = (c) => Number(c?.converted_tries ?? 0) > 0
+/** What a converted check is, as a sentence (rules.json search.sentence.converted). */
+export function searchConvertedLine() {
+  const t = searchRules().sentence.converted
+  return `${t.charAt(0).toUpperCase()}${t.slice(1)}.`
 }
 /** The sentences of one check or run, a line per stored try: `rows` are search_tries -> sentence rows of it, in try order. */
 export function searchSentences(rows) {
@@ -3166,7 +3179,9 @@ export function searchHeadline(rows, name = () => 'a change', sentences = []) {
   const now = all.filter((r) => isTrueish(r.is_current)).at(-1) || null
   const one = latest || first || now || all.at(-1)
   // The one sentence, per stored try of a check (search_tries -> sentence rows, by the check's run).
-  const of = (r) => searchSentences((Array.isArray(sentences) ? sentences : []).filter((x) => x.check_run === r?.run_id))
+  const rowsOf = (r) => (Array.isArray(sentences) ? sentences : []).filter((x) => x.check_run === r?.run_id)
+  const of = (r) => searchSentences(rowsOf(r))
+  const converted = (r) => rowsOf(r).some(searchConverted)
   const lower = (x) => `${x.charAt(0).toLowerCase()}${x.slice(1)}`
   const two = first && latest && first !== latest
   const said = of(one)
@@ -3176,7 +3191,9 @@ export function searchHeadline(rows, name = () => 'a change', sentences = []) {
     // Two numbers ranked differently are never compared: a page shows them apart, and says so.
     const same = rankedWords(first.ranked_by) === rankedWords(latest.ranked_by)
     lines.push(...of(first).map((x) => `At the first search check, ${lower(x)}`))
-    lines.push(same ? `The two checks were made the same way: ${isTrueish(first.is_base) ? 'the model before any change of its run' : name(first.candidate_id)}, then ${isTrueish(latest.is_base) ? 'the base of a later run' : `${name(latest.candidate_id)}, the newest change kept at the search check`}.`
+    // A check converted from an older record sent one merged request a question: it is never on the comparing line.
+    if (converted(first) || converted(latest)) lines.push(converted(first) && converted(latest) ? 'Both checks were converted from an older record, so their numbers are not compared.' : 'One of the two checks was converted from an older record, so their numbers are not compared.')
+    else lines.push(same ? `The two checks were made the same way: ${isTrueish(first.is_base) ? 'the model before any change of its run' : name(first.candidate_id)}, then ${isTrueish(latest.is_base) ? 'the base of a later run' : `${name(latest.candidate_id)}, the newest change kept at the search check`}.`
       : `The two checks ranked their searches differently (${rankedWords(first.ranked_by)}, then ${rankedWords(latest.ranked_by)}), so their numbers are not compared.`)
   }
   lines.push(`${SEARCH_CHECK_COUNTS} ${SEARCH_NOT_A_LIMIT}`)

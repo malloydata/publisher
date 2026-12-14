@@ -267,7 +267,10 @@ def measure_cli(a: Any, w: values.Workload, s: values.Subject) -> values.Measure
     import run_baseline as rb  # noqa: E402
     timeout = a.timeout or measure_rules.SEARCH_TIMEOUT_S
     send = lambda args: rb.mcp_call(s.mcp_url, "get_context", args, timeout=timeout)  # noqa: E731
-    return measure_search.measure(w.items, s, w.id, send, settings={"timeout": timeout})
+    try:
+        return measure_search.measure(w.items, s, w.id, send, settings={"timeout": timeout})
+    except measure_search.NotReady as e:
+        raise SystemExit(f"Refused: {e} Fix: {e.fix}.") from None
 
 
 def workload_now(a: Any, st: Any, w: values.Workload) -> tuple[values.Workload, str]:
@@ -377,14 +380,16 @@ def try_row(t: dict[str, Any]) -> dict[str, Any]:
     """One try's reading (`reading`) as the columns of a `search_try` row."""
     short = t.get("fell_short") or {}
     return {"run": t.get("run") or "", "ladder": t["ladder"],
-            "route_seq": None if t.get("route") is None else t["route"] + 1, "source": t.get("source") or "",
+            # A try read by its own final query's fields names no stored route (score_answer.own_route).
+            "route_seq": None if t.get("route") is None or t.get("own_route") else t["route"] + 1,
+            "source": t.get("source") or "",
             "source_rank": t.get("rank"), "missing": ",".join(t.get("missing") or []),
             "first_missing": ",".join(t.get("first_missing") or []), "by_listing": ",".join(t.get("by_listing") or []),
             "ranked_by": t.get("ranked_by") or "", "searches": t.get("searches"), "listings": t.get("listings"),
             "first_search": t.get("first_search") or "", "fell_short": short.get("searched") or "",
             "fell_short_scope": short.get("scope") or "", "fell_short_returned": ", ".join(short.get("returned") or []),
             "why": t.get("note") or "", "lacks": t.get("lacks") or "",
-            "named_in_docs": ",".join(t.get("named") or [])}
+            "named_in_docs": ",".join(t.get("named") or []), "converted": bool(t.get("converted"))}
 
 
 def need_rows(sc: values.Scorecard) -> dict[str, list[dict[str, Any]]]:

@@ -345,6 +345,10 @@ source: search_tries is search_try extend {
   measure: by_listing_only is count() { where: ladder = 'listing' }
   #(doc) Questions no call ever returned a field for.
   measure: never_returned is count() { where: ladder = 'never' }
+  #(doc) Of those, the ones that read the missing field's name in a description that came back: no call returned the field, and the agent could still use it.
+  measure: named_in_description is count() { where: ladder = 'never' and (named_in_docs ?? '') != '' }
+  #(doc) Tries made by convert_record.py from a search check stored before this measure. Such a check sent one merged request a question, so it cannot show a second search or a listing, and it is not compared with a check made by the measure.
+  measure: converted_tries is count() { where: converted = true }
   #(doc) Questions with no field to search for.
   measure: no_route is count() { where: ladder = 'no_route' }
   #(doc) Of those, the ones the model lacks a definition for: a gap in the model, which a define edit fixes.
@@ -355,8 +359,9 @@ source: search_tries is search_try extend {
   view: sentence is {
     where: working
     group_by: scorecard_id, instrument, check_run, workflow_run_id, try_n, run, model_version, started_at
-    aggregate: questions, by_first_search, on_first_source, by_later_search, by_listing_only, never_returned, no_route,
-      model_gap, not_judged, ranked is string_agg_distinct(ranked_by, ',')
+    aggregate: questions, by_first_search, on_first_source, by_later_search, by_listing_only, never_returned,
+      named_in_description, no_route, model_gap, not_judged, converted_tries,
+      ranked is string_agg_distinct(ranked_by, ',')
     order_by: started_at, check_run, try_n
     limit: 5000
   }
@@ -480,11 +485,19 @@ source: question_routes is route extend {
   measure: usable_routes is count() { where: usable }
   #(doc) One question's routes (filter by qid), newest model version first.
   view: of_question is {
-    select: qid, content_hash, seq, origin, origin_from, `source`, fields_json, state, why_state, sent_to, built, routes_id
+    select: qid, content_hash, seq, origin, origin_from, attested_by, `source`, fields_json, state, why_state, sent_to,
+      built, routes_id
     order_by: content_hash, seq
     limit: 5000
   }
   #(doc) Per model version and origin: how many routes, and how many give the golden's value.
+  #(doc) The routes taken from a right answer whose value no script could find in its query's rows: each rests on the judges who called the answer right (`attested_by` is `judges`), so a person can look. Filter by content_hash for one model version.
+  view: attested is {
+    where: attested_by = 'judges'
+    group_by: qid, content_hash, `source`, fields_json, origin_from
+    order_by: content_hash, qid
+    limit: 5000
+  }
   view: by_origin is {
     group_by: content_hash, origin
     aggregate: routes, usable_routes, questions is count(qid)

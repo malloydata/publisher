@@ -44,7 +44,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName, settledAt, settledWords, runSearchLine, timelinePhases, bySearchSide, STILL_LIVE,
-  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, searchSentence, searchSentences, searchTone, searchStatusOrder, rankedWords, replacedWords, editCommitWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
+  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, searchSentence, searchSentences, attestedLabel, searchTone, searchStatusOrder, rankedWords, replacedWords, editCommitWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
   searchModeLine, lexicalWarning, auditWords, OWNER, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -172,6 +172,8 @@ const Q = {
   searchSentences: all('search_tries', 'sentence'),
   runSentences: (id) => one('search_tries', 'sentence', 'workflow_run_id', id),
   checkFellShort: (run) => one('search_tries', 'fell_short_tries', 'check_run', run),
+  // The routes of a model version taken from a right answer whose value no script checked (they rest on the judges).
+  attestedRoutes: (version) => one('question_routes', 'attested', 'content_hash', version),
   searchRuns: all('search_checks', 'by_run'),
   // Each question at the newest search check, and each check's working questions by status, both beside how the
   // answers came out on the model version the check read (history.malloy search_answers).
@@ -494,7 +496,7 @@ function qualityWords(H) {
 const ANSWERS = 'Every answer'
 const NEEDED = 'What search missed most'
 const SEARCH_KICKER = 'Why answers failed'
-const SEARCH_WHAT = 'Each right answer lists the routes to it on a model version, and each route names the fields it needs. Search found everything means the search tool returned every field of one route, on that route’s source, whatever the verdict. The groups point at who fixes a failure. Wrong although search found everything: the agent built or read the answer wrong. Wrong and search missed something: the model’s docs did not let search find it, which the model owner can fix. A question with no route written for the model version, or one that rests on a term the model does not define, cannot be checked, and is never counted as found or as missed.'
+const SEARCH_WHAT = 'A question can be answered by more than one route on a model version: a source and the fields read on it. “Its calls returned the fields” means a search or a listing the agent made returned every field of one route, on that route’s source, whatever the verdict. A right answer is also read by the fields its own final query read. The groups point at who fixes a failure. Wrong although its calls returned the fields: the agent built or read the answer wrong. Wrong and a field was never returned: the model’s docs did not let search find it, which the model owner can fix. A question with no route written for the model version, or one the model has nothing to search for, is never counted in either group.'
 // A link's click that scrolls to a block. On the page the block is on, the link only scrolls: following it would
 // draw the page again from its top. From another page the link opens it, and the block is scrolled to once drawn.
 // A block below the fold loads only once it is in view, so it is scrolled to again until it has drawn. Gives up after
@@ -1352,7 +1354,7 @@ const qualityScorePage = detailPage('quality-score', 'Every measurement and chan
 const qualityFailuresPage = detailPage('quality-failures', 'Why the latest measurement’s answers that were not right went wrong, and who owns each fix.', () => blocks(
       block({
         kicker: 'The answers that were not right', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.search, Q.candidates, Q.setAudit, Q.qualityHistory],
-        what: 'Each answer the latest measurement did not get right, try by try, in up to three lists: the ones where search missed what the answer needed, the ones where search found it and the answer was still wrong, and the ones search had no field to return for, because the model does not define a term the question rests on. Each says what went wrong, the failure group Diagnose gave it when it gave one, who fixes it, and whether the loop can. The measurement’s number is the average of its tries. The loop never targets holdout questions.',
+        what: 'Each answer the latest measurement did not get right, try by try, in up to three lists: the ones where a field was never returned, the ones where its calls returned the fields and the answer was still wrong, and the ones search had no field to return for, because the model does not define a term the question rests on. Each says what went wrong, the failure group Diagnose gave it when it gave one, who fixes it, and whether the loop can. The measurement’s number is the average of its tries. The loop never targets holdout questions.',
         headline: ([rows, cands, , qh]) => { const L = latestTries(rows, cands, qh); if (!L) return NO_QUALITY; const { n, text } = notRightWords(L.points); return n ? `The latest measurement got ${L.said}. ${n === 1 ? 'This is the answer' : `These are the ${n} answers`} it did not get right${L.points.length > 1 ? `, over its ${numberWord(L.points.length)} tries` : ''}: ${text}.` : `${L.said}: every question right.` },
         draw: ([rows, cands, audits, qh], body) => {
           const L = latestTries(rows, cands, qh)
@@ -1430,10 +1432,22 @@ const qualitySearchPage = detailPage('quality-search', 'Each question at the lat
             { label: 'The search that fell short', cell: (r) => (r.fell_short ? `${r.fell_short} (over ${r.fell_short_scope || 'the package'})` : 'No search was sent') },
             { label: 'What it returned', cell: (r) => String(r.fell_short_returned || '').split(', ').filter(Boolean).map(entityName).join(', ') || 'Nothing' }], { open: (r) => ['question', r.qid] })]))
       }, () => {})
+      // Routes that rest on the judges: taken from a right answer, value not checked by a script. Listed so a person can look.
+      const attested = h('div', { 'data-search-attested': now.run_id })
+      const version = arr(sentences).find((x) => x.check_run === now.run_id)?.model_version
+      if (version) kitQuery(Q.attestedRoutes(version)).then((routes) => {
+        const list = arr(routes)
+        if (!list.length) return
+        put(attested, part(`Routes ${attestedLabel()} (${list.length})`, [
+          h('p', { class: 'lead2__say', text: 'The judges called the answer right, and no script could find the golden’s value in its query’s rows. So each of these routes rests on the judges. Search reads it like any other route; a person may want to look.' }),
+          plainTable(list, [{ label: 'Question', cell: (r) => link('question', r.qid, questionText(r.qid)) }, { label: 'Source', cell: (r) => r.source },
+            { label: 'Fields its final query read', cell: (r) => { try { return JSON.parse(r.fields_json || '[]').join(', ') } catch { return r.fields_json } } },
+            { label: 'From the answer run', cell: (r) => r.origin_from || '' }], { open: (r) => ['question', r.qid] })]))
+      }, () => {})
       put(body, searchSentences(arr(sentences).filter((x) => x.check_run === now.run_id)).slice(1).map((t) => h('p', { class: 'lead2__say', 'data-search-sentence': now.run_id, text: t })),
         h('p', { class: 'lead2__say', text: searchCountLine(now) }), h('p', { class: 'lead2__say', text: SEARCH_NOT_A_LIMIT }), h('p', { class: 'lead2__say' }, `From the search check of ${when(now.started_at)}, `, isTrue(now.is_base) ? 'on the model before any change' : ['with ', link('candidate', now.candidate_id, candidateName(now.candidate_id))], ', in ', link('run', now.workflow_run_id, runName(now.workflow_run_id)), '.'),
         h('p', { class: 'lead2__say', text: avoidedLine(avoidedOf(runs)) }),
-        fell, plainTable(arr(items), SEARCH_ITEM_COLUMNS, { open: (r) => ['question', r.qid] }),
+        fell, attested, plainTable(arr(items), SEARCH_ITEM_COLUMNS, { open: (r) => ['question', r.qid] }),
         more('What each word means', h('ul', { class: 'story' }, [...['first_search', 'later_search', 'listing', 'never'].map((x) => searchStatusOf(x)), searchStatusOf('no_route', 'definition'), searchStatusOf('no_route', 'data'), searchStatusOf('undecided')]
           .map((x) => h('li', {}, h('strong', { text: cap(x.label) }), `: ${x.words}.`)),
         h('li', {}, h('strong', { text: 'A question the data does not cover in full' }), ': it asks about a period or a place the data holds no rows for. The fields it needs exist, so it has a status like any other question, and a right answer says what the data holds.'))))
@@ -2338,7 +2352,7 @@ const measurementSub = (id) => { const m = names.measurement.get(id); const r = 
 const ANSWER_FILTERS = [{ key: 'all', label: 'All', test: () => true }, { key: 'right', label: 'Right', test: (a) => verdictKey(a) === 'right' },
   { key: 'human', label: 'Judges disagreed', test: (a) => verdictKey(a) === 'human' },
   { key: 'wrong', label: 'Wrong', test: (a) => verdictKey(a) === 'wrong' }, { key: 'none', label: 'No verdict', test: (a) => verdictKey(a) === 'none' },
-  { key: 'missed', label: 'Search missed something', test: (a) => String(a.retrieval_group).startsWith('missed') }, { key: 'flipped', label: 'The other try disagreed', test: (a) => Boolean(a.flip_cause) }]
+  { key: 'missed', label: 'A field was never returned', test: (a) => String(a.retrieval_group).startsWith('missed') }, { key: 'flipped', label: 'The other try disagreed', test: (a) => Boolean(a.flip_cause) }]
 // A part of the line that adds up: a link that opens the list of every answer at that part.
 function partLink(p) {
   if (!p.n) return p.text
@@ -2412,7 +2426,7 @@ function measurementPage(s) {
       }),
       block({
         kicker: 'The answers that were not right', period: false, allowEmpty: true, reserve: 160, queries: () => [Q.answers(id)],
-        what: 'Each answer this measurement did not get right, with what search returned for it. Search missed something means the search tool did not return a field the right answer needs; the model’s descriptions are the likely fix. Search found everything means the agent had what it needed and built or read the answer wrong. Open one to see the answer beside the right one.',
+        what: 'Each answer this measurement did not get right, with what search returned for it. A field was never returned means no call the agent made returned a field a right answer reads; the model’s descriptions are the likely fix. Its calls returned the fields means the agent had what it needed and built or read the answer wrong. Open one to see the answer beside the right one.',
         headline: ([rows]) => { const n = rows.filter((a) => verdictKey(a) !== 'right').length; return n ? null : 'Every answer was right.' },
         of: ([rows]) => { const n = rows.filter((a) => verdictKey(a) !== 'right').length; return n ? ` · ${n}` : '' },
         draw: ([rows], body) => {

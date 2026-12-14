@@ -278,7 +278,7 @@ test('what search found leads, in the words of score_retrieval.split_line', () =
   // A question the model has nothing to find for is named as such, apart from one whose search was not checked.
   assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 3, nothing_right: 1, nothing_wrong: 1, checked: 1, found: 1, entities_needed: 2, entities_found: 2 })
     .endsWith(`2 questions had no field to search for: ${JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')).framework.answer_search.nothing_to_find.words}. 1 of them was wrong. 1 question was not checked: no route is written for this model version, or no search was recorded.`))
-  // An unsure answer whose search missed something is one of the other ones: search does not depend on the verdict.
+  // An unsure answer whose a field was never returned is one of the other ones: search does not depend on the verdict.
   assert.equal(searchLine({ found_right: 1, found_wrong: 0, found_neither: 0, missed_right: 0, missed_wrong: 0, missed_neither: 1, not_checkable: 0, checked: 2, found: 1, entities_needed: 3, entities_found: 2 }, 'case'),
     'How the agent’s calls got each of 2 cases its fields is under the toggle. It found every one for 1 case; 1 of those was answered right. For the other 1 it missed something; 0 of those were right anyway.')
   assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'What search returned could be counted for no question. 1 question was not checked: no route is written for this model version, or no search was recorded.')
@@ -295,7 +295,7 @@ test('what search found leads, in the words of score_retrieval.split_line', () =
 test('every group of the split has words, and the six are score_rules.SEARCH_SPLIT', () => {
   assert.ok(!SEARCH_GROUPS.some((g) => /luck/i.test(g.who)))
   assert.deepEqual(SEARCH_GROUPS.map((g) => g.key), ['found_right', 'found_wrong', 'found_neither', 'missed_right', 'missed_wrong', 'missed_neither'])
-  assert.equal(SEARCH_WORDS.missed_neither, 'Neither right nor wrong, and search missed something')
+  assert.equal(SEARCH_WORDS.missed_neither, 'Neither right nor wrong, and a field was never returned')
   for (const g of SEARCH_GROUPS) assert.match(g.who, /\.$/, g.key)
   for (const k of ['not_checkable', 'not_scored']) assert.ok(SEARCH_WORDS[k], k)
 })
@@ -1292,8 +1292,8 @@ test('a measurement is titled from its label, and its answers add up', async () 
   // A person's override wins over the judges' verdict.
   assert.equal(verdictKey({ outcome: 'right', verdict: 'needs_human' }), 'right')
   assert.equal(verdictText({ outcome: 'wrong', no_golden: true }), '– Not scored: no right answer to compare with')
-  assert.equal(notRightReason({ retrieval_group: 'missed_wrong' }), 'Search missed something it needed')
-  assert.equal(notRightReason({ retrieval_group: 'found_wrong' }), 'Search found everything it needed')
+  assert.equal(notRightReason({ retrieval_group: 'missed_wrong' }), 'A field was never returned')
+  assert.equal(notRightReason({ retrieval_group: 'found_wrong' }), 'Its calls returned the fields')
   assert.equal(notRightReason({}), '')
 })
 
@@ -1686,8 +1686,8 @@ test('the answers not right are every one but the right ones, each kind named', 
   assert.deepEqual(notRightWords([{ answers: 6, passed: 0, scored: 3, unsure: 1 }]), { n: 6, text: '3 wrong, 1 left for a person, 2 not scored' })
   assert.deepEqual(notRightWords([{ answers: 2, passed: 2, scored: 2, unsure: 0 }]), { n: 0, text: '' })
   const sum = { found_wrong: 1, missed_wrong: 0, found_neither: 0, missed_neither: 1 }
-  assert.equal(searchNotRightLine(sum, 2), '2 answers not right at the latest measurement, over its two tries: 1 where search missed something, 1 where it found everything.')
-  assert.equal(searchNotRightLine({ found_wrong: 1 }, 1), '1 answer not right at the latest measurement: 0 where search missed something, 1 where it found everything.')
+  assert.equal(searchNotRightLine(sum, 2), '2 answers not right at the latest measurement, over its two tries: 1 where a field was never returned, 1 where its calls returned the fields.')
+  assert.equal(searchNotRightLine({ found_wrong: 1 }, 1), '1 answer not right at the latest measurement: 0 where a field was never returned, 1 where its calls returned the fields.')
 })
 
 test('a kept latency change leads with what got better, then what stayed the same; the keep rule is the loop’s', async () => {
@@ -2146,8 +2146,8 @@ test('answers to a question the model has nothing to find for are their own grou
   assert.equal(notCheckedLine(p), '')
   assert.equal(notCheckedLine({ not_checkable: 4, nothing_wrong: 1 }), '3 answers were not checked: no route is written for this model version, or no search was recorded.')
   // The headline counts the wrong answers with nothing to find: before, it said 0 answers were not right.
-  assert.equal(searchNotRightLine(p), '2 answers not right at the latest measurement: 0 where search missed something, 0 where it found everything, 2 where search had no field to search for.')
-  assert.equal(searchNotRightLine({ missed_wrong: 1, found_wrong: 2 }, 2), '3 answers not right at the latest measurement, over its two tries: 1 where search missed something, 2 where it found everything.')
+  assert.equal(searchNotRightLine(p), '2 answers not right at the latest measurement: 0 where a field was never returned, 0 where its calls returned the fields, 2 where search had no field to search for.')
+  assert.equal(searchNotRightLine({ missed_wrong: 1, found_wrong: 2 }, 2), '3 answers not right at the latest measurement, over its two tries: 1 where a field was never returned, 2 where its calls returned the fields.')
   assert.match(notRightReason({ retrieval_group: 'not_checkable', retrieval_state: 'nothing_to_find' }), /^Search had no field to search for: the model does not define a term/)
   assert.equal(notRightReason({ retrieval_group: 'not_checkable', retrieval_state: 'not_checkable' }), 'Search was not checked for this question')
 })
@@ -2377,8 +2377,8 @@ test('an answer that was not right falls on one side of search, and nothing to f
   const rows = [{ a: { qid: 'a', retrieval_group: 'not_checkable', retrieval_state: 'nothing_to_find' } }, { a: { qid: 'b', retrieval_group: 'found_wrong' } }, { a: { qid: 'c', retrieval_group: 'missed_wrong' } }, { a: { qid: 'd', retrieval_group: 'found_wrong' } }]
   const got = bySearchSide(rows)
   assert.deepEqual(got.map((g) => [g.key, g.rows.map((r) => r.a.qid)]), [['missed', ['c']], ['found', ['b', 'd']], ['nothing', ['a']]])
-  assert.equal(got[0].title, 'Search missed what it needed')
-  assert.equal(got[1].title, 'Search found what it needed, and the answer was still wrong')
+  assert.equal(got[0].title, 'A field was never returned')
+  assert.equal(got[1].title, 'Its calls returned the fields, and the answer was still wrong')
   assert.equal(got[2].title, `No field to search for: ${FW.answer_search.nothing_to_find.words}`)
   assert.equal(SEARCH_SIDES.length, 4)
   assert.deepEqual(bySearchSide([]), [])
@@ -2480,6 +2480,16 @@ test('the search headline compares the first and latest check made the same way,
   assert.match(head.lines[5], /^A later check, made before the answer run of change c4: The first search put everything a right answer reads on one source for 44 of 53 questions .* It decides nothing and is not compared with the others/)
   // No line counts fields or "things", and none sets two units side by side.
   for (const t of [head.title, ...head.lines]) assert.doesNotMatch(t, /things|whole route/)
+  // A try that never got a field may have read its name in a description that came back: said, when any did.
+  assert.match(searchSentence({ ...sentences[0], named_in_description: 2 }), /6 a listing, 5 never got it from a call \(2 of them read the field’?'?s name in a description that came back\)\. 10 questions/)
+  // A check converted from an older record says so wherever its sentence shows, and is never on the comparing line.
+  const old = sentences.map((x) => ({ ...x, converted_tries: 53 }))
+  assert.match(searchSentence(old[0]), /Searches were ranked by: lexical\. Converted from an older record: one merged request a question, so it cannot show a second search or a listing\.$/)
+  const oldHead = searchHeadline(rows, (id) => `change ${id}`, old)
+  assert.ok(oldHead.lines.includes('Both checks were converted from an older record, so their numbers are not compared.'))
+  assert.ok(!oldHead.lines.some((t) => /made the same way/.test(t)))
+  const half = searchHeadline(rows, (id) => `change ${id}`, sentences.map((x) => (x.check_run === 'b2' ? { ...x, converted_tries: 53 } : x)))
+  assert.ok(half.lines.includes('One of the two checks was converted from an older record, so their numbers are not compared.'))
   // Two checks ranked differently are never compared: the page says so, and shows both.
   const mixed = searchHeadline(rows.map((r) => (r.run_id === 'c2' ? { ...r, ranked_by: 'semantic' } : r)), (id) => `change ${id}`, sentences.map((x) => (x.check_run === 'c2' ? { ...x, ranked: 'semantic' } : x)))
   assert.match(mixed.title, /Searches were ranked by: embeddings\.$/)

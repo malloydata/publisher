@@ -115,6 +115,51 @@ def written_reason(d: values.Decision) -> str:
                  for x in d.rule.get("conditions") or [] if (x.get("params") or {}).get("explanation")), "")
 
 
+def route_rows(items: list[dict[str, Any]], own: dict[str, Any]) -> list[dict[str, Any]]:
+    """A Routes value's items as `route` rows: one per route, or one with `seq` 0 for a question with
+    none. `own` are the columns every row of the value carries (its id, target, workload, subject,
+    content hash and when it was stored)."""
+    j = lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False)  # noqa: E731
+    rows = []
+    for it in items:
+        base = {**own, "qid": it["qid"], "golden_sha": it.get("golden_sha") or "",
+                "question_state": it.get("state") or "", "missing_json": j(it.get("missing") or [])}
+        routes = it.get("routes") or []
+        if not routes:
+            rows.append({**base, "seq": 0, "query": "", "reading": None, "source": "", "view": "",
+                         "joins": "", "fields_json": "[]", "needs_json": "[]", "state": "", "why_state": "",
+                         "origin": "", "origin_from": "", "sent_to": "", "built": "", "attested_by": ""})
+        for n, x in enumerate(routes, 1):
+            rows.append({**base, "seq": n, "query": x.get("query") or "", "reading": x.get("reading"),
+                         "source": x.get("source") or "", "view": x.get("view") or "",
+                         "joins": ",".join(x.get("joins") or []), "fields_json": j(x.get("fields") or []),
+                         "needs_json": j(x.get("needs") or []), "state": x.get("state") or "",
+                         "why_state": x.get("note") or "",
+                         # Where the route came from, and for a copy the file its query went to and
+                         # how the copy is built on its source (golden_rules.ROUTE_ORIGINS).
+                         "origin": x.get("origin") or "", "origin_from": x.get("from") or "",
+                         "sent_to": x.get("model_path") or "", "built": x.get("built") or "",
+                         "attested_by": x.get("attested_by") or ""})
+    return rows
+
+
+def call_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """A Measurement's get_context calls as `tool_call`, `search_target` and `search_hit` rows under
+    `run_id`: the rows an answer run writes for what each search returned, with the two columns that read
+    a golden (is_required, required_returned) left empty, because Measure has no golden."""
+    tables = search_rows.rows(events, {})
+    for r in tables["search_target"]:
+        r["required_returned"] = None
+        r["search_text"] = record.clip("search_target", "search_text", r["search_text"])
+    for r in tables["search_hit"]:
+        r["is_required"] = None
+    for r in tables["tool_call"]:
+        r["arguments"] = record.clip("tool_call", "arguments", r["arguments"])
+        r["error"] = record.clip("tool_call", "error", r["error"])
+    return {t: [{"run_id": run_id, "target": target, **r} for r in tables[t]]
+            for t in ("tool_call", "search_target", "search_hit")}
+
+
 class Store:
     def __init__(self, out: pathlib.Path, target: str, quiet: bool = True, workflow_run_id: str = ""):
         self.out = pathlib.Path(out)
@@ -190,27 +235,8 @@ class Store:
     def write_routes(self, r: values.Routes) -> str:
         """A Routes value as `route` rows: one per route, and one with no query
         for a question with no route."""
-        rows: list[dict[str, Any]] = []
-        for it in r.items:
-            base = {"routes_id": r.id, "target": self.target, "workload_id": r.workload_id,
-                    "subject_id": r.subject_id, "content_hash": r.content_hash, "qid": it["qid"],
-                    "golden_sha": it.get("golden_sha") or "", "question_state": it.get("state") or "",
-                    "missing_json": j(it.get("missing") or []), "at": record.now()}
-            routes = it.get("routes") or []
-            if not routes:
-                rows.append({**base, "seq": 0, "query": "", "reading": None, "source": "", "view": "",
-                             "joins": "", "fields_json": "[]", "needs_json": "[]", "state": "", "why_state": "",
-                             "origin": "", "origin_from": "", "sent_to": "", "built": ""})
-            for n, x in enumerate(routes, 1):
-                rows.append({**base, "seq": n, "query": x.get("query") or "", "reading": x.get("reading"),
-                             "source": x.get("source") or "", "view": x.get("view") or "",
-                             "joins": ",".join(x.get("joins") or []), "fields_json": j(x.get("fields") or []),
-                             "needs_json": j(x.get("needs") or []), "state": x.get("state") or "",
-                             "why_state": x.get("note") or "",
-                             # Where the route came from, and for a copy the file its query went to and
-                             # how the copy is built on its source (golden_rules.ROUTE_ORIGINS).
-                             "origin": x.get("origin") or "", "origin_from": x.get("from") or "",
-                             "sent_to": x.get("model_path") or "", "built": x.get("built") or ""})
+        rows = route_rows(r.items, {"routes_id": r.id, "target": self.target, "workload_id": r.workload_id,
+                                    "subject_id": r.subject_id, "content_hash": r.content_hash, "at": record.now()})
         self.put("route", r.id, rows)
         return r.id
 
@@ -240,7 +266,8 @@ class Store:
                                      "needs": json.loads(x["needs_json"] or "[]"), "state": x["state"],
                                      "note": x["why_state"],
                                      **{k: x[c] for k, c in (("origin", "origin"), ("from", "origin_from"),
-                                                             ("model_path", "sent_to"), ("built", "built"))
+                                                             ("model_path", "sent_to"), ("built", "built"),
+                                                             ("attested_by", "attested_by"))
                                         if x.get(c)}})
         r0 = got[0]
         order = [it["qid"] for it in items.values()]
@@ -299,17 +326,8 @@ class Store:
         # the try it belongs to (1 is the first) and its `seq` its place in that try.
         events = [e for it in m.items for e in measure_search.events_of(it)] \
             if m.instrument == measure_search.INSTRUMENT else [it["event"] for it in m.items if it["event"]]
-        tables = search_rows.rows(events, {})
-        for r in tables["search_target"]:
-            r["required_returned"] = None
-            r["search_text"] = record.clip("search_target", "search_text", r["search_text"])
-        for r in tables["search_hit"]:
-            r["is_required"] = None
-        for r in tables["tool_call"]:
-            r["arguments"] = record.clip("tool_call", "arguments", r["arguments"])
-            r["error"] = record.clip("tool_call", "error", r["error"])
-        for t in ("tool_call", "search_target", "search_hit"):
-            self.put(t, m.id, [{"run_id": m.id, "target": self.target, **r} for r in tables[t]])
+        for t, rows in call_rows(m.id, self.target, events).items():
+            self.put(t, m.id, rows)
         return m.id
 
     def write_scorecard(self, sc: values.Scorecard) -> str:

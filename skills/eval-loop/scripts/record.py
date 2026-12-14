@@ -1362,7 +1362,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # run an answer came from), and for a copy the file its query was sent to and how it is built.
         # `content_hash` is the model version the route's `state` holds for.
         ("origin", "varchar", (*golden_rules.ROUTE_ORIGINS, "")), ("origin_from", "varchar", V),
-        ("sent_to", "varchar", V), ("built", "varchar", V)]),
+        ("sent_to", "varchar", V), ("built", "varchar", V),
+        # `judges` on a route taken from a right answer whose value no script could find in its query's
+        # rows: it rests on the judges who called the answer right (golden_rules.ATTESTED_BY_JUDGES).
+        ("attested_by", "varchar", (golden_rules.ATTESTED_BY_JUDGES, ""))]),
     # ---- the search measure (search-eval build, 2026-12-14): two tables, both written by Score ----
     # One try of one question as the search measure read it (boxes/score_search.reading): a row per
     # Scorecard, question and try. A search check's Scorecard has one row per stored try it sent again
@@ -1388,7 +1391,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("lacks", "varchar", (*golden_rules.MISSING_LACKS, "")),
         # The missing fields a description that came back names: the agent could read of them without any
         # call returning them, which the measure cannot count as returned.
-        ("named_in_docs", "varchar", V)]),
+        ("named_in_docs", "varchar", V),
+        # True on a try convert_record.py made from a search check stored before this measure: the old
+        # check sent ONE merged request a question, so the try cannot show a second search or a listing.
+        ("converted", "boolean", V)]),
     # Each field the final query of an answer read, with which call first returned it on the source the
     # query entered (score_rules.field_delivery): the first search, a later search, a listing, or no call.
     # `call_seq` is that call's `seq` among the answer's `tool_call` rows.
@@ -2174,6 +2180,28 @@ def box_diagnose_words(a, scorecard_id: str) -> str:
             f"--scorecard {scorecard_id}")
 
 
+def attested_route_lines(store, routes_id: str, held: set[str]) -> list[str]:
+    """The routes of a Routes value that rest on the judges (golden_rules.ATTESTED_BY_JUDGES): taken from a
+    right answer, value not checked by a script. Listed so a person can look; a held-out question is
+    counted, never named. Nothing when there are none, or the Routes value is not stored."""
+    if not routes_id:
+        return []
+    try:
+        items = store.routes(routes_id).items
+    except (Refused, SystemExit, KeyError, ValueError):
+        return []
+    got = [(it["qid"], r) for it in items for r in it.get("routes") or []
+           if r.get("attested_by") == golden_rules.ATTESTED_BY_JUDGES]
+    if not got:
+        return []
+    named = [f"{q} ({r.get('source')}: {', '.join(r.get('fields') or [])}"
+             + (f"; from {r['from']}" if r.get("from") else "") + ")" for q, r in got if q not in held]
+    hidden = len({q for q, _ in got if q in held})
+    return [f"{len(got)} route(s) {golden_rules.ATTESTED_LABEL} (the judges called the answer right, and no script "
+            f"could find the golden's value in its query's rows, so a person may want to look): "
+            + "; ".join(named) + (f"{'; and ' if named else ''}{hidden} held-out question(s)" if hidden else "")]
+
+
 def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     """The search loop for R show: where it stands, each working question's status on its current
     Scorecard, and that Scorecard's findings over working questions (a held-out one is counted), each
@@ -2192,7 +2220,9 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     from boxes import score_search
     held = {q for q, sp in splits.items() if sp not in WORKING_SPLITS}
     out.append(f"search on {acc['current_scorecard_id']}, each stored try's calls sent again as they were:")
-    out += [f"  {x}" for x in score_search.report_lines(store.scorecard(acc["current_scorecard_id"]), held)]
+    current = store.scorecard(acc["current_scorecard_id"])
+    out += [f"  {x}" for x in score_search.report_lines(current, held)]
+    out += [f"  {x}" for x in attested_route_lines(store, current.routes_id, held)]
     found = store.findings(acc["current_scorecard_id"])
     still = [f.id for f in open_search_findings(a, st, acc)]
     facts = need_facts(a, store, acc["current_scorecard_id"])
@@ -2206,21 +2236,17 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
         work = [i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS]
         heldf = len(f.items) - len(work)
         cannot = diagnose_rules.search_fixable(f.cause, f.items)
-        package = f.cause == diagnose_rules.SEARCH_PACKAGE_CAUSE
         by_edit = sorted(cid for cid, aims in kept if aims & set(work))
         left = len(set(work))
         where = (f"search cannot fix this: {cannot}" if cannot else
                  (f"still open, {left} question{'s' if left != 1 else ''} left"
                   + (f" after {', '.join(by_edit)}, kept at search, aimed at it" if by_edit else "")
-                  + ("; the first to aim an edit at, because one edit moves every question on this line"
-                     if f.id == still[0] and package else
-                     "; the next to aim an edit at" if f.id == still[0] and f.id in movable else
+                  + ("; the next to aim an edit at" if f.id == still[0] and f.id in movable else
                      "; no description edit moves an open finding: this one first, by a structure edit, or "
                      "end the search phase with --why" if f.id == still[0] else "")
                   + f": {diagnose_rules.search_edit_words(f.cause, *facts(f.need))}")
                  if f.id in still else "not open: it names no working question")
-        # The package's finding is said in its own sentence: the sources, and how many questions.
-        out.append(f"  {f.id}: {f.cause}: {(f.model or {}).get('said') if package else f.need} "
+        out.append(f"  {f.id}: {f.cause}: {f.need} "
                    f"({f.code or 'no code'}, owner {f.owner}"
                    + (f", {f.failure_group}" if f.failure_group else "") + "): "
                    f"{', '.join(work) or 'no working question'}" + (f" and {heldf} held out" if heldf else "")
@@ -6542,14 +6568,7 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
         facts = need_facts(a, box_store.Store(a.out, st["target"], workflow_run_id=st.wf),
                            ph["account"]["current_scorecard_id"]) if ph.get("account") else (
                                lambda need: (None, None, True))
-        if f.cause == diagnose_rules.SEARCH_PACKAGE_CAUSE:
-            # One edit for the package, before any edit for one question (the owner's ruling, 2026-12-13).
-            out.append(f"a curate edit for the package's finding ({f.id}: "
-                       f"{(f.model or {}).get('said') or f.need}): R candidate --targets {','.join(qids)} --title "
-                       f"\"<what the edit does>\" --edit-kind curate (aimed at {f.id}), add an index.malloy that "
-                       f"publishes only the sources people should query, reload, R measure --search. One edit "
-                       f"moves every question on that finding, so it comes before an edit for one question")
-        elif diagnose_rules.description_moves(f.cause, *facts(f.need)):
+        if diagnose_rules.description_moves(f.cause, *facts(f.need)):
             out.append(f"a search edit for an open search finding ({', '.join(x.id for x in ph['open'])}): R "
                        f"candidate --targets {','.join(qids)} --title \"<what the edit does>\" --edit-kind "
                        f"{KIND_WORDS} (aimed at {f.id}), edit, R measure --search")
@@ -6760,7 +6779,7 @@ def measure_search(a, st: State) -> int:
     # A field that came back only on a copy of a route's source is read by what the route gives there.
     route_copies(a, store, s)
     timeout = measure_rules.SEARCH_TIMEOUT_S
-    m, sc, found = chain.search_check(
+    m, sc, found = search_check_or_refuse(
         store, w, k, s, lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout), label,
         fields=fields, bookkeeping={**base_row(st), "run_id": label, "seq": st.next_seq(), "candidate_id": cid,
                                     "role": ""},
@@ -6772,6 +6791,15 @@ def measure_search(a, st: State) -> int:
         print(f"#   {line}", file=sys.stderr)
     for f in found[:8]:
         print(f"#   {diagnose_search.lines(f)[0]}", file=sys.stderr)
+    errored = [i for i in m.items if i.get("error") and not measure_rules.skipped(i)]
+    if errored:
+        # An errored call returned nothing that can be read: the question is not judged, never "never
+        # returned". A check with one is not the loop's base and is not compared, so it decides nothing.
+        raise Refused(f"{len(errored)} question(s) of {label} had a call that errored (the first: "
+                      f"{str(errored[0]['error'])[:200]}). They are not judged, and a check with an errored "
+                      f"call is not compared and decides nothing.",
+                      "see the error (the model server's log has more), then R measure --search again: it is "
+                      "free, and it replaces this check")
     if not oc:
         st["search"] = {"base": sc.id, "workload": w.id, "subject": s.id, "runs": runs, "from": where,
                         "decisions": []}
@@ -6818,6 +6846,16 @@ def measure_search(a, st: State) -> int:
           + ("undo the edit, then " if d.result != "kept" else "") + phase_next(a, st, ph)
           + ("" if d.result == "kept" else ". No answer run was started for it."), file=sys.stderr)
     return 0
+
+
+def search_check_or_refuse(*args, **kw):
+    """chain.search_check, refused in R's words when the server never ranked a search before the bound
+    (measure_search.NotReady): nothing was sent as a measurement, and nothing is recorded."""
+    from boxes import chain, measure_search as measure_search_box
+    try:
+        return chain.search_check(*args, **kw)
+    except measure_search_box.NotReady as exc:
+        raise Refused(str(exc), exc.fix) from None
 
 
 def search_of_answer_candidate(a, st: State, oc: tuple) -> int:
@@ -7109,7 +7147,7 @@ def reach_check(a, st: State, n: int, c: dict, server, content: str, asked: bool
     k_ = int(c.get("reach_n") or 0) + 1
     label = f"s-{st.wf}-c{n}" + (f"-{k_}" if k_ > 1 else "")
     timeout = measure_rules.SEARCH_TIMEOUT_S
-    m, sc, _ = chain.search_check(
+    m, sc, _ = search_check_or_refuse(
         store, w, k, s, lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout), label,
         fields=fields, bookkeeping={**base_row(st), "run_id": label, "seq": st.next_seq(), "candidate_id": c["id"],
                                     "role": ""},

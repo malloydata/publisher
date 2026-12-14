@@ -122,7 +122,8 @@ NOT_CHECKABLE = {"entities_required": None, "entities_delivered": None, "retriev
                  "retrieval_found": None, "stale_routes": False, "stale_why": "",
                  "ladder": score_rules.SEARCH_UNDECIDED, "source": "", "rank": None, "route": None, "missing": [],
                  "first_missing": [], "by_listing": [], "fell_short": None, "ranked_by": "", "searches": 0,
-                 "listings": 0, "note": "", "first_search": "", "lacks": "", "hazards": {}, "named": []}
+                 "listings": 0, "note": "", "first_search": "", "lacks": "", "hazards": {}, "named": [],
+                 "own_route": False}
 
 
 def call_events(qid: str, att: dict[str, Any]) -> list[dict[str, Any]]:
@@ -130,15 +131,45 @@ def call_events(qid: str, att: dict[str, Any]) -> list[dict[str, Any]]:
     return [{**c, "kind": "tool_call", "qid": qid, "sample": None, "phase": None} for c in att.get("calls") or []]
 
 
+# What a reading says when the try was read by its own final query's fields (`own_route`).
+OWN_ROUTE_NOTE = ("read by the source and fields its own final query read: the judges called the answer right, "
+                  "so they are enough to answer")
+
+
+def own_route(final: dict[str, Any] | None, try_out: str | None) -> dict[str, Any] | None:
+    """The source and fields a try's own final query read, as a route for THAT try's reading, when the
+    judges called the try right (score_rules.RIGHT_OUTCOMES): what a right answer read is, by definition,
+    enough to answer. None for any other try, and for a final query the server sent no report of. Each
+    field is a need of kind `field`, which matches whatever kind search returned it as. Whether a script
+    can also find the golden's value in the query's rows is the routes file's business
+    (golden_routes.add_answer_routes), not this try's."""
+    if try_out not in score_rules.RIGHT_OUTCOMES or not final or not final.get("source") or not final.get("fields"):
+        return None
+    return {"source": final["source"], "fields": list(final["fields"]), "state": "runs", "origin": "answer",
+            "from": "this try", "attested_by": "judges", "own": True,
+            "needs": [f"field:{final['source']}:{f}" for f in final["fields"]]}
+
+
 def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] | None,
               final: dict[str, Any] | None = None, try_out: str | None = None) -> tuple[dict[str, Any], list[dict]]:
     """What search did for this try (score_search.reading over its own
     get_context calls and the question's routes for this model version), and
-    each need of the route the reading names as a need row. The answer's
-    outcome plays no part: whether search delivered does not depend on it."""
+    each need of the route the reading names as a need row. A try the judges
+    called right is also read against the fields its own final query read
+    (`own_route`), and the better rung stands: so a right try reads "never"
+    only when its own final query read a field no call returned."""
     from boxes import score_search
     events = call_events(case["qid"], att)
     got = score_search.reading(events, routes)
+    own = own_route(final, try_out)
+    if own and got["ladder"] != "first_search" and score_rules.no_route(routes) != "data":
+        with_own = {"qid": case["qid"], "missing": (routes or {}).get("missing") or [],
+                    "routes": [*((routes or {}).get("routes") or []), own]}
+        mine = score_search.reading(events, with_own)
+        order = (*score_rules.SEARCH_LADDER, score_rules.NO_ROUTE, score_rules.SEARCH_UNDECIDED)
+        if order.index(mine["ladder"]) < order.index(got["ladder"]) or (
+                mine["ladder"] == got["ladder"] == "never" and mine["route"] == len(with_own["routes"]) - 1):
+            got = {**mine, "note": OWN_ROUTE_NOTE, "own_route": True}
     stale = score_rules.stale_routes(routes)
     out = {**NOT_CHECKABLE, **{k: got[k] for k in NOT_CHECKABLE if k in got},
            "stale_routes": bool(stale), "stale_why": "; ".join(stale)}

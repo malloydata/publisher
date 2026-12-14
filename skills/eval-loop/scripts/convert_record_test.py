@@ -489,6 +489,8 @@ class SearchLadder(unittest.TestCase):
         self.assertEqual([(t["qid"], t["try_n"], t["ladder"], t["source_rank"], t["working"], t["lacks"]) for t in rows("search_try")],
                          [("a", 1, "first_search", 1, True, ""), ("b", 1, "never", None, True, ""),
                           ("c", 1, "no_route", None, True, "data")])
+        # Each is marked: the old check sent one merged request a question.
+        self.assertEqual({t["converted"] for t in rows("search_try")}, {True})
         # The stored request and event take the shape Measure writes now: one try of one call.
         item = rows("measurement_item")[0]
         self.assertEqual(len(json.loads(item["request_json"])["tries"][0]["calls"]), 1)
@@ -504,6 +506,117 @@ class SearchLadder(unittest.TestCase):
         again = {}
         convert_record.fill_search_ladder(out, again)
         self.assertEqual(again, {})
+
+
+class FreshReadings(SearchLadder):
+    """An old check converted WITH fresh readings: each model version served again and its check's calls
+    sent as the measure sends them (convert_record.py --gather, then --fresh). The ids stay, and the rows
+    hold what a check made today would hold: every try, its listings, and today's routes."""
+
+    def fresh(self):
+        # A call as Measure stores it (measure_search.call_event): a tool_call event of its question and try.
+        call = lambda q, mode, ids: {"kind": "tool_call", "qid": q, "sample": 1, "tool": "get_context",  # noqa: E731
+                                     "retrieval_mode": "lexical" if mode else None, "rankedSummary": {"entityIds": ids},
+                                     "scopes": [{"source": "s"}] if not mode else [],
+                                     "search_targets": [{"target_type": "dimension", "search_text": "region"}] if mode else []}
+        req = lambda mode: {"search_targets": [{"target_type": "dimension", "search_text": "region"}] if mode else [],  # noqa: E731
+                            "scopes": [{"environment": "e", "package": "p", **({} if mode else {"source": "s"})}]}
+        tries = lambda q, *calls: ({"tries": [{"run": "q-1a", "calls": [req(m) for m, _ in calls]}]},  # noqa: E731
+                                   {"tries": [{"run": "q-1a", "calls": [call(q, m, ids) for m, ids in calls]}]})
+        items = []
+        for q, calls in (("a", [(True, [self.TOTAL])]), ("b", [(True, [self.TOTAL]), (False, [self.REGION])]), ("c", [(True, [])])):
+            request, event = tries(q, *calls)
+            items.append({"qid": q, "request": request, "event": event, "latency_s": 0.1, "error": None})
+        routes = [{"qid": "a", "golden_sha": "", "state": "reproduces", "missing": [], "routes": [
+                       {"query": "run: s", "source": "s", "fields": ["total"], "needs": [self.TOTAL], "state": "reproduces",
+                        "origin": "golden_agent"}]},
+                  {"qid": "b", "golden_sha": "", "state": "reproduces", "missing": [], "routes": [
+                       {"query": "run: s", "source": "s", "fields": ["region"], "needs": [self.REGION], "state": "reproduces",
+                        "origin": "golden_agent"}]},
+                  # A right answer gave the question a route since: it is on the ladder now.
+                  {"qid": "c", "golden_sha": "", "state": "", "missing": [{"term": "family", "lacks": "definition"}], "routes": [
+                       {"query": "run: s -> x", "source": "s", "fields": ["city"], "needs": ["dimension:s:city"],
+                        "state": "runs", "origin": "answer", "from": "q-1a", "attested_by": "judges"}]}]
+        return {"c0ffee": {"content_hash": "c0ffee", "items": items, "routes": routes}}
+
+    def tables(self):
+        P = pathlib.Path
+        out = super().tables()
+        out[P("subject/a.csv")] = ("subject", [{"subject_id": "sb-1", "content_hash": "c0ffee"}])
+        out[P("scorecard/a.csv")][1][0]["subject_id"] = "sb-1"
+        for r in out[P("route/a.csv")][1]:
+            r.update(content_hash="c0ffee", subject_id="sb-1", workload_id="wl-1", target="t")
+        out[P("tool_call/a.csv")] = ("tool_call", [{"run_id": "ms-1", "qid": q, "attempt": 1, "seq": 1} for q in "abc"]
+                                     + [{"run_id": "q-1a", "qid": "a", "attempt": 1, "seq": 1}])
+        return out
+
+    def test_a_check_converted_with_fresh_readings_holds_what_a_check_made_today_would(self):
+        out, new = self.tables(), {}
+        convert_record.fill_search_ladder(out, new, self.fresh())
+        rows = lambda t: [r for _, (tt, rs) in [*out.items(), *new.items()] if tt == t for r in rs]  # noqa: E731
+        self.assertEqual([(t["qid"], t["try_n"], t["run"], t["ladder"], t["searches"], t["listings"], t["converted"])
+                          for t in rows("search_try")],
+                         [("a", 1, "q-1a", "first_search", 1, 0, False), ("b", 1, "q-1a", "listing", 1, 1, False),
+                          ("c", 1, "q-1a", "never", 1, 0, False)])
+        self.assertEqual([(v["qid"], v["status"]) for v in rows("verdict")],
+                         [("a", "first_search"), ("b", "listing"), ("c", "never")])
+        (card,) = rows("scorecard")
+        self.assertEqual((card["scorecard_id"], card["first_search"], card["listing"], card["never"], card["no_route"]),
+                         ("sc-1", 1, 1, 1, 0))
+        # The check's calls are stored as sent, one row a call, in place of the one merged request's.
+        calls = [(c["qid"], c["attempt"], c["seq"], c["mode"]) for c in rows("tool_call") if c["run_id"] == "ms-1"]
+        self.assertEqual(calls, [("a", 1, 1, "ranked"), ("b", 1, 1, "ranked"), ("b", 1, 2, "listing"), ("c", 1, 1, "ranked")])
+        self.assertEqual(len([c for c in rows("tool_call") if c["run_id"] == "q-1a"]), 1)   # an answer run's stay
+        # The Routes value keeps its id and holds today's routes for that model version.
+        self.assertEqual([(r["routes_id"], r["qid"], r["origin"], r["state"], r["attested_by"]) for r in rows("route")],
+                         [("rt-1", "a", "golden_agent", "reproduces", ""), ("rt-1", "b", "golden_agent", "reproduces", ""),
+                          ("rt-1", "c", "answer", "runs", "judges")])
+        item = next(i for i in rows("measurement_item") if i["qid"] == "b")
+        self.assertEqual(len(json.loads(item["request_json"])["tries"][0]["calls"]), 2)
+
+    def test_gather_sends_each_call_the_answerers_made_and_keeps_the_set_s_routes_for_the_version(self):
+        from boxes import fixtures
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            set_dir = fixtures.write_set(root)
+            (set_dir / "routes.jsonl").write_text(json.dumps({
+                "qid": "found", "model": "c0ffee", "goldenSha": "", "state": "reproduces", "missing": [],
+                "routes": [{"query": "run: x", "reading": 0, "source": "s", "fields": ["total_sales"],
+                            "needs": [fixtures.SALES], "state": "reproduces", "note": ""}]}) + "\n")
+            run = root / "q-1a"
+            run.mkdir()
+            # The answerer searched, then listed the source: both calls are sent again, as they were.
+            (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in [
+                {"kind": "attempt", "qid": "found", "sample": 0},
+                {"kind": "tool_call", "qid": "found", "sample": 0, "tool": "get_context",
+                 "search_targets": [{"target_type": "measure", "search_text": "revenue"}], "scopes": [{"environment": "e", "package": "p"}]},
+                {"kind": "tool_call", "qid": "found", "sample": 0, "tool": "get_context", "search_targets": [],
+                 "scopes": [{"environment": "e", "package": "p", "source": "s"}]}]))
+            sent = []
+
+            def send(args):
+                sent.append(args)
+                return fixtures.response(fixtures.SALES, text="revenue")
+            got = convert_record.gather_fresh(set_dir, [run], "http://p", "http://m/mcp", "e", "p", "", root / "fresh",
+                                              send=send, content_hash="c0ffee")
+            self.assertEqual(got["file"], root / "fresh" / "c0ffee.json")
+            fresh = convert_record.read_fresh(root / "fresh")
+            item = next(i for i in fresh["c0ffee"]["items"] if i["qid"] == "found")
+            self.assertEqual([len(c.get("search_targets") or []) for c in item["request"]["tries"][0]["calls"]], [1, 0])
+            self.assertEqual(item["request"]["tries"][0]["run"], "q-1a")
+            self.assertEqual([r["qid"] for r in fresh["c0ffee"]["routes"]], ["found"])
+            # A version the set has no routes for writes nothing: its checks could not be scored.
+            with self.assertRaises(SystemExit) as e:
+                convert_record.gather_fresh(set_dir, [run], "http://p", "http://m/mcp", "e", "p", "", root / "fresh",
+                                            send=send, content_hash="another")
+            self.assertIn("the set has no routes for the served model version", str(e.exception))
+            self.assertEqual(sorted(f.name for f in (root / "fresh").iterdir()), ["c0ffee.json"])
+
+    def test_a_model_version_with_no_fresh_reading_is_converted_as_before(self):
+        out, new = self.tables(), {}
+        convert_record.fill_search_ladder(out, new, {"another": {"items": [], "routes": []}})
+        rows = lambda t: [r for _, (tt, rs) in [*out.items(), *new.items()] if tt == t for r in rs]  # noqa: E731
+        self.assertEqual({t["converted"] for t in rows("search_try")}, {True})
 
 
 class ConvertSet(unittest.TestCase):

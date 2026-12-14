@@ -159,6 +159,25 @@ class TheRule(unittest.TestCase):
         self.assertEqual(got["ladder"], "undecided")
         self.assertIn("could not be checked", got["note"])
 
+    def test_a_right_answer_s_route_puts_a_question_the_model_lacks_a_definition_for_on_the_ladder(self):
+        """The owner's ruling: a question is not "no field to search for" when the model's fields answer
+        it. The `missing` entry stays as a finding about the model. It makes the question `no_route` only
+        while no right answer has given it a route."""
+        lacking = [{"term": "state", "lacks": "definition"}]
+        first = [call("ranked", ["source:orders:orders", "dimension:orders:status", "measure:orders:revenue"])]
+        self.assertEqual(R.search_ladder(first, routes(missing=lacking))["ladder"], "no_route")
+        answered = routes(route("orders", ["status", "revenue"], {"revenue": "measure"}, origin="answer"), missing=lacking)
+        got = R.search_ladder(first, answered)
+        self.assertEqual((got["ladder"], got["source"], got["lacks"]), ("first_search", "orders", ""))
+        self.assertEqual(R.search_ladder([call("ranked", ["source:orders:orders"])], answered)["ladder"], "never")
+        # A route nobody answered right by does not: the golden agent's own stays unread on such a line.
+        agent = routes(route("orders", ["status", "revenue"], {"revenue": "measure"}), missing=lacking)
+        self.assertEqual(R.search_ladder(first, agent)["ladder"], "no_route")
+        # The data has no such thing: no field answers it, whatever an answer read on the way to saying so.
+        no_data = routes(route("orders", ["status"], origin="answer"), missing=[{"term": "family", "lacks": "data"}])
+        got = R.search_ladder(first, no_data)
+        self.assertEqual((got["ladder"], got["lacks"]), ("no_route", "data"))
+
     def test_how_the_searches_were_ranked(self):
         a = [call("ranked", ["source:orders:orders"], "lexical"), call("ranked", [], "semantic")]
         self.assertEqual(R.search_ladder(a, self.R1)["ranked_by"], "mixed")
@@ -179,6 +198,32 @@ class TheHeadline(unittest.TestCase):
                          "questions (37 on the first source returned). 6 more needed a second search, 6 a "
                          "listing, 4 never got it. 7 questions have no field to search for. Searches were "
                          "ranked by: lexical.")
+
+    def test_a_field_named_only_in_a_description_is_said_in_the_sentence(self):
+        """No call returned the field, and a description that came back names it. It is no rung of its own:
+        the try is still `never`, and the sentence says how many of those read the name."""
+        rows = ([{"ladder": "first_search", "rank": 1, "ranked_by": "lexical"}] * 3
+                + [{"ladder": "never", "ranked_by": "lexical", "named": ["measure:s:checklist_count"]}] * 2
+                + [{"ladder": "never", "ranked_by": "lexical", "named_in_docs": "measure:s:site_count"}]
+                + [{"ladder": "never", "ranked_by": "lexical", "named": []}] * 2)
+        counts = R.search_counts(rows)
+        self.assertEqual((counts["never"], counts["named"]), (5, 3))
+        self.assertEqual(R.search_sentence(counts),
+                         "The first search put everything a right answer reads on one source for 3 of 8 "
+                         "questions (3 on the first source returned). 0 more needed a second search, 0 a "
+                         "listing, 5 never got it from a call (3 of them read the field's name in a "
+                         "description that came back). 0 questions have no field to search for. Searches "
+                         "were ranked by: lexical.")
+        # With none, the sentence is as it was.
+        self.assertIn("2 never got it. ", R.search_sentence(R.search_counts(rows[:3] + rows[-2:])))
+
+    def test_a_check_converted_from_an_older_record_says_so(self):
+        rows = [{"ladder": "first_search", "rank": 1, "ranked_by": "lexical", "converted": True},
+                {"ladder": "never", "ranked_by": "lexical", "converted": True}]
+        said = R.search_sentence(R.search_counts(rows))
+        self.assertTrue(said.endswith("Searches were ranked by: lexical. Converted from an older record: one merged "
+                                      "request a question, so it cannot show a second search or a listing."), said)
+        self.assertNotIn("Converted", R.search_sentence(R.search_counts([{**r, "converted": False} for r in rows])))
 
     def test_a_question_that_could_not_be_judged_is_said_and_left_out(self):
         rows = [{"ladder": "first_search", "rank": 1, "ranked_by": "semantic"}, {"ladder": "undecided"},

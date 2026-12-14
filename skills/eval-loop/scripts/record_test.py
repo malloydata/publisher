@@ -2717,6 +2717,26 @@ def _no_golden_agent(*args, **kwargs):
 golden_routes.SPAWN = _no_golden_agent
 
 
+class RoutesThatRestOnTheJudges(unittest.TestCase):
+    """R show lists the routes taken from a right answer whose value no script could find: scripts flag,
+    they do not refuse, and a person can look. A held-out question is counted, never named."""
+
+    def test_r_show_lists_them_and_names_no_held_out_question(self):
+        route = lambda src, **kw: {"source": src, "fields": ["n"], "state": "runs", "origin": "answer", **kw}  # noqa: E731
+        items = [{"qid": "q0", "routes": [route("s"), route("t", attested_by="judges", **{"from": "q-1a"})]},
+                 {"qid": "q1", "routes": [route("s", attested_by="judges")]},
+                 {"qid": "q2", "routes": [route("s", state="reproduces")]}]
+        store = argparse.Namespace(routes=lambda rid: argparse.Namespace(items=items))
+        (line,) = record.attested_route_lines(store, "rt-1", held={"q1"})
+        self.assertEqual(line, "2 route(s) taken from a right answer, value not checked by a script (the judges called "
+                               "the answer right, and no script could find the golden's value in its query's rows, so "
+                               "a person may want to look): q0 (t: n; from q-1a); and 1 held-out question(s)")
+        self.assertNotIn("q1", line)
+        self.assertEqual(record.attested_route_lines(store, "", set()), [])
+        none = argparse.Namespace(routes=lambda rid: argparse.Namespace(items=items[2:]))
+        self.assertEqual(record.attested_route_lines(none, "rt-1", set()), [])
+
+
 class SearchFirstTest(Base):
     """The free search check first (R measure --search): the base's searches
     come from its check's runs; an edit dropped by search gets no answer run;
@@ -3219,6 +3239,67 @@ class SearchFirstTest(Base):
         self.baseline()
         self.R("measure", "--search")
         self.assertEqual(self.sent[0]["scopes"], [{"environment": "e", "package": TARGET, "model_path": "m.malloy"}])
+
+    def test_a_search_check_waits_while_the_server_answers_indexing(self):
+        """Live: a check sent right after a reload read every call as an error (0 measured, 88 errors). The
+        server answers `retrieval: indexing` until its index is built, on a lexical server too, where the
+        index status route already reads ready. So the check waits for a ranked answer before it sends."""
+        import run_baseline
+        from boxes import measure_search
+        self.baseline()
+        calls = {"n": 0}
+
+        def indexing_twice(url, tool, args, timeout=None):
+            calls["n"] += 1
+            return {"retrieval": "indexing"} if calls["n"] <= 2 else search_response([self.TOTAL], args)
+        run_baseline.mcp_call = indexing_twice
+        every, wait = measure_search.READY_EVERY_S, measure_search.READY_WAIT_S
+        measure_search.READY_EVERY_S = 0
+        try:
+            self.assertEqual(self.R("measure", "--search")[0], 0)
+            self.assertIn("waiting for retrieval on e/" + TARGET + ": the server answers `indexing`", self.err)
+            self.assertIn(f"s-{self.state()['workflow']}-base1: 10 measured, 0 skipped (no search targets), 0 errors",
+                          self.err)
+        finally:
+            measure_search.READY_EVERY_S, measure_search.READY_WAIT_S = every, wait
+
+    def test_a_search_check_with_an_errored_call_is_refused_and_decides_nothing(self):
+        import run_baseline
+        self.baseline()
+        n = {"calls": 0}
+
+        def third_errors(url, tool, args, timeout=None):
+            n["calls"] += 1
+            if n["calls"] == 3:
+                raise OSError("connection reset")
+            return search_response([self.TOTAL], args)
+        run_baseline.mcp_call = third_errors
+        why = self.refused("measure", "--search")
+        self.assertIn("1 question(s) of s-", why)
+        self.assertIn("had a call that errored (the first: OSError: connection reset)", why)
+        self.assertIn("They are not judged, and a check with an errored call is not compared and decides nothing", why)
+        self.assertIn("R measure --search again: it is free, and it replaces this check", why)
+        # Nothing took it as the loop's base, so the next check is the base's again.
+        self.assertFalse((self.state().get("search") or {}).get("base"))
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None: search_response([self.TOTAL], args)
+        self.assertEqual(self.R("measure", "--search")[0], 0)
+        self.assertTrue(self.state()["search"]["base"])
+
+    def test_a_server_that_never_ranks_a_search_stops_the_check_with_nothing_measured(self):
+        import run_baseline
+        from boxes import measure_search
+        self.baseline()
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None: {"retrieval": "indexing"}
+        every, wait = measure_search.READY_EVERY_S, measure_search.READY_WAIT_S
+        measure_search.READY_EVERY_S = measure_search.READY_WAIT_S = 0
+        try:
+            why = self.refused("measure", "--search")
+        finally:
+            measure_search.READY_EVERY_S, measure_search.READY_WAIT_S = every, wait
+        self.assertIn("still answered `indexing` after 0 s", why)
+        self.assertIn("No search was sent and nothing is recorded as measured", why)
+        self.assertIn("then run the check again", why)
+        self.assertEqual([r for r in self.rows("opt_measurement__") if r["instrument"] == "search"], [])
 
     def test_the_line_that_says_the_search_check_ran_is_printed_after_it_from_its_result(self):
         """Paid run 8, item 4. The line that says a kind's checks ran was printed before the search check,

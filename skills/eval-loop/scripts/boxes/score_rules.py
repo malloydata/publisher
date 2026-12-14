@@ -190,11 +190,12 @@ NO_ROUTES = ("no routes for this model version: ask the golden agent "
 def lacks(routes: dict[str, Any] | None) -> list[str]:
     """The definitions the model lacks for a question, as its item of the
     Routes value names them (`missing`); empty when it names none. The one
-    rule for "this question has no route": a question the model cannot answer
-    as its authority asks has no route on that model version, whatever else
-    its routes line holds. A query that still gives the golden's value there
-    is the value's derivation (golden_routes.py), which nothing here reads.
-    `route_check` and `search_ladder` both ask this, so the two agree."""
+    rule for "the golden agent wrote no route": a question the model cannot
+    answer as its authority asks has no route of the golden agent's on that
+    model version. A query that still gives the golden's value there is the
+    value's derivation (golden_routes.py), which nothing here reads.
+    `route_check` asks this. `search_ladder` asks `no_route`, which also reads
+    the routes right answers gave."""
     return [str(m.get("term") if isinstance(m, dict) else m) for m in (routes or {}).get("missing") or []]
 
 
@@ -652,9 +653,10 @@ def stale_routes(routes: dict[str, Any] | None) -> list[str]:
 #
 # HOW THE TRY GOT ITS FIELDS, best first (SEARCH_LADDER):
 SEARCH_LADDER = ("first_search", "later_search", "listing", "never")
-# The question has no route on this model version: its routes line names a
-# definition the model lacks (`lacks`), so there is no field to search for.
-# It is left out of the count the headline is over.
+# The question has no route on this model version: its routes line names
+# something lacking (`lacks`) and no right answer has given it a route
+# (`no_route`), so there is no field to search for. It is left out of the
+# count the headline is over.
 NO_ROUTE = "no_route"
 # The try could not be read: no routes for this model version, no search
 # sent, a call whose response was not recorded, or a field that came back
@@ -704,12 +706,38 @@ SEARCH_RANKED_WORDS = {"lexical": "lexical", "semantic": "embeddings",
 # return fields without ranking them against words: both are a listing on the ladder.
 RANKED_CALL = "ranked"
 # The one sentence every search number is said in, in questions. `of` leaves out the questions with no route.
+# `{never_said}` is SEARCH_SENTENCE_NEVER, or SEARCH_SENTENCE_NEVER_NAMED when a try that never got a field
+# read its name in a description that came back: no call returned the field, and the agent could still use it.
 SEARCH_SENTENCE = ("The first search put everything a right answer reads on one source for {first_search} of {of} "
                    "question{s} ({rank1} on the first source returned). {later_search} more needed a second "
-                   "search, {listing} a listing, {never} never got it. {no_route} question{s_no} "
+                   "search, {listing} a listing, {never_said}. {no_route} question{s_no} "
                    "{have} no field to search for.")
+SEARCH_SENTENCE_NEVER = "{never} never got it"
+SEARCH_SENTENCE_NEVER_NAMED = ("{never} never got it from a call ({named} of them read the field's name in a "
+                               "description that came back)")
 SEARCH_SENTENCE_UNDECIDED = " {undecided} could not be judged."
+# Said beside the sentence of a check convert_record.py made from one stored before this measure.
+SEARCH_CONVERTED = ("converted from an older record: one merged request a question, so it cannot show a second "
+                    "search or a listing")
 SEARCH_SENTENCE_RANKED = " Searches were ranked by: {ranked}."
+
+
+def no_route(routes: dict[str, Any] | None) -> str:
+    """What a question with no field to search for lacks: `data`, `definition`, or "" when it has a route.
+
+    Its routes line names something lacking (`lacks`), and either the data has no such thing (no field
+    answers it, whatever an answer read on the way to saying so), or the model lacks a definition and no
+    right answer has given the question a route. The owner's ruling: a question is not "no field to
+    search for" when the model's fields answer it. So once a right answer's source and fields are a route
+    of it (golden_rules origin `answer`), it is read on the ladder like any other question, and its
+    `missing` entry stays as a finding about the model (a definition to add: `right_with_no_route`)."""
+    from boxes import golden_rules
+    if not lacks(routes):
+        return ""
+    if lacks_data(routes):
+        return "data"
+    answered = any(golden_rules.origin_of(r) == "answer" for _, r in usable_routes(routes))
+    return "" if answered else "definition"
 
 
 def usable_routes(routes: dict[str, Any] | None, unchecked: bool = False) -> list[tuple[int, dict[str, Any]]]:
@@ -812,7 +840,7 @@ def search_ladder(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | None
                     pooled over several ranked calls.
       listing       only a listing or an enumeration delivered a field.
       never         no call delivered every need of any route on one source.
-      no_route      the question has no field to search for (`lacks`).
+      no_route      the question has no field to search for (`no_route`).
 
     `route` is the index of the route that was completed (for `never`, the
     one the calls came closest to), `source` its source, `rank` that
@@ -832,10 +860,10 @@ def search_ladder(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | None
             "lacks": ""}
     if routes is None:
         return {**base, "ladder": SEARCH_UNDECIDED, "note": NO_ROUTES}
-    terms = lacks(routes)
-    if terms:
-        return {**base, "ladder": NO_ROUTE, "lacks": "data" if lacks_data(routes) else "definition",
-                "note": NOTHING_TO_FIND_WHY["data" if lacks_data(routes) else "definition"] + ": " + "; ".join(terms)}
+    what = no_route(routes)
+    if what:
+        return {**base, "ladder": NO_ROUTE, "lacks": what,
+                "note": NOTHING_TO_FIND_WHY[what] + ": " + "; ".join(lacks(routes))}
     usable = usable_routes(routes)
     if not usable:
         return {**base, "ladder": SEARCH_UNDECIDED,
@@ -887,6 +915,10 @@ def search_counts(readings: Iterable[dict[str, Any]]) -> dict[str, Any]:
     n = {k: sum(1 for r in rows if r.get("ladder") == k) for k in (*SEARCH_STATUSES, SEARCH_UNDECIDED)}
     said = {r.get("ranked_by") or "" for r in rows if r.get("ladder") in SEARCH_LADDER} - {""}
     return {**n, "of": sum(n[k] for k in SEARCH_LADDER),
+            # Of the `never`: the tries a description that came back named the missing field to.
+            "named": sum(1 for r in rows if r.get("ladder") == "never" and (r.get("named") or r.get("named_in_docs"))),
+            # A stored try convert_record.py made from a check stored before this measure (SEARCH_CONVERTED).
+            "converted": any(r.get("converted") in (True, "true") for r in rows),
             "rank1": sum(1 for r in rows if r.get("ladder") == "first_search" and r.get("rank") == 1),
             "ranked_by": "" if not said else said.pop() if len(said) == 1 else "mixed"}
 
@@ -894,12 +926,13 @@ def search_counts(readings: Iterable[dict[str, Any]]) -> dict[str, Any]:
 def search_sentence(counts: dict[str, Any]) -> str:
     """The one sentence a search number is said in (SEARCH_SENTENCE), from `search_counts`."""
     c = counts
+    never = (SEARCH_SENTENCE_NEVER_NAMED if c.get("named") else SEARCH_SENTENCE_NEVER).format(**c)
     out = SEARCH_SENTENCE.format(**c, s="" if c["of"] == 1 else "s", s_no="" if c[NO_ROUTE] == 1 else "s",
-                                 have="has" if c[NO_ROUTE] == 1 else "have")
+                                 have="has" if c[NO_ROUTE] == 1 else "have", never_said=never)
     if c.get(SEARCH_UNDECIDED):
         out += SEARCH_SENTENCE_UNDECIDED.format(**c)
-    return out + SEARCH_SENTENCE_RANKED.format(ranked=SEARCH_RANKED_WORDS.get(c.get("ranked_by") or "",
-                                                                             c.get("ranked_by")))
+    out += SEARCH_SENTENCE_RANKED.format(ranked=SEARCH_RANKED_WORDS.get(c.get("ranked_by") or "", c.get("ranked_by")))
+    return out + (f" {SEARCH_CONVERTED[0].upper()}{SEARCH_CONVERTED[1:]}." if c.get("converted") else "")
 
 
 def need_delivery(calls: Iterable[dict[str, Any]], needs: Iterable[str]) -> list[dict[str, Any]]:

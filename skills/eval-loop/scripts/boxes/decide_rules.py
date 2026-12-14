@@ -716,7 +716,7 @@ def _search_rules() -> dict[str, Any]:
     search phase goes on while a search finding is open), its limits, which statuses count as found, and
     each status in words; the parts of a run the app names; and which reason codes the search check settles a
     candidate with, with the words for where a candidate was settled."""
-    from boxes import loop_rules, score_rules  # here: loop_rules imports this module
+    from boxes import golden_rules, loop_rules, score_rules  # here: loop_rules imports this module
     return {"bar": {k: loop_rules.SEARCH[k] for k in ("gain_points", "gain_items")},
             "max_candidates": loop_rules.SEARCH["max_candidates"],
             "dropped_in_a_row": loop_rules.SEARCH["dropped_in_a_row"],
@@ -726,7 +726,10 @@ def _search_rules() -> dict[str, Any]:
             "ladder": {k: dict(v) for k, v in score_rules.SEARCH_LADDER_WORDS.items()},
             "ladder_order": list(score_rules.SEARCH_STATUSES),
             "sentence": {"main": score_rules.SEARCH_SENTENCE, "undecided": score_rules.SEARCH_SENTENCE_UNDECIDED,
-                         "ranked": score_rules.SEARCH_SENTENCE_RANKED},
+                         "ranked": score_rules.SEARCH_SENTENCE_RANKED, "never": score_rules.SEARCH_SENTENCE_NEVER,
+                         "never_named": score_rules.SEARCH_SENTENCE_NEVER_NAMED,
+                         "converted": score_rules.SEARCH_CONVERTED},
+            "attested": golden_rules.ATTESTED_LABEL,
             "ranked": dict(score_rules.SEARCH_RANKED_WORDS),
             "phases": {k: dict(v) for k, v in loop_rules.APP_PHASES.items()},
             "settled_at_search": list(SETTLED_AT_SEARCH), "settled": dict(SETTLED_WORDS)}

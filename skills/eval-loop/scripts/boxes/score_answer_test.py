@@ -1012,6 +1012,41 @@ class RouteAndSearch(unittest.TestCase):
         self.assertEqual([(r["need"], r["found"], r["delivery"]) for r in rows], [(self.COUNT, True, "first_search")])
         self.assertEqual((got["retrieval_needed"], got["retrieval_found"]), (1, 1))
 
+    def test_a_try_the_judges_called_right_is_also_read_by_the_fields_its_own_final_query_read(self):
+        """The owner's complaint: every answer right, and search "never got it". A try the judges called
+        right read, by definition, enough to answer. So that try is read against its own final query's
+        source and fields as well as the stored routes, and the better rung stands. It reads "never" only
+        when its own final query read a field no call returned."""
+        from boxes import score_answer as sa
+        final = {"source": "order_items", "fields": ["delivered_customer_count"], "final": True}
+        att = self.att(self.COUNT)
+        # Wrong, or not judged: the stored routes alone, as before.
+        for out in ("wrong", None):
+            self.assertEqual(sa.retrieval({"qid": "q"}, att, self.ROUTES, final, out)[0]["ladder"], "never")
+        got, rows = sa.retrieval({"qid": "q"}, att, self.ROUTES, final, "right_other_route")
+        self.assertEqual((got["ladder"], got["source"], got["rank"], got["retrieval"]),
+                         ("first_search", "order_items", 1, "complete"))
+        self.assertEqual(got["note"], sa.OWN_ROUTE_NOTE)
+        self.assertEqual([(r["need"], r["delivery"]) for r in rows],
+                         [("field:order_items:delivered_customer_count", "first_search")])
+        # Its own final query read a field no call returned: it truly never got it, and says which.
+        blind = {"source": "order_items", "fields": ["delivered_customer_count", "region"], "final": True}
+        got, _ = sa.retrieval({"qid": "q"}, att, self.ROUTES, blind, "right")
+        self.assertEqual((got["ladder"], got["missing"]), ("never", ["field:order_items:region"]))
+        # A question the model lacks a definition for, answered right: on the ladder for this try.
+        gap = {**self.ROUTES, "routes": [], "missing": [{"term": "customer", "why": "x"}]}
+        self.assertEqual(sa.retrieval({"qid": "q"}, att, gap, final, "right")[0]["ladder"], "first_search")
+        self.assertEqual(sa.retrieval({"qid": "q"}, att, gap, final, "wrong")[0]["ladder"], "no_route")
+        # No routes for this model version at all: the right try is still read by its own fields.
+        self.assertEqual(sa.retrieval({"qid": "q"}, att, None, final, "right")[0]["ladder"], "first_search")
+        # The data has no such thing: no field answers it, whatever the answer read.
+        none = {**self.ROUTES, "missing": [{"term": "bird family", "why": "x", "lacks": "data"}]}
+        self.assertEqual(sa.retrieval({"qid": "q"}, att, none, final, "right")[0]["ladder"], "no_route")
+        # A stored route the first search completed stands: the own fields never make a reading worse.
+        both = self.att("dimension:order_items:customers.customer_id", "dimension:order_items:status")
+        got, _ = sa.retrieval({"qid": "q"}, both, self.ROUTES, blind, "right")
+        self.assertEqual((got["ladder"], got["route"], got["note"]), ("first_search", 0, ""))
+
     def test_an_answer_s_own_listing_is_a_listing(self):
         from boxes import score_answer as sa
         att = self.att("dimension:order_items:status")

@@ -898,13 +898,20 @@ ROUTE_ORIGINS = {
     "golden_agent": "The golden agent wrote it: the highest level the model publishes for the question",
     "copy": "A published source built on a route's source (`overview is order_items extend {...}`), where "
             "the route's own query was run",
-    "answer": "A right answer's final query read it, and a script ran that query and found the golden's value "
-              "in its rows. Its fields are kept as the query read them: none was trimmed",
+    "answer": "A right answer's final query read it. A script ran that query and found the golden's value in "
+              "its rows; or it could not, and the route rests on the judges who called the answer right "
+              "(`attested_by`). Its fields are kept as the query read them: none was trimmed",
 }
 DEFAULT_ORIGIN = "golden_agent"
 # A route's keys beyond the query and what it reads: where it came from, and for a copy the file its
 # query was sent to and how the copy is built on the source (COPY_BUILT).
-ORIGIN_KEYS = ("origin", "from", "model_path", "built")
+ORIGIN_KEYS = ("origin", "from", "model_path", "built", "attested_by")
+# A route taken from a right answer whose value no script could find in its query's rows: it rests on the
+# judges who called the answer right. Scripts flag it and do not refuse it. Its state is `runs`.
+ATTESTED_BY_JUDGES = "judges"
+ATTESTED_LABEL = "taken from a right answer, value not checked by a script"
+ATTESTED_NOTE = ("a script could not find the golden's value in its query's rows; kept because the judges "
+                 "called the answer right")
 
 
 def origin_of(route: dict[str, Any] | None) -> str:
@@ -944,22 +951,35 @@ def value_held(want: Any, rows: list[dict[str, Any]] | None) -> bool:
     its text, compared as written; a day (2023-11-04) matches a cell that
     starts with it. A value of several rows is held when each of its rows is
     held by a row of its own. A value that is one whole number is also held
-    when the query returns exactly that many rows: the answer counted them."""
+    when the query returns exactly that many rows: the answer counted them.
+
+    A value whose rows are ALL labels and no figure (the seasons a dataset
+    covers) is compared as a set of labels: the query must return exactly as
+    many rows, and a label is then also held by a cell that is its leading
+    part ("2020-21" by 2020: the answerer wrote the season by its first year)."""
     got = [r for r in rows or [] if isinstance(r, dict)]
 
     def number(v: Any) -> bool:
         return as_number(v) is not None and not isinstance(v, str)
 
-    def text(v: Any, x: Any) -> bool:
+    def text(v: Any, x: Any, leading: bool = False) -> bool:
         a, b = str(v).strip(), str(x).strip()
-        return x is not None and (a == b or bool(_ISO_DAY.match(a)) and b.startswith(a))
+        if x is None:
+            return False
+        if a == b or bool(_ISO_DAY.match(a)) and b.startswith(a):
+            return True
+        # The cell is the label's leading part, up to a separator: "2020-21" and 2020.
+        return leading and len(b) >= 2 and a.startswith(b) and not a[len(b)].isalnum() and not a[len(b)].isspace()
 
-    def holds(wanted: dict[str, Any], row: dict[str, Any]) -> bool:
-        vals = [v for k, v in wanted.items() if v is not None and k not in ("currency", "round")]
+    def values_of(wanted: dict[str, Any]) -> list[Any]:
+        return [v for k, v in wanted.items() if v is not None and k not in ("currency", "round")]
+
+    def holds(wanted: dict[str, Any], row: dict[str, Any], leading: bool = False) -> bool:
+        vals = values_of(wanted)
         figures = [v for v in vals if number(v)]
         if figures:
             return all(any(as_number(x) is not None and close_enough(v, x) for x in row.values()) for v in figures)
-        return bool(vals) and all(any(text(v, x) for x in row.values()) for v in vals)
+        return bool(vals) and all(any(text(v, x, leading) for x in row.values()) for v in vals)
     if isinstance(want, dict):
         if any(holds(want, r) for r in got):
             return True
@@ -968,8 +988,10 @@ def value_held(want: Any, rows: list[dict[str, Any]] | None) -> bool:
                 and float(figures[0]) >= 2 and len(got) == int(figures[0]))
     if isinstance(want, list) and want and all(isinstance(w, dict) for w in want):
         left = list(got)
+        labels = len(got) == len(want) and not any(number(v) for w in want for v in values_of(w))
         for w in want:
-            hit = next((r for r in left if holds(w, r)), None)
+            hit = next((r for r in left if holds(w, r)), None) or (
+                next((r for r in left if holds(w, r, leading=True)), None) if labels else None)
             if hit is None:
                 return False
             left.remove(hit)

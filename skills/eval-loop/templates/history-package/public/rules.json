@@ -518,6 +518,7 @@
   "tries": "over its {tries} tries, {unsure} unsure were left out of the rate"
  },
  "search": {
+  "attested": "taken from a right answer, value not checked by a script",
   "bar": {
    "gain_items": 2,
    "gain_points": 5.0
@@ -591,7 +592,10 @@
    "semantic": "embeddings"
   },
   "sentence": {
-   "main": "The first search put everything a right answer reads on one source for {first_search} of {of} question{s} ({rank1} on the first source returned). {later_search} more needed a second search, {listing} a listing, {never} never got it. {no_route} question{s_no} {have} no field to search for.",
+   "converted": "converted from an older record: one merged request a question, so it cannot show a second search or a listing",
+   "main": "The first search put everything a right answer reads on one source for {first_search} of {of} question{s} ({rank1} on the first source returned). {later_search} more needed a second search, {listing} a listing, {never_said}. {no_route} question{s_no} {have} no field to search for.",
+   "never": "{never} never got it",
+   "never_named": "{never} never got it from a call ({named} of them read the field's name in a description that came back)",
    "ranked": " Searches were ranked by: {ranked}.",
    "undecided": " {undecided} could not be judged."
   },

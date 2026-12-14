@@ -945,25 +945,79 @@ class RoutesFromRightAnswers(Base):
         res = self.add(("rev", mine))
         self.assertEqual((res["added"], res["known"]), ({}, 1))
 
-    def test_a_query_whose_rows_do_not_hold_the_value_adds_nothing(self):
-        wrong = "run: order_items -> { group_by: status; aggregate: order_count }"
-        self.answers[wrong] = answer([{"status": "Complete", "order_count": 3}], grouped=["status"], measures=["order_count"])
-        res = self.add(("rev", wrong))
-        self.assertEqual(res["added"], {})
-        self.assertEqual(len(res["not_proven"]), 1)
-        self.assertEqual(len(gr.routes_for(self.set, "hash-1")["rev"]["routes"]), 1)
+    def test_a_right_answer_whose_value_a_script_cannot_find_is_kept_as_resting_on_the_judges(self):
+        """The judges called it right, so what it read is enough to answer. The script flags it, and does
+        not refuse it: the route is kept in state `runs`, marked as attested by the judges, for a person."""
+        other = "run: order_items -> { group_by: status; aggregate: order_count }"
+        self.answers[other] = answer([{"status": "Complete", "order_count": 3}], grouped=["status"], measures=["order_count"])
+        res = self.add(("rev", other))
+        self.assertEqual((res["added"], res["attested"], res["not_proven"]), ({}, {"rev": ["order_items"]}, []))
+        kept = gr.routes_for(self.set, "hash-1")["rev"]["routes"][1]
+        self.assertEqual((kept["origin"], kept["state"], kept["attested_by"], kept["fields"]),
+                         ("answer", "runs", "judges", ["status", "order_count"]))
+        self.assertNotIn("rows", kept)
+        self.assertIn("taken from a right answer, value not checked by a script: rev", gr.answers_words(res)[0])
+        # Search reads it like any other route.
+        got = searched(gr.routes_for(self.set, "hash-1")["rev"], ["source:order_items:order_items",
+                                                                   "dimension:order_items:status",
+                                                                   "measure:order_items:order_count"])
+        self.assertEqual((got["ladder"], got["route"]), ("first_search", 1))
+        # Asked again it is a route already. It carries to the next model version while its query runs.
+        self.assertEqual(self.add(("rev", other))["known"], 1)
+        self.hash = "hash-2"
+        gr.rerun(self.set, self.server)
+        self.assertEqual([(r["origin"], r["state"], r.get("attested_by")) for r in gr.routes_for(self.set, "hash-2")["rev"]["routes"]],
+                         [("golden_agent", "reproduces", None), ("answer", "runs", "judges")])
+        # A query that does not run is no route at all.
+        broken = "run: order_items -> { aggregate: nope }"
+        self.answers[broken] = {"rows": None, "error": "'nope' is not defined", "path": None}
+        res = self.add(("rev", broken))
+        self.assertEqual((res["added"], res["attested"], len(res["not_proven"])), ({}, {}, 1))
+
+    def test_a_script_that_later_finds_the_value_takes_the_judges_mark_off(self):
+        other = "run: order_items -> { group_by: status; aggregate: order_count }"
+        self.answers[other] = answer([{"status": "Complete", "order_count": 3}], grouped=["status"], measures=["order_count"])
+        self.add(("rev", other))
+        self.answers[other] = answer([{"status": "Complete", "order_count": 10.0}], grouped=["status"], measures=["order_count"])
+        res = self.add(("rev", other))
+        self.assertEqual(res["added"], {"rev": ["order_items"]})
+        routes = gr.routes_for(self.set, "hash-1")["rev"]["routes"]
+        self.assertEqual([(r["origin"], r["state"], r.get("attested_by")) for r in routes],
+                         [("golden_agent", "reproduces", None), ("answer", "reproduces", None)])
 
     def test_an_answer_that_builds_its_own_join_has_no_one_source(self):
         q = "run: order_items extend { join_one: c is customers on customer_id = c.id } -> { aggregate: total_sales }"
         res = self.add(("rev", q))
         self.assertEqual(res["not_proven"], ["rev: it builds its own join, so no one source holds what it reads"])
 
-    def test_a_question_whose_routes_say_the_model_lacks_a_definition_gets_no_route(self):
+    def test_a_right_answer_gives_a_route_to_a_question_whose_routes_say_the_model_lacks_a_definition(self):
+        """The owner's ruling: a question is not "no field to search for" when the model's fields answer
+        it. The `missing` entry stays on the line, as a finding about the model."""
+        from boxes import score_rules
         gr.check(self.set, self.reply(count={"missing": [{"term": "customer", "why": "w"}]}), self.server)
+        self.assertEqual(score_rules.no_route(gr.routes_for(self.set, "hash-1")["count"]), "definition")
         q = "run: order_items -> { aggregate: n is count(customers.customer_id) }"
+        self.answers[q] = answer([{"n": 4}], measures=["customer_count"])
         res = self.add(("count", q))
-        self.assertEqual((res["added"], res["no_route"]), ({}, ["count"]))
-        self.assertIn("A person or the golden agent may want to look: count", gr.answers_words(res)[0])
+        self.assertEqual((res["added"], res["attested"], res["no_route"]), ({}, {"count": ["order_items"]}, []))
+        line = gr.routes_for(self.set, "hash-1")["count"]
+        self.assertEqual(([m["term"] for m in line["missing"]], [r["origin"] for r in line["routes"]]),
+                         (["customer"], ["answer"]))
+        self.assertEqual(score_rules.no_route(line), "")
+        # It stays through a check of the golden agent's reply, and on the next model version.
+        gr.check(self.set, self.reply(count={"missing": [{"term": "customer", "why": "w"}]}), self.server)
+        self.assertEqual([r["origin"] for r in gr.routes_for(self.set, "hash-1")["count"]["routes"]], ["answer"])
+        self.hash = "hash-2"
+        gr.rerun(self.set, self.server)
+        self.assertEqual([r["origin"] for r in gr.routes_for(self.set, "hash-2")["count"]["routes"]], ["answer"])
+
+    def test_a_question_the_data_has_nothing_for_gets_no_route(self):
+        gr.check(self.set, self.reply(count={"missing": [{"term": "family", "why": "w", "lacks": "data"}]}), self.server)
+        q = "run: order_items -> { aggregate: n is count(customers.customer_id) }"
+        self.answers[q] = answer([{"n": 4}], measures=["customer_count"])
+        res = self.add(("count", q))
+        self.assertEqual((res["added"], res["attested"], res["no_route"]), ({}, {}, ["count"]))
+        self.assertIn("the data has no such thing", gr.answers_words(res)[0])
 
     def test_a_question_with_no_routes_on_this_version_waits_for_the_golden_agent(self):
         self.assertEqual(self.add(("held", "run: order_items -> { aggregate: order_count }"))["no_line"], ["held"])
@@ -1044,6 +1098,20 @@ class TheValueWhateverTheColumnsAreNamed(unittest.TestCase):
         self.assertFalse(self.held({"top": "Dark-eyed Junco"}, [{"name": "Junco", "n": 4}]))
         self.assertTrue(self.held({"first": "2020-11-14", "last": "2024-04-30"},
                                   [{"a": "2020-11-14T00:00:00.000Z", "b": "2024-04-30T00:00:00.000Z"}]))
+
+    def test_labels_with_no_figure_are_compared_as_a_set(self):
+        """A golden whose rows are labels and no figure (the seasons a dataset covers). The answerer wrote
+        each season by its first year. A label is held by a cell that is its leading part, when the query
+        returns exactly as many rows: a script check, not a judgement."""
+        want = [{"name": "2020-21"}, {"name": "2021-22"}, {"name": "2022-23"}, {"name": "2023-24"}]
+        self.assertTrue(self.held(want, [{"season": 2020}, {"season": 2021}, {"season": 2022}, {"season": 2023}]))
+        self.assertTrue(self.held(want, [{"season": 2021, "rows": 9}, {"season": 2020, "rows": 7},
+                                         {"season": 2023, "rows": 1}, {"season": 2022, "rows": 3}]))
+        # Another set, a row too many, or a cell that is only the start of a longer word: not held.
+        self.assertFalse(self.held(want, [{"season": 2019}, {"season": 2020}, {"season": 2021}, {"season": 2022}]))
+        self.assertFalse(self.held(want, [{"season": y} for y in (2019, 2020, 2021, 2022, 2023)]))
+        self.assertFalse(self.held([{"name": "Northern Cardinal"}, {"name": "Blue Jay"}], [{"n": "North"}, {"n": "Blue"}]))
+        self.assertTrue(self.held([{"name": "Blue Jay"}, {"name": "Mallard"}], [{"n": "Mallard"}, {"n": "Blue Jay"}]))
 
     def test_one_whole_number_is_held_by_that_many_rows(self):
         # The answer listed the provinces and counted them.
