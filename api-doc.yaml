@@ -9631,8 +9631,10 @@ components:
             `live`, the default, answers live on the warehouse provided its
             upstream input is bound; `refuse` answers 409 `SOURCE_REFUSED`
             with `load-table-expired`, `load-table-unbuilt` before its
-            first build, or `load-table-withdrawn` once its table is taken
-            out for drift or an incompatibility. Within the bound the table serves
+            first build, `load-table-withdrawn` once its table is taken
+            out for drift or an incompatibility, or `load-table-key-conflict`
+            when two manifest entries claim the compiler key it shares with
+            a stored source of the same SQL (the host must send one). Within the bound the table serves
             either way, marked stale past its window. `stale_ok` is retired
             in 0.25.0: it is read as `refuse`, with the load warning
             `freshness-stale-ok-retired`. `fail` is retired: a package that
