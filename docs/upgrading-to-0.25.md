@@ -317,13 +317,19 @@ This change ships in 0.25.1, a patch (#2559). A versioned publish that carries a
 a version its host already accepted (its contract was captured), on a worker that may simply hold
 no row for it yet. 0.25.0 ran it there as a first publish, strict under `strictPublish`, so a
 replacement or scale-out worker refused the whole version over an input that had drifted since,
-while the workers already holding it served it degraded. [inputs.md](inputs.md#4-the-binding-check)
-("Strict loads") already said placement is not strict.
+while the workers already holding it served it degraded.
+
+Here a **placement** means a publish that carries a `contractLocation`, and only that. A host that
+places or re-places a version **without** a contract sends an ordinary publish: it follows
+`strictPublish` (strict by default) and answers `424 INPUTS_REFUSED` on drift, so it must send
+`strict=false`. The recommended host pattern: the user's first publish strict (the default), and
+every placement, re-placement and reload with `strict=false`
+([inputs.md](inputs.md#4-the-binding-check), "Strict loads").
 
 | Request | 0.25.0 | 0.25.1 | What to do |
 | --- | --- | --- | --- |
 | `POST …/packages` with a `contractLocation` and no `strict`, on a worker with no row for the version, when an input has drifted from that contract | `424 INPUTS_REFUSED` under `strictPublish` (on by default) | Placed and served degraded, the drifted input's sources refused (`409 SOURCE_REFUSED`), as on a worker that holds the version | Send `strict=true` on a publish that must be refused over drift |
-| `POST …/packages` with no `contractLocation` | Strict under `strictPublish` | Unchanged | Nothing |
+| `POST …/packages` with no `contractLocation`, a host's placement or re-placement of a version without a contract included | Strict under `strictPublish` | Unchanged: strict under `strictPublish`, `424 INPUTS_REFUSED` on drift | A host placing or re-placing a version without a contract sends `strict=false` |
 
 ### A host's capture load and `contractLocation` (0.25.1)
 
@@ -561,8 +567,9 @@ file); with it unset or `0` nothing here changes.
   misbehaves. **`strictPublish`** (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`, default on): a
   publish, and its dry run, refuse on an error finding; a request's `strict` overrides it. One
   exception from 0.25.1: a publish (or its dry run) that carries a `contractLocation` is a placement
-  of a version its host accepted, and is not strict unless it sends `strict=true`
-  ([section 2](#a-placement-is-not-strict-under-strictpublish-0251)).
+  of a version its host accepted, and is not strict unless it sends `strict=true`. A host that
+  places or re-places a version without a `contractLocation` still gets `strictPublish`, so it
+  sends `strict=false` ([section 2](#a-placement-is-not-strict-under-strictpublish-0251)).
 - **A contract that cannot be read is never captured again on its own.** It reports
   `load-contract-unreadable` and the version compiles live, unchecked; a reload with `strict=true`
   captures it again, a recorded `contractLocation` that cannot be read included.
@@ -713,7 +720,9 @@ file); with it unset or `0` nothing here changes.
 25. **(0.25.1) Find hosts that rely on a placement being refused over drift**: a publish that
     carries a `contractLocation` and no `strict` is no longer strict under `strictPublish`, so a
     worker places the version degraded where it answered `424 INPUTS_REFUSED`. Send `strict=true`
-    on a publish that must be refused
+    on a publish that must be refused. A host that places or re-places a version without a
+    `contractLocation` still gets `strictPublish`, so it sends `strict=false`: the user's first
+    publish strict, every placement, re-placement and reload `strict=false`
     ([section 2](#a-placement-is-not-strict-under-strictpublish-0251)).
 26. **(0.25.1) Find clients that show a package data file's `rowCount`**, and read it as optional:
     it is absent in a package with a gated model or one that did not compile. Find callers of
