@@ -1,0 +1,168 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# Host integration
+
+This page is for a **host**: a control plane, a router or an orchestrator that places packages on
+several Publisher workers, routes requests to them and polls their `/status`. It lists what such a
+host may rely on, how it should read a worker's answers, and what it must not do. Publisher runs
+behind the host's gateway and does not authenticate anyone itself
+([security-posture.md](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
+
+The rules come down to four habits:
+
+1. Parse leniently. Ignore fields you do not know, and treat an unknown value as "not serving for
+   new work", never as a reason to tear anything down.
+2. Decide by HTTP status first, then refine by `reason`.
+3. Treat an absence as unknown, not as gone, and confirm before you act on it.
+4. Never answer a shared-resource refusal by spreading the work wider.
+
+## `/status`: what a host may rely on
+
+`GET /api/v0/status` is the heartbeat. A poll reads an in-memory snapshot: it takes no package lock,
+reads nothing from the database and never starts a load. Packages that are still loading for the
+first time are listed only with `?includeLoading=true`.
+
+**Stable fields.** These fields are present on every `200` from 0.23 to 0.25:
+
+| Field                                                                    | Meaning                                                                                                                                                                          |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `timestamp`, `initialized`, `version`                                    | When the status was read, whether startup finished, and the server's release                                                                                                     |
+| `operationalState`                                                       | `initializing`, `serving`, `draining` or `throttled` (memory back-pressure). Act on nothing until `serving`. `draining` and `throttled` mean: send no new work here              |
+| `environments[].packages[]`                                              | One entry per package, and for a versioned package one entry per version this worker holds                                                                                       |
+| entry `name`, `resource`, `versionId`, `latestVersion`                   | Which package and version the entry describes, and the package's `latest` (`null` while it has none)                                                                             |
+| entry `loaded`, `archived`                                               | Whether the version is in memory, and whether it is archived. A `loaded: false` version that is not archived is still held: it loads when a request next names it                |
+| entry `status.serving`, `status.loading`                                 | Whether a compiled copy serves, and whether a load is running. `loading` is per package today: while one version of a package loads, every version of it reports `loading: true` |
+| entry `manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest` | Present only on a loaded copy. `bound` plus a digest equal to the sha256 of the bytes you wrote confirms a bind                                                                  |
+
+**Optional fields.** These are present only when non-empty, and absent means "none":
+`loadErrors`, `unrecoverable`, `databases`, `inputFindings`, `degraded`, `emptyReason`,
+`initError`, `duckdbMemoryOvercommit` and `appliedGeneration`.
+
+**Parse leniently.** New fields appear in minor releases. `loadErrors[].sources` was removed in 0.25.
+The schema marks only `name` as required, so a generated client enforces nothing else. In practice:
+
+- Ignore fields you do not know.
+- Read a missing optional field as absent, not as an error.
+- Treat an unknown `operationalState` or `manifestBindingStatus` value as "not serving for new work".
+  Do not tear anything down over it.
+
+**Keep `PUBLISHER_PACKAGE_INLINE_FIELDS` off**, which is the default. With it `on`, each `/status`
+entry carries the whole package response, and a poll that meets a copy whose metadata was not
+captured yet builds it on the spot. That build can take seconds on a large package.
+
+**Judge a worker's health over several polls.** `/status` shares the event loop with work that runs
+on the main thread, so one poll can be slow under load. Use a generous timeout (10 s or more).
+Declare a worker dead only after several failed polls, and only when `/health/liveness` fails too.
+
+## A version missing from `/status` is unknown, not gone
+
+A worker can leave out a version it still holds:
+
+- If its first read of the version rows fails at boot, it reports `serving` but lists only the
+  versions loaded in memory until a later read succeeds.
+- An entry that throws while it is being described is left out of the poll rather than failing it.
+
+So treat a version missing from `/status` as **unknown**. Before you re-dispatch it, reclaim its
+tables or delete it, confirm with the per-package call:
+
+```
+GET /api/v0/environments/{env}/packages/{pkg}/status?versionId={version}
+```
+
+That call never loads anything. It answers `404` for a package this environment does not know.
+
+## Errors: decide by status, then by `reason`
+
+`reason` is a plain string with no enum. New reasons can ship in any release, and some responses
+carry none. `MANIFEST_UNAVAILABLE` alone appears on 400, 422, 500 and 503. The rule for any error:
+
+1. **Decide by the HTTP status first.** An unknown or missing `reason` gets the generic handling for
+   its status.
+2. **Retry on another replica only** for a 503 that carries `Retry-After`, or for a 503 whose
+   `reason` is known to be replica-local: `ADMISSION_REFUSED`, `CONNECTION_REPLACING`,
+   `CONNECTION_UNRECOVERABLE`, `STORE_UNRECOVERABLE`, `DUCKDB_STREAM_STALLED` or
+   `QUERY_RESOURCES_EXHAUSTED`. Honour `Retry-After` rather than a fixed wait.
+3. **Do not retry on another replica:**
+   - a 503 with no `Retry-After` and no reason you know;
+   - any 4xx (`SOURCE_REFUSED` has one exception, below);
+   - `CONNECTION_POOL_EXHAUSTED` and `DATABASE_BUSY`. These describe the shared database, so
+     another replica meets the same wall. Backing off and retrying the same target is fine.
+4. **Never retry a 504 on your own.** A 504 is a timeout. The work may have completed, and a raw
+   write that answered 504 may have been applied.
+5. **Never eject a worker because of a request's error status.** A worker's health comes only from
+   `/health/liveness`, from `operationalState`, and from whether `/status` answers at all, judged
+   over several polls. A worker that is shutting down answers `503` after its drain window; on
+   0.25 that body carries no `reason`. Both are expected.
+
+`409 SOURCE_REFUSED` is answered the same way on every replica, so it is not retried, with one
+exception. A reader of an extract that answered `load-table-unbuilt` with an `extract` object in the
+body is retried once on another replica, which may hold a newer generation
+([inputs.md](inputs.md#5-serving-and-refusal), "The 409").
+
+## What a host must not do
+
+- **Do not re-place a package elsewhere** in response to `ADMISSION_REFUSED`,
+  `CONNECTION_POOL_EXHAUSTED` or an open session breaker (`/status` `databases[].breaker: open`, or a 503 whose `pool.cause` is `breaker`).
+  - `ADMISSION_REFUSED` caused by that package's own memory just moves the pressure to the next
+    worker.
+  - Each worker opens its own `sessions.perDatabase` sessions (5 by default) on a database, so more
+    replicas of a package push the database's role closer to its connection limit. A login refused
+    for that reason opens the breaker on every worker, for every tenant of that database.
+  - Size `sessions.perDatabase` × workers below the role's limit
+    ([connections.md](connections.md#sizing-the-session-budget)).
+- **Do not auto-retry a `504 PACKAGE_LOAD_TIMEOUT`** once your release has it (it is in review for
+  0.26). It means a load waited out its deadline, often behind another package's slow load in the
+  same queue. Back off, and if it repeats for one package, raise that package's timeout or isolate
+  it. Do not read it as "this version is broken": do not re-publish the version or re-place it.
+- **Do not retry `load-table-expired` on another replica.** Every replica computes the same expiry
+  instant from the same binding ([inputs.md](inputs.md#4-the-binding-check), "On the clock").
+  Rebuild the table instead.
+- **Do not answer `bind_failed` by re-placing the version elsewhere.** The other worker reads the
+  same bucket. Re-send the manifest instead (below).
+- **Do not retry in lockstep** on `Retry-After`. Add your own jitter.
+
+## When the host is absent
+
+Nothing in Publisher needs the host to stay alive: there is no heartbeat, lease or callback. A
+worker serves what it has bound until a time-based expiry, and then several things happen at once:
+
+- **Tables expire at their bound on every replica at once.** A stored table or an extract
+  generation expires when its age passes `freshness.max`, or twice its window when no max is
+  declared. Age is measured from the `dataAsOf` the host bound, on the worker's own clock. Every
+  table one run built shares that run's `dataAsOf`, so a host that stops building for longer than
+  the bound meets every affected package expiring on every replica at the same instant.
+  - Extracts and `freshness.fallback="refuse"` sources then answer `409 SOURCE_REFUSED`
+    (`load-table-expired`).
+  - `live` sources answer from the warehouse.
+- **Live fallbacks then hit the warehouse together.** Live answers are slower and heavier. They
+  hold the per-worker query slots (32 by default, refused without a queue) for longer.
+- **The per-database session pool is shared.** It is shared by every environment and tenant on a
+  worker, keyed by the database's host, port and name. One package's live fallback can leave a
+  tenant whose own tables are fresh with `503 CONNECTION_POOL_EXHAUSTED`.
+- **Recovery needs the host.** It comes when a new build binds.
+- **Before you take the host down,** build within the bound, or declare a `freshness.max` that
+  covers the outage you plan for.
+
+## Bindings, generations and restarts
+
+- **`appliedGeneration` is kept in memory only.** It is the generation of the binding record a
+  worker has applied to a version. A restart loses it, so the field is absent until the host pushes
+  again, and 0.24.x never reports it. A host that waits for a replica to report the generation it
+  sent must re-send the record after the replica restarts, or it never routes to that replica.
+- **A manifest bind with body `{}` clears the binding.** So does a `null` `manifestLocation`. A
+  host-owned version then serves live: extracts and `refuse` sources are refused, and the rest
+  answer from the warehouse. Always send the `manifestLocation` you mean to bind.
+- **After a worker restarts, check for `bind_failed` and re-send the manifest.**
+  - A restart, a lazy load or a reload fetches each version's manifest again, with a 15 s
+    deadline.
+  - On 0.25, a fetch that fails or times out leaves the version on `manifestBindingStatus:
+bind_failed`, serving live. It is retried in the background only for a transient database
+    error, so an object-store blip at restart time sticks until the host acts.
+  - Poll `/status` after every restart. For each loaded version on `bind_failed`, `PUT` the manifest
+    again (`PUT …/versions/{v}/manifest` with its `manifestLocation`). Then confirm by `bound` and
+    `boundManifestDigest`.
+- **A manifest entry for a `refuse` table needs a `dataAsOf`.** Without one, the table is expired at
+  once.

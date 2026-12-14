@@ -95,7 +95,7 @@ The response's `result` field is a JSON string, so parse it; with `"compactJson"
 plain row objects, without it the full Malloy result envelope with type metadata. `givens` rides on
 either shape to supply model-declared [runtime parameters](givens.md).
 
-A query that fails tells you whose problem it is. Branch on `reason`, not on the message:
+A query that fails tells you whose problem it is. Branch on `reason`, not on the message. A host or router that retries across replicas should read [host-integration.md](host-integration.md#errors-decide-by-status-then-by-reason) first: decide by the status, then refine by `reason`, and treat an unknown or missing `reason` as its status's generic case:
 
 - **400:** the request or the query was rejected. When Malloy rejected the query, `problems` lists
   its diagnostics; when the database ran it and rejected it (a type mismatch, a division by zero),

@@ -348,6 +348,15 @@ changing anything:
   key or environment variable is removed or renamed, or changes meaning.
 - A default changes, for a config key, a request parameter, an SDK component prop, or a tool argument.
 - A status code changes for a request that was succeeding.
+- A failure changes how it is reported: the HTTP status or the `reason` of an existing error changes,
+  or a reason stops being sent. Hosts and routers branch on both. In 0.25, folding
+  `EXTRACT_EXPIRED`, `EXTRACT_AWAITING_BUILD` and `EXTRACT_REFUSED` into `409 SOURCE_REFUSED` was
+  breaking, and so is answering a package-load timeout `504 PACKAGE_LOAD_TIMEOUT` where it answered
+  `503 ADMISSION_REFUSED` (#2473). A new `reason` for a new condition, or a `reason` added to an
+  error that had none, is not breaking.
+- A response field is removed, even one documented as optional, and even from an error or a
+  `/status` problem entry: a client that read it gets nothing and no error. 0.25 removed
+  `loadErrors[].sources` from `/status` this way.
 - The minimum Node.js version rises.
 
 Not breaking: additions, new warnings, new optional fields, a fix that makes behavior match what
