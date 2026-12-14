@@ -47,6 +47,7 @@ import {
    extractManifestEntry,
    extractsInBuildOrder,
    generationTable,
+   readsUpstream,
    type EchoedGeneration,
    type ExtractBuildOrder,
    type ExtractBuildOutcome,
@@ -223,6 +224,21 @@ export function extractBuilder(
    const build = async (node: ExtractNode): Promise<void> => {
       let order = node.order;
       const planned = order.planned;
+      // One that reads an upstream always builds in full, whatever its
+      // order asked: a delta from its own mark misses an upstream row
+      // restated, deleted or landed late below it (`readsUpstream`).
+      if (planned.incremental && readsUpstream(planned)) {
+         logger.info(
+            "Extract reads an upstream, so it builds a full generation",
+            {
+               target: planned.target,
+               address: planned.address,
+               generation: order.generation,
+               reason: "chained",
+            },
+         );
+         if (order.mode === "incremental") order = asFullGeneration(order);
+      }
       const target = planned.target.toLowerCase();
       const source = {
          kind: "extract",
@@ -692,7 +708,7 @@ async function buildChained(
          `its query reads ${read.refused}, which a chained extract may not: it reads only the package's own extracts`,
       );
    }
-   if (read.reads.moved.length > 0 || read.reads.published.length > 0) {
+   if (read.reads.moved.length > 0) {
       throw new ExtractBuildRefusedError(
          "its query reads a table of the managed database besides the package's own extracts, which a chained build does not read",
       );
