@@ -37,7 +37,8 @@ made it: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #
 #2507, #2528, #2534 and #2537. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
 0.24.0. Some sections ship in the 0.25.1 patch: model text's extract reads
 ([below](#model-text-reads-only-its-own-packages-extracts-0251)), placement strictness
-([below](#a-placement-is-not-strict-under-strictpublish-0251)) and input refusals that heal
+([below](#a-placement-is-not-strict-under-strictpublish-0251)), the package-load deadline
+([below](#package-loads-0251)) and input refusals that heal
 ([below](#input-refusals-that-heal-on-their-own-0251)). Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
 issue lists every merged change, including those that need no action.
 
@@ -76,6 +77,11 @@ retired route, so removing a note on one changes nothing a package does.
 | A `-key` then `key=` pair on a reserved or retired route (`#(pipeline)`, `#(test)`, `#(contract)`) | Warned `annotation-deleted-key-reset` | No warning: a reserved route's notes are never checked | Nothing |
 | A bare tag opening with `pipeline` (`# pipeline …`, `## pipeline …`) | Loaded: a render tag nothing reads | **Stricter:** fails the load, `pipeline-invalid`, as a bare tag named for any owned route does | Rename the tag |
 | A bare tag named for any owned route (`# doc …`, `# test …`, `# dbt …`, `# preaggregate …`) above a field in a view's or a query's stage (`view: v is { # doc x … group_by: a }`) | Loaded: not checked there | **Stricter:** fails the load with the code it already had on a source or a field (`doc-invalid`, `test-invalid`, `dbt-retired`, `rollup-invalid`, …) (#2504) | Rename the tag, or write the bracketed route it was reaching for; for `# dbt`, whose route is retired, that is `#(pipeline) dbt=…` |
+
+(0.25.1) No model is validated differently because of the new load deadline (#2473), but a load
+that took longer than four minutes on 0.25.0 and earlier, counting its fetch and its waits for the
+package's lock and for a worker, now fails with 504 `PACKAGE_LOAD_TIMEOUT` at the default
+`packageLoad.timeoutMs`: raise the setting for such a package ([section 3](#package-loads-0251)).
 
 ### `#@ persist` on a source is `#(materialize)` (#2395)
 
@@ -302,6 +308,7 @@ a connection away from packages.
 | A `PATCH` of a versioned package that echoes a non-empty `storageServeBindings` (a client generated before 0.19) | Ignored | `400`, as for any other field the `PATCH` would change; an empty list is still ignored | Regenerate the client, or leave the field out | #2528 |
 | A `BuildInstructions.ledger` entry whose `storageDestinationName` is empty or not a string | Dropped as malformed; its source seeded | `400 BUILD_INSTRUCTIONS_INVALID`, as for any value of the retired field | Leave the field out | #2528 |
 | `/compile` with `includeSql` in a package that serves no model yet | Returned the `sql`, with no model's gates decided for it | No `sql`, and a `warn` problem with code `compile-sql-withheld`: the SQL is made only from what governance admitted, and there is no model to govern with. A package that serves a model is unchanged | Publish or reload a model in the package, then compile again | #2518 |
+| **(0.25.1)** A package load that runs out of time: a publish, a dry run or a reload (REST, the legacy `/projects` routes, MCP `reload_package`) whose compile ran past twice `packageLoad.jobTimeoutMs`, or now one that runs past the new `packageLoad.timeoutMs` | 0.25.0 and earlier: 503 `ADMISSION_REFUSED`, `Retry-After: 5` | 504 `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`; the message names the phase the load was in and the setting. A boot or watch load's `/status` `loadErrors` entry carries the code `package-load-timeout`. Nothing is committed, so the package serves what it served before, with one exception: publishing a version the server already holds with a new `manifestLocation` records the location before the version loads, and a load that then runs out of time leaves it recorded (the message says so). If that version is already loaded, a bind that runs out of time is not a 504: as any bind failure, the publish answers 200 with `manifestBindingStatus: bind_failed`. A manifest bind (`PUT …/versions/{v}/manifest`) whose load runs out of time answers the 504: the copy loaded before keeps serving, and the version's manifest and contract location are put back. Treat a 504 as a failure of that request, and do not retry it automatically or at once: the same load usually meets the same bound. A retry later can succeed when the time went to waiting (another operation held the package, a database was slow). If loads legitimately take longer, raise `packageLoad.timeoutMs` (or `packageLoad.jobTimeoutMs` when the message names the compile) | #2473 |
 
 ### A placement is not strict under `strictPublish` (0.25.1)
 
@@ -403,6 +410,10 @@ their kind. The tables it builds and their answers are unchanged; these outcomes
 - **The memory governor** (#2482): `publisher_memory_native_bytes` (RSS less the JS heap in use),
   `publisher_memory_pressure_source{source}` (the larger of native and heap at the latest sample,
   while back-pressure holds) and `publisher_memory_stuck` (see [below](#the-memory-governor)).
+- **(0.25.1) A cancelled reload** (#2473): `publisher_package_reloads_total{outcome}` gains the
+  value `cancelled`, for a reload its client went away from (the previous model keeps serving). In
+  0.25.0 and earlier such a reload counted as `failed`; one that runs out of time still does. A dashboard or alert that reads `failed` as every reload that did
+  not succeed adds `cancelled`.
 
 ### Query cancellation metric
 
@@ -454,6 +465,14 @@ of the driver's own pool per connection ([connections.md](connections.md#sql-ser
 | A login Azure SQL could not serve (40197, 40501, 40613: a database being moved, throttled, or a serverless one paused) | 424 `CONNECTION_AUTH_FAILED` | 502 `CONNECTION_FAILED`, as unreachable | Retry; do not rotate credentials for it | #2468 |
 | The program name a SQL Server session logs in with (`APP_NAME()`, `program_name`) | `node-mssql` | `malloy-publisher`, unless the connection sets an `applicationName` | Update a Resource Governor classifier, logon trigger or monitoring that matches on the old name | #2468 |
 | `pooler` on a SQL Server connection | — (new field) | Ignored, with a warning: there is no transaction-mode pooler for SQL Server | Nothing | #2468 |
+
+### Package loads (0.25.1)
+
+This change ships in 0.25.1, a patch (#2473).
+
+| Configured | 0.25.0 and earlier | 0.25.1 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `packageLoad.timeoutMs` (`PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`, `--package-load-timeout-ms`), new | None: only a load's compile was bounded, at twice `packageLoad.jobTimeoutMs`; its fetch, its waits and the work after the compile were not | One deadline per package load, until it commits: from a request's arrival for a publish, a dry run or a reload; from its own start for a shared load of a published version; and from when a worker takes its job for a boot, watch or background load. At the deadline the load is cancelled (its fetch, its worker job, its Postgres statements) and answers 504 `PACKAGE_LOAD_TIMEOUT`. Defaults to twice `packageLoad.jobTimeoutMs` (4 minutes) | Nothing at the default. Raise it if packages legitimately take longer to load, a fetch from a slow location or a database slow to answer schema reads, say ([deployment.md](deployment.md#a-load-that-runs-out-of-time)) | #2473 |
 
 ### Materialization metrics and rebuilds
 
@@ -693,3 +712,9 @@ they run. No setting, route or field is added. See [inputs.md](inputs.md#4-the-b
     ([section 3](#input-refusals-that-heal-on-their-own-0251)): the binding check no longer reports
     a permission denial as a refusal, only as `load-check-incomplete`, and Publisher re-checks a
     refused table on its own timer.
+26. **(0.25.1) Find clients that retry a publish or a reload on `503 ADMISSION_REFUSED` with `Retry-After`**:
+    a package load that runs out of time now answers `504 PACKAGE_LOAD_TIMEOUT` with no
+    `Retry-After` (and so does a report write whose reload runs out of time, rolled back, where it
+    answered `500`). Handle it as a failure of that request, not to retry automatically or at once,
+    and raise `packageLoad.timeoutMs` for a package that needs longer
+    ([section 2](#http-statuses-and-request-shapes)).

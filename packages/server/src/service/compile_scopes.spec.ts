@@ -6,7 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { BadRequestError, CompileRefusedError } from "../errors";
+import {
+   BadRequestError,
+   CompileRefusedError,
+   PackageLoadTimeoutError,
+} from "../errors";
+import { PackageLoadPool } from "../package_load/package_load_pool";
 import { logger } from "../logger";
 import { Environment } from "./environment";
 
@@ -337,6 +342,34 @@ source: tracks is base_source extend {
             refused: problems.filter((p) => p.code === "rollup-not-mergeable")
                .length,
          }).toEqual({ spelled, refused: 1 });
+      }
+   });
+
+   it("file: names the exhausted budget when the load's checks ran out of time", async () => {
+      const timedOut = spyOn(
+         PackageLoadPool.prototype,
+         "loadPackage",
+      ).mockRejectedValue(
+         new PackageLoadTimeoutError(
+            "pkg",
+            "compiling",
+            "packageLoad.jobTimeoutMs",
+            60_000,
+         ),
+      );
+      try {
+         const summed = AVG_ROLLUP.replace("n.avg()", "n.max()");
+         const { problems } = await compile("tracks.malloy", summed, "file");
+         const skipped = problems.filter(
+            (p) => p.severity === "warn" && p.message.includes("did not run"),
+         );
+         expect(skipped).toHaveLength(1);
+         expect(skipped[0].message).toContain("packageLoad.jobTimeoutMs");
+         expect(skipped[0].message).not.toContain(
+            "the package did not compile with this file in it",
+         );
+      } finally {
+         timedOut.mockRestore();
       }
    });
 
