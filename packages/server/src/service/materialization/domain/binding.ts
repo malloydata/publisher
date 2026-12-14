@@ -905,9 +905,9 @@ function filings(
       if (
          key === address ||
          claimed.has(key) ||
-         // DECISION PENDING (Kyle): a key whose tables the pin resolves in
-         // conflict is never filed by plan order. A run that reads it is
-         // refused (`model_serving.ts`, `assertNoKeyConflict`).
+         // A key whose tables the pin resolves in conflict is never filed
+         // by plan order. A run that reads it is refused
+         // (`model_serving.ts`, `assertNoKeyConflict`).
          conflicts.has(key) ||
          !(address in entries) ||
          key in entries ||

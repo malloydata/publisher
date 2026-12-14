@@ -6,10 +6,8 @@
 // conflict (bound to different tables, or one bound and one refused), the
 // filed manifest gives the key to neither, and a routed run whose compile
 // looks it up is refused before any statement runs, rather than reading one
-// source's table for the other.
-//
-// DECISION PENDING (Kyle): refuse (this placeholder, fail closed) or answer
-// live. These specs pin the placeholder.
+// source's table for the other. A run that never reads the key is
+// answered.
 
 import { describe, expect, it } from "bun:test";
 import { SourceRefusedError } from "../../errors";
@@ -95,12 +93,13 @@ async function guard(
    answer: Answer,
    lookup: string,
    refused?: ReadonlyMap<string, RefusingTable>,
+   keys: Record<string, string> = KEYS,
 ) {
    const pinned = pin(
       makeSnapshot(
          [],
          snapshotEntries as unknown as FreshnessManifest,
-         KEYS,
+         keys,
          undefined,
          undefined,
          undefined,
@@ -127,7 +126,7 @@ async function guard(
    return { outcome, found: run.found };
 }
 
-describe("same-SQL sources in conflict (decision pending: refuse placeholder)", () => {
+describe("same-SQL sources in conflict are refused", () => {
    it("refuses a run that looks up the shared key of two sources bound to different tables", async () => {
       const { outcome, found } = await guard(
          { a1: entry("t1"), a2: entry("t2") },
@@ -181,6 +180,22 @@ describe("same-SQL sources in conflict (decision pending: refuse placeholder)", 
       );
       expect(outcome).toBe("answered");
       // No conflict: no second compile.
+      expect(found).toEqual([]);
+   });
+
+   it("answers the address-keeper's own query, at a key that is its table's address", async () => {
+      // One source of the build keeps its address, which is Malloy's key K;
+      // its twin a2, placed apart, is filed under K. A query on the
+      // address-keeper reads K as its own table: answered, as before. A twin
+      // reached by K reads that table too, as it always has.
+      const { outcome, found } = await guard(
+         { K: entry("t1"), a2: entry("t2") },
+         rollupAnswer(),
+         "K",
+         undefined,
+         { a2: "K" },
+      );
+      expect(outcome).toBe("answered");
       expect(found).toEqual([]);
    });
 });

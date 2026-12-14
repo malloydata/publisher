@@ -995,17 +995,17 @@ export class ModelServing {
    }
 
    /**
-    * DECISION PENDING (Kyle): the rule for a compiler key whose tables the
-    * pin resolves in conflict (`KeyConflict`: two sources of one build bound
-    * to different tables, or one bound and one refused). The filed
-    * manifest never gives such a key to any of them by plan order
-    * (`PinnedStore.file`); this placeholder fails closed: a routed run whose
-    * compile looks up a key in conflict that its manifest does not hold
-    * (neither the answer's own table filed there, nor the table at that
-    * address) is refused with 409 `SOURCE_REFUSED` (`load-table-withdrawn`),
-    * before any statement runs. The alternative under decision answers it
-    * live instead. A bound table beside a live one is no conflict, and is
-    * filed as before.
+    * The rule for a compiler key whose tables the pin resolves in conflict
+    * (`KeyConflict`: two sources of one build bound to different tables, or
+    * one bound and one refused): refuse. The filed manifest never gives such
+    * a key to any of them by plan order (`PinnedStore.file`), and a routed
+    * run whose compile reads a key in conflict that its manifest does not
+    * hold (neither the answer's own table filed there, nor the table at
+    * that address) is refused with 409 `SOURCE_REFUSED`
+    * (`load-table-withdrawn`) before any statement runs, rather than read
+    * one source's table for the other. A run that never reads the key is
+    * answered. A bound table beside a live one is no conflict, and is filed
+    * as before.
     */
    private async assertNoKeyConflict(
       ctx: QueryContext,
@@ -1024,7 +1024,11 @@ export class ModelServing {
       const own = answer.answer;
       const read = routedRead(answer, pinned, args.viewManifest);
       // A key the run's manifest holds is decided: the answer's own table
-      // claimed it, or it is that table's own address.
+      // claimed it, or it is that table's own address. At a key that is a
+      // table's own address, a twin of the same build reached by the key
+      // reads that table, as it always has: a lookup cannot tell the twin's
+      // struct from the address-keeper's, and refusing it would refuse the
+      // address-keeper's own query too.
       const held = read.effectiveBuildManifest?.entries ?? {};
       const guarded = [...conflicts.values()].filter((c) => !(c.key in held));
       if (guarded.length === 0) return;

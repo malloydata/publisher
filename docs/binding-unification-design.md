@@ -120,9 +120,15 @@ What the translator cannot express on today's paths:
   - **Not a conflict:** one same-SQL source bound and another live. Today's filing stays, since a
     stored table equals live (R4).
   - **A conflict:** two same-SQL sources bound to different tables, or one bound and one
-    `refused`. Here the translator needs a rule: refuse the query, or answer it live
-    (**decision pending**, for the conflict case only). A "refuse" rule would change behaviour
-    for queries that work today.
+    `refused`. **Decided: refuse.** The translator files the key for neither, and a routed run
+    whose compile reads it, other than through its own answer's table, is refused with 409
+    `SOURCE_REFUSED` (`load-table-withdrawn`) before any statement runs. A run that never reads
+    the key is answered. This changes behaviour for queries that read a twin's table today
+    (#2540, in 0.26.0).
+  - **At a key that is a table's own address:** when one source of the build keeps the build's
+    address, that address is the Malloy key. The address-keeper's own query reads its table, and
+    a twin reached by the key reads it too, as today: a lookup cannot tell the two structs apart,
+    and refusing it would refuse the address-keeper's own query.
 
 When M0 lands, or under the pinned-patch fallback, P1 and P2 replace the translator's
 map-to-manifest and map-to-connection legs with Malloy's proposed `relationBindings`; the manifest
@@ -136,6 +142,11 @@ gives the proposed API real use before it is proposed upstream.
 - Keys are `source:<sourceID>` (Malloy walks a source's extends to its ancestors) or
   `table:<connection>:<path>` (M-3). The map is never keyed by build hash, so two sources with the
   same SQL bind apart.
+- A source two stored tables store (a table of each kind) has one `source:` entry in PR A's
+  internal map: the first that binds, else the first that refuses, while each leg still picks its
+  table by kind. Per-kind keys are deferred to P1, where the map is handed to Malloy.
+- An extract's last-served generation, the fallback while a newer one is not in the destination
+  yet, stays one per binding (one per `ExtractBoundConnection`), so a new binding starts with none.
 - Where the interfaces match, nothing else changes: no model-text rewrite, no connection rewrite.
 - The map never enters a content address, a BuildID or a compile key. Compiles are per interface;
   the map is per pin.
@@ -307,7 +318,7 @@ parse-tree span finding in `extracts/extract_scan.ts`. The later M-4 step delete
 
 | Risk | Guard |
 | --- | --- |
-| Before M0, two sources share a BuildID and the map resolves them in conflict (different tables, or one refused), so the filed manifest would serve one source's table for the other. | The translator never files a shared key across a conflict (different tables, or one refused); a spec covers two same-SQL sources bound to different tables, and one bound with one refused. |
+| Before M0, two sources share a BuildID and the map resolves them in conflict (different tables, or one refused), so the filed manifest would serve one source's table for the other. | The translator never files a shared key across a conflict (different tables, or one refused), and a run that reads it is refused; a spec covers two same-SQL sources bound to different tables, and one bound with one refused. One case stays as today: at a key that is one table's own address, a twin reached by the key reads that table, since a lookup cannot tell it from the address-keeper's own query, which a spec pins as answered. |
 | The map leaks into an address, a BuildID or a compile key, so tables rebuild or compiles miss. | A spec beside `inputs/check_moves_no_address.spec.ts` for every built kind. |
 | P2's span move changes what readers compile. | A spec that every `ExtractDeclaration.reroot` edit, and the `rerootedFiles` output built from it, is byte-identical across the goldens before and after. |
 | A leg treats "bound" as "may answer", bypassing admission. | `admitRead` call sites stay; a spec asserts every leg answer passes admission. |
