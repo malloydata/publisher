@@ -645,4 +645,16 @@ describe("StatusSnapshot", () => {
       }));
       expect(snapshot.dirtyPackages()).toEqual([]);
    });
+
+   it("keeps a package dirty when an older read lands after a newer one failed", async () => {
+      const snapshot = new StatusSnapshot("env");
+      const slow = gate<StatusVersionRecords>();
+      const older = snapshot.refreshVersionRecords("p", () => slow.promise);
+      await snapshot.refreshVersionRecords("p", async () => {
+         throw new Error("busy");
+      });
+      slow.open({ latest: null, versions: [version("1.0.0")] });
+      expect(await older).toBe(true);
+      expect(snapshot.dirtyPackages()).toEqual(["p"]);
+   });
 });
