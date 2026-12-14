@@ -61,7 +61,7 @@ interface Planned {
     * the table), by name.
     */
    tables: Record<string, unknown>;
-   /** Each planned source's wire `freshness`, by name: what a host stamps from. */
+   /** Each planned source's wire `freshness`, by name: what the bind holds its table to. */
    wire: Record<string, unknown>;
    /** `code subject` of each annotation finding, sorted. */
    findings: string[];

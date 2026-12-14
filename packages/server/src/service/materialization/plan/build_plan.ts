@@ -1973,9 +1973,9 @@ function foldServedThroughFreshness(
  * table is stamped with: the narrowest of theirs, and the fallback the
  * stamping rule picks ({@link narrowestFreshness}, the rule a standalone
  * run's `declaredFreshnessIndex` applies). Two sources can share a table
- * (the same SQL in two files, or two names on it), and a host stamps from
- * the plan, so the plan carries the combination rather than each source's
- * own declaration, and the host and a standalone run stamp alike.
+ * (the same SQL in two files, or two names on it), and a host schedules
+ * from the plan, so the plan carries the combination rather than each
+ * source's own declaration, the facts the bind holds the table to.
  */
 function foldSharedAddressFreshness(
    wireSources: Record<string, WirePersistSourcePlan>,

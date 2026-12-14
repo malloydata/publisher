@@ -69,8 +69,11 @@ source: carriers_copy is duckdb.table('carriers.csv') -> { select: * } extend {
 }
 `;
 
+// acc_db declares an hour's window, so a test that ages its table past the
+// window or the bound does so by its anchor: a table's freshness is its
+// declaration's alone.
 const SERVED = `##! experimental { persistence }
-#(materialize) name="acc_db"
+#(materialize) name="acc_db" freshness.window="1h" freshness.fallback="live"
 source: acc_db is duckdb.table('accounts.csv') -> { select: * } extend {
   measure: n is count()
 }
@@ -351,8 +354,6 @@ describe("a package that serves every table, then one gone stale", () => {
                connectionName: "duckdb",
                contract: contractFor(),
                dataAsOf: "2020-01-01T00:00:00Z",
-               freshnessWindowSeconds: 60,
-               freshnessFallback: "live",
             },
          } as never,
       });
@@ -617,21 +618,29 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       return { pkg, mz, model, entry, database, copy };
    }
 
-   /** `database` with acc_db's table given a window of `seconds`, anchored now. */
+   /** acc_db's declared window, in seconds (`SERVED`), and its bound. */
+   const WINDOW_MS = 3600_000;
+   const BOUND_MS = 2 * WINDOW_MS;
+
+   /**
+    * `database` with acc_db's table anchored so that its declared window's
+    * edge (`edge: "window"`) or its bound's (`"bound"`) falls `inMs` after
+    * `at`.
+    */
    function lapsing(
       database: object,
       sourceEntityId: string,
-      seconds: number,
-      fallback: "live" | "refuse",
-      anchor = new Date(),
+      edge: "window" | "bound",
+      inMs: number,
+      at = new Date(),
    ) {
+      const anchor =
+         at.getTime() + inMs - (edge === "window" ? WINDOW_MS : BOUND_MS);
       return {
          ...database,
          [sourceEntityId]: {
             ...(database as Record<string, object>)[sourceEntityId],
-            dataAsOf: anchor.toISOString(),
-            freshnessWindowSeconds: seconds,
-            freshnessFallback: fallback,
+            dataAsOf: new Date(anchor).toISOString(),
          },
       } as never;
    }
@@ -639,15 +648,15 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
    it("compiles the copy over the tables read after the edge, with no query, read or bind", async () => {
       const { mz, entry, database, copy } = parts();
       await mz.bindCompiled({
-         database: lapsing(database, entry.sourceEntityId, 1, "live"),
+         database: lapsing(database, entry.sourceEntityId, "bound", 2_000),
       });
       expect(verdict(s.fixture, "acc_db").verdict).toBe("serves");
       expect(copy.isCurrent()).toBe(true);
       const compiles = spyOn(copy, "compileOver");
       try {
          // Nothing reads the package across the edge, its bound (twice the
-         // 1s window): the commit armed at it is what compiles the copy over
-         // the tables read after it.
+         // declared window), 2s from the bind: the commit armed at it is
+         // what compiles the copy over the tables read after it.
          await new Promise((r) => setTimeout(r, 2_600));
          expect(compiles).toHaveBeenCalledTimes(1);
          expect(copy.isCurrent()).toBe(true);
@@ -669,16 +678,16 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
 
    it("arms nothing at the window: past it and within its bound the table serves stale, so the edge is the bound", async () => {
       const { mz, entry, database, copy } = parts();
-      // A 2s window, so a 4s bound: checked 2.5s after the anchor, whatever
-      // the bind took, past the window and 1.5s inside the bound.
-      const anchor = new Date();
+      // Its window's edge 1s after `at`: checked 2.5s after `at`, whatever
+      // the bind took, past the window and an hour inside the bound.
+      const at = new Date();
       await mz.bindCompiled({
-         database: lapsing(database, entry.sourceEntityId, 2, "live", anchor),
+         database: lapsing(database, entry.sourceEntityId, "window", 1_000, at),
       });
       const compiles = spyOn(copy, "compileOver");
       try {
          await new Promise((r) =>
-            setTimeout(r, Math.max(0, anchor.getTime() + 2_500 - Date.now())),
+            setTimeout(r, Math.max(0, at.getTime() + 2_500 - Date.now())),
          );
          expect(compiles).toHaveBeenCalledTimes(0);
       } finally {

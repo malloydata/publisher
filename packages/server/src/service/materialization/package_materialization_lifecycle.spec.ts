@@ -17,7 +17,11 @@ import {
 } from "../../test_helpers/materialization_test_fixtures";
 import { contractFor } from "../../test_helpers/contract_fixture";
 import type { Model } from "../model";
-import type { FreshnessManifest, ObservedColumns } from "./domain/types";
+import type {
+   BuildPlan,
+   FreshnessManifest,
+   ObservedColumns,
+} from "./domain/types";
 import { PackageMaterialization } from "./package_materialization";
 
 const ADDRESS = "build-orders";
@@ -65,7 +69,11 @@ function fakeModel() {
  * A facade over the one-source plan, the source planned as a database
  * `#(materialize)` table and eligible, whose warehouse read counts and fails.
  */
-async function facade(models: Map<string, Model> = new Map()) {
+async function facade(
+   models: Map<string, Model> = new Map(),
+   /** The source's declared freshness, which alone decides its table's. */
+   freshness?: { window: string; fallback: "live" | "refuse" },
+) {
    const state = { warehouseReads: 0 };
    const failing = (count: () => void) => ({
       dialectName: "duckdb",
@@ -89,7 +97,7 @@ async function facade(models: Map<string, Model> = new Map()) {
    await m.applyLoadBuildPlan(
       okWorkerPlan(
          makePlanOutcome({
-            plan: makeBuildPlan(),
+            plan: withFreshness(makeBuildPlan(), freshness),
             materializePlans: {
                [SOURCE_ID]: {
                   sourceName: "orders",
@@ -110,21 +118,29 @@ async function facade(models: Map<string, Model> = new Map()) {
    return { m, state };
 }
 
-/** The plan's one database table, bound with a window from now. */
-const database = (windowSeconds?: number): FreshnessManifest =>
+/** `plan` with its one source declaring `freshness`, when given. */
+function withFreshness(
+   plan: BuildPlan,
+   freshness: { window: string; fallback: "live" | "refuse" } | undefined,
+): BuildPlan {
+   if (!freshness) return plan;
+   return {
+      ...plan,
+      sources: {
+         [SOURCE_ID]: { ...plan.sources[SOURCE_ID], freshness },
+      },
+   };
+}
+
+/** The plan's one database table, bound with its data as of now. */
+const database = (anchored?: boolean): FreshnessManifest =>
    ({
       [ADDRESS]: {
          tableName: "orders_t",
          connectionName: "duckdb",
          contract: contractFor(),
          schema: COLUMNS,
-         ...(windowSeconds !== undefined
-            ? {
-                 dataAsOf: new Date(Date.now()).toISOString(),
-                 freshnessWindowSeconds: windowSeconds,
-                 freshnessFallback: "live",
-              }
-            : {}),
+         ...(anchored ? { dataAsOf: new Date(Date.now()).toISOString() } : {}),
       },
    }) as unknown as FreshnessManifest;
 
@@ -150,9 +166,12 @@ afterEach(() => {
 describe("the commit at a freshness edge", () => {
    it("compiles every model's served copy again once a bound table passes its bound (twice its window), not at its window", async () => {
       const { model, calls } = fakeModel();
-      const { m } = await facade(new Map([["m.malloy", model]]));
+      const { m } = await facade(new Map([["m.malloy", model]]), {
+         window: "60s",
+         fallback: "live",
+      });
       await m.bindCompiled({
-         database: database(60),
+         database: database(true),
          databaseAsGiven: true,
          observed: readAs({ columns: COLUMNS }),
       });
@@ -169,9 +188,12 @@ describe("the commit at a freshness edge", () => {
 
    it("fires nothing once the package is released", async () => {
       const { model, calls } = fakeModel();
-      const { m } = await facade(new Map([["m.malloy", model]]));
+      const { m } = await facade(new Map([["m.malloy", model]]), {
+         window: "60s",
+         fallback: "live",
+      });
       await m.bindCompiled({
-         database: database(60),
+         database: database(true),
          databaseAsGiven: true,
          observed: readAs({ columns: COLUMNS }),
       });
