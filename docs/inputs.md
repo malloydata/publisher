@@ -444,12 +444,13 @@ no stored table satisfies. The freshness keys follow the annotation pass
   reads no input; the next load or re-check checks them.
 - **On a re-check:** `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
   handles, or `mode: gates` to read the collations gates compare.
-- **On Publisher's own timer** (0.25.1): a loaded version holding a refusal a missing or unreadable
-  table made (`load-table-missing`, `load-table-unreadable`) is re-checked by the same path as
+- **On Publisher's own timer** (0.25.1): a loaded version holding a refusal a missing table made
+  (`load-table-missing`) is re-checked by the same path as
   `mode: refused`, first about two minutes after the refusal, then backing off, doubling each time
-  it is still refused, to every 30 minutes. The intervals are fixed, not settings. Each re-check
-  takes the version's lock and is admitted by the memory governor like any load; one refused under
-  memory pressure is tried again later. When the table is back, the version heals with no host
+  it is still refused, to every 30 minutes, each delay spread by a fifth either way; an environment
+  runs at most two at once. The intervals are fixed, not settings. Each re-check takes the
+  version's lock, and loads its new copy beside the one served only while the memory governor
+  reports RSS below its low-water mark; one with no room is skipped and tried again later. When the table is back, the version heals with no host
   action. The timer stops when the version heals or unloads; a version not loaded is re-checked
   by its next load.
 - **On a periodic sweep,** behind a host: the host runs it over degraded versions, and over every
@@ -1067,7 +1068,7 @@ code upper-cased.
 | `load-type-field-widened` | warn | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist: the database's own error for that one table (DuckDB's `Table with name … does not exist`, Postgres's `relation "…" does not exist` or db-postgres's empty schema read, BigQuery's `Not found: Table`, MySQL's `doesn't exist`, SQL Server's `Invalid object name`, Databricks's `TABLE_OR_VIEW_NOT_FOUND`, Trino's `Table '…' does not exist`, a local file not found), still missing on a second read a few seconds later (0.25.1) | the sources on the handle, with dependents |
-| `load-table-unreadable` | error | an extract the binder refused with no code of its own. Since 0.25.1 the binding check no longer reports it: a read the database refused (permission denied, or Snowflake's `does not exist or not authorized`) is `load-check-incomplete` | the same |
+| `load-table-unreadable` | error | a declared contract's type check failed other than by a missing field or a type mismatch, or an extract the binder refused with no code of its own. Since 0.25.1 a read the database refused (permission denied, or Snowflake's `does not exist or not authorized`) is no longer reported as it: it is `load-check-incomplete` | the same |
 | `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone, an unreachable connection included, is `load-check-incomplete` | the same |
 | `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, so no stored table satisfies its source's contract | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-withdrawn` | error | a stored table whose `freshness.fallback` is `refuse` was built here but taken out of serving for drift or an incompatibility (its table no longer holds what its contract records, or could not be read) | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check, or a read finds it unchanged: never answered live ([§5](#5-serving-and-refusal)) |

@@ -4061,7 +4061,7 @@ export class Environment {
 
    /**
     * Each version re-checked on Publisher's own timer while it holds a
-    * refusal a missing or unreadable table made (docs/inputs.md, §4, "On
+    * refusal a missing table made (docs/inputs.md, §4, "On
     * Publisher's own timer"), by `<package>@<version>`: the copy it was
     * scheduled for, held weakly, how many re-checks in a row found it still
     * refused, and the timer.
@@ -4089,7 +4089,7 @@ export class Environment {
 
    /**
     * Re-check `loaded`, a version's copy now served, on a timer while it
-    * holds a refusal a missing or unreadable table made, so the version
+    * holds a refusal a missing table made, so the version
     * heals with no host action once the table is back. Backed off: each
     * re-check that finds it still refused doubles the wait, up to
     * {@link REFUSED_RECHECK_MAX_MS}. A copy with no such refusal stops it.
@@ -9169,7 +9169,7 @@ function callerVisibleFindings(
 const QUERY_RECHECK_INTERVAL_MS = 60_000;
 
 /**
- * When a version holding a refusal a missing or unreadable table made is
+ * When a version holding a refusal a missing table made is
  * first re-checked on Publisher's own timer; each re-check that finds it
  * still refused doubles the wait, up to {@link REFUSED_RECHECK_MAX_MS}.
  * Internal constants, not settings.
@@ -9200,14 +9200,18 @@ export function refusedRecheckDelay(
    );
 }
 
-/** The finding codes of a table's refusal the timed re-check retries. */
-const TABLE_REFUSAL_CODES = new Set([
-   "load-table-missing",
-   "load-table-unreadable",
-]);
+/**
+ * The finding codes of a refusal the timed re-check retries: a table the
+ * database said was missing, which a later read can find back. Not
+ * `load-table-unreadable`, a declared type's problem or an extract the
+ * binder refused, which a reload does not change.
+ */
+const TABLE_REFUSAL_CODES = new Set(["load-table-missing"]);
 
-/** Whether `loaded` holds a refusal a missing or unreadable table made. */
-function holdsTableRefusal(loaded: Package): boolean {
+/** Whether `loaded` holds a refusal a missing table made. */
+export function holdsTableRefusal(
+   loaded: Pick<Package, "getInputVerdicts">,
+): boolean {
    for (const verdict of loaded.getInputVerdicts()?.values() ?? []) {
       if (
          verdict.verdict === "refused" &&

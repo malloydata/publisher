@@ -25,7 +25,11 @@ import {
    openTempStorage,
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { Environment, refusedRecheckDelay } from "../environment";
+import {
+   Environment,
+   holdsTableRefusal,
+   refusedRecheckDelay,
+} from "../environment";
 import * as locations from "./contract_location";
 import { parsePackageName, VersionRef } from "../identity";
 import { withSettings } from "../../test_helpers/settings_env";
@@ -1524,6 +1528,30 @@ describe("what a version's binding check reports", () => {
       await Promise.all(recheck.mock.results.map((r) => r.value));
    }, 60_000);
 
+   it("re-checks on its timer only a refusal a missing table made", () => {
+      const holding = (code: string) => ({
+         getInputVerdicts: () =>
+            new Map([
+               [
+                  "k",
+                  {
+                     connectionName: "duckdb",
+                     handle: "t",
+                     verdict: "refused" as const,
+                     reason: "refused" as const,
+                     findings: [{ code } as never],
+                     at: "",
+                  },
+               ],
+            ]),
+      });
+      expect(holdsTableRefusal(holding("load-table-missing"))).toBe(true);
+      // A reload does not change a declared type's problem or a refused
+      // extract.
+      expect(holdsTableRefusal(holding("load-table-unreadable"))).toBe(false);
+      expect(holdsTableRefusal(holding("load-type-field-missing"))).toBe(false);
+   });
+
    it("stops re-checking a version on its timer once it unloads", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       fs.rmSync(path.join(envPath, PKG, "1.0.0", "data", "t.csv"));
@@ -1531,7 +1559,14 @@ describe("what a version's binding check reports", () => {
       quickRefusedRechecks(env, 300);
       const recheck = spyOn(env, "recheckVersion");
       expect((await version(env, "1.0.0")).refusedInputCount()).toBe(1);
+      const scheduled = (
+         env as unknown as { refusedRechecks: Map<string, unknown> }
+      ).refusedRechecks;
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      expect(scheduled.has(key)).toBe(true);
       env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      // Its timer is cleared as the copy is released, not left to fire.
+      expect(scheduled.has(key)).toBe(false);
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(recheck).not.toHaveBeenCalled();
    }, 60_000);
