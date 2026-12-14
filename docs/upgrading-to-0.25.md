@@ -34,7 +34,7 @@ the full note for each change.
 Every change below shipped in 0.25.0 unless marked (0.25.1). Each row cites the pull request that
 made it. In 0.25.0: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479,
 #2480, #2482, #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504,
-#2505, #2506, #2507, #2528 and #2534. In the 0.25.1 patch: #2517, #2518, #2535, #2537 and #2559. Two rows
+#2505, #2506, #2507, #2528 and #2534. In the 0.25.1 patch: #2517, #2518, #2535, #2537, #2541 and #2559. Two rows
 were released before 0.25.0 and matter only when upgrading from an older release: #2428 (0.24.0,
 for an upgrade from 0.23.x) and #2472 (0.24.1, for an upgrade from 0.24.0). Until the release, the
 [Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
@@ -325,8 +325,9 @@ while the workers already holding it served it degraded. [inputs.md](inputs.md#4
 
 ### A host's capture load and `contractLocation` (0.25.1)
 
-This change ships in 0.25.1, a patch, so a host can backfill the contract of a version a server
-published standalone (#2535).
+These changes ship in 0.25.1, a patch: a host can backfill the contract of a version a server
+published standalone (#2535), and a manifest bind that names a contract keeps the version serving
+(#2541). See [inputs.md](inputs.md#2-contracts).
 
 | Request | 0.25.0 | 0.25.1 | What to do |
 | --- | --- | --- | --- |
@@ -334,6 +335,7 @@ published standalone (#2535).
 | The capture load of a version whose recorded `contractLocation` can no longer be read | Refused, `400` "already has a contract", on a copy that had captured its own | Runs, as [inputs.md](inputs.md#2-contracts) says, answering the copy's stored capture unchanged when it has one | Nothing |
 | A capture its own findings refuse (`load-input-type-unchecked`) | A generic `500` | `424 INPUTS_REFUSED`, the findings in `inputFindings` | Fix the declared type the finding names |
 | A `contractLocation` on a placement, a manifest bind or a reload where nothing is, or what is there is over the size limit or not a contract | `400` with no `reason` | `400`, `reason: CONTRACT_UNREADABLE`; status and message unchanged. Another read failure (a permission denial, a timeout) is still a `500`, and a malformed location, or one outside the allowed roots, still a `400` with no reason | Branch on the reason, not the message: fix the location and send again, or, when the version's recorded location cannot be read either, run the capture load and name the contract it returns |
+| A manifest bind (`PUT …/versions/{v}/manifest`) naming a `contractLocation` other than the one the served copy loaded with | Unloaded the copy, which loaded again only on the next request; `/status` listed the version `loaded: false` until then. A copy that captured its own contract has no location, so every first bind after a publish did this | A copy whose contract has the same inputs adopts the location in place and serves on, with no load. Any other copy loads against the new contract within the bind, beside the old one, which serves until the new one takes its place; a failed load keeps the old copy serving and answers the load's error, with nothing bound. Under memory back-pressure the bind answers `503 ADMISSION_REFUSED`, the old copy still serving. A placement naming a location adopts an equal contract the same way | Retry a bind that answers `503` |
 
 ### The declaration alone decides freshness (0.25.1)
 
