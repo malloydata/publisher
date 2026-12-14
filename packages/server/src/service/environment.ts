@@ -233,6 +233,12 @@ import { assertTestSeam } from "../test_seam";
  * a half-downloaded or superseded copy.
  */
 export const STAGING_DIR_NAME = ".staging";
+
+/**
+ * How many versions' last-bound manifests an environment keeps for the
+ * fetch fallback (fetchVersionManifest); the least recently bound go first.
+ */
+const MAX_LAST_BOUND_MANIFESTS = 256;
 const RETIRED_DIR_NAME = ".retired";
 
 // A version's rebind that answers 503 (its compile workers are busy) is tried
@@ -649,13 +655,32 @@ export class Environment {
     * `package@version`: what a later load of a host-owned version binds when
     * the fetch of that same location fails (a reload, a load after an
     * eviction or a memory unload), rather than serving live
-    * (fetchVersionManifest). Kept past the copy, dropped when the version is
-    * deleted or its manifest cleared. In memory: a restart starts with none.
+    * (fetchVersionManifest). Kept past the copy (that is its point: a load
+    * after an eviction or a memory unload), dropped when the version is
+    * archived or deleted or its manifest cleared, and the least recently
+    * bound dropped past {@link MAX_LAST_BOUND_MANIFESTS}. In memory: a
+    * restart starts with none.
     */
    private readonly lastBoundVersionManifests = new Map<
       string,
       { uri: string; manifest: FetchedManifest }
    >();
+   /**
+    * The manifests {@link fetchVersionManifest} handed a load in place of a
+    * fetch that failed, with that failure: what tells a bind it is binding
+    * the last-bound fallback.
+    */
+   private readonly lastBoundFallbacks = new WeakMap<
+      FetchedManifest,
+      unknown
+   >();
+   /**
+    * The copies serving a last-bound fallback. Never reported to a host's
+    * bind or placement as bound to their location (boundManifestOf), so one
+    * naming that location fetches and binds it for real; and the real fetch
+    * is retried in the background until it binds.
+    */
+   private readonly boundFromLastBound = new WeakSet<Package>();
    /**
     * The version rules for this environment's packages, bound by the
     * EnvironmentStore once the environment has a registry row. Versioned
@@ -3725,17 +3750,24 @@ export class Environment {
             },
             // A manifest whose bind failed is not bound, so naming it again
             // binds it again rather than answering for a bind that failed.
+            // A copy serving the last-bound fallback is not bound to its
+            // location either: the manifest there may have been rewritten.
             boundManifestOf: (loaded) =>
                loaded.materialization().bindingState().manifestBindingStatus ===
-               "bind_failed"
+                  "bind_failed" || this.boundFromLastBound.has(loaded)
                   ? null
                   : (loaded.getManifestLocation() ?? null),
             shareManifestFetches: (fn) => this.shareManifestFetches(fn),
             hostMarked: (loaded) => loaded.materialization().isHostOwned(),
             isVersionBuilding: (packageName, versionId) =>
                this.isVersionBuilding(packageName, versionId),
-            onVersionArchived: (packageName, versionId) =>
-               this.versionArchivedHook?.(packageName, versionId),
+            onVersionArchived: (packageName, versionId) => {
+               // An archived version never loads: nothing falls back.
+               this.lastBoundVersionManifests.delete(
+                  `${packageName}@${versionId}`,
+               );
+               this.versionArchivedHook?.(packageName, versionId);
+            },
             onVersionDeleted: (packageName, versionId) => {
                // A version published again under this id starts unmarked,
                // with no binding record applied.
@@ -7351,7 +7383,7 @@ export class Environment {
             pkg.materialization().markManifestBound(manifestLocation, digest);
             this.rememberBoundManifest(pkg, {
                uri: manifestLocation,
-               manifest: { tableNameManifest, extractEntries, digest },
+               manifest: fetchedManifest,
             });
             recordManifestBind("unchanged");
             logger.info("Build manifest unchanged; rebind skipped", {
@@ -7421,8 +7453,23 @@ export class Environment {
          // refused manifest never stands in for the one before it.
          this.rememberBoundManifest(pkg, {
             uri: manifestLocation,
-            manifest: { tableNameManifest, extractEntries, digest },
+            manifest: fetchedManifest,
          });
+         // Bound from the last-bound fallback: the real fetch failed, so it
+         // is fetched again in the background, whatever the failure was,
+         // until the manifest at the location binds.
+         if (this.lastBoundFallbacks.has(fetchedManifest)) {
+            this.retryManifestBindIfTransient(
+               pkg,
+               manifestLocation,
+               this.lastBoundFallbacks.get(fetchedManifest),
+               manifestLocation,
+               recompile,
+               options.fromRetry === true,
+               true,
+               true,
+            );
+         }
          logger.info("Bound build manifest to package", {
             environmentName: this.environmentName,
             packageName,
@@ -7541,11 +7588,17 @@ export class Environment {
        * store's, not a database's (whose fatal errors can carry one too).
        */
       fetchFailed: boolean,
+      /**
+       * Retry whatever the failure: the copy serves the last-bound fallback
+       * of a fetch that failed, and must reach the manifest at its location.
+       */
+      afterFallback = false,
    ): void {
       const packageName = pkg.getPackageName();
       const versionId = pkg.getVersionId();
       const key = transientKey("bind", packageName, versionId);
       if (
+         !afterFallback &&
          !isTransientDatabaseError(error) &&
          !(fetchFailed && isTransientManifestFetchError(error))
       ) {
@@ -7568,7 +7621,9 @@ export class Environment {
             p === pkg &&
             this.isLoadedCopy(pkg) &&
             pkg.getManifestLocation() === manifestLocation &&
-            pkg.getOperationalFields().manifestBindingStatus === "bind_failed";
+            (pkg.getOperationalFields().manifestBindingStatus ===
+               "bind_failed" ||
+               this.boundFromLastBound.has(pkg));
          const bind = async (p: Package) => {
             if (!current(p)) {
                this.transientRetries.forget(key);
@@ -7676,12 +7731,23 @@ export class Environment {
       bound: { uri: string; manifest: FetchedManifest },
    ): void {
       this.boundManifests.set(pkg, bound);
+      if (this.lastBoundFallbacks.has(bound.manifest)) {
+         // The fallback itself: what it binds is already the record.
+         this.boundFromLastBound.add(pkg);
+         return;
+      }
+      this.boundFromLastBound.delete(pkg);
       const versionId = pkg.getVersionId();
       if (versionId !== undefined) {
-         this.lastBoundVersionManifests.set(
-            `${pkg.getPackageName()}@${versionId}`,
-            bound,
-         );
+         const key = `${pkg.getPackageName()}@${versionId}`;
+         // Re-inserted, so the map's order is least recently bound first.
+         this.lastBoundVersionManifests.delete(key);
+         this.lastBoundVersionManifests.set(key, bound);
+         for (const oldest of this.lastBoundVersionManifests.keys()) {
+            if (this.lastBoundVersionManifests.size <= MAX_LAST_BOUND_MANIFESTS)
+               break;
+            this.lastBoundVersionManifests.delete(oldest);
+         }
       }
    }
 
@@ -7703,7 +7769,13 @@ export class Environment {
       manifestLocation: string,
    ): Promise<FetchedManifest> {
       const fetching = this.fetchManifestEntriesWithTimeout(manifestLocation);
-      if (!version.hostOwned) return fetching;
+      // Only a lazy or cold load falls back. A load a host's bind or
+      // placement starts (inside its shared fetches) must fail as before: a
+      // manifest rewritten in place would otherwise bind its old bytes and
+      // answer the host as bound.
+      if (!version.hostOwned || this.sharedManifestFetches.getStore()?.open) {
+         return fetching;
+      }
       return fetching.catch((error: unknown) => {
          const last = this.lastBoundVersionManifests.get(
             `${packageName}@${version.versionId}`,
@@ -7726,7 +7798,9 @@ export class Environment {
                error: errMessage(error),
             },
          );
-         return last.manifest;
+         const fallback = { ...last.manifest };
+         this.lastBoundFallbacks.set(fallback, error);
+         return fallback;
       });
    }
 

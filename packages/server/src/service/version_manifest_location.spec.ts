@@ -1113,6 +1113,80 @@ describe("a host-owned version whose manifest fetch fails at load", () => {
       }
    });
 
+   it("never falls back in a load a host's bind starts: a manifest rewritten in place is refused, not answered with its old bytes", async () => {
+      const { id, host, digest } = await hostBound();
+      // The host rewrites its manifest in place with a new build, and the
+      // version is not resident when the host binds it, as the store blips.
+      writeManifest("host.json", id, "summary_local");
+      versions().cache.evict(PKG, "1.0.0");
+      const fetch = failFetches(Number.POSITIVE_INFINITY, unavailable);
+      try {
+         await expect(
+            versions().setManifest(PKG, "1.0.0", host),
+         ).rejects.toBeInstanceOf(ManifestBindFailedError);
+      } finally {
+         fetch.mockRestore();
+      }
+      // Never confirmed bound with the old build's digest.
+      const loaded = await loadedVersion("1.0.0");
+      expect(loaded.getOperationalFields().boundManifestDigest).not.toBe(
+         digest,
+      );
+   });
+
+   it("fetches the real manifest again after a fallback, and binds it once the store answers", async () => {
+      const { id, digest } = await hostBound();
+      setTransientRetryPolicyForTesting({
+         firstDelayMs: 50,
+         maxDelayMs: 100,
+         windowMs: 5_000,
+      });
+      // Rewritten in place while the store is down for one fetch.
+      writeManifest("host.json", id, "summary_local");
+      const fetch = failFetches(1, unavailable);
+      try {
+         const reloaded = await loadAfresh("1.0.0");
+         // First the last-bound fallback.
+         expect(tableOf(reloaded, id)).toBe('"summary_host"');
+         expect(reloaded.getOperationalFields().boundManifestDigest).toBe(
+            digest,
+         );
+         // Then the manifest at the location, by the background retry.
+         const deadline = Date.now() + 15_000;
+         while (tableOf(reloaded, id) !== '"summary_local"') {
+            if (Date.now() > deadline) throw new Error("never fetched again");
+            await new Promise((resolve) => setTimeout(resolve, 50));
+         }
+         expect(reloaded.getOperationalFields()).toMatchObject({
+            manifestBindingStatus: "bound",
+         });
+         expect(reloaded.getOperationalFields().boundManifestDigest).not.toBe(
+            digest,
+         );
+      } finally {
+         fetch.mockRestore();
+         setTransientRetryPolicyForTesting(undefined);
+      }
+   });
+
+   it("keeps nothing to fall back to for a version once it is archived", async () => {
+      const { id } = await hostBound();
+      // Not latest, so it can be archived.
+      await publishLive("2.0.0");
+      await versions().setArchived(PKG, "1.0.0", true);
+      await versions().setArchived(PKG, "1.0.0", false);
+      const fetch = failFetches(Number.POSITIVE_INFINITY, unavailable);
+      try {
+         const reloaded = await loadedVersion("1.0.0");
+         expect(tableOf(reloaded, id)).toBeUndefined();
+         expect(reloaded.getOperationalFields().manifestBindingStatus).toBe(
+            "bind_failed",
+         );
+      } finally {
+         fetch.mockRestore();
+      }
+   });
+
    it("has nothing to fall back to once the host cleared its manifest", async () => {
       const { id, host } = await hostBound();
       await versions().setManifest(PKG, "1.0.0", null);
