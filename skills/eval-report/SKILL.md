@@ -168,8 +168,9 @@ For each answer, the verdict's search status, in the words the record uses
 (found, missed, nothing to find, routes are stale, not checkable), and for a
 miss the needs of the golden's closest route that search did not return or
 was never asked for. "Nothing to find" and stale routes are not search
-misses: the first is a definition the model lacks, the second a finding
-against the set.
+misses: the first is a definition the model lacks or a thing the data does
+not have (say which), the second a finding against the set. A question the
+data does not cover in full has a route and a status like any other.
 
 ### Model failures and eval failures
 

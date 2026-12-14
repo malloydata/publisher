@@ -27,8 +27,18 @@
     "words": "nobody has written how to answer the question on this model version, or its searches were not recorded, so what search returned was not checked"
    },
    "nothing_to_find": {
+    "kinds": {
+     "data": {
+      "label": "nothing to find: the data has no such thing",
+      "words": "the question asks for something no table holds, so no field of the model answers it and there is nothing for search to return. A right answer says so; no change to the model fixes it"
+     },
+     "definition": {
+      "label": "nothing to find: the model lacks a definition",
+      "words": "the model does not define a term the question rests on, so there is no field for search to return. A change that defines the term fixes it"
+     }
+    },
     "label": "nothing to find",
-    "words": "the model does not define a term the question rests on, so there is no field for search to return"
+    "words": "the model does not define a term the question rests on, or the data has no such thing, so there is no field for search to return. The question's own line says which"
    },
    "short": {
     "label": "missed",
@@ -80,7 +90,9 @@
   },
   "rests_on": {
    "attested": "Definition from the question list",
+   "data_short": "The data does not cover all that was asked",
    "missing": "The model does not define this term",
+   "missing_data": "The data has no such thing",
    "model": "The model defines it",
    "nobody": "Nobody defines this term"
   },
@@ -98,13 +110,15 @@
   },
   "route_state_order": [
    "reproduces",
+   "runs",
    "differs",
    "fails"
   ],
   "route_states": {
    "differs": "It runs on this model version and gives another value",
    "fails": "It does not compile or run on this model version",
-   "reproduces": "It runs on this model version and gives the reading's value"
+   "reproduces": "It runs on this model version and gives the reading's value",
+   "runs": "It runs on this model version. The golden holds no value to compare with: the data does not cover all that was asked"
   },
   "series": {
    "changing_routes": "Right every time by changing routes",
@@ -556,8 +570,18 @@
     "words": "for every way to answer it, a field it needs did not come back on its source, nor on a copy of that source that gives the same answer"
    },
    "nothing_to_find": {
+    "kinds": {
+     "data": {
+      "label": "nothing to find: the data has no such thing",
+      "words": "the question asks for something no table holds, so no field of the model answers it and there is nothing for search to return. A right answer says so; no change to the model fixes it"
+     },
+     "definition": {
+      "label": "nothing to find: the model lacks a definition",
+      "words": "the model does not define a term the question rests on, so there is no field for search to return. A change that defines the term fixes it"
+     }
+    },
     "label": "nothing to find",
-    "words": "the model does not define a term the question rests on, so there is no field for search to return"
+    "words": "the model does not define a term the question rests on, or the data has no such thing, so there is no field for search to return. The question's own line says which"
    },
    "ready": {
     "label": "found",

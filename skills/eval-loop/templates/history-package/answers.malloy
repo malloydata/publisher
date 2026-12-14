@@ -569,15 +569,15 @@ source: search_answers is search_items extend {
   #(doc) Each question at the newest search check of the model in use, missed first, with how its answers came out on that model version.
   view: current_answered is {
     where: is_current
-    select: `key`, qid, status, found, working, searches, searches_sent, first_hits, error, causes, owners, run_id,
+    select: `key`, qid, status, found, lacks, working, searches, searches_sent, first_hits, error, causes, owners, run_id,
       workflow_run_id, started_at, candidate_id, defined_by, answer_tries, answer_right_tries, answers_right
     order_by: found, status, qid
     limit: 5000
   }
-  #(doc) The working questions of each search check by status, with how the answers of each status came out on the check's model version: `answered` had a scored try, and of those `right_every`, `right_some` and `right_none`. Filter by run_id for one check.
+  #(doc) The working questions of each search check by status (nothing to find by what is lacking, `lacks`: the data has no such thing apart from the model lacking a definition), with how the answers of each status came out on the check's model version: `answered` had a scored try, and of those `right_every`, `right_some` and `right_none`. Filter by run_id for one check.
   view: by_status is {
     where: working
-    group_by: run_id, status
+    group_by: run_id, status, lacks
     aggregate:
       questions is count()
       answered is count() { where: answer_tries > 0 }

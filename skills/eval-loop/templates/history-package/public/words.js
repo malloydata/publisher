@@ -2271,8 +2271,10 @@ export function seriesTriesLine(s) {
 /**
  * What the right answer rests on, one row per term: { term, labels, field, detail, text }. `golden` is the golden's stored rest
  * (its `definitions`: term, source, and the field or the set's convention it names), `routes` the answer's route rows
- * (their `missing_json` lists the terms the model does not define), `conventions` the set's (set.json). The labels are
- * score_rules.RESTS_ON_WORDS: a definition by where it comes from, and a term the model lacks.
+ * (their `missing_json` lists the terms the model does not define, or the data does not hold), `conventions` the set's
+ * (set.json). The labels are golden_rules.RESTS_ON_WORDS: a definition by where it comes from; a term the model
+ * lacks; a thing the data does not have; and, for a golden of kind `unanswerable` that still has a route, that the
+ * data does not cover all that was asked (golden_rules.NOT_ANSWERED_IN_FULL keeps the three apart).
  */
 export function restsOn(golden, routes = [], conventions = []) {
   const said = framework().rests_on || {}
@@ -2289,11 +2291,21 @@ export function restsOn(golden, routes = [], conventions = []) {
     const from = c?.source ? [c.source.document, c.source.by, c.source.when].filter(Boolean).join(', ') : ''
     if (from) r.detail.push(`From ${from}.`)
   }
-  for (const m of parse(routes?.[0]?.missing_json) || []) {
+  const missing = parse(routes?.[0]?.missing_json) || []
+  for (const m of missing) {
     if (!m || !m.term) continue
     const r = row(String(m.term))
-    if (said.missing) r.labels.push(said.missing)
+    // What is lacking (golden_rules.MISSING_LACKS): the data has no such thing, or the model lacks a definition.
+    const label = m.lacks === 'data' ? said.missing_data : said.missing
+    if (label) r.labels.push(label)
     if (m.why) r.detail.push(sentence(m.why))
+  }
+  // The third case: the data does not cover all that was asked. The golden holds no value (its kind is
+  // unanswerable), and the question still has a route, because the fields a right answer reads exist.
+  if (golden?.kind === 'unanswerable' && !missing.length && said.data_short && (Array.isArray(routes) ? routes : []).some((x) => x && x.query)) {
+    const r = row(sentence(golden.mustState || 'what was asked').replace(/\.$/, ''))
+    r.labels.push(said.data_short)
+    r.detail.push('The fields a right answer reads exist, so search is judged on them. A right answer says what the data holds.')
   }
   // "Definition from the question list. The model does not define this term. Summer is ..."
   return rows.map((r) => ({ ...r, text: [`${r.labels.join('. ')}${r.field ? ` (${r.field})` : ''}.`, ...r.detail].join(' ') }))
@@ -3058,6 +3070,17 @@ const searchRules = () => {
 export const searchStatusLabel = (s) => searchRules().statuses[s]?.label ?? String(s ?? '')
 /** What that status means, in a sentence. */
 export const searchStatusWords = (s) => searchRules().statuses[s]?.words ?? ''
+/**
+ * A status as one question shows it. Nothing to find is two different findings, told apart by `lacks` (a
+ * search_items row's lacks): `data`, the data has no such thing, or `definition`, the model lacks one it could have
+ * (rules.json search.statuses.nothing_to_find.kinds). A line stored before its entries said which reads as plain
+ * "nothing to find", and claims neither. Every other status reads as its own words.
+ */
+export function searchStatusOf(status, lacks = '') {
+  const s = searchRules().statuses[status]
+  const kind = status === 'nothing_to_find' ? s?.kinds?.[lacks] : null
+  return { label: kind?.label ?? s?.label ?? String(status ?? ''), words: kind?.words ?? s?.words ?? '' }
+}
 /** Whether a status counts as found. */
 export const searchFound = (s) => searchRules().found.includes(s)
 /** What the bar says, from its numbers: a gain worth an answer check. It does not end the search phase. */
@@ -3120,12 +3143,15 @@ export const answersRightWords = (v) => ({ every: 'Right on every try', some: fr
  * One search check's working questions by status, beside how their answers came out on the same model version
  * (search_answers -> by_status rows of one check): rows in the order a person reads the statuses, each
  * { status, label, questions, answered, every, some, none }, and `answered` over all of them (0: no answer run
- * measured that model version).
+ * measured that model version). Nothing to find is a row for each thing lacking (a row's lacks).
  */
 export function searchSplit(rows) {
-  const by = new Map((Array.isArray(rows) ? rows : []).map((r) => [r.status, r]))
   const n = (r, k) => Number(r?.[k] ?? 0)
-  const out = ['ready', 'shaky', 'copy', 'miss', 'nothing_to_find', 'undecided'].filter((s) => by.has(s)).map((s) => ({ status: s, label: searchStatusLabel(s),
+  // Nothing to find is two rows when both kinds occur: the model lacks a definition, and the data has no such thing.
+  const key = (r) => `${r.status}${r.status === 'nothing_to_find' && r.lacks ? `:${r.lacks}` : ''}`
+  const by = new Map((Array.isArray(rows) ? rows : []).map((r) => [key(r), r]))
+  const out = ['ready', 'shaky', 'copy', 'miss', 'nothing_to_find:definition', 'nothing_to_find:data', 'nothing_to_find', 'undecided'].filter((s) => by.has(s)).map((s) => ({ status: by.get(s).status,
+    label: searchStatusOf(by.get(s).status, by.get(s).lacks).label,
     questions: n(by.get(s), 'questions'), answered: n(by.get(s), 'answered'), every: n(by.get(s), 'right_every'), some: n(by.get(s), 'right_some'), none: n(by.get(s), 'right_none') }))
   return { rows: out, answered: out.reduce((a, r) => a + r.answered, 0), questions: out.reduce((a, r) => a + r.questions, 0) }
 }

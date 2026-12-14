@@ -25,6 +25,10 @@ CASES = [
      "golden": {"authority": "model_definition", "kind": "scalar", "value": {"revenue": 10.0}, "status": "verified"}},
     {"qid": "held", "question": "Orders?", "split": "holdout",
      "golden": {"authority": "data", "kind": "scalar", "value": {"orders": 5}, "status": "verified"}},
+    # The data starts in 2020: the golden holds no value, and a right answer says what the data holds.
+    {"qid": "since", "question": "How many orders since 1990?", "split": "dev",
+     "golden": {"authority": "data", "kind": "unanswerable", "status": "verified",
+                "mustState": "the data does not include years before 2020"}},
 ]
 ENTITIES = {"order_items": {"dimension:status", "dimension:customers.customer_id", "measure:total_sales",
                             "measure:order_count"}}
@@ -191,6 +195,112 @@ class Check(Base):
         self.assertIn("reads the authority as 'data'", res["flagged"][0])
         g = {c["qid"]: c for c in ledger.read_cases(self.set)}["rev"]["golden"]
         self.assertEqual(g["authority"], "model_definition")
+
+
+class NotAnsweredInFull(Base):
+    """The three cases a question the model cannot answer in full is one of (golden_rules.NOT_ANSWERED_IN_FULL):
+    each has its own place on the routes line, and search has nothing to find only for two of them."""
+    Q = "run: order_items -> { group_by: status; aggregate: orders is order_count }"
+
+    def since(self, **more):
+        return {"questions": [{"qid": "since", **more}]}
+
+    def test_a_missing_entry_that_names_a_period_is_refused_and_nothing_is_kept(self):
+        """What the shipped FeederWatch lines did: "seasons before 2020-21" as a definition the model lacks."""
+        res = gr.check(self.set, self.since(missing=[{"term": "years before 2020", "why": "the data does not hold it"}]),
+                       self.server)
+        self.assertEqual(res["questions"][0]["state"], "refused")
+        self.assertIn("`missing` names a period (years before 2020)", res["flagged"][0])
+        self.assertIn("dataHolds", res["flagged"][0])
+        self.assertFalse((self.set / "routes.jsonl").exists())
+
+    def test_a_question_the_data_does_not_cover_in_full_has_a_route_that_runs_and_search_is_judged_on_it(self):
+        from boxes import score_rules
+        self.answers[self.Q] = answer([{"status": "Complete", "orders": 4}], grouped=["status"], measures=["order_count"])
+        res = gr.check(self.set, self.since(routes=[{"query": self.Q}], dataHolds="the years 2020 to 2024"), self.server)
+        self.assertEqual(res["flagged"], [])
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual((line["state"], line["dataHolds"], line["missing"]), ("runs", "the years 2020 to 2024", []))
+        [route] = line["routes"]
+        self.assertEqual(route["state"], "runs")
+        self.assertIn("the data holds: the years 2020 to 2024", route["note"])
+        self.assertEqual(route["needs"], ["dimension:order_items:status", "measure:order_items:order_count"])
+        # Search is judged on the route's fields like any other question: found, or missed.
+        item = {"routes": line["routes"], "missing": []}
+        self.assertEqual(score_rules.route_search(item, route["needs"])["status"], "found")
+        got = score_rules.route_search(item, ["dimension:order_items:status"])
+        self.assertEqual((got["status"], got["missing"]), ("miss", ["measure:order_items:order_count"]))
+
+    def test_data_holds_needs_a_route_and_a_golden_with_no_value(self):
+        res = gr.check(self.set, self.since(dataHolds="the years 2020 to 2024"), self.server)
+        self.assertIn("`dataHolds` with no route", res["flagged"][0])
+        self.answers[self.Q] = answer([{"n": 943}])
+        res = gr.check(self.set, {"questions": [{"qid": "count", "routes": [{"query": self.Q}], "dataHolds": "x"}]},
+                       self.server)
+        self.assertIn("on a golden that holds a value", res["flagged"][0])
+        self.assertFalse((self.set / "routes.jsonl").exists())
+
+    def test_a_route_that_runs_carries_over_a_model_change(self):
+        self.answers[self.Q] = answer([{"status": "Complete", "orders": 4}], grouped=["status"], measures=["order_count"])
+        gr.check(self.set, self.since(routes=[{"query": self.Q}], dataHolds="the years 2020 to 2024"), self.server)
+        self.hash = "hash-2"
+        res = gr.rerun(self.set, self.server)
+        self.assertEqual((res["carried"], res["ask"]), (["since"], []))
+        line = gr.routes_for(self.set, "hash-2")["since"]
+        self.assertEqual((line["state"], line["dataHolds"]), ("runs", "the years 2020 to 2024"))
+
+    def test_the_data_has_no_such_thing_is_told_apart_from_a_definition_the_model_lacks(self):
+        from boxes import golden_rules, score_rules
+        res = gr.check(self.set, self.since(missing=[{"term": "sales regions", "lacks": "data",
+                                                      "why": "no table holds a region"}]), self.server)
+        self.assertEqual(res["flagged"], [])
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual((line["state"], line["missing"][0]["lacks"]), ("nothing_to_find", "data"))
+        data = score_rules.route_search({"routes": [], "missing": line["missing"]}, [])
+        lacked = score_rules.route_search({"routes": [], "missing": [{"term": "customer", "why": "w"}]}, [])
+        self.assertEqual((data["status"], lacked["status"]), ("nothing_to_find", "nothing_to_find"))
+        self.assertEqual(data["note"], "the data has no such thing: sales regions")
+        self.assertEqual(lacked["note"], "the model lacks a definition the question rests on: customer")
+        self.assertEqual(golden_rules.lacks_of({"term": "customer"}), "definition")
+        # A right try makes a finding only where a definition is lacking: where the data has no such thing, a
+        # right answer says so, and needs no route.
+        self.assertTrue(score_rules.right_with_no_route({"missing": [{"term": "customer"}]}, "right"))
+        self.assertFalse(score_rules.right_with_no_route({"missing": line["missing"]}, "right"))
+        self.assertFalse(score_rules.right_with_no_route({"missing": [{"term": "customer"}]}, "wrong"))
+        self.assertFalse(score_rules.right_with_no_route({"routes": [{"state": "reproduces"}], "missing": []}, "right"))
+
+    def test_a_value_beside_the_data_has_no_such_thing_is_flagged(self):
+        res = gr.check(self.set, {"questions": [{"qid": "count", "missing": [{"term": "customer", "lacks": "data",
+                                                                                "why": "w"}]}]}, self.server)
+        self.assertTrue(any("the golden holds a value: the data does hold it" in f for f in res["flagged"]), res["flagged"])
+
+
+class RightWithNoRoute(unittest.TestCase):
+    """Diagnose makes a Finding of a try that was right although its routes say the model lacks a definition."""
+
+    def test_a_right_try_whose_routes_lack_a_definition_is_a_finding_against_the_set(self):
+        from boxes import diagnose_answer
+        sc = values.Scorecard(instrument="answer", measurement_id="m-1", golden_id="ky-1", workload_id="w-1",
+                              workload_version="v1", subject_id="sb-1", search_mode="lexical",
+                              statuses=["pass", "unsure", "fail"], totals={"items": 3}, at="2026-12-14T00:00:00+00:00",
+                              items=[{"qid": "lacks", "status": "pass", "try_outcome": "right"},
+                                     {"qid": "nodata", "status": "pass", "try_outcome": "followed_policy"},
+                                     {"qid": "wrong", "status": "fail", "try_outcome": "wrong"}])
+        m = values.Measurement(instrument="answer", workload_id="w-1", subject_id="sb-1", search_mode="lexical",
+                               started_at="2026-12-14T00:00:00+00:00", ended_at="2026-12-14T00:01:00+00:00",
+                               finished=True, items=[{"qid": "lacks", "event": {"final_query": "run: s -> { aggregate: n }"}}])
+        routes = values.Routes(workload_id="w-1", subject_id="sb-1", content_hash="h", items=[
+            {"qid": "lacks", "routes": [], "missing": [{"term": "woodpecker", "why": "no family"}]},
+            {"qid": "nodata", "routes": [], "missing": [{"term": "bird families", "lacks": "data", "why": "w"}]},
+            {"qid": "wrong", "routes": [], "missing": [{"term": "full species name", "why": "w"}]}])
+        self.assertEqual(diagnose_answer.diagnose(sc, m), [])
+        [f] = diagnose_answer.diagnose(sc, m, routes=routes)
+        self.assertEqual((f.cause, f.code, f.owner, f.failure_group), ("right with no route", "STALE-ROUTES", "dataset", "X13"))
+        [item] = f.items
+        self.assertEqual(item["qid"], "lacks")
+        self.assertIn("its routes say the model lacks a definition (woodpecker)", item["why"])
+        self.assertIn("Its query: run: s -> { aggregate: n }", item["why"])
+        self.assertIn("have the golden agent write a route from what the answers read", item["fix"])
 
 
 class Checked(Base):

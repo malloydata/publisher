@@ -73,7 +73,9 @@ def answer_run(st: box_store.Store, set_dir: pathlib.Path, run_dir: pathlib.Path
             st.write_routes(built)
     # What a script can diagnose from the record alone: stale routes (SC3), never a search miss.
     from boxes import diagnose_answer
-    found = diagnose_answer.diagnose(sc, m, at=ledger.now())
+    # The Routes value the Scorecard names, read back: Diagnose tells a right answer with no route from it.
+    read = st.routes(sc.routes_id) if sc.routes_id and st.rows("route", routes_id=sc.routes_id) else None
+    found = diagnose_answer.diagnose(sc, m, at=ledger.now(), routes=read)
     if found:
         st.write_findings(sc.id, found)
     return m, sc

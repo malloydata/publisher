@@ -462,6 +462,9 @@ RESTS_ON_WORDS = {
     "attested": "Definition from the question list",
     "nobody": "Nobody defines this term",
     "missing": "The model does not define this term",
+    # The two other reasons a question cannot be answered in full (NOT_ANSWERED_IN_FULL, below).
+    "missing_data": "The data has no such thing",
+    "data_short": "The data does not cover all that was asked",
 }
 # One entry of set.json's `conventions`: what a term means, who or which
 # document attested it and when, and the questions whose goldens rest on it.
@@ -723,10 +726,18 @@ def verified_blocker(golden: dict[str, Any], *, rederived: bool, derivations_agr
 # keeps its state for that model version.
 ROUTE_STATES = {
     "reproduces": "It runs on this model version and gives the reading's value",
+    # Only for a golden that holds no value because the data does not cover all that was asked (DATA_HOLDS).
+    "runs": "It runs on this model version. The golden holds no value to compare with: the data does not "
+            "cover all that was asked",
     "differs": "It runs on this model version and gives another value",
     "fails": "It does not compile or run on this model version",
 }
-ROUTE_STATE_ORDER = ("reproduces", "differs", "fails")
+ROUTE_STATE_ORDER = ("reproduces", "runs", "differs", "fails")
+# The states of a route Score reads a question's needs from: it gives the value, or it runs where there is no
+# value to give.
+ROUTE_STATES_READ = ("reproduces", "runs")
+# The states a rewrite after a model change keeps a question's new routes for.
+ROUTES_STATES_KEPT = ROUTE_STATES_READ
 
 
 # A question the model cannot answer as its authority asks has no route (GO6):
@@ -737,6 +748,85 @@ ROUTE_STATE_ORDER = ("reproduces", "differs", "fails")
 # It is checked like a route, so a change of value still shows, and it is
 # never a route: no route check compares with it, and it gives search no needs.
 DERIVATION = "derivation"
+
+
+# A question a model cannot answer in full is one of THREE cases, never one
+# label (the owner's ruling, 2026-12-14). Each has its own place on the
+# routes line, and they are kept apart wherever a status is shown:
+#
+#   data_short  THE DATA DOES NOT COVER ALL THAT WAS ASKED (a period, a place).
+#               The fields a right answer reads exist: the count and the
+#               season, say. The question has a real ROUTE over them, and
+#               search is judged on that route's fields like any other
+#               question. What the data holds is the line's `dataHolds`, a
+#               sentence. It is a fact about the answer the golden expects (it
+#               must say what the data holds), never a `missing` entry.
+#   data        THE DATA HAS NO SUCH THING (an attribute no table holds). No
+#               field of the model is needed to answer honestly, so there is no
+#               route: a `missing` entry with `lacks: "data"`.
+#   definition  THE MODEL LACKS A DEFINITION IT COULD HAVE. No route: a
+#               `missing` entry (`lacks: "definition"`, the default). This is
+#               what a define edit fixes.
+#
+# Search has nothing to find only for the last two, and says which.
+NOT_ANSWERED_IN_FULL = {
+    "data_short": "The data does not cover all that was asked. The fields a right answer reads exist, so the "
+                  "question has a route and search is judged on it; a right answer says what the data holds",
+    "data": "The data has no such thing, so no field of the model answers it and search has nothing to find",
+    "definition": "The model lacks a definition it could have, so search has nothing to find. A define edit "
+                  "fixes it",
+}
+# What a `missing` entry says is lacking: its `lacks`. An entry that says nothing lacks a definition.
+MISSING_LACKS = ("definition", "data")
+DEFAULT_LACKS = "definition"
+# The routes line's note for a data_short question: what the data holds, in one sentence.
+DATA_HOLDS = "dataHolds"
+# Words that make a `missing` term a period: a missing period is never a missing definition.
+_PERIOD_WORDS = (r"\b(seasons?|years?|quarters?|months?|weeks?|days?|dates?|periods?|before|after|since|until|"
+                 r"through|earlier|later)\b|\b(1[89]|20)\d\d\b")
+
+
+def lacks_of(entry: Any) -> str:
+    """What one `missing` entry says is lacking (MISSING_LACKS): the model's definition unless it says the data."""
+    said = entry.get("lacks") if isinstance(entry, dict) else None
+    return said if said in MISSING_LACKS else DEFAULT_LACKS
+
+
+def lacks_data(missing: list[Any] | None) -> bool:
+    """Every `missing` entry of a line says the data has no such thing: nothing a define edit could add."""
+    return bool(missing) and all(lacks_of(m) == "data" for m in missing)
+
+
+def missing_refusal(missing: list[Any] | None) -> str | None:
+    """Why a reply's question is refused, or None: a `missing` entry names a
+    period the data does not hold ("seasons before 2020-21"). The fields the
+    question needs exist; the data holds no rows for part of what was asked.
+    That is the data_short case: it has a route, and says what the data holds
+    in `dataHolds`."""
+    import re
+    bad = [str(m.get("term")) for m in missing or [] if isinstance(m, dict)
+           and re.search(_PERIOD_WORDS, str(m.get("term") or ""), re.I)]
+    if not bad:
+        return None
+    return (f"Invalid reply: `missing` names a period ({', '.join(bad)}). A period the data does not hold is not a "
+            f"definition the model lacks: the fields a right answer reads exist. Fix: write the route over those "
+            f"fields (the count and the period's field), leave `missing` empty, and say in `{DATA_HOLDS}` what "
+            f"the data holds, in one sentence")
+
+
+def data_holds_refusal(golden: dict[str, Any] | None, routes: list[Any] | None, holds: str | None) -> str | None:
+    """Why a reply's question is refused, or None: it says what the data holds
+    (`dataHolds`) with no route to judge search on, or for a golden that holds
+    a value, which a route must reproduce."""
+    if not holds:
+        return None
+    if not routes:
+        return (f"Invalid reply: `{DATA_HOLDS}` with no route. The fields a right answer reads exist, so the "
+                f"question has a route. Fix: give the route over those fields")
+    if reading_value(golden or {}, 0) is not None:
+        return (f"Invalid reply: `{DATA_HOLDS}` on a golden that holds a value. A route must reproduce that "
+                f"value. Fix: drop `{DATA_HOLDS}`")
+    return None
 
 
 def no_route_refusal(routes: list[Any] | None, missing: list[Any] | None) -> str | None:
@@ -769,12 +859,18 @@ def reading_value(golden: dict[str, Any], reading: int | None) -> Any:
     return readings[i].get("value") if 0 <= i < len(readings) and isinstance(readings[i], dict) else None
 
 
-def route_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None) -> tuple[str, str]:
+def route_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None,
+                data_holds: str | None = None) -> tuple[str, str]:
     """(the route's state, why) for what one run of it returned against the
     value it should reproduce. A scalar value names its columns; the route
-    must return them under the same names. Rows go by rows_disagreement."""
+    must return them under the same names. Rows go by rows_disagreement.
+    With `data_holds` (the line's DATA_HOLDS) and no value to reproduce, a
+    route that runs is `runs`: the golden expects an answer that says what
+    the data holds, and the route names the fields such an answer reads."""
     if error or rows is None:
         return "fails", (error or "no rows")[:300]
+    if data_holds and want is None:
+        return "runs", f"the golden holds no value to compare with; the data holds: {data_holds}"
     if isinstance(want, dict):
         if not rows:
             return "differs", "no rows"
@@ -928,7 +1024,7 @@ def after_change(authority: str | None, states: list[str], changed_by: str = "lo
     best = best_route_state(states)
     if missing and best != "differs":
         return AWAITING_REWRITE if aimed else "carry"
-    if best == "reproduces":
+    if best in ROUTE_STATES_READ:
         return AWAITING_REWRITE if aimed else "carry"
     if best in (None, "fails"):
         return "rewrite"

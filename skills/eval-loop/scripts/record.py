@@ -8112,23 +8112,55 @@ def stale_route_lines(a, st: State, labels: list[str]) -> list[str]:
     """A line per working question whose golden's routes are stale on the model these runs measured: a
     stored route no longer gives the golden's value, or no longer runs (the STALE-ROUTES Findings the
     answer runs' Diagnose stored, boxes/diagnose_answer.py). A finding against the set, never a search
-    miss. Each question once, from its newest run; a held-out one is counted, never named."""
+    miss. Each question once, from its newest run; a held-out one is counted, never named.
+
+    The same Findings name a question that was right although its routes say the model lacks a definition
+    (cause "right with no route"): its line says on how many of these runs' tries it was right, and that
+    every try right means the model does answer it, so the golden agent writes it a route."""
     from boxes import diagnose_answer
     splits = case_splits(a.set_dir)
     store = record_store(a, st)
     code = diagnose_answer.CAUSES["stale routes"][0]
+    no_route = "right with no route"
     seen: dict[str, tuple] = {}
+    right: dict[str, tuple] = {}
+    right_tries: dict[str, int] = {}
+    tries: dict[str, int] = {}
     for label in reversed(labels):
         sc = store.run_scorecard(label)
-        for f in (store.findings(sc.id) if sc is not None else []):
-            if f.code == code:
-                for i in f.items:
+        if sc is None:
+            continue
+        for v in sc.items:
+            tries[v["qid"]] = tries.get(v["qid"], 0) + 1
+        for f in store.findings(sc.id):
+            if f.code != code:
+                continue
+            for i in f.items:
+                if f.cause == no_route:
+                    right.setdefault(i["qid"], (f, i))
+                    right_tries[i["qid"]] = right_tries.get(i["qid"], 0) + 1
+                else:
                     seen.setdefault(i["qid"], (f, i))
     out = [f"stale routes, a finding against the set ({f.code}, {f.failure_group}, owner {f.owner}, finding {f.id}): "
            f"{q}: {i.get('why') or 'a stored route is stale'}; fix: {diagnose_answer.FIX}"
            for q, (f, i) in sorted(seen.items()) if splits.get(q, "") in WORKING_SPLITS]
+    for q, (f, i) in sorted(right.items()):
+        if splits.get(q, "") not in WORKING_SPLITS:
+            continue
+        every = right_tries[q] == tries.get(q)
+        out.append(f"right with no route, a finding against the set ({f.code}, {f.failure_group}, owner {f.owner}, "
+                   f"finding {f.id}): {q}: right on {right_tries[q]} of {tries.get(q, right_tries[q])} tries, and its "
+                   f"routes say the model lacks a definition. "
+                   + ("Every try was right, so the model does answer it: have the golden agent write a route from "
+                      "what the answers read, checked by a script (golden_routes.py rewrite --set <set> --qid "
+                      f"{q})." if every else "Not every try was right: the answer may have built the definition "
+                                             "by hand. Nothing to do yet.")
+                   + (f" {i['why'].split('. Its query: ', 1)[1]}" if ". Its query: " in (i.get("why") or "") else ""))
     held = sum(1 for q in seen if splits.get(q, "") not in WORKING_SPLITS)
-    return out + ([f"stale routes on {held} held-out question(s): {diagnose_answer.FIX}"] if held else [])
+    held_right = sum(1 for q in right if splits.get(q, "") not in WORKING_SPLITS)
+    return (out + ([f"stale routes on {held} held-out question(s): {diagnose_answer.FIX}"] if held else [])
+            + ([f"right with no route on {held_right} held-out question(s): {diagnose_answer.FIX_NO_ROUTE}"]
+               if held_right else []))
 
 
 def try_of(tried: str | None) -> dict:

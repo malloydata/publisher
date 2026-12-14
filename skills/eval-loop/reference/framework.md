@@ -71,8 +71,12 @@ attested it, and when. The rubric is in parts:
 The routes and needs are the other part, kept per question and model version (`routes.jsonl` beside the
 set, and a Routes value in the record). A route is a query over what the model publishes that answers the
 question at the highest level the model publishes; its needs are the fields the served model reports it
-reads. A question the model cannot answer as its authority asks has no route, and names the definition
-the model lacks: then search has nothing to find. A query that still gives the golden's value from the
+reads. A question the model cannot answer in full is one of three cases, kept
+apart wherever a status is shown (`golden_rules.NOT_ANSWERED_IN_FULL`). The data does not cover all that
+was asked (a period it holds no rows for): the fields exist, so the question has a route, search is judged
+on it, and the line says what the data holds (`dataHolds`). The data has no such thing: no route, a
+`missing` entry with `lacks: "data"`. The model lacks a definition it could have: no route, a `missing`
+entry. Search has nothing to find for the last two, and says which. A query that still gives the golden's value from the
 fields the model does publish is kept on the routes line as the value's `derivation`: it is run like a
 route, and no route check or search status reads it. `golden_routes.py check` runs each route on the model:
 
@@ -80,6 +84,7 @@ route, and no route check or search status reads it. `golden_routes.py check` ru
 | A route's state | Means |
 |---|---|
 | `reproduces` | It runs on this model version and gives the reading's value |
+| `runs` | It runs on this model version. The golden holds no value to compare with: the data does not cover all that was asked |
 | `differs` | It runs on this model version and gives another value |
 | `fails` | It does not compile or run on this model version |
 <!-- end table -->

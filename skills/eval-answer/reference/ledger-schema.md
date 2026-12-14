@@ -110,7 +110,9 @@ A golden's routes and needs, outside its fixed part (eval-loop `scripts/golden_r
 question and model version. `qid`; `model`, the served package's content hash; `goldenSha`, the hash of
 the fixed part they were checked against; `routes`, each with its `query`, `reading`, `source`, `view`,
 `joins`, `fields` and `needs` (as the served model reported the query reads them) and `state`
-(`reproduces`, `differs`, `fails`); `missing`, the definitions the model lacks (`term`, `why`); and
+(`reproduces`, `runs`, `differs`, `fails`); `missing`, what the question lacks (`term`, `why`, and `lacks`:
+`definition` for one the model could have, `data` for a thing no table holds); `dataHolds`, a sentence, on
+a question the data does not cover in full, whose route `runs` with no value to reproduce; and
 `state`, the question's best route state, `nothing_to_find` or `none`. A held-out question's lines are in
 `held-out/routes.jsonl`. They are not part of the set's version (`dataset_sha`).
 

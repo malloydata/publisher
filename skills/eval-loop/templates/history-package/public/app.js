@@ -44,7 +44,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName, settledAt, settledWords, runSearchLine, timelinePhases, bySearchSide, STILL_LIVE,
-  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, replacedWords, answersRightWords, searchSplit, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
+  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, replacedWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
   searchModeLine, lexicalWarning, auditWords, OWNER, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -863,9 +863,9 @@ function beforeAnswersParts(r, items, c) {
   return [h('p', { class: 'lead2__say', 'data-search-state': r.state, text: searchCountLine(r) }),
     mine.length ? part(mine.length === 1 ? 'The question it aimed at, at this check' : `The ${mine.length} questions it aimed at, at this check`,
       plainTable(mine, [{ label: 'Question', cell: (x) => link('question', x.qid, questionText(x.qid)) },
-        { label: 'Search', cell: (x) => tone(cap(searchStatusLabel(x.status)), searchFound(x.status) ? (x.status === 'ready' ? 'good' : 'watch') : 'bad') },
+        { label: 'Search', cell: (x) => tone(cap(searchStatusOf(x.status, x.lacks).label), searchFound(x.status) ? (x.status === 'ready' ? 'good' : 'watch') : 'bad') },
         { label: 'What came back first', cell: (x) => String(x.first_hits || '').split(', ').filter(Boolean).map(entityName).join(', ') || 'Nothing' },
-        { label: 'Why it was not found', cell: (x) => (searchFound(x.status) ? '' : x.causes ? cap(x.causes) : cap(searchStatusWords(x.status))) }], { open: (x) => ['question', x.qid] })) : null,
+        { label: 'Why it was not found', cell: (x) => (searchFound(x.status) ? '' : x.causes ? cap(x.causes) : cap(searchStatusOf(x.status, x.lacks).words)) }], { open: (x) => ['question', x.qid] })) : null,
     // The run went on to the answer check with a field the searches did not reach: its stored reason is under More detail.
     unreached ? h('p', { class: 'asked', 'data-gate': 'search_unreached', text: `The run went on to the answer check with a reason: ${lower1(gateWords('search_unreached'))}. The reason is under “More detail”.` }) : null,
     h('p', { class: 'lead2__say' }, link('quality-search', null, 'The Search page: each question, what was sent and what came back'))]
@@ -1390,14 +1390,14 @@ const qualityFailuresPage = detailPage('quality-failures', 'Why the latest measu
 ))
 // The Search page (Quality › Search): each question at the latest search check of the model in use, then every check.
 const SEARCH_ITEM_COLUMNS = [{ label: 'Question', cell: (r) => link('question', r.qid, questionText(r.qid)) },
-  { label: 'Search', cell: (r) => tone(cap(searchStatusLabel(r.status)), searchFound(r.status) ? (r.status === 'ready' ? 'good' : 'watch') : 'bad') },
+  { label: 'Search', cell: (r) => tone(cap(searchStatusOf(r.status, r.lacks).label), searchFound(r.status) ? (r.status === 'ready' ? 'good' : 'watch') : 'bad') },
   // How its answers came out on the model version this check read: a status is no verdict on an answer.
   { label: 'Its answers on this model', cell: (r) => (r.answers_right ? tone(answersRightWords(r.answers_right), r.answers_right === 'every' ? 'good' : r.answers_right === 'some' ? 'watch' : 'bad') : '') },
   { label: 'Searches sent', cell: (r) => (r.error ? `The search failed: ${errorText(r.error)}` : r.searches || 'None') },
   { label: 'What came back first', cell: (r) => String(r.first_hits || '').split(', ').filter(Boolean).map(entityName).join(', ') || 'Nothing' },
   // A term a later kept change defined is no longer undefined: the row says what the check saw, and which change defined it since.
   { label: 'Why it was not found', cell: (r) => (searchFound(r.status) ? '' : r.defined_by ? ['At this check, ', searchStatusWords(r.status), '. ', link('candidate', r.defined_by, candidateName(r.defined_by)), ', kept since, defines it. No search check has run with that change.']
-    : r.causes ? cap(r.causes) : cap(searchStatusWords(r.status))) },
+    : r.causes ? cap(r.causes) : cap(searchStatusOf(r.status, r.lacks).words)) },
   { label: 'Who fixes it', cell: (r) => (searchFound(r.status) || r.defined_by ? '' : String(r.owners || '').split(',').filter(Boolean).map((o) => h('div', { text: OWNER[o] || o }))) }]
 const qualitySearchPage = detailPage('quality-search', 'Each question at the latest search check: the searches the agent sent, what came back first, and why the ones not found were missed.', () => blocks(
   block({
@@ -1410,7 +1410,9 @@ const qualitySearchPage = detailPage('quality-search', 'Each question at the lat
       put(body, h('p', { class: 'lead2__say', text: firstSentence(searchCountLine(now))[1] }), h('p', { class: 'lead2__say', text: SEARCH_NOT_A_LIMIT }), h('p', { class: 'lead2__say' }, `From the search check of ${when(now.started_at)}, `, isTrue(now.is_base) ? 'on the model before any change' : ['with ', link('candidate', now.candidate_id, candidateName(now.candidate_id))], ', in ', link('run', now.workflow_run_id, runName(now.workflow_run_id)), '.'),
         h('p', { class: 'lead2__say', text: avoidedLine(avoidedOf(runs)) }),
         plainTable(arr(items), SEARCH_ITEM_COLUMNS, { open: (r) => ['question', r.qid] }),
-        more('What each word means', h('ul', { class: 'story' }, ['ready', 'shaky', 'copy', 'miss', 'nothing_to_find', 'undecided'].map((x) => h('li', {}, h('strong', { text: cap(searchStatusLabel(x)) }), `: ${searchStatusWords(x)}.`)))))
+        more('What each word means', h('ul', { class: 'story' }, [...['ready', 'shaky', 'copy', 'miss'].map((x) => searchStatusOf(x)), searchStatusOf('nothing_to_find', 'definition'), searchStatusOf('nothing_to_find', 'data'), searchStatusOf('undecided')]
+          .map((x) => h('li', {}, h('strong', { text: cap(x.label) }), `: ${x.words}.`)),
+        h('li', {}, h('strong', { text: 'A question the data does not cover in full' }), ': it asks about a period or a place the data holds no rows for. The fields it needs exist, so it has a status like any other question, and a right answer says what the data holds.'))))
     },
   }),
   block({
@@ -2631,7 +2633,7 @@ function answerPage(s) {
           const rev = (rows) => rows.find((r) => String(r.revision) === String(a.golden_revision)) || rows[0]
           const golden = parse(rev(revs)?.golden_json) || {}
           const authority = authorityWords(rev(auths)?.authority)
-          const terms = restsOn(golden, routes, conventionsOf(meta))
+          const terms = restsOn({ ...golden, kind: rev(revs)?.kind }, routes, conventionsOf(meta))
           const ways = routesBySource(routes)
           const search = answerSearch(a)
           const stale = staleRoutes(a)

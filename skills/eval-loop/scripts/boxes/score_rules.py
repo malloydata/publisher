@@ -198,6 +198,31 @@ def lacks(routes: dict[str, Any] | None) -> list[str]:
     return [str(m.get("term") if isinstance(m, dict) else m) for m in (routes or {}).get("missing") or []]
 
 
+def lacks_data(routes: dict[str, Any] | None) -> bool:
+    """Every `missing` entry of the question's routes says the DATA has no such
+    thing (its `lacks`, golden_rules.MISSING_LACKS): no field of the model
+    answers it, and no define edit could add one. False when an entry names a
+    definition the model lacks, and when the question has no `missing`."""
+    from boxes import golden_rules
+    return golden_rules.lacks_data((routes or {}).get("missing") or [])
+
+
+# Why search has nothing to find, said beside the status wherever it is shown: the two are different findings.
+NOTHING_TO_FIND_WHY = {"definition": "the model lacks a definition the question rests on",
+                       "data": "the data has no such thing"}
+
+
+def right_with_no_route(routes: dict[str, Any] | None, try_outcome: str | None) -> bool:
+    """A try that was right although the question's routes say the model
+    lacks a DEFINITION it rests on (never when they say the data has no such
+    thing: a right answer there says so, and needs no route). One such try
+    may have built the definition by hand. When every try of a check is
+    right, the model does answer the question: the routes line is wrong, and
+    the golden agent writes a route from what the answers read
+    (diagnose_answer makes the Finding)."""
+    return bool(lacks(routes)) and not lacks_data(routes) and try_outcome in RIGHT_OUTCOMES
+
+
 def route_check(final: dict[str, Any] | None, routes: dict[str, Any] | None,
                 forbidden: Iterable[str] = ()) -> tuple[str, int | None, str]:
     """(ROUTE_CHECKS name, the matching route's index or None, a note).
@@ -646,8 +671,11 @@ def route_search(routes: dict[str, Any] | None, returned: Iterable[str]) -> dict
     terms = lacks(routes)
     if terms:
         return {**empty, "status": "nothing_to_find",
-                "note": "the model lacks a definition the question rests on: " + "; ".join(terms)}
-    usable = [(i, r) for i, r in enumerate(routes.get("routes") or []) if r.get("state") in ("reproduces", "")]
+                "note": NOTHING_TO_FIND_WHY["data" if lacks_data(routes) else "definition"] + ": " + "; ".join(terms)}
+    # A route is read when it gives the golden's value, or runs where the golden holds no value because the
+    # data does not cover all that was asked (golden_rules.ROUTE_STATES_READ).
+    usable = [(i, r) for i, r in enumerate(routes.get("routes") or [])
+              if r.get("state") in ("reproduces", "runs", "")]
     best = None
     for i, r in usable:
         needs = list(r.get("needs") or [])
@@ -772,8 +800,23 @@ SEARCH_STATUS_WORDS = {
                                                    "found. The package publishes a source built on another "
                                                    "published source: a finding about the package when it has "
                                                    "no index.malloy, and its own choice when it has one"},
+    # Two different findings share this status, and a page that shows it says which (`kinds`, by what the
+    # question's `missing` entries say is lacking: golden_rules.NOT_ANSWERED_IN_FULL). A question the data
+    # does not cover in full (a period it holds no rows for) is neither: it has a route, and a status like
+    # any other question.
     "nothing_to_find": {"label": "nothing to find", "words": "the model does not define a term the question rests "
-                                                            "on, so there is no field for search to return"},
+                                                            "on, or the data has no such thing, so there is no "
+                                                            "field for search to return. The question's own "
+                                                            "line says which",
+                        "kinds": {
+                            "definition": {"label": "nothing to find: the model lacks a definition",
+                                           "words": "the model does not define a term the question rests on, so "
+                                                    "there is no field for search to return. A change that "
+                                                    "defines the term fixes it"},
+                            "data": {"label": "nothing to find: the data has no such thing",
+                                     "words": "the question asks for something no table holds, so no field of "
+                                              "the model answers it and there is nothing for search to return. "
+                                              "A right answer says so; no change to the model fixes it"}}},
     "miss": {"label": "missed", "words": "for every way to answer it, a field it needs did not come back on its "
                                         "source, nor on a copy of that source that gives the same answer"},
     "undecided": {"label": "not judged", "words": "the search failed, nobody has written how to answer the "

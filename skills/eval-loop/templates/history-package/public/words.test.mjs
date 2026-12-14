@@ -6,7 +6,7 @@ import { setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
 // The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
 const RULES_FILE = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
 setRules(RULES_FILE)
-import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, replacedWords, answersRightWords, searchSplit, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
+import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, replacedWords, answersRightWords, searchSplit, searchStatusOf, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -2480,4 +2480,26 @@ test('each search status reads beside how its answers came out', () => {
   assert.equal(answersRightWords(null), '')
   // The answer run's own count names itself, so it is never read as the search check's.
   assert.match(ANSWER_SEARCH_COUNTS, /^This counts fields, not questions/)
+})
+
+test('a question that cannot be answered in full is one of three cases, each in its own words', () => {
+  // 1. The model lacks a definition it could have, and 2. the data has no such thing: both read "nothing to find",
+  // and each says which.
+  assert.equal(searchStatusOf('nothing_to_find', 'definition').label, 'nothing to find: the model lacks a definition')
+  assert.equal(searchStatusOf('nothing_to_find', 'data').label, 'nothing to find: the data has no such thing')
+  // A line stored before its entries said which claims neither.
+  assert.equal(searchStatusOf('nothing_to_find', '').label, 'nothing to find')
+  assert.notEqual(searchStatusOf('nothing_to_find', 'data').words, searchStatusOf('nothing_to_find', 'definition').words)
+  assert.equal(searchStatusOf('miss').label, 'missed')
+  const split = searchSplit([{ status: 'nothing_to_find', lacks: 'definition', questions: 7, answered: 7, right_every: 3, right_some: 0, right_none: 4 },
+    { status: 'nothing_to_find', lacks: 'data', questions: 3, answered: 3, right_every: 3, right_some: 0, right_none: 0 }])
+  assert.deepEqual(split.rows.map((r) => [r.label, r.questions]), [['nothing to find: the model lacks a definition', 7], ['nothing to find: the data has no such thing', 3]])
+  const said = RULES_FILE.framework.rests_on
+  const lacks = restsOnOf({}, [{ query: '', missing_json: JSON.stringify([{ term: 'bird families', lacks: 'data', why: 'no table holds a family' }, { term: 'full species name', why: 'the model has only a code' }]) }])
+  assert.deepEqual(lacks.map((r) => [r.term, r.labels[0]]), [['bird families', said.missing_data], ['full species name', said.missing]])
+  // 3. The data does not cover all that was asked: the question has a route, so it is no "nothing to find".
+  const short = restsOnOf({ kind: 'unanswerable', mustState: 'the data does not include seasons before 2020-21' }, [{ query: 'run: observations -> { aggregate: site_count }', missing_json: '[]' }])
+  assert.deepEqual(short.map((r) => [r.term, r.labels[0]]), [['The data does not include seasons before 2020-21', said.data_short]])
+  // An unanswerable golden with no route says nothing of the kind.
+  assert.deepEqual(restsOnOf({ kind: 'unanswerable', mustState: 'x' }, [{ query: '', missing_json: '[]' }]), [])
 })

@@ -24,7 +24,7 @@ source: search_card is scorecard extend {
 
 #(doc) Each search Scorecard's counts, one row each.
 source: search_card_counts is search_card -> {
-  group_by: scorecard_id, measurement_id, workload_id, `at`, items, ready, shaky, miss, undecided, recall_exact
+  group_by: scorecard_id, measurement_id, workload_id, routes_id, `at`, items, ready, shaky, miss, undecided, recall_exact
   aggregate: working_items, working_found, nothing_to_find, copy
 } extend {
   primary_key: scorecard_id
@@ -36,12 +36,12 @@ source: search_card_counts is search_card -> {
 
 #(doc) The first search Scorecard made of each Measurement: the one its search check reads.
 source: search_card_first is search_card_counts -> {
-  group_by: scorecard_id, measurement_id, workload_id, `at`, items, ready, shaky, miss, undecided, recall_exact,
+  group_by: scorecard_id, measurement_id, workload_id, routes_id, `at`, items, ready, shaky, miss, undecided, recall_exact,
     working_items, working_found, nothing_to_find, copy, found, working_found_share
   calculate: nth is row_number() { partition_by: measurement_id; order_by: `at` asc }
 } -> {
   where: nth = 1
-  select: scorecard_id, measurement_id, workload_id, items, ready, shaky, miss, undecided, recall_exact, working_items,
+  select: scorecard_id, measurement_id, workload_id, routes_id, items, ready, shaky, miss, undecided, recall_exact, working_items,
     working_found, nothing_to_find, copy, found, working_found_share
 }
 
@@ -95,7 +95,7 @@ source: search_check_facts is search_check_rows -> {
     run_id, workflow_run_id, target, started_at, candidate_id is change_id, is_base is change_id is null,
     // the model version it read: the package's content hash, else its version (answers.malloy model_version)
     model_key is pick content_hash when (content_hash ?? '') != '' else base_version ?? '',
-    s.scorecard_id, s.workload_id, s.items, s.ready, s.shaky, s.miss, s.undecided, s.nothing_to_find, s.copy, s.found,
+    s.scorecard_id, s.workload_id, s.routes_id, s.items, s.ready, s.shaky, s.miss, s.undecided, s.nothing_to_find, s.copy, s.found,
     s.working_items,
     s.working_found, s.working_found_share, s.recall_exact,
     c.comparison_id, c.base_scorecard_id, items_gained is c.gained, items_lost is c.lost,
@@ -228,19 +228,39 @@ source: defined_by_kept is measurement extend {
   dimension: defined_key is concat(target, '|', qid)
 }
 
-#(doc) Each question at each search check: found, shaky or missed, the searches sent, what came back first, and for one not found the causes and owners Diagnose named. `model_key` is the model version the check read and `working` whether the question is a working one (one the workload does not list counts as working). `defined_by` names a kept change whose model version defines the term a question with nothing to find rested on at this check.
+#(doc) For each Routes value and question with no route, what its `missing` entries say is lacking (golden_rules.MISSING_LACKS, an entry's `lacks`): the data has no such thing (`data_entries`), or the model lacks a definition it could have (`definition_entries`). The two are different findings, and a page that shows "nothing to find" says which. A line stored before entries said so counts in neither, and its page says neither.
+source: route_lacks is route -> {
+  where: (missing_json ?? '') != '' and missing_json != '[]'
+  group_by: routes_id, qid
+  aggregate:
+    data_entries is count() { where: missing_json ~ '%"lacks": "data"%' }
+    definition_entries is count() { where: missing_json ~ '%"lacks": "definition"%' }
+} extend {
+  primary_key: lacks_key
+  dimension: lacks_key is concat(routes_id, '|', qid)
+}
+
+#(doc) Each question at each search check: found, shaky or missed, the searches sent, what came back first, and for one not found the causes and owners Diagnose named. `model_key` is the model version the check read and `working` whether the question is a working one (one the workload does not list counts as working). `lacks` tells the two kinds of nothing to find apart: `data` (the data has no such thing) or `definition` (the model lacks one it could have); empty for any other status, and for a line stored before its entries said which. `defined_by` names a kept change whose model version defines the term a question with nothing to find rested on at this check.
 source: search_items is verdict extend {
   join_one: k is search_checks on k.scorecard_id = scorecard_id
   join_one: mi is measurement_item on mi.run_id = k.run_id and mi.qid = qid
   join_one: fc is search_finding_causes on fc.scorecard_id = scorecard_id and fc.qid = qid
   join_one: db is defined_by_kept on db.defined_key = concat(k.target, '|', qid)
   join_one: wi is workload_item on wi.workload_id = k.workload_id and wi.qid = qid
+  join_one: rl is route_lacks on rl.lacks_key = concat(k.routes_id, '|', qid)
 } -> {
   where: instrument = 'search' and k.run_id is not null
   select:
     `key` is concat(k.run_id, '|', qid), k.run_id, k.workflow_run_id, k.target, k.started_at, k.candidate_id,
     k.is_base, k.scorecard_id, k.is_current, k.model_key, working is (wi.working = true or wi.working is null) ?? true,
-    qid, status, found is found = true, mi.searches,
+    qid, status, found is found = true,
+    // what a question with nothing to find lacks: the data has no such thing, or the model lacks a definition
+    lacks is
+      pick '' when status != 'nothing_to_find'
+      pick 'data' when (rl.data_entries ?? 0) > 0 and (rl.definition_entries ?? 0) = 0
+      pick 'definition' when (rl.definition_entries ?? 0) > 0
+      else '',
+    mi.searches,
     searches_sent is coalesce(mi.searches_sent, 0), mi.first_hits,
     error is pick null when mi.error = '' else mi.error, fc.causes, fc.owners,
     defined_by is pick db.defined_by when status = 'nothing_to_find' and db.defined_by != coalesce(k.candidate_id, '') else null
@@ -249,7 +269,7 @@ source: search_items is verdict extend {
   #(doc) Each question at the newest search check of the model in use, missed first.
   view: current is {
     where: is_current
-    select: `key`, qid, status, found, searches, searches_sent, first_hits, error, causes, owners, run_id,
+    select: `key`, qid, status, found, lacks, searches, searches_sent, first_hits, error, causes, owners, run_id,
       workflow_run_id, started_at, candidate_id, defined_by
     order_by: found, status, qid
     limit: 5000
@@ -257,7 +277,7 @@ source: search_items is verdict extend {
   #(doc) Each question at one change's search check (filter by candidate_id), not found first: what a check made before the change's answer check found for the questions the change aimed at.
   view: of_change is {
     where: not is_base
-    select: `key`, qid, status, found, searches, first_hits, causes, run_id, candidate_id
+    select: `key`, qid, status, found, lacks, searches, first_hits, causes, run_id, candidate_id
     order_by: found, status, qid
     limit: 5000
   }

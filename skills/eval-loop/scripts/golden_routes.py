@@ -12,9 +12,13 @@
 A ROUTE is a query over what the model publishes that answers a question at
 the highest level the model publishes. Its NEEDS are the fields it reads, as
 the served model's own report of the query names them
-(boxes/measure_rules.query_shape). A question the model cannot answer as its
-authority asks has NO route: its line names the definition the model lacks
-(`missing`). A query that still gives the golden's value there is kept as the
+(boxes/measure_rules.query_shape). A question the model cannot answer in full is
+one of three cases (golden_rules.NOT_ANSWERED_IN_FULL). The data does not
+cover all that was asked (a period it holds no rows for): the question has a
+route over the fields a right answer reads, and the line says what the data
+holds (`dataHolds`); its route `runs`, with no value to reproduce. The data
+has no such thing, or the model lacks a definition it could have: NO route,
+and the line names what is lacking (`missing`, with `lacks`). A query that still gives the golden's value there is kept as the
 value's `derivation` (golden_rules.DERIVATION): it is run and checked like a
 route, and nothing reads it as one. `check` refuses a reply that gives a
 route beside a `missing` entry. Routes and needs belong to a question AND a
@@ -103,16 +107,24 @@ Answer with ONE JSON object and nothing after it:
     "routes": [{{"query": "run: <source> -> {{ ... }}", "reading": <index into rubric.readings, 0 for the
                  golden's own value>, "why": "<one sentence: why this is the highest level the model
                  publishes for it>"}}],
-    "missing": [{{"term": "<word>", "why": "<which definition the model lacks, in one sentence>"}}],
+    "missing": [{{"term": "<word>", "why": "<which definition the model lacks, in one sentence>",
+                 "lacks": "definition" | "data"}}],
+    "dataHolds": "<only when the data does not cover all that was asked: what it holds, in one sentence>",
     "derivation": [{{"query": "run: <source> -> {{ ... }}", "reading": <as for a route>,
                      "why": "<one sentence: what you built by hand that the model lacks>"}}]}}
 ]}}
 
 - Name the answer's columns as the golden's value names them (alias them: `revenue is total_sales`).
 - Use only the sources, views and fields the model publishes. Never `.table(` or `.sql(`.
-- A question the model cannot answer as its authority asks has NO route: leave `routes` empty and say in
-  `missing` which definition the model lacks. Then search has nothing to find for it, and that is the
-  finding. A route beside a `missing` entry is refused: give one or the other.
+- A question the model cannot answer in full is one of three cases. Tell them apart:
+  1. The data does not cover all that was asked (a period or a place it holds no rows for). The fields a
+     right answer reads exist. Give the ROUTE over those fields, leave `missing` empty, and say in
+     `dataHolds` what the data holds. A `missing` entry that names a period is refused.
+  2. The data has no such thing (an attribute no table holds). NO route: a `missing` entry with
+     `"lacks": "data"`.
+  3. The model lacks a definition it could have. NO route: say in `missing` which definition it lacks.
+  In cases 2 and 3 search has nothing to find, and that is the finding. A route beside a `missing` entry is
+  refused: give one or the other.
 - With a definition missing, a query that still gives the golden's value from the fields the model does
   publish (a window, a filter, a join or a field you build by hand, `extend` included) goes in
   `derivation`, never in `routes`. It shows the value still follows from the model's pieces. Nothing is
@@ -273,8 +285,10 @@ def route_path(server: Any) -> str:
 
 
 def run_route(route: dict[str, Any], golden: dict[str, Any], server: Server,
-              entities: dict[str, set[str]]) -> dict[str, Any]:
-    """One route run on the served model: what it reads and its state."""
+              entities: dict[str, set[str]], data_holds: str | None = None) -> dict[str, Any]:
+    """One route run on the served model: what it reads and its state.
+    `data_holds` is the line's note for a question the data does not cover in
+    full (golden_rules.DATA_HOLDS): its route has no value to reproduce."""
     q = str(route.get("query") or "").strip()
     reading = route.get("reading") if isinstance(route.get("reading"), int) else 0
     out = {"query": q, "reading": reading, "why": str(route.get("why") or "")}
@@ -287,7 +301,7 @@ def run_route(route: dict[str, Any], golden: dict[str, Any], server: Server,
     got = SEND(server.publisher, server.environment, server.package, route_path(server), q)
     shape = measure_rules.query_shape(got.get("path"))
     state, note = golden_rules.route_state(golden_rules.reading_value(golden, reading),
-                                           got.get("rows"), got.get("error"))
+                                           got.get("rows"), got.get("error"), data_holds)
     if BUILT_IN_QUERY in f" {q} ":
         note = (note + "; " if note else "") + ("it builds a join or a field inside the query, which the model "
                                                 "does not publish")
@@ -513,26 +527,34 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
             continue
         case = cases[qid]
         g = case.get("golden") or {}
-        missing = [m for m in q.get("missing") or [] if isinstance(m, dict) and m.get("term")]
+        # Each entry says what is lacking (golden_rules.MISSING_LACKS), written out so no reader has to assume it.
+        missing = [{**m, "lacks": golden_rules.lacks_of(m)} for m in q.get("missing") or []
+                   if isinstance(m, dict) and m.get("term")]
         said = [r for r in q.get("routes") or [] if isinstance(r, dict)]
-        refused = golden_rules.no_route_refusal(said, missing)
+        holds = str(q.get(golden_rules.DATA_HOLDS) or "").strip()
+        refused = (golden_rules.no_route_refusal(said, missing) or golden_rules.missing_refusal(missing)
+                   or golden_rules.data_holds_refusal(g, said, holds))
         if refused:
             # Nothing is run and nothing is kept: the agent says which of the two it means.
             out["questions"].append({"qid": qid, "state": "refused", "routes": len(said),
                                      "missing": [m["term"] for m in missing], "notes": [refused], "kept": False})
             out["flagged"].append(f"{qid}: {refused}")
             continue
-        ran = with_copies([run_route(r, g, server, entities) for r in said], g, server, entities, defs)
+        ran = with_copies([run_route(r, g, server, entities, holds) for r in said], g, server, entities, defs)
         derived = [derivation_run(r, g, server, entities)
                    for r in q.get(golden_rules.DERIVATION) or [] if isinstance(r, dict)] if missing else []
         best = golden_rules.best_route_state([r["state"] for r in ran])
         line = {"qid": qid, "model": model, "goldenSha": golden_sha(case), "checkedAt": now(), "by": by,
                 "routes": ran, "missing": missing, "state": best or ("nothing_to_find" if missing else "none"),
+                **({golden_rules.DATA_HOLDS: holds} if holds else {}),
                 **({golden_rules.DERIVATION: derived} if derived else {})}
-        kept = not only_reproducing or line["state"] in ("reproduces", "nothing_to_find")
+        kept = not only_reproducing or line["state"] in (*golden_rules.ROUTES_STATES_KEPT, "nothing_to_find")
         if kept:
             write_line(set_dir, case, line)
         notes = reported(case, q)
+        if golden_rules.lacks_data(missing) and golden_rules.reading_value(g, 0) is not None:
+            notes.append("`missing` says the data has no such thing, and the golden holds a value: the data does "
+                         "hold it. Say which definition the model lacks, or write the route")
         if q.get(golden_rules.DERIVATION) and not missing:
             notes.append(f"`{golden_rules.DERIVATION}` is only for a question with no route: it was not kept")
         notes += derivation_notes(derived)
@@ -626,8 +648,9 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
         g = case.get("golden") or {}
         missing = old.get("missing") or []
         # With a definition missing the question has no route: its derivation is what is run again.
-        ran = [] if missing else with_copies([run_route(r, g, server, entities) for r in old.get("routes") or []],
-                                             g, server, entities, defs)
+        holds = old.get(golden_rules.DATA_HOLDS)
+        ran = [] if missing else with_copies([run_route(r, g, server, entities, holds)
+                                              for r in old.get("routes") or []], g, server, entities, defs)
         derived = [derivation_run(r, g, server, entities)
                    for r in old.get(golden_rules.DERIVATION) or []] if missing else []
         states = [r["state"] for r in (derived if missing else ran)]
@@ -640,6 +663,7 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
         line = {"qid": qid, "model": model, "goldenSha": golden_sha(case), "checkedAt": now(),
                 "by": f"rerun from {old.get('model')}", "routes": ran, "missing": missing,
                 "state": best or ("nothing_to_find" if missing else "none"), "action": action,
+                **({golden_rules.DATA_HOLDS: holds} if holds else {}),
                 **({golden_rules.DERIVATION: derived} if derived else {})}
         write_line(set_dir, case, line)
         out["actions"][qid] = action

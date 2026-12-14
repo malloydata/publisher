@@ -78,11 +78,21 @@ that has a value, and name the reading it answers (`reading`, an index into `rub
 
 - Name the answer's columns as the golden's value names them: `revenue is total_sales`.
 - Read only what the model publishes. Never `.table(` or `.sql(`.
-- Where the model cannot answer the question as its authority asks (the summer window is in no field), the
-  question has no route. Leave `routes` empty and say in `missing` which definition the model lacks. Search
-  then has nothing to find for the question, and that is the finding.
-- With a definition missing, a query that still gives the golden's value from the pieces the model does
-  have (a window, a filter, a join or a field you build by hand, `extend` included) is the value's
+- A question the model cannot answer in full is one of three cases. Tell them apart: they are three
+  different findings (`golden_rules.NOT_ANSWERED_IN_FULL`).
+  1. **The data does not cover all that was asked.** The question asks about a period or a place the data
+     holds no rows for ("since 1987-88", when the data starts in 2020-21). The fields a right answer reads
+     exist: the count and the season. Write the route over those fields, leave `missing` empty, and say in
+     `dataHolds` what the data holds, in one sentence. Search is then judged on that route like any other
+     question. The script refuses a `missing` entry that names a period.
+  2. **The data has no such thing.** The question asks for an attribute no table holds (bird families). No
+     field of the model is needed to answer honestly. Leave `routes` empty and give a `missing` entry with
+     `"lacks": "data"`. Search has nothing to find, and no change to the model fixes it.
+  3. **The model lacks a definition it could have** (the summer window is in no field). Leave `routes` empty
+     and say in `missing` which definition the model lacks. Search has nothing to find, and a change that
+     defines the term fixes it.
+- With a definition missing (case 3), a query that still gives the golden's value from the pieces the model
+  does have (a window, a filter, a join or a field you build by hand, `extend` included) is the value's
   `derivation`, not a route. Give it under `derivation`. The script runs it and keeps whether it gives the
   value. No route check compares an answer with it, and it gives search nothing to find.
 - Never give a route beside a `missing` entry: the script refuses the question's reply.
