@@ -466,7 +466,7 @@ describe("a host's push of a version's binding record", () => {
       // keeps its timer.
       const original = refusal.verdictsOf;
       const verdicts = spyOn(refusal, "verdictsOf").mockImplementation(
-         (contract, findings, previous, at) =>
+         (contract, _findings, previous, at) =>
             original(contract, [], previous, at, new Set()),
       );
       try {
