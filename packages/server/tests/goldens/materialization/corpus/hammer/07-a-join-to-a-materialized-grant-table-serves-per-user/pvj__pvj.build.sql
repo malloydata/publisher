@@ -58,7 +58,7 @@ source: accounts is raw_accounts -> { select: * } extend {
   measure: account_count is count()
 }
 
-                              
+                                                                              
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
@@ -92,7 +92,7 @@ source: accounts is raw_accounts -> { select: * } extend {
   measure: account_count is count()
 }
 
-                              
+                                                                              
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
@@ -126,7 +126,7 @@ source: accounts is raw_accounts -> { select: * } extend {
   measure: account_count is count()
 }
 
-                              
+                                                                              
 source: grants is raw_grants -> { select: * } extend {
   where: true
 }
@@ -160,7 +160,7 @@ source: accounts is raw_accounts -> { select: * } extend {
   measure: account_count is count()
 }
 
-                              
+                                                                              
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
@@ -188,7 +188,7 @@ source: accounts__mat is accounts__mat__base extend {
   where: org_id = $ORG_ID
 }
 
-#@ persist name="pvj_grants_t"
+#@ persist name="pvj_grants_t" freshness.fallback="live" freshness.window="1h"
 source: grants__mat is grants__mat__base extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }

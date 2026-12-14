@@ -83,7 +83,7 @@ source: accounts is raw_accounts -> { select: * } extend {
   measure: account_count is count()
 }
 
-#@ persist name="pvj_grants_t"
+#@ persist name="pvj_grants_t" freshness.window="1h" freshness.fallback="live"
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
@@ -243,12 +243,13 @@ Expect:
 
 ## Manifest pvj
 
-The host keeps `opps` and `accounts` bound and marks `grants` stale past its
-window with a live fallback, so the grant table's binding is withheld.
+The host keeps `opps` and `accounts` bound and binds `grants` with data as of
+2020: past the bound its declared 1h window gives, so under its declared live
+fallback the grant table's binding is withheld.
 
-- opps -> pvj_opps_t (fallback=live)
-- grants -> pvj_grants_t (fallback=live, asof=2020-01-01T00:00:00Z, fresh=60)
-- accounts -> pvj_accounts_t (fallback=live)
+- opps -> pvj_opps_t
+- grants -> pvj_grants_t (asof=2020-01-01T00:00:00Z)
+- accounts -> pvj_accounts_t
 
 ## Query user 7 sees, with the grant table withheld
 
