@@ -630,7 +630,7 @@ class ImproveQualityTest(Base):
         self.fake.default = {**self.fake.default, "q2": "no_match"}
         self.assertEqual(self.baseline()[0], 0)
         for side in ("a", "b"):
-            self.assertIn(f"# run {side} without the 1 key(s) repaired and not reviewed (q1): passed 8 of 9",
+            self.assertIn(f"# run {side} without the 1 golden(s) repaired and not reviewed (q1): passed 8 of 9",
                           self.err)
 
     def test_r_show_prints_what_the_run_has_spent_by_step(self):
@@ -2876,7 +2876,9 @@ class SearchFirstTest(Base):
                           f"field the edit's new route needs. q3: dimension:s:season did not come back, and no "
                           f'description that came back names it, for the searches "total q3", "city q3" (2 of the '
                           f"2 stored tries)", said)
-            self.assertIn("add them to its #(doc)", said)
+            self.assertIn("For a field the edit added: add the words to its #(doc)", said)
+            self.assertIn("For a field the model already had:", said)
+            self.assertIn("No answer run was started and nothing was paid.", said)
             self.assertIn('--why "<the reason>"', said)
             # Nothing was paid for, and no half-measured check is left behind.
             self.assertEqual(len(self.answer_runs()), paid)
