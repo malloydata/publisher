@@ -23,6 +23,7 @@ import {
 } from "../../common/codeView";
 import { isEditSearch } from "../../common/documentRoutes";
 import { usePackageRoute } from "../../common/usePackageRoute";
+import { useHiddenFilesAccepted } from "../../common/useHiddenFilesAccepted";
 import { useWatchedEnvironment } from "../../common/useWatchedEnvironment";
 import ReportPage from "../ReportPage/ReportPage";
 import RoutedDocument from "./RoutedDocument";
@@ -43,7 +44,8 @@ function ModelPage() {
    const watched = useWatchedEnvironment(params.environmentName, malloyFile);
    // Who may read the package's hidden files: the Code view's rule, for both
    // views (the Model view's use of it is in ModelFileView).
-   const read = codeViewRead({ ...route, watched });
+   const accepted = useHiddenFilesAccepted();
+   const read = codeViewRead({ ...route, watched, accepted });
    const routerClick = useRouterClickHandler();
    const { server } = useServer();
    // The Code view opens on the source the address names.

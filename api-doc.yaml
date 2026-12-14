@@ -5979,6 +5979,15 @@ components:
             builds queries. "viewer" shows a page that builds no query,
             and takes the Explorer out of the legacy notebook too. Absent from
             a server that predates the setting, which reads as "explorer".
+        includeHiddenFilesAndSources:
+          type: boolean
+          readOnly: true
+          description: >-
+            The `rest.includeHiddenFilesAndSources` setting this server runs
+            with. When false, a request that sends
+            `includeHiddenFilesAndSources=true` answers 400; the Console
+            offers a hidden file's Code view only when this is true. Absent
+            from a server that predates the setting, which reads as false.
         emptyReason:
           type: string
           readOnly: true
@@ -18122,19 +18131,26 @@ components:
         file does not publish. That text can include `#(authorize)`
         expressions, `given:` defaults, connection names and raw SQL.
 
-        Only the models list, the model GET and the query route read it, plus
-        the MCP `execute_query` tool's argument of the same name, which runs a
-        query the way this route does. MCP offers that argument only when
+        Only the models list, the model GET, the entities GET and the query
+        route read it. The server accepts `true` only when it runs with the
+        `rest.includeHiddenFilesAndSources` setting
+        (`PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true`), off by
+        default; otherwise `true` is refused with 400 naming the setting, and
+        `false` or no value is answered from the surface. `/status` reports the
+        setting as `includeHiddenFilesAndSources`.
+
+        The MCP `execute_query` tool's argument of the same name runs a query
+        the way this route does. MCP offers that argument only when
         `publisher.config.json` sets `"mcp": { "includeHiddenFilesAndSources":
         true }`, which is for authoring servers. Without it the argument is not
         in the tool's schema and is ignored if sent, so an agent answering
-        questions stays on the curated surface.
-        This route is not affected by that setting. The other MCP tools and the
-        legacy `/projects/...` aliases of these routes ignore it.
+        questions stays on the curated surface. Each switch governs only its
+        own surface. The other MCP tools and the legacy `/projects/...` aliases
+        of these routes ignore the parameter.
 
         Like every route on this server, it is unauthenticated. A deployment
-        that authenticates in front of Publisher decides who may send it, and
-        should pass it only for callers allowed to work with a package's hidden
+        that turns the setting on and authenticates in front of Publisher
+        decides who may send it, and should pass it only for callers allowed to work with a package's hidden
         files, such as its authors. A deployment that exposes the MCP port has
         to make the same decision for the `execute_query` argument.
 

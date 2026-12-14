@@ -462,7 +462,15 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       env: Record<string, string> = {},
    ): Promise<SpawnedServer> {
       await server?.stop();
-      server = await spawnServer({ config: config(packages), env });
+      // The cases read hidden entities over REST, which the server refuses
+      // unless rest.includeHiddenFilesAndSources is on.
+      server = await spawnServer({
+         config: config(packages),
+         env: {
+            PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true",
+            ...env,
+         },
+      });
       await server.waitUntilServing(150_000);
       return server;
    }

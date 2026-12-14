@@ -1,0 +1,52 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# Upgrading to 0.26
+
+0.26.0 is a breaking minor. This guide lists every change by who has to act:
+
+1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
+2. [API clients and hosts](#2-api-clients-and-hosts): statuses, request shapes and response fields.
+3. [Operators](#3-operators): configuration and startup.
+4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
+
+The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
+the full note for each change.
+
+## What 0.26.0 includes
+
+Each row cites the pull request that made it. Until the release, the
+[Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
+change, including those that need no action.
+
+## 1. Package authors (models)
+
+Nothing yet.
+
+## 2. API clients and hosts
+
+### HTTP statuses and request shapes
+
+| Request | 0.25.x | 0.26.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `includeHiddenFilesAndSources=true` on `GET …/models`, `GET …/models/{path}`, `GET …/entities` or `POST …/models/{path}/query` | Answered from every file and source, whoever sent it | `400`, its message naming `rest.includeHiddenFilesAndSources`, unless the server runs with that setting on. `false` or no value is answered from the surface, as before. `/status` reports the setting as `includeHiddenFilesAndSources` | A host or tool that reads a package's hidden files (an editor, an indexer) runs its servers with `PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true`, and keeps its gateway passing the flag only for the callers allowed to send it ([section 3](#configuration-and-startup)) | (this PR) |
+
+## 3. Operators
+
+### Configuration and startup
+
+- **`rest.includeHiddenFilesAndSources`** (`PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES`,
+  `--rest-include-hidden-files-and-sources`, default off) is new. It decides whether the REST API
+  accepts `includeHiddenFilesAndSources=true`, which lists, reads and queries what a package's
+  `index.malloy` hides. Turn it on for an authoring server, or behind a gateway that admits the flag
+  only for a package's editors. The Console offers a hidden file's Code view, in the environment the
+  server watches, only when it is on. See
+  [discovery-and-access.md](discovery-and-access.md).
+
+## 4. Check before you upgrade
+
+1. **Find callers that send `includeHiddenFilesAndSources=true`** over REST (an editor's Code view, an
+   indexer reading `…/entities`), and set `rest.includeHiddenFilesAndSources` on the servers they
+   reach before the upgrade, or they answer `400`.

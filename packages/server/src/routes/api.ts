@@ -35,6 +35,7 @@ import {
    assertListingTakesNoVersionId,
    booleanParam,
    optionalBooleanParam,
+   includeHiddenParam,
    createBodyWithVersionId,
    queryVersionRefOf,
    assertNoCollectionReload,
@@ -64,6 +65,7 @@ import {
    VersionRef,
 } from "../service/identity";
 import { requestTimeoutMs } from "../query_request_timeout";
+import { isRestIncludeHiddenFilesAndSources } from "../config";
 
 // Caps long-lived SSE streams so they cannot exhaust sockets or memory.
 // Generous: legitimate use is one stream per open dashboard tab.
@@ -737,9 +739,9 @@ function registerPackageRoutes(
    app.get(
       `${pkg}/models`,
       apiRoute((req) => {
-         const includeHiddenFilesAndSources = booleanParam(
+         const includeHiddenFilesAndSources = includeHiddenParam(
             req,
-            "includeHiddenFilesAndSources",
+            isRestIncludeHiddenFilesAndSources(),
          );
          return modelController.listModels(
             req.params.environmentName,
@@ -751,9 +753,9 @@ function registerPackageRoutes(
    app.get(
       `${pkg}/models/*?`,
       apiRoute((req) => {
-         const includeHiddenFilesAndSources = booleanParam(
+         const includeHiddenFilesAndSources = includeHiddenParam(
             req,
-            "includeHiddenFilesAndSources",
+            isRestIncludeHiddenFilesAndSources(),
          );
          const givens = givensParam(req);
          return modelController.getModel(
@@ -819,9 +821,9 @@ function registerPackageRoutes(
    app.get(
       `${pkg}/entities`,
       apiRoute((req) => {
-         const includeHiddenFilesAndSources = booleanParam(
+         const includeHiddenFilesAndSources = includeHiddenParam(
             req,
-            "includeHiddenFilesAndSources",
+            isRestIncludeHiddenFilesAndSources(),
          );
          return packageController.getPackageEntities(
             req.params.environmentName,
@@ -962,9 +964,10 @@ function registerQueryRoutes(
          let includeHiddenFilesAndSources: boolean;
          let timeoutMs: number | undefined;
          try {
-            includeHiddenFilesAndSources =
-               optionalBooleanParam(req, "includeHiddenFilesAndSources") ??
-               false;
+            includeHiddenFilesAndSources = includeHiddenParam(
+               req,
+               isRestIncludeHiddenFilesAndSources(),
+            );
             timeoutMs = requestTimeoutMs(req.body?.timeoutMs);
          } catch (error) {
             await recordRefusal(req, error as Error);

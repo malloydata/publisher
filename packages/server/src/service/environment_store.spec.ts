@@ -1971,6 +1971,26 @@ describe("EnvironmentStore Service", () => {
       );
    });
 
+   it("reports whether REST accepts includeHiddenFilesAndSources, off by default", async () => {
+      await environmentStore.finishedInitialization;
+      await withSettings({ cwd: serverRootPath }, async () =>
+         expect(
+            (await environmentStore.getStatus()).includeHiddenFilesAndSources,
+         ).toBe(false),
+      );
+      await withSettings(
+         {
+            cwd: serverRootPath,
+            env: { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true" },
+         },
+         async () =>
+            expect(
+               (await environmentStore.getStatus())
+                  .includeHiddenFilesAndSources,
+            ).toBe(true),
+      );
+   });
+
    it("should handle invalid field names in publisher config without crashing", async () => {
       // Create publisher config with invalid field names (ramen instead of name, papa instead of packages)
       const publisherConfigPath = path.join(

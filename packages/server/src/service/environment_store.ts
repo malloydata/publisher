@@ -20,6 +20,7 @@ import {
    getProcessedPublisherConfig,
    getPublisherConfigDir,
    getModelPageMode,
+   isRestIncludeHiddenFilesAndSources,
    getUnresolvedPublisherConfigPath,
    getVersionPromotionMode,
    isMcpIncludeHiddenFilesAndSources,
@@ -2728,6 +2729,10 @@ export class EnvironmentStore
       // The Console's model page. Absent, as from a server that predates the
       // setting, reads as "explorer".
       status.modelPage = getModelPageMode();
+      // Whether REST accepts includeHiddenFilesAndSources=true, so the Console
+      // offers a hidden file's Code view only where it would be answered.
+      status.includeHiddenFilesAndSources =
+         isRestIncludeHiddenFilesAndSources();
       return status;
    }
 

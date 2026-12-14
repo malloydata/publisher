@@ -46,6 +46,7 @@ import {
    isDuckDBMemoryLimitDisabled,
    isDuckdbSetupSqlAllowed,
    isMcpIncludeHiddenFilesAndSources,
+   isRestIncludeHiddenFilesAndSources,
    isPackageInlineFieldsEnabled,
    isPublisherConfigFrozen,
    schemaEmbeddingEnabled,
@@ -128,6 +129,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "mcp.configFileEnabled": () => mcpConfigEnabled(),
    "mcp.includeHiddenFilesAndSources": () =>
       isMcpIncludeHiddenFilesAndSources(),
+   "rest.includeHiddenFilesAndSources": () =>
+      isRestIncludeHiddenFilesAndSources(),
    "mcp.trace": () => settings.get("mcp.trace") === "retrieval",
    "mcp.appOrigin": () => reportAppOrigin(),
 

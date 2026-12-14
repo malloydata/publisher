@@ -42,6 +42,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    rateLimit: "PUBLISHER_RATE_LIMIT",
    contractLargeColumns: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
    refuseOnDrift: "PUBLISHER_REFUSE_ON_DRIFT",
+   "rest.includeHiddenFilesAndSources":
+      "PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES",
    strictPublish: "PUBLISHER_STRICT_PUBLISH",
    contractLocationRoots: "PUBLISHER_CONTRACT_LOCATION_ROOTS",
    frameAncestors: "PUBLISHER_FRAME_ANCESTORS",

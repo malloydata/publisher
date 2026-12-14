@@ -17,6 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import path from "path";
 import { newNotebookSource } from "../../../../sdk/src/components/DocumentCreate/newNotebook";
+import { installVariables } from "../../../src/test_helpers/settings_env";
 import {
    fixture,
    hashOf,
@@ -361,7 +362,13 @@ describe("PUT model source: the notebook fixtures", () => {
    let env: PackageEnv;
    const pkgUrl = (pkg: string, sub: string) => env.api(sub, pkg);
 
+   // A case reads a hidden file over REST, which the server refuses unless
+   // rest.includeHiddenFilesAndSources is on.
+   let restoreHidden: (() => void) | undefined;
    beforeAll(async () => {
+      restoreHidden = installVariables({
+         PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true",
+      });
       env = await startPackageEnv(
          "notebook-write-env",
          { [PLAIN]: fixture(PLAIN), [SURFACE]: fixture(SURFACE) },
@@ -369,7 +376,10 @@ describe("PUT model source: the notebook fixtures", () => {
       );
    }, 300_000);
 
-   afterAll(() => env?.stop());
+   afterAll(async () => {
+      await env?.stop();
+      restoreHidden?.();
+   });
 
    it("serves a dashboard's text tiles over HTTP, with their markdown", async () => {
       const res = await fetch(
