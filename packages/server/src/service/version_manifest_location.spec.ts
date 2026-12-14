@@ -638,7 +638,9 @@ describe("a version's manifestLocation is its registry row's", () => {
 describe("a host manifest that still carries retired values", () => {
    // A host's stored entries, echoed back by a control plane that predates
    // 0.25.0: the freshness trio with any value (a stored table's freshness is
-   // its declaration's alone, so these are neither read nor refused).
+   // its declaration's alone, so these are neither read nor refused), and an
+   // entry under the deprecated `origin: "preaggregate"`, which still binds
+   // (tier_vocabulary.spec.ts pins that it is read as `rollup`).
    const RETIRED: Record<string, unknown>[] = [
       { freshnessWindowSeconds: 3600, freshnessFallback: "stale_ok" },
       { freshnessFallback: "bogus", freshnessMaxSeconds: null },
@@ -660,6 +662,15 @@ describe("a host manifest that still carries retired values", () => {
             strict: false,
             entries: {
                [id]: { ...entryFor(id, table), ...retired },
+               "rollup-stored-by-an-older-release": {
+                  ...entryFor(
+                     "rollup-stored-by-an-older-release",
+                     "summary_rollup",
+                  ),
+                  sourceName: "summary__rollup",
+                  origin: "preaggregate",
+                  ...retired,
+               },
             },
          }),
       );
@@ -695,6 +706,9 @@ describe("a host manifest that still carries retired values", () => {
       );
       await duckdb.runSQL(
          `CREATE OR REPLACE TABLE summary_local AS SELECT 1 AS a, 7::BIGINT AS n`,
+      );
+      await duckdb.runSQL(
+         `CREATE OR REPLACE TABLE summary_rollup AS SELECT 1 AS a, 1::BIGINT AS n`,
       );
       for (const [i, retired] of RETIRED.entries()) {
          const label = JSON.stringify(retired);

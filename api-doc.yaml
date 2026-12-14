@@ -16370,9 +16370,11 @@ components:
             from: `persist` for a source the modeler wrote `#@ persist` on, which
             is the meaning of an absent value, and `rollup` for a rollup
             synthesized from `#(rollup)` measures.
-            `preaggregate` is input-only: Publisher never writes it, and reads
-            it as `rollup` on an entry a host stored from an older release and
-            echoes back. The
+            `preaggregate` is a deprecated, input-only alias of `rollup`:
+            Publisher has not written it since 0.23.0, and reads it as `rollup`
+            on an entry a host stored from an older release and echoes back. A
+            host writes `rollup`; the alias will be removed in a later minor
+            once no host sends it. The
             plan's other values (`materialize`, `view`, `query`) are accepted;
             `persist` or an absent value stays valid for every entry that is not
             a rollup, since a host echoes the entries it stored, and Publisher

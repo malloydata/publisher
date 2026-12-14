@@ -41,6 +41,7 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | Field | 0.26.0 | What to do |
 | --- | --- | --- |
 | `freshnessWindowSeconds`, `freshnessFallback` and `freshnessMaxSeconds` on a manifest entry, with any value (`stale_ok`, an unknown string, a wrong type or `null` included) | Accepted and ignored, as since 0.25.0: a stored table's freshness is its declaration's alone. Not validated, never refused, and no run writes them | Stop sending them when convenient |
+| `origin: "preaggregate"` on a manifest entry | Accepted and read as `rollup`, now marked deprecated. Publisher has not written it since 0.23.0 and writes `rollup` | Write `rollup` when a host next rewrites its stored entries; the alias will be removed in a later minor |
 
 ## 3. Operators
 
