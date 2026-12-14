@@ -542,10 +542,21 @@ export class QueryGovernor {
       return this.host.ensureSharedQueryModel(materializer);
    }
 
-   /** Given names (`$NAME`) referenced by any authorize gate reachable in this
-    *  model, own or inherited (the walk {@link assertAuthorizedForAllSources}
-    *  runs). Computed at construction for {@link filterGivensToModelSurface}. */
+   /**
+    * Given names (`$NAME`) a gate reachable in this model reads, own or
+    * inherited (the walk {@link assertAuthorizedForAllSources} runs), that are
+    * on the model's given surface: the names a caller can send for a gate
+    * here, which {@link unboundGateDenial} reads. Computed at construction.
+    * A name off the surface (a gate an importer renamed the given of, or one
+    * declared more than one import hop away) can never be bound here, so a
+    * caller who leaves it out has not left out a gate's given.
+    */
    public readonly authorizeReferencedGivenNames: Set<string> = new Set();
+   /**
+    * The gates' given names off the model's given surface, which
+    * {@link filterGivensToModelSurface} drops rather than forwards.
+    */
+   private gateGivenNamesOffSurface: Set<string> = new Set();
    /** Entry-point gates per declared source name — see
     *  {@link computeEntryPointGatesBySource}. The one answer that
     *  `sources[].authorize`, {@link getAuthorize} and the early gate all read. */
@@ -716,10 +727,20 @@ export class QueryGovernor {
       // A malformed gate reachable only through a join/derivation must not
       // throw out of the constructor.
       try {
-         this.authorizeReferencedGivenNames =
-            this.computeAuthorizeReferencedGivenNames();
-      } catch {
-         this.authorizeReferencedGivenNames = new Set();
+         const surface = new Set((this.givens ?? []).map((g) => g.name));
+         for (const name of this.computeAuthorizeReferencedGivenNames()) {
+            (surface.has(name)
+               ? this.authorizeReferencedGivenNames
+               : this.gateGivenNamesOffSurface
+            ).add(name);
+         }
+      } catch (error) {
+         this.authorizeReferencedGivenNames.clear();
+         this.gateGivenNamesOffSurface.clear();
+         logger.warn(
+            "Could not read the gates' given names; a missing gate given answers Malloy's error rather than the opaque 403",
+            { modelPath: this.modelPath, error },
+         );
       }
    }
 
@@ -1171,7 +1192,7 @@ export class QueryGovernor {
     * `unreachable_given` and re-checks this on every accepted classification).
     *
     * Only drops a name both off the surface ({@link givens}) and referenced by
-    * a reachable gate ({@link authorizeReferencedGivenNames}). Any other
+    * a reachable gate ({@link gateGivenNamesOffSurface}). Any other
     * unknown name still reaches the query and fails closed via Malloy's
     * "unknown given", rather than silently binding a declared default
     * (over-exposure).
@@ -1197,10 +1218,7 @@ export class QueryGovernor {
    }
 
    private isGateOnlyGivenName(name: string): boolean {
-      return (
-         !(this.givens ?? []).some((g) => g.name === name) &&
-         this.authorizeReferencedGivenNames.has(name)
-      );
+      return this.gateGivenNamesOffSurface.has(name);
    }
 
    /**
@@ -1299,7 +1317,7 @@ export class QueryGovernor {
    }
 
    /**
-    * Compute {@link authorizeReferencedGivenNames} via
+    * Every given name a gate reads, via
     * {@link collectEntryPointGates} rooted at every top-level source — the
     * traversal {@link assertAuthorizedForAllSources} runs per query.
     */
@@ -3229,22 +3247,12 @@ export class QueryGovernor {
         }
       | { shape: "rejected"; cause?: RowLevelGateRejectionCause }
    > {
-      const result = await resolveGateShapeImpl(
+      return resolveGateShapeImpl(
          entry,
          originModelDef,
          graftScope,
          this.gateClassificationDeps(),
       );
-      // Widen `authorizeReferencedGivenNames`: a source-line gate's givens are
-      // only knowable post-lift, and the text scan at construction misses
-      // them. Without this, omitting such a given shows Malloy's raw error
-      // naming it instead of the opaque 403. Runs before the graft executes.
-      if (result.shape !== "rejected") {
-         for (const name of result.givenNames) {
-            this.authorizeReferencedGivenNames.add(name);
-         }
-      }
-      return result;
    }
 
    /**
