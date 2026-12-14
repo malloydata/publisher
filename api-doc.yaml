@@ -4965,8 +4965,10 @@ paths:
             this name, in a database or a storage destination; or a registered
             version on this server, loaded or not (an archived one included),
             or an unversioned package's `manifestLocation`, binds a build
-            manifest that names it, as its bytes read now (or whose manifest
-            cannot be read, or changed while the drop was checked); or the
+            manifest that names it, as its bytes read at the drop (bytes
+            rewritten at the same location during the drop are judged as read
+            before its locks), or whose manifest cannot be read, or changed
+            while the drop was checked; or the
             warehouse refused the drop because other objects depend on the
             table (Postgres 2BP01). Delete or replace that run, archive,
             delete or rebind that version, or remove those objects, first.
@@ -5088,10 +5090,14 @@ paths:
             through a bound manifest that names an extract generation on it
             (any generation on that table counts: an incremental generation
             shares its base's table); or a registered, unarchived version on
+            this server, loaded or not, would serve as its newest run a run
+            that names it (a `scope: package` version reads an archived
+            version's runs); or a registered, unarchived version on
             this server, loaded or not, or an unversioned package's
             `manifestLocation`, binds a build manifest that names it, as its
-            bytes read now (or whose manifest cannot be read, or changed
-            while the drop was checked). Delete or replace that run, or
+            bytes read at the drop (bytes rewritten at the same location
+            during the drop are judged as read before its locks), or whose
+            manifest cannot be read, or changed while the drop was checked. Delete or replace that run, or
             archive, delete or rebind that version, first. The body's
             `heldBy` names the holder when one package or version holds it.
             Never retry it on another replica: the holder is on this one.
@@ -17275,11 +17281,17 @@ components:
         Deleting a run is record-only. Every other generation, including one
         a host instructed and never bound, is the host's to drop, under the
         rule above. In v1, drop it with `drop-table`, which refuses
-        `TABLE_IN_USE` while a run or a loaded copy still names it. In v0,
+        `TABLE_IN_USE` while a run, a loaded copy, or a registered version's
+        manifest (loaded or not) still names it. In v0,
         drop it with `drop-storage-materialized-table`, which checks this
-        package's run records and this server's loaded copies, and refuses
-        `TABLE_IN_USE` while a run of a loaded (not archived or deleted)
-        version names the table or a loaded copy here binds it; the host
+        package's run records, this server's loaded copies and the manifests
+        registered here, and refuses `TABLE_IN_USE` while a run of an
+        unarchived version names the table, a registered version (loaded or
+        not) would serve as its newest run one that names it, a loaded copy
+        here binds it, or the manifest a registered, unarchived version or an
+        unversioned package's `manifestLocation` binds names it (or cannot be
+        read); so archive, delete or rebind a version before dropping its
+        generations. The host
         still checks the other replicas' `/status` itself, and drops before
         deleting the last run record that names the table (with none, the
         route answers 404). Until a release serves that

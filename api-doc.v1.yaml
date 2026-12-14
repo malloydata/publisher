@@ -3329,7 +3329,12 @@ paths:
         a
         version binds the table (a `Binding.tableId`), a committed run other than the one that recorded it names it, a
         loaded version's bound manifest names an extract generation on it (an incremental generation
-        shares its base's table), or the warehouse refused because other objects depend on it. 409 `TABLE_OWNED_ELSEWHERE` when the table carries
+        shares its base's table), a registered version on this server, loaded or not, would serve a run that names it as
+        its newest run, the build manifest a registered version binds (loaded or not) names it as its bytes read at the
+        drop (bytes rewritten at the same location during the drop are judged as read before its locks), that manifest
+        cannot be read or changed while the drop was checked, or the warehouse refused because other objects depend on
+        it. Archive, delete or rebind that version before the drop; never retry it on another replica.
+        `details` is `TableInUseDetails`, naming the holder when one package or version holds it. 409 `TABLE_OWNED_ELSEWHERE` when the table carries
         another package's ownership mark, or the warehouse refused because the connection may not drop it or the name
         holds something other than a table; the answer carries no `details` and does not name the holder, which the
         server logs. 409 `TABLE_OWNERSHIP_UNVERIFIED` when the table carries no ownership mark naming this package and
@@ -6060,7 +6065,7 @@ components:
             for the `reason`, so a client reads `reason` first and then reads `details` as that component.
             `COMPILE_ERROR`: `CompileErrorDetails`. `VERSION_LOAD_FAILED`: `VersionLoadFailedDetails`.
             `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
-            `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `CONFLICT`: `InvalidRequestDetails`,
+            `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `TABLE_IN_USE`: `TableInUseDetails`. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
             `SOURCE_REFUSED` for an extract's reader, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`:
             `ExtractUnavailableDetails`, with `legacyReason` beside it on `SOURCE_REFUSED` for one minor.
@@ -6540,11 +6545,17 @@ components:
         Deleting a run is record-only. Every other generation, including one
         a host instructed and never bound, is the host's to drop, under the
         rule above. In v1, drop it with `drop-table`, which refuses
-        `TABLE_IN_USE` while a run or a loaded copy still names it. In v0,
+        `TABLE_IN_USE` while a run, a loaded copy, or a registered version's
+        manifest (loaded or not) still names it. In v0,
         drop it with `drop-storage-materialized-table`, which checks this
-        package's run records and this server's loaded copies, and refuses
-        `TABLE_IN_USE` while a run of a loaded (not archived or deleted)
-        version names the table or a loaded copy here binds it; the host
+        package's run records, this server's loaded copies and the manifests
+        registered here, and refuses `TABLE_IN_USE` while a run of an
+        unarchived version names the table, a registered version (loaded or
+        not) would serve as its newest run one that names it, a loaded copy
+        here binds it, or the manifest a registered, unarchived version or an
+        unversioned package's `manifestLocation` binds names it (or cannot be
+        read); so archive, delete or rebind a version before dropping its
+        generations. The host
         still checks the other replicas' `/status` itself, and drops before
         deleting the last run record that names the table (with none, the
         route answers 404). Until a release serves that
@@ -9620,6 +9631,32 @@ components:
         reads the resource. It is relative so that it stays right behind a gateway that serves the API under another
         prefix. Each segment is percent-encoded (a path's space as `%20`), so it is a valid URL reference and holds no
         whitespace. Use it as a link and a stable key; never parse it.
+
+    TableInUseDetails:
+      type: object
+      description: "`details` of a `TABLE_IN_USE` from `drop-table`: what on this server holds the table, when one package
+        or version does. Absent when nothing on this server is named (the warehouse's dependent objects). Fix the holder,
+        then retry the drop on the same server, never another replica."
+      properties:
+        heldBy:
+          type: object
+          required: [packageName, loaded, via]
+          properties:
+            packageName:
+              type: string
+            versionId:
+              type: string
+              description: The version; absent for the package's unversioned slot.
+            loaded:
+              type: boolean
+              description: Whether a copy of it is in memory on this server.
+            via:
+              type: string
+              enum: [run, binding, manifest]
+              description: "`run`: a committed run of it names the table, or it would serve one as its newest run.
+                `binding`: a loaded copy is bound to it. `manifest`: the build manifest it binds when it loads names
+                it, cannot be read, or changed while the drop was checked."
+      readOnly: true
 
     ResultTooLargeDetails:
       type: object

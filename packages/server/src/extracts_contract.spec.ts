@@ -810,7 +810,7 @@ describe("the extracts contract", () => {
       const GC =
          "Publisher drops an extract's tables only (a) a failed build's tables it created itself, and (b) in `auto` mode, an auto run's tables once their version is archived or deleted and no other run and no stored or bound manifest names them; it then expires the snapshots of the generations it dropped.";
       const GC_HOST =
-         "Every other generation, including one a host instructed and never bound, is the host's to drop, under the rule above. In v1, drop it with `drop-table`, which refuses `TABLE_IN_USE` while a run or a loaded copy still names it. In v0, drop it with `drop-storage-materialized-table`";
+         "Every other generation, including one a host instructed and never bound, is the host's to drop, under the rule above. In v1, drop it with `drop-table`, which refuses `TABLE_IN_USE` while a run, a loaded copy, or a registered version's manifest (loaded or not) still names it. In v0, drop it with `drop-storage-materialized-table`";
       const GC_INTERIM =
          "a v0 host applies the rule above itself (no stored manifest bound to a loaded version names the generation, and no serving replica reports it), then drops it through the admin API's catalog route";
       const flat = (text: string | undefined) =>
@@ -1874,7 +1874,7 @@ describe("the extracts contract", () => {
          );
          // M3: the v0 route's checks, in the GC text.
          expect(fields).toContain(
-            "drop it with `drop-storage-materialized-table`, which checks this package's run records and this server's loaded copies, and refuses `TABLE_IN_USE` while a run of a loaded (not archived or deleted) version names the table or a loaded copy here binds it; the host still checks the other replicas' `/status` itself, and drops before deleting the last run record that names the table (with none, the route answers 404)",
+            "drop it with `drop-storage-materialized-table`, which checks this package's run records, this server's loaded copies and the manifests registered here, and refuses `TABLE_IN_USE` while a run of an unarchived version names the table, a registered version (loaded or not) would serve as its newest run one that names it, a loaded copy here binds it, or the manifest a registered, unarchived version or an unversioned package's `manifestLocation` binds names it (or cannot be read); so archive, delete or rebind a version before dropping its generations. The host still checks the other replicas' `/status` itself, and drops before deleting the last run record that names the table (with none, the route answers 404)",
          );
          // M4: auto numbering reads the tags; after an unconfirmed N, N+1, full.
          expect(instruction).toContain(
