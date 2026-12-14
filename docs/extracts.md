@@ -1271,10 +1271,16 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
   cap's clock and zone](materialization.md#incremental-refresh)). The generation's `extract.markRule`
   names the rule that placed the boundary it recorded (`zoned_clock`, `zoneless_clock_minus_12h` or
   `newest_value`); a generation an earlier release built carries none. This is the stored-table range ([Incremental
-  refresh](materialization.md#incremental-refresh)). A chained extract's delta works the same way:
-  the mark is the base generation's, and the delta reads the upstream's rows at or past it, less
-  `lookback=`. No echoed upstream snapshot decides where it starts; the upstream
-  generation read is still recorded in `extract.upstreams` (`target`, `generation`).
+  refresh](materialization.md#incremental-refresh)).
+- **A chained extract builds in full.** A chained extract, or an extract over a stored source,
+  declared `refresh="incremental"` builds a new full generation every time, never a delta. A delta
+  from its own mark would never see a row its upstream restated, deleted or received late below
+  that mark, nor an upstream reseeded, so it would serve wrong answers until rebuilt. In `auto` mode
+  it is planned full; an orchestrated incremental instruction for it is built as a full generation
+  of the same number instead (`<address>__g<generation>`, its entry with no `base`) rather than
+  refused, and the run logs `Extract reads an upstream, so it builds a full generation` with
+  reason `chained`. It costs a full read of the upstream's copy each build. The upstream generation
+  read is recorded in `extract.upstreams` (`target`, `generation`).
 - **NULL watermarks.** A row whose watermark is NULL is in every delta. A non-finite value (NaN, `Infinity`, `-Infinity`) is treated like NULL: always in the delta, and never counted toward the high-water mark. A range replace deletes
   `<wm> IS NULL OR <wm> >= <start>` and inserts the rows matching the same predicate from the
   origin; a merge replaces by key as usual. When the base's high-water mark is NULL (every row's
