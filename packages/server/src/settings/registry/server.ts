@@ -85,7 +85,7 @@ export const server = [
       default: true,
       description:
          "Refuse a publish whose load finds an error, with every finding; a warning never refuses.",
-      notes: "A strict load (docs/inputs.md, §4) refuses only on a finding with severity `error`: a publish whose package text is wrong answers 400, and one whose inputs fail their binding check answers 424, each with every finding. A warning (`load-type-field-precision`, `load-contract-large`, and the package warnings a load reports) is returned with the answer and never refuses. A publish request's `strict` query parameter overrides this for that request. A publish request that carries a `contractLocation` places a version its host already accepted, and is not strict unless it says `strict=true`.",
+      notes: "A strict load (docs/inputs.md, §4) refuses only on a finding with severity `error`: a publish whose package text is wrong answers 400, and one whose inputs fail their binding check answers 424, each with every finding. A warning (`load-type-field-precision`, `load-contract-large`, and the package warnings a load reports) is returned with the answer and never refuses. A publish request's `strict` query parameter overrides this for that request.",
    }),
    setting({
       key: "contractLargeColumns",

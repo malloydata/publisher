@@ -2014,12 +2014,8 @@ paths:
             fail their binding check (a version published with a host's
             `contractLocation`) is refused 424 `INPUTS_REFUSED` with every
             finding; a warning never refuses. A dry run (`dryRun=true`)
-            answers the same 424. When absent: the `strictPublish` setting
-            (on by default) for a request with no `contractLocation`, and
-            not strict for one with a `contractLocation`, which places a
-            version its host already accepted, so a drifted input degrades
-            its sources there rather than refusing the version. A host that
-            wants such a request refused on drift sends `strict=true`.
+            answers the same 424. The `strictPublish` setting (on by default)
+            when absent.
           schema:
             type: boolean
       requestBody:

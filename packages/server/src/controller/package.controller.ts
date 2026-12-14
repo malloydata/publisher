@@ -153,19 +153,12 @@ export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
 
 /**
  * A versioned publish's checks of its loaded tree, which its dry run runs
- * too: the publish rejections (400), then, when strict, inputs that fail
- * their binding check, with every finding (424). A warning never refuses.
- *
- * Strict is the request's `strict`; absent, the `strictPublish` setting for
- * a publish, and off for a placement: a request that carries a
- * `contractLocation` places a version its host already accepted (the
- * contract was captured for it), on a worker that may simply have no row
- * for it yet, so a drifted input degrades its sources there rather than
- * refusing the whole version (docs/inputs.md, §4, "Strict loads").
+ * too: the publish rejections (400), then, when `strict` (else the
+ * `strictPublish` setting), inputs that fail their binding check, with every
+ * finding (424). A warning never refuses.
  */
 function versionedPublishValidator(
    strict: boolean | undefined,
-   placement: boolean,
 ): (pkg: Package) => string | undefined {
    return (pkg) => {
       const rejected = formatPublishRejections(pkg);
@@ -173,7 +166,7 @@ function versionedPublishValidator(
       const findings = pkg.getInputFindings();
       if (
          findings.some((f) => f.severity === "error") &&
-         (strict ?? (placement ? false : strictPublishDefault()))
+         (strict ?? strictPublishDefault())
       ) {
          throw new InputsRefusedError(findings.map(statusFinding));
       }
@@ -727,10 +720,7 @@ export class PackageController {
                         at,
                      );
                   }
-                  return versionedPublishValidator(
-                     strict,
-                     contractLocation !== undefined,
-                  )(loaded);
+                  return versionedPublishValidator(strict)(loaded);
                },
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
@@ -923,10 +913,7 @@ export class PackageController {
          ...(bindingRecord ? { bindingRecord } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
-         validate: versionedPublishValidator(
-            strict,
-            contractLocation !== undefined,
-         ),
+         validate: versionedPublishValidator(strict),
          refreshSchemas: true,
       });
       return published.loaded;
