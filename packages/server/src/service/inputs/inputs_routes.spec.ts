@@ -91,6 +91,24 @@ describe("a manifest bind's contractLocation", () => {
    });
 });
 
+describe("a version's stored contract", () => {
+   it("serves GET .../versions/{v}/contract", async () => {
+      const calls: unknown[][] = [];
+      const app = buildRouteApp({
+         versionController: {
+            getContract: async (...args: unknown[]) => {
+               calls.push(args);
+               return { origin: "captured" } as never;
+            },
+         },
+      });
+      await request(app)
+         .get(`${ENV}/packages/sales/versions/1.0.0/contract`)
+         .expect(200, { origin: "captured" });
+      expect(calls).toEqual([["acme", "sales", "1.0.0"]]);
+   });
+});
+
 describe("a version's inputs and its re-check", () => {
    it("serves GET .../versions/{v}/inputs and POST .../versions/{v}/checks", async () => {
       const calls: unknown[][] = [];

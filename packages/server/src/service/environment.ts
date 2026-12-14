@@ -4459,6 +4459,57 @@ export class Environment {
       );
    }
 
+   /**
+    * The input contract this server holds for a published version (docs/
+    * inputs.md, §2, `GET …/versions/{v}/contract`): the one at the location
+    * its host recorded for this content, while that reads (`host`); else
+    * the one this server captured and stored for this content (`captured`);
+    * else null. As a capture load counts them, a recorded location that
+    * cannot be read is no contract (item 26), and nor is a row for other
+    * content or a stored contract that does not decode. Loads, compiles and
+    * writes nothing: a recorded location is read as a bind reads one.
+    */
+   public async storedVersionContract(
+      packageName: string,
+      version: { versionId: string; contentHash: string },
+   ): Promise<{
+      origin: "host" | "captured";
+      contract: VersionContract;
+   } | null> {
+      const { versionId } = version;
+      const stored = await this.storedContractOf(packageName, versionId);
+      if (stored === "unread") {
+         throw new Error(
+            `Could not read whether version ${versionId} of package ${packageName} has a contract; retry.`,
+         );
+      }
+      if (!stored || stored.contentHash !== version.contentHash) return null;
+      if (stored.contractLocation) {
+         try {
+            return {
+               origin: "host",
+               contract: await this.readContractLocationFor(
+                  stored.contractLocation,
+               ),
+            };
+         } catch (error) {
+            logger.warn(
+               "A version's recorded contract location could not be read; its stored capture, if any, is answered",
+               { packageName, versionId, code: errorCodeOf(error) },
+            );
+         }
+      }
+      if (!stored.contract) return null;
+      try {
+         return {
+            origin: "captured",
+            contract: decodeContract(JSON.parse(stored.contract)),
+         };
+      } catch {
+         return null;
+      }
+   }
+
    private async captureVersionContractLocked(
       packageName: string,
       version: { versionId: string; contentHash: string; hostOwned: boolean },

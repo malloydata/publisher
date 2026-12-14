@@ -30,6 +30,7 @@ import * as locations from "./contract_location";
 import { parsePackageName, VersionRef } from "../identity";
 import { withSettings } from "../../test_helpers/settings_env";
 import { Package as PackageClass } from "../package";
+import { VersionController } from "../../controller/version.controller";
 import type { Package } from "../package";
 
 const ENV_ID = "env-1";
@@ -1589,5 +1590,132 @@ describe("a bounded location read", () => {
             })
          ).byteLength,
       ).toBe(200_000);
+   });
+});
+
+describe("GET …/versions/{v}/contract: the contract this server holds", () => {
+   const controllerOf = (env: Environment) =>
+      new VersionController({
+         getEnvironment: async () => env,
+      } as unknown as ConstructorParameters<typeof VersionController>[0]);
+   const answered = (error: unknown) =>
+      internalErrorToHttpError(error as Error, { log: false });
+
+   /** A version a host owns, with no contract stored, as one published before contracts. */
+   async function hostVersion() {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      await repo.markVersionHostOwned(ENV_ID, PKG, "1.0.0");
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      return { forms: first.inputsAnswer().contract!, row };
+   }
+
+   it("answers a standalone version's own capture with origin captured", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      const stored = (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))!;
+      const answer = await controllerOf(await newEnvironment()).getContract(
+         "testEnv",
+         PKG,
+         "1.0.0",
+      );
+      expect(answer.origin).toBe("captured");
+      expect(answer.schema).toEqual(JSON.parse(stored.contract!));
+      expect(answer.contractsMalloy).toContain("answer :: number");
+   });
+
+   it("answers the contract at a host's recorded location with origin host, and the new one after the location changes", async () => {
+      const { forms, row } = await hostVersion();
+      const env = await newEnvironment();
+      const first = path.join(envPath, "host-a.json");
+      fs.writeFileSync(first, JSON.stringify(forms));
+      await env.recordVersionContractLocation(PKG, row, first);
+      const a = await controllerOf(env).getContract("testEnv", PKG, "1.0.0");
+      expect(a.origin).toBe("host");
+      expect(a.schema).toEqual(forms.schema);
+
+      const marked = {
+         ...forms,
+         schema: { ...forms.schema, capturedAt: "2001-01-01T00:00:00.000Z" },
+      };
+      const second = path.join(envPath, "host-b.json");
+      fs.writeFileSync(second, JSON.stringify(marked));
+      await env.recordVersionContractLocation(PKG, row, second);
+      const b = await controllerOf(env).getContract("testEnv", PKG, "1.0.0");
+      expect(b.origin).toBe("host");
+      expect(b.schema.capturedAt).toBe("2001-01-01T00:00:00.000Z");
+   });
+
+   it("answers a standalone copy's stored capture once its recorded location cannot be read", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const env = await newEnvironment();
+      const hosted = path.join(envPath, "host-gone.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      await env.recordVersionContractLocation(PKG, row, hosted);
+      expect(
+         (await controllerOf(env).getContract("testEnv", PKG, "1.0.0")).origin,
+      ).toBe("host");
+      fs.writeFileSync(hosted, "not a contract");
+      expect(
+         (await controllerOf(env).getContract("testEnv", PKG, "1.0.0")).origin,
+      ).toBe("captured");
+   });
+
+   it("answers 404 with no reason for a version with none, and VERSION_NOT_FOUND for an unknown version", async () => {
+      await hostVersion();
+      const controller = controllerOf(await newEnvironment());
+      const none = answered(
+         await controller.getContract("testEnv", PKG, "1.0.0").catch((e) => e),
+      );
+      expect(none.status).toBe(404);
+      expect(none.json.reason).toBeUndefined();
+      expect(String(none.json.message)).toContain("has no stored contract");
+      const unknown = answered(
+         await controller.getContract("testEnv", PKG, "9.9.9").catch((e) => e),
+      );
+      expect(unknown.status).toBe(404);
+      expect(unknown.json.reason).toBe("VERSION_NOT_FOUND");
+   });
+
+   it("answers 404 for a stored capture of other content", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      await db.run(
+         `UPDATE version_contracts SET content_hash = 'other-content'
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [ENV_ID, PKG, "1.0.0"],
+      );
+      const error = await controllerOf(await newEnvironment())
+         .getContract("testEnv", PKG, "1.0.0")
+         .catch((e) => e);
+      expect(answered(error).status).toBe(404);
+   });
+
+   it("loads, compiles and writes nothing: a version not loaded stays unloaded", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      const env = await newEnvironment();
+      const versions = env.getVersionService()!;
+      expect(versions.cache.peek(PKG, "1.0.0")).toBeUndefined();
+      const compiles = spyOn(PackageClass, "create");
+      const loads = spyOn(versions, "getLoaded");
+      const writes = spyOn(store, "putCapturedVersionContract");
+      const locates = spyOn(store, "setVersionContractLocation");
+      try {
+         const answer = await controllerOf(env).getContract(
+            "testEnv",
+            PKG,
+            "1.0.0",
+         );
+         expect(answer.origin).toBe("captured");
+         expect(compiles).not.toHaveBeenCalled();
+         expect(loads).not.toHaveBeenCalled();
+         expect(writes).not.toHaveBeenCalled();
+         expect(locates).not.toHaveBeenCalled();
+      } finally {
+         compiles.mockRestore();
+         loads.mockRestore();
+         writes.mockRestore();
+         locates.mockRestore();
+      }
+      expect(versions.cache.peek(PKG, "1.0.0")).toBeUndefined();
    });
 });

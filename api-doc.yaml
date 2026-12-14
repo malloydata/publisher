@@ -2632,6 +2632,48 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
+  /environments/{environmentName}/packages/{packageName}/versions/{versionId}/contract:
+    get:
+      tags:
+        - versions
+      operationId: get-package-version-contract
+      summary: The input contract this server holds for a published version
+      description: |
+        The version's input contract as this server holds it (docs/inputs.md, §2), in both
+        forms, as a capture load returns it, with its `origin`:
+
+          * `host`: read from the `contractLocation` a host recorded for this content (on a
+            placement, a manifest bind or a reload). It is read now, so a changed location
+            answers the contract at the new one.
+          * `captured`: the version's own capture, which this server stored when a load of
+            it captured one (standalone).
+
+        A recorded location that cannot be read is no contract, as for the capture load: the
+        version's stored capture of this content is answered if there is one. A location or
+        capture stored for other content (a version deleted and published again under its
+        id), or a stored contract that does not decode, is none.
+
+        Loads nothing, compiles nothing and writes nothing: a version that is not loaded
+        stays unloaded, and an archived version answers too. To capture a contract, run the
+        capture load (`?reload=true&strict=true` on the package). 404 with no `reason` when
+        the version has none; an unknown version answers 404 `VERSION_NOT_FOUND`.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - $ref: "#/components/parameters/versionPath"
+      responses:
+        "200":
+          description: The contract this server holds for the version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoredVersionContract"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}/checks:
     post:
       tags:
@@ -6776,6 +6818,22 @@ components:
             connection, handle, kind, origin, columns (Malloy type, number kind,
             native type) and the serialized schema Malloy compiled against when
             it was captured. Opaque to a host, which stores it as returned.
+    StoredVersionContract:
+      description: >-
+        The input contract this server holds for a published version, in both
+        forms, with where it came from (`GET …/versions/{versionId}/contract`).
+      allOf:
+        - $ref: "#/components/schemas/ContractForms"
+        - type: object
+          required: [origin]
+          properties:
+            origin:
+              type: string
+              enum: [host, captured]
+              description: >-
+                `host`: read from the `contractLocation` a host recorded for
+                this content. `captured`: the version's own capture, stored by
+                this server.
     VersionInputs:
       type: object
       description: >-

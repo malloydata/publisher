@@ -73,6 +73,16 @@ export function registerVersionRoutes(
          ),
       ),
    );
+   app.get(
+      `${pkg}/versions/:version/contract`,
+      route((req) =>
+         controller.getContract(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.version,
+         ),
+      ),
+   );
    app.put(
       `${pkg}/versions/:version/inputs`,
       route((req) =>
