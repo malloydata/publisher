@@ -3,10 +3,19 @@
 
 import type { Request, RequestHandler } from "express";
 import rateLimit from "express-rate-limit";
+import type { ErrorReason } from "./errors";
 
-/** Probes and metrics are never limited: they answer the orchestrator. */
+/**
+ * Probes, metrics and the server status are never limited: they answer the
+ * orchestrator and the control plane, which must not be throttled by user
+ * traffic sharing their bucket (behind a gateway, every client does).
+ */
 function isOperationalPath(req: Request): boolean {
-   return req.path === "/metrics" || req.path.startsWith("/health");
+   return (
+      req.path === "/metrics" ||
+      req.path.startsWith("/health") ||
+      req.path === "/api/v0/status"
+   );
 }
 
 /**
@@ -29,6 +38,7 @@ export function rateLimitMiddleware(perMinute: number): RequestHandler {
       skip: (req) => !enabled || isOperationalPath(req),
       message: {
          code: 429,
+         reason: "RATE_LIMITED" satisfies ErrorReason,
          message: `Too many requests: this client exceeded ${perMinute} requests per minute.`,
       },
    });

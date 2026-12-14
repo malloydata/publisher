@@ -144,6 +144,13 @@ export type ErrorReason =
    // (its memory limit, its concurrency or dry-run slots); the request itself
    // is fine, so retry it later or elsewhere.
    | "ADMISSION_REFUSED"
+   // 503, no Retry-After: this server finished draining for shutdown and
+   // answers nothing but its probes and metrics; send the request to another
+   // replica. Written by the drain guard (health.ts), not ERROR_TABLE.
+   | "SERVER_DRAINING"
+   // 429: this client passed the opt-in per-client rate limit
+   // (`rateLimit`). Written by the limiter (rate_limit.ts), not ERROR_TABLE.
+   | "RATE_LIMITED"
    // 503 (with Retry-After): every database session one connection may open
    // from this server was busy for the whole wait. Scoped to that connection,
    // which the message names: the server's other connections have room.

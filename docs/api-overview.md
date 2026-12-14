@@ -142,7 +142,7 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   retry after that.
 - **503 with `reason: ADMISSION_REFUSED` and `Retry-After: 5`:** this server has no room for the request now:
   its memory limit or its query concurrency or dry-run slots. The request is fine; retry it later, here or on
-  another server. Every 503 carries a `reason`,
+  another server. Every 503 carries a `reason`, the drain's below included,
   except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (with `loadErrors` under
   `?strict=true`) and no `reason`, and keeps that shape. `/health/liveness` names its `reason`.
 - **503 with `reason: CONNECTION_POOL_EXHAUSTED` and `Retry-After: 5`:** every session this server may open to
@@ -153,6 +153,12 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   database itself out of room (too many connections, out of memory, starting up or shutting down, a statement
   timeout) or lost its session. The message names the connection. Another server meets the same database, so
   wait and retry.
+- **503 with `reason: SERVER_DRAINING` and no `Retry-After`:** this server received SIGTERM and its drain
+  window has passed, so it answers only `/health*` and `/metrics` until it exits. The request is fine; send it to
+  another replica. Before 0.26.0 this body carried no `reason`.
+- **429 with `reason: RATE_LIMITED`:** this client passed the opt-in per-client rate limit (the `rateLimit`
+  setting), and `RateLimit-*` headers say when the minute rolls over. `/health*`, `/metrics` and
+  `/api/v0/status` are never limited. Before 0.26.0 this body carried no `reason`.
 - **400 with `reason: CONNECTION_CRASHED_BY_QUERY`:** the request crashed its connection's DuckDB instance. The
   message names DuckDB's error class (`INTERNAL` or `FATAL`) but not its text, which can quote a value. Do not resend it unchanged, here or on another replica: each run takes a
   connection down. Report it to the operator with the request.

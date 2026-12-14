@@ -67,7 +67,7 @@ export const server = [
       type: integer({ min: 0 }),
       default: 0,
       description: "Requests per minute per client; 0 is unlimited.",
-      notes: "Maximum requests per minute one client may make to the REST server; over it, requests get `429` with `RateLimit-*` headers until the minute rolls over. Unset or `0` means no limit; any other value must be a non-negative integer or startup fails. `/health*` and `/metrics` are never limited. Clients are told apart by the connection's peer address, so behind a reverse proxy every client shares one bucket: rate-limit at the proxy there, or leave this unset. The MCP port is not covered.",
+      notes: "Maximum requests per minute one client may make to the REST server; over it, requests get `429`, `reason: RATE_LIMITED`, with `RateLimit-*` headers until the minute rolls over. Unset or `0` means no limit; any other value must be a non-negative integer or startup fails. `/health*`, `/metrics` and `/api/v0/status` are never limited. Clients are told apart by the connection's peer address, so behind a reverse proxy every client shares one bucket: rate-limit at the proxy there, or leave this unset. The MCP port is not covered.",
       defaultText: "`0` (no limit)",
       aliases: { env: ["PUBLISHER_RATE_LIMIT"] },
    }),

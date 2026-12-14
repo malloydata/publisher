@@ -460,6 +460,8 @@ export function drainingGuard(
       !req.path.startsWith("/metrics")
    ) {
       res.status(503).json({
+         code: 503,
+         reason: "SERVER_DRAINING" satisfies ErrorReason,
          message: "Service is draining",
          details: "The service is shutting down and hence is not available.",
       });

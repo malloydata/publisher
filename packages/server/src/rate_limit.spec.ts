@@ -12,6 +12,8 @@ function appWith(perMinute: number) {
    app.get("/health", (_req, res) => res.send("ok"));
    app.get("/metrics", (_req, res) => res.send("ok"));
    app.get("/thing", (_req, res) => res.send("ok"));
+   app.get("/api/v0/status", (_req, res) => res.send("ok"));
+   app.get("/api/v0/environments", (_req, res) => res.send("ok"));
    return app;
 }
 
@@ -31,6 +33,7 @@ describe("rateLimitMiddleware", () => {
       expect(third.status).toBe(429);
       expect(third.headers["ratelimit-policy"]).toContain("2;w=60");
       expect(third.body.code).toBe(429);
+      expect(third.body.reason).toBe("RATE_LIMITED");
       expect(third.body.message).toContain("2 requests per minute");
    });
 
@@ -40,5 +43,18 @@ describe("rateLimitMiddleware", () => {
          expect((await request(app).get("/health")).status).toBe(200);
          expect((await request(app).get("/metrics")).status).toBe(200);
       }
+   });
+
+   it("never limits the server status the control plane polls, though the rest of /api is", async () => {
+      const app = appWith(1);
+      for (let i = 0; i < 3; i++) {
+         expect((await request(app).get("/api/v0/status")).status).toBe(200);
+      }
+      expect((await request(app).get("/api/v0/environments")).status).toBe(
+         200,
+      );
+      expect((await request(app).get("/api/v0/environments")).status).toBe(
+         429,
+      );
    });
 });

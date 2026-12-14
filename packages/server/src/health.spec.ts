@@ -513,6 +513,11 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
       const refused = await request(app).get("/api/v0/status");
       expect(refused.status).toBe(503);
       expect(refused.body.message).toBe("Service is draining");
+      // Every 503 names its reason (docs/api-overview.md).
+      expect(refused.body).toMatchObject({
+         code: 503,
+         reason: "SERVER_DRAINING",
+      });
       expect((await request(app).get("/health/liveness")).status).toBe(200);
       expect((await request(app).get("/metrics")).status).toBe(200);
       expect(closed.sort()).toEqual(["main", "mcp"]);
