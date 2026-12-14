@@ -147,13 +147,27 @@ export function loadVerdictOfPlan(
    };
 }
 
-/** The longest gap between a cron's firings (check 9), read by the cron evaluator. */
+/**
+ * The longest gap between a cron's firings (check 9), read by the cron
+ * evaluator once per schedule and bound: the scan walks up to 50,000
+ * firings, and the checks run on every package read.
+ */
 export function scheduleGapSeconds(
    schedule: string,
    stopAbove?: number,
 ): number | undefined {
-   return new CronEvaluator().longestGapSeconds(schedule, stopAbove);
+   const key = `${schedule}\u0000${stopAbove ?? ""}`;
+   if (scheduleGaps.has(key)) return scheduleGaps.get(key);
+   const gap = new CronEvaluator().longestGapSeconds(schedule, stopAbove);
+   // Bounded: a process sees few schedules, but nothing caps them.
+   if (scheduleGaps.size >= SCHEDULE_GAP_MEMO_SIZE) scheduleGaps.clear();
+   scheduleGaps.set(key, gap);
+   return gap;
 }
+
+/** The memo of {@link scheduleGapSeconds}, by schedule and bound. */
+const scheduleGaps = new Map<string, number | undefined>();
+const SCHEDULE_GAP_MEMO_SIZE = 256;
 
 /** The freshness checks' findings as package warnings, each `warn`. */
 export function freshnessCheckWarnings(

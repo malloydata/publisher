@@ -1521,13 +1521,41 @@ export class PackageMaterialization {
       if (this.plan.failed) return [];
       const plan = this.plan.buildPlan;
       const facts = this.plan.freshnessFacts;
-      return freshnessGateFindings(
+      const models = this.owner.models();
+      const materialization = this.owner.metadata().materialization;
+      // Once per plan generation: a package read lists its warnings, and
+      // the checks walk every model's index notes and a schedule's gaps.
+      const memo = this.freshnessFindingsMemo;
+      const config = JSON.stringify(materialization ?? null);
+      if (
+         memo &&
+         memo.plan === plan &&
+         memo.facts === facts &&
+         memo.models === models &&
+         memo.config === config
+      ) {
+         return memo.findings;
+      }
+      const findings = freshnessGateFindings(
          { plan, freshnessFacts: facts },
-         this.owner.metadata().materialization,
-         indexFreshnessFactsOf(this.owner.models(), plan, facts),
+         materialization,
+         indexFreshnessFactsOf(models, plan, facts),
          warnings.scheduleGapSeconds,
       );
+      this.freshnessFindingsMemo = { plan, facts, models, config, findings };
+      return findings;
    }
+
+   /** {@link freshnessCheckFindings}' last answer, and what it was over. */
+   private freshnessFindingsMemo:
+      | {
+           plan: unknown;
+           facts: unknown;
+           models: unknown;
+           config: string;
+           findings: FreshnessCheckFinding[];
+        }
+      | undefined;
 
    /** See `persistencePolicyWarnings` in package_warnings.ts. */
    persistencePolicyWarnings(): string[] {
