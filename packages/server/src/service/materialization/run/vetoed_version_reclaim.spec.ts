@@ -61,66 +61,99 @@ const tables = async (): Promise<string[]> => {
    return ((row.l as unknown[] | null) ?? []).map(String);
 };
 
+/**
+ * A reclaimer over `runs` of archived version 1.0.0, with another
+ * package's loaded copy bound to `state.bound`, and the locks it takes
+ * logged in `state.locks`. `onPackageLock` runs as the package lock is
+ * taken.
+ */
+function harness(
+   runs: Map<string, Materialization>,
+   state: { bound: string[]; locks: string[]; onPackageLock?: () => void },
+): Reclaimer {
+   const copy = {
+      getPackageName: () => "other",
+      boundTableNames: () => [],
+      boundStorageTableNames: () => state.bound,
+   };
+   const environment = {
+      getEnvironmentName: () => "e1",
+      getLoadedPackages: () => [copy],
+      getVersionService: () => ({
+         withVersionLock: (_p: string, _v: string, fn: () => unknown) => {
+            state.locks.push("version");
+            return fn();
+         },
+      }),
+      versionBuildsSettled: async () => {},
+      peekVersion: () => undefined,
+      getMalloyConnection: async () => undefined,
+      getStorageDestination: () => lake.destination,
+      getEnvironmentPath: () => lake.environmentPath,
+      getApiConnection: () => ({ name: "pg", type: "postgres" }),
+   };
+   const reclaimer: Reclaimer = new Reclaimer({
+      repository: () =>
+         ({
+            getEnvironmentByName: async () => ({ id: "env-1" }),
+            listMaterializations: async () => [...runs.values()],
+            updateMaterialization: async (
+               id: string,
+               patch: Partial<Materialization>,
+            ) => {
+               runs.set(id, { ...runs.get(id)!, ...patch });
+            },
+            deleteMaterialization: async (id: string) => {
+               runs.delete(id);
+            },
+            // Version 1.0.0 is archived.
+            listVersionsByEnvironment: async () => [
+               {
+                  packageName: "pkg",
+                  versionId: "1.0.0",
+                  archived: true,
+                  archivedAt: new Date(),
+               },
+            ],
+            getVersion: async () => ({ archived: true }),
+         }) as never,
+      host: {
+         getEnvironment: async () => environment,
+      } as never,
+      lifecycle: {} as never,
+      dropManifestEntries: (...args) => reclaimer.dropManifestEntries(...args),
+      // As the service's: the package's lock for no version, else the
+      // version's and then the table lock.
+      withRunLock: async (_e, _i, _p, versionId, fn) => {
+         if (versionId === undefined) {
+            state.locks.push("package");
+            state.onPackageLock?.();
+            return fn();
+         }
+         state.locks.push("version", "table");
+         return fn();
+      },
+      withTableLock: async (_i, _p, fn) => {
+         state.locks.push("table");
+         return fn();
+      },
+   });
+   return reclaimer;
+}
+
+async function twoGenerations(): Promise<Map<string, Materialization>> {
+   await lake.query(
+      `CREATE TABLE lake.main.${BOUND}__g1 AS SELECT 1::BIGINT AS id`,
+      `CREATE TABLE lake.main.${FREE}__g1 AS SELECT 1::BIGINT AS id`,
+   );
+   return new Map([["r1", run("r1", [entry(BOUND), entry(FREE)])]]);
+}
+
 describe("a version reclaim a binding vetoes", () => {
    it("keeps the bound table and its run, and drops it on a retry once nothing binds it", async () => {
-      await lake.query(
-         `CREATE TABLE lake.main.${BOUND}__g1 AS SELECT 1::BIGINT AS id`,
-         `CREATE TABLE lake.main.${FREE}__g1 AS SELECT 1::BIGINT AS id`,
-      );
-      const runs = new Map([["r1", run("r1", [entry(BOUND), entry(FREE)])]]);
-      // Another package's loaded copy, bound to one generation.
-      let bound = [`${BOUND}__g1`];
-      const copy = {
-         getPackageName: () => "other",
-         boundTableNames: () => [],
-         boundStorageTableNames: () => bound,
-      };
-      const environment = {
-         getEnvironmentName: () => "e1",
-         getLoadedPackages: () => [copy],
-         getVersionService: () => ({
-            withVersionLock: (_p: string, _v: string, fn: () => unknown) =>
-               fn(),
-         }),
-         versionBuildsSettled: async () => {},
-         peekVersion: () => undefined,
-         getMalloyConnection: async () => undefined,
-         getStorageDestination: () => lake.destination,
-         getEnvironmentPath: () => lake.environmentPath,
-         getApiConnection: () => ({ name: "pg", type: "postgres" }),
-      };
-      const reclaimer: Reclaimer = new Reclaimer({
-         repository: () =>
-            ({
-               getEnvironmentByName: async () => ({ id: "env-1" }),
-               listMaterializations: async () => [...runs.values()],
-               updateMaterialization: async (
-                  id: string,
-                  patch: Partial<Materialization>,
-               ) => {
-                  runs.set(id, { ...runs.get(id)!, ...patch });
-               },
-               deleteMaterialization: async (id: string) => {
-                  runs.delete(id);
-               },
-               // Version 1.0.0 is archived.
-               listVersionsByEnvironment: async () => [
-                  {
-                     packageName: "pkg",
-                     versionId: "1.0.0",
-                     archived: true,
-                     archivedAt: new Date(),
-                  },
-               ],
-               getVersion: async () => ({ archived: true }),
-            }) as never,
-         host: {
-            getEnvironment: async () => environment,
-         } as never,
-         lifecycle: {} as never,
-         dropManifestEntries: (...args) =>
-            reclaimer.dropManifestEntries(...args),
-      });
+      const runs = await twoGenerations();
+      const state = { bound: [`${BOUND}__g1`], locks: [] as string[] };
+      const reclaimer = harness(runs, state);
 
       // The archive's reclaim: the free generation goes; the bound one is
       // kept, and its run stays, naming only it.
@@ -136,9 +169,62 @@ describe("a version reclaim a binding vetoes", () => {
       expect(runs.has("r1")).toBe(true);
 
       // Unbound: the retry drops it, and the run goes.
-      bound = [];
+      state.bound = [];
       await reclaimer.retryVetoedReclaims("e1", "pkg");
       expect(await tables()).toEqual([]);
+      expect(runs.has("r1")).toBe(false);
+   });
+
+   it("reads the bindings a retry drops past under the package's lock, then the version's and the table lock", async () => {
+      const runs = await twoGenerations();
+      const state: {
+         bound: string[];
+         locks: string[];
+         onPackageLock?: () => void;
+      } = { bound: [`${BOUND}__g1`], locks: [] };
+      const reclaimer = harness(runs, state);
+      await reclaimer.reclaimVersionTables("e1", "pkg", "1.0.0");
+
+      // Unbound when the retry starts; bound again by the time the
+      // package's lock is taken, as a copy rebinding before the drop.
+      state.bound = [];
+      state.onPackageLock = () => {
+         state.bound = [`${BOUND}__g1`];
+      };
+      state.locks = [];
+      await reclaimer.retryVetoedReclaims("e1", "pkg");
+      expect(state.locks).toEqual(["package", "version", "table"]);
+      expect(await tables()).toEqual([`${BOUND}__g1`]);
+      expect(runs.has("r1")).toBe(true);
+   });
+
+   it("deletes the run before a publish of the freed id, a vetoed table's too", async () => {
+      const runs = await twoGenerations();
+      const state = { bound: [`${BOUND}__g1`], locks: [] as string[] };
+      const reclaimer = harness(runs, state);
+      await reclaimer.reclaimOwedNow(
+         {
+            getEnvironmentName: () => "e1",
+            getLoadedPackages: () => [
+               {
+                  getPackageName: () => "other",
+                  boundTableNames: () => [],
+                  boundStorageTableNames: () => state.bound,
+               },
+            ],
+            getVersionService: () => null,
+            peekVersion: () => undefined,
+            getMalloyConnection: async () => undefined,
+            getStorageDestination: () => lake.destination,
+            getEnvironmentPath: () => lake.environmentPath,
+            getApiConnection: () => ({ name: "pg", type: "postgres" }),
+         } as never,
+         "pkg",
+         "1.0.0",
+      );
+      // The bound table stays, but no record of it does: the new version
+      // never binds the old version's tables.
+      expect(await tables()).toEqual([`${BOUND}__g1`]);
       expect(runs.has("r1")).toBe(false);
    });
 });
