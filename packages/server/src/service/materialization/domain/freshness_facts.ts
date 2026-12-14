@@ -13,6 +13,17 @@
 import type { DeclaredFreshness } from "./freshness";
 
 /**
+ * One hop of a planned source's base chain, read from its own definition
+ * at plan (plan/freshness_facts.ts, `baseChainOf`): the source it reaches,
+ * and whether the hop passes through a query (`query`) rather than an
+ * `extend` or rename.
+ */
+export interface BaseChainHop {
+   sourceID: string;
+   query: boolean;
+}
+
+/**
  * One link a stored reader has to a stored table it is built from, as the
  * planner classified it: `certain` when the reader is built directly on the
  * table (an `extend` or rename chain), structural when the link passes

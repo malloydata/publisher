@@ -34,6 +34,7 @@ import type { KeyCheckCompiler } from "../domain/key_check";
 import {
    modelDefIfAny,
    modelDefOf,
+   plannedModelDefOf,
    sourceDefOf,
 } from "../../governance/ir/compiled_model";
 import type {
@@ -171,7 +172,7 @@ import {
 } from "./downstream_upstreams";
 import { pairLeafCheckFailure } from "../domain/column_contract";
 import { SourceMap } from "../text/source_map";
-import { freshnessFactsOf } from "./freshness_facts";
+import { baseChainOf, freshnessFactsOf } from "./freshness_facts";
 import { FRESHNESS_KEY_UNKNOWN_CODE } from "./freshness_checks";
 import { overlayKey } from "../../overlay_key";
 import { deletingWindowsOf } from "./rolling_window";
@@ -596,19 +597,46 @@ function addAnnotationFinding(
    }
 }
 
-/** What every planned table records of its source: the source, its target, its model. */
+/**
+ * What every planned table records of its source: the source, its target,
+ * its model, and what its own definition says (its column origins and its
+ * base chain), read here once.
+ */
 function plannedFacts(
    source: PersistSource,
    modelPath: string,
-): Pick<TablePlan, "source" | "target" | "modelPath" | "columnOrigins"> {
+): Pick<
+   TablePlan,
+   "source" | "target" | "modelPath" | "columnOrigins" | "baseChain"
+> {
    const target = plannedTargetOf(source);
-   const columnOrigins = columnOriginsOf(sourceDefOf(source));
+   const { columnOrigins, baseChain } = definitionFacts(
+      sourceDefOf(source),
+      plannedModelDefOf(source),
+   );
    return {
       source,
       ...(target ? { target } : {}),
       modelPath,
       ...(columnOrigins.size > 0 ? { columnOrigins } : {}),
+      ...(baseChain ? { baseChain } : {}),
    };
+}
+
+/** A planned source's column origins and base chain, from its definition. */
+function definitionFacts(
+   def: unknown,
+   modelDef: unknown,
+): Pick<TablePlan, "columnOrigins" | "baseChain"> & {
+   columnOrigins: NonNullable<TablePlan["columnOrigins"]>;
+} {
+   let baseChain: TablePlan["baseChain"];
+   try {
+      baseChain = baseChainOf(def, modelDef);
+   } catch {
+      // Unreadable: no chain.
+   }
+   return { columnOrigins: columnOriginsOf(def), baseChain };
 }
 
 /**

@@ -28,17 +28,18 @@
  */
 
 import { SourceMap } from "../text/source_map";
-import {
-   plannedModelDefOf,
-   sourceDefOf,
-} from "../../governance/ir/compiled_model";
+import { plannedModelDefOf } from "../../governance/ir/compiled_model";
 import { sourceBaseEdge } from "../../governance/ir/source_graph";
 import type { SourceBuild } from "../domain/compiled_build_plan";
 import type { ServedThroughFreshness } from "../domain/compiled_build_plan";
 import type { TablePlan } from "../domain/table_plans";
 import type { DeclaredFreshness } from "../domain/freshness";
 import { ownFreshness } from "./plan_layers";
-import type { FreshnessFacts, FreshnessLink } from "../domain/freshness_facts";
+import type {
+   BaseChainHop,
+   FreshnessFacts,
+   FreshnessLink,
+} from "../domain/freshness_facts";
 
 /**
  * The generated `#(materialize)` files' suffix on a sourceID's URL
@@ -144,56 +145,76 @@ function linkOf(
 }
 
 /**
+ * A planned source's base chain, hop by hop, from its own definition: each
+ * source reached, and whether the hop passes through a query. Read at plan
+ * (build_plan.ts, `plannedFacts`) and carried on the table plan
+ * (`baseChain`). Undefined when it has no base or cannot be read.
+ */
+export function baseChainOf(
+   def: unknown,
+   modelDef: unknown,
+): BaseChainHop[] | undefined {
+   const hops: BaseChainHop[] = [];
+   walkHops(def, modelDef, hops);
+   return hops.length > 0 ? hops : undefined;
+}
+
+/**
  * The sourceIDs on a table's base chain, each with whether every hop to it
  * is an `extend` or rename (true) or one passes through a query (false).
- * Walked from the planned source's definition, and for a `#(materialize)`
+ * From the planned source's chain (`baseChain`), and for a `#(materialize)`
  * table from its author's definition too, whose chain the generated build
  * source may not carry.
  */
 function chainOf(table: TablePlan): Map<string, boolean> {
    const out = new Map<string, boolean>();
-   let modelDef: unknown;
-   try {
-      modelDef = plannedModelDefOf(
-         table.source as { _model?: { _modelDef?: unknown } },
-      );
-   } catch {
-      return out;
-   }
-   const starts: unknown[] = [];
-   try {
-      starts.push(sourceDefOf(table.source as { _sourceDef: unknown }));
-   } catch {
-      // Unreadable: no start from it.
-   }
-   const author = table.materialize?.sourceID;
-   if (author !== undefined) {
-      try {
-         const def = SourceMap.of(modelDef).node(author)?.def;
-         if (def) starts.push(def);
-      } catch {
-         // Unreadable: no start from it.
-      }
-   }
    // A `#(materialize)` table's planned source is its generated build
    // source, a query over the generated copy of the author's source: that
    // first hop is the generator's, not the author's, so it leaves the link
    // certain.
-   const generatedStart = table.materialize !== undefined;
-   starts.forEach((start, i) =>
-      walk(start, modelDef, out, generatedStart && i === 0),
-   );
+   addChain(table.baseChain ?? [], out, table.materialize !== undefined);
+   const author = table.materialize?.sourceID;
+   if (author === undefined) return out;
+   try {
+      const modelDef = plannedModelDefOf(table.source);
+      const def = SourceMap.of(modelDef).node(author)?.def;
+      if (def) {
+         const hops: BaseChainHop[] = [];
+         walkHops(def, modelDef, hops);
+         addChain(hops, out, false);
+      }
+   } catch {
+      // Unreadable: no start from it.
+   }
    return out;
 }
 
-function walk(
-   start: unknown,
-   modelDef: unknown,
+/** Each hop's sourceID into `out`, with whether every hop to it is certain. */
+function addChain(
+   hops: readonly BaseChainHop[],
    out: Map<string, boolean>,
    generatedStart: boolean,
 ): void {
-   let at = start;
    let certain = true;
+   hops.forEach((hop, i) => {
+      if (hop.query && !(generatedStart && i === 0)) certain = false;
+      if (!hop.sourceID) return;
+      // A generated copy stands for its author's source, whose sourceID
+      // the plan's edges name.
+      for (const id of new Set([hop.sourceID, authorIdOf(hop.sourceID)])) {
+         // A certain reach wins over a structural one.
+         if (!out.has(id) || (certain && !out.get(id))) out.set(id, certain);
+      }
+   });
+}
+
+/** The hops of the base chain from `start`, at most MAX_CHAIN. */
+function walkHops(
+   start: unknown,
+   modelDef: unknown,
+   hops: BaseChainHop[],
+): void {
+   let at = start;
    const seen = new Set<unknown>();
    for (let hop = 0; hop < MAX_CHAIN && at && !seen.has(at); hop++) {
       seen.add(at);
@@ -204,16 +225,11 @@ function walk(
          return;
       }
       if (!edge) return;
-      if (edge.hop === "query" && !(generatedStart && hop === 0)) {
-         certain = false;
-      }
       if (typeof edge.sourceID === "string" && edge.sourceID.length > 0) {
-         // A generated copy stands for its author's source, whose sourceID
-         // the plan's edges name.
-         for (const id of new Set([edge.sourceID, authorIdOf(edge.sourceID)])) {
-            // A certain reach wins over a structural one.
-            if (!out.has(id) || (certain && !out.get(id))) out.set(id, certain);
-         }
+         hops.push({ sourceID: edge.sourceID, query: edge.hop === "query" });
+      } else if (edge.hop === "query") {
+         // A query hop to no named source still makes later hops structural.
+         hops.push({ sourceID: "", query: true });
       }
       at = edge.def;
    }
