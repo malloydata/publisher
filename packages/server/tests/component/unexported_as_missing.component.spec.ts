@@ -46,10 +46,15 @@ source: joins_hidden is open_src extend {
 }
 source: sql_over_hidden is duckdb.sql("""select * from %{ hidden_open }""")
 source: extends_hidden is hidden_open extend { dimension: h2 is hopen }
+query: q_over_locked is hidden_locked -> { group_by: hsecret }
+
+// An unexported source with a required legacy filter.
+#(filter) name=tenant dimension=fid type=equal implicit required
+source: hidden_filtered is duckdb.sql("SELECT 1 AS id, 'a' AS fid")
 
 export {
   open_src, open_src2, locked, q_over_hidden, q_over_hidden_q,
-  qs_over_hidden, joins_hidden, sql_over_hidden, extends_hidden
+  qs_over_hidden, joins_hidden, sql_over_hidden, extends_hidden, q_over_locked
 }
 `;
 
@@ -126,6 +131,10 @@ const QUERIES: [string, string][] = [
    [
       "a declared source",
       "source: NAME is open_src extend {}\nrun: NAME -> { group_by: name }",
+   ],
+   [
+      "a declared source, joined",
+      "source: NAME is open_src extend {}\nrun: open_src extend { join_one: j is NAME on j.id = id } -> { group_by: j.id }",
    ],
    [
       "`select: *` over a dimension of the name, its column order",
@@ -296,7 +305,7 @@ describe("a compile naming an unexported gated source answers as one naming a mi
    // A caller the gate admits compiles a read of the source, as by design;
    // a declaration of its name is the caller's own, so it compiles as a
    // missing name's would for every caller.
-   const declarations = new Set(QUERIES.slice(-6).map(([label]) => label));
+   const declarations = new Set(QUERIES.slice(-7).map(([label]) => label));
    for (const [label, template] of QUERIES) {
       for (const [who, givens] of [
          ["a caller the gates refuse", DENY],
@@ -497,5 +506,44 @@ describe("compiled against the whole model instead, the answers differ", () => {
       } finally {
          setSurfaceViewsOffForSpec(false);
       }
+   });
+});
+
+describe("what an exported object reads keeps its lock and its rules", () => {
+   it("refuses a caller an exported query's source locks before compiling, so no column of it is told apart", async () => {
+      for (const answer of [queryAnswer, compileAnswer]) {
+         const real = await answer(
+            "run: q_over_locked + { group_by: hsecret }",
+            DENY,
+         );
+         const missing = await answer(
+            "run: q_over_locked + { group_by: no_such_col }",
+            DENY,
+         );
+         expect(real).toBe(missing);
+         expect(real).toContain("403");
+      }
+   });
+
+   it("judges a declaration of an unexported name by the surface it compiles on", async () => {
+      const text =
+         "source: NAME is open_src extend { dimension: x is abs!number(id) }\nrun: NAME -> { select: x }";
+      const answer = await expectSameAnswer(
+         compileAnswer,
+         text,
+         UNEXPORTED[1],
+         ADMIT,
+      );
+      expect(answer).toContain("restricted");
+   });
+
+   it("does not read an unexported source's legacy filter on a caller's own source of that name", async () => {
+      // The missing name's spelling sorts where `hidden_filtered` does.
+      await expectSameAnswer(
+         queryAnswer,
+         "source: NAME is open_src extend {}\nrun: NAME -> { group_by: name }",
+         ["hidden_filtered", "h_nosuch_filte"],
+         ADMIT,
+      );
    });
 });

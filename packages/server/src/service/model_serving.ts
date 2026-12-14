@@ -448,8 +448,8 @@ export interface ModelServingHost {
       query: string,
       compileError: MalloyError,
    ): Error | undefined;
-   /** The rule caller text compiles under (`Model.surfaceRule`). */
-   surfaceRule(): SurfaceRule | undefined;
+   /** The rule caller text compiles under (`Model.surfaceRule`); absent, the whole model. */
+   surfaceRule?(): SurfaceRule | undefined;
    resolveQueryMetadata(
       input: ModelQueryMetadataInput | undefined,
       connectionName: string | undefined,
@@ -677,7 +677,7 @@ export class ModelServing {
       // (surface_view.ts); a request that may reach hidden names sees all.
       const rule = privileges.includeHiddenFilesAndSources
          ? undefined
-         : this.host.surfaceRule();
+         : this.host.surfaceRule?.();
       try {
          return await withSurface(rule, () =>
             this.runQuery(audit, request, privileges, viewCall),

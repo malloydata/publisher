@@ -1117,10 +1117,15 @@ async function compileAppend(
    // query. "file" and "package" are NOT gated: there the source IS the model
    // file, and `import`/`connection.table(...)` are how a model declares what
    // it reads.
-   const { appendBase: savedBase, baseModel } = await loadAppendBase(ctx);
+   const { appendBase: savedBase, baseModel: savedModel } =
+      await loadAppendBase(ctx);
    // The caller's text extends the saved model as the query route's does:
-   // through its published surface, where a name off it names nothing.
+   // through its published surface, where a name off it names nothing. The
+   // fragment is judged against the same surface it compiles on, so a name
+   // the surface frees is not a declaration the judge skips.
    const appendBase = await surfaceOf(savedBase, ctx.surfaceRule);
+   const baseModel =
+      appendBase === savedBase ? savedModel : await appendBase.getModel();
    // The fragment ALONE, against the compiled base model: passing the
    // concatenation would yield `Cannot redefine` for every source and abort
    // before the fragment is classified — a bypass. A continuation fragment

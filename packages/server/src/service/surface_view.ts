@@ -193,11 +193,13 @@ export function surfaceModelDef(
       return out ?? value;
    };
 
-   const contents: Record<string, unknown> = {};
+   // Null-prototype, as Malloy's own `contents` is, so a name such as
+   // `__proto__` is an own entry like any other.
+   const contents: Record<string, unknown> = Object.create(null);
    for (const [name, entry] of Object.entries(modelDef.contents)) {
       if (!removed.has(name)) contents[name] = inline(entry);
    }
-   const sourceRegistry: Record<string, unknown> = {};
+   const sourceRegistry: Record<string, unknown> = Object.create(null);
    for (const [id, value] of Object.entries(modelDef.sourceRegistry ?? {})) {
       const entry = value.entry as { type?: string; name?: string };
       sourceRegistry[id] =
@@ -237,7 +239,10 @@ export function withHeldSources(
    if (!full || !currentSurfaceRule() || viewsOffForSpec) return compiled;
    const known = withHeld.get(compiled);
    if (known) return known;
-   const registry = { ...(compiled.sourceRegistry ?? {}) };
+   const registry: ModelDef["sourceRegistry"] = Object.assign(
+      Object.create(null),
+      compiled.sourceRegistry ?? {},
+   );
    let added = false;
    for (const [name, entry] of Object.entries(full.contents)) {
       if (!entry || Object.hasOwn(compiled.contents, name)) continue;

@@ -35,7 +35,11 @@ export interface OracleChecks {
       givens: Record<string, GivenValue>,
       bypassAuthorize?: boolean,
       graftScope?: GraftScope,
+      /** `sourceName` is the model's own, reached through one of its queries. */
+      wholeModel?: boolean,
    ): Promise<void>;
+   /** Whether caller text cannot name `name`: a model source or query off the surface. */
+   offSurface(name: string): boolean;
    assertCallerJoinBasesEarly(
       query: string,
       givens: Record<string, GivenValue>,
@@ -96,18 +100,25 @@ export class OracleGuard {
       // denied caller cannot learn a gated source's columns from "field not
       // found" errors. The authoritative compiled-source gate still runs.
       const surfaceName = extractRunTargetSourceName(query);
+      // A name caller text cannot name has no lock to decide before it fails
+      // to compile; the source an exported query reads has its model's.
+      const written = sourceName || queryName || surfaceName;
       const earlySource =
-         sourceName ||
-         (queryName
-            ? this.checks.queries()?.find((q) => q.name === queryName)
-                 ?.sourceName
-            : undefined) ||
-         this.sourceOfRunTarget(surfaceName);
+         written !== undefined && this.checks.offSurface(written)
+            ? undefined
+            : sourceName ||
+              (queryName
+                 ? this.checks.queries()?.find((q) => q.name === queryName)
+                      ?.sourceName
+                 : undefined) ||
+              this.sourceOfRunTarget(surfaceName);
       if (earlySource) {
          await this.checks.assertAuthorized(
             earlySource,
             givens ?? {},
             bypassAuthorize,
+            undefined,
+            earlySource !== written,
          );
       }
       // Each lock is decided (and booked) once before compile.
@@ -153,7 +164,13 @@ export class OracleGuard {
       options?: { wholeFile?: boolean },
    ): Promise<void> {
       const target = extractRunTargetSourceName(text);
-      await this.checks.assertAuthorized(target, givens);
+      // As on the query route: no lock on a name caller text cannot name, and
+      // the model's on the source an exported query reads.
+      const hidden =
+         !options?.wholeFile &&
+         target !== undefined &&
+         this.checks.offSurface(target);
+      if (!hidden) await this.checks.assertAuthorized(target, givens);
       // A declared query's source, decided as `/query` decides it, so the
       // scan below exempts the same joins on both routes. A file that
       // redeclares the target replaces the saved declaration, so the saved
@@ -163,7 +180,15 @@ export class OracleGuard {
          target !== undefined &&
          buildDerivationBaseMap(text).has(target);
       const entry = redeclared ? target : this.sourceOfRunTarget(target);
-      if (entry !== target) await this.checks.assertAuthorized(entry, givens);
+      if (entry !== target && !hidden) {
+         await this.checks.assertAuthorized(
+            entry,
+            givens,
+            false,
+            undefined,
+            true,
+         );
+      }
       // Text carrying an annotation is left to the forgery rejecter, whose
       // refusal is the specific one.
       if (hasCallerAuthorizeAnnotation(text)) return;

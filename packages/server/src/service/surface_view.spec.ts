@@ -113,6 +113,22 @@ describe("surfaceModelDef", () => {
       );
    });
 
+   it("keeps a name such as __proto__ as an own entry", () => {
+      const original = model();
+      Object.defineProperty(original.contents, "__proto__", {
+         value: table("__proto__"),
+         enumerable: true,
+         configurable: true,
+         writable: true,
+      });
+      const view = surfaceModelDef(
+         original,
+         (name) => name === "__proto__" || onSurface(name),
+      )!;
+      expect(Object.hasOwn(view.contents, "__proto__")).toBe(true);
+      expect(Object.keys(view.contents)).toContain("__proto__");
+   });
+
    it("is undefined when every name is on the surface", () => {
       expect(surfaceModelDef(model(), () => true)).toBeUndefined();
    });

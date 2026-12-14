@@ -1936,8 +1936,16 @@ export class Model {
     * the surface. One function per model, so its views are cached with it.
     */
    public surfaceRule(): SurfaceRule | undefined {
-      const { mode, exploresDeclared } = this.queryBoundary;
+      const boundary = this.queryBoundary;
+      const { mode, exploresDeclared } = boundary;
       if (mode === "all" || !exploresDeclared) return undefined;
+      // A package metadata update can replace the boundary in place: a new
+      // boundary is a new rule, so the views cached under the old one go.
+      if (this.surfaceRuleBoundary !== boundary) {
+         this.surfaceRuleBoundary = boundary;
+         this.surfaceRuleMemo = undefined;
+         this.onSurfaceMemo.clear();
+      }
       this.surfaceRuleMemo ??= (name) => {
          let onSurface = this.onSurfaceMemo.get(name);
          if (onSurface === undefined) {
@@ -1959,6 +1967,7 @@ export class Model {
       return this.surfaceRuleMemo;
    }
    private surfaceRuleMemo: SurfaceRule | undefined;
+   private surfaceRuleBoundary: unknown;
    private readonly onSurfaceMemo = new Map<string, boolean>();
 
    /**

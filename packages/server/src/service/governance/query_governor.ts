@@ -657,22 +657,21 @@ export class QueryGovernor {
    constructor(private readonly host: GovernorHost) {
       this.gateRuntime = host.gateRuntime;
       this.oracle = new OracleGuard({
-         // A name off the surface is not in the namespace caller text
-         // compiles in, so there is no lock to decide on it before compiling.
-         assertAuthorized: async (
+         assertAuthorized: (
             sourceName,
             givens,
             bypassAuthorize,
             graftScope,
-         ) => {
-            if (sourceName !== undefined && this.offSurface(sourceName)) return;
-            await this.assertAuthorized(
+            wholeModel,
+         ) =>
+            this.assertAuthorized(
                sourceName,
                givens,
                bypassAuthorize,
                graftScope,
-            );
-         },
+               wholeModel,
+            ),
+         offSurface: (name) => this.offSurface(name),
          assertCallerJoinBasesEarly: (query, givens, decided) =>
             this.assertCallerJoinBasesEarly(query, givens, decided),
          assertLocksOnAppearingNames: (
@@ -1399,6 +1398,12 @@ export class QueryGovernor {
       /** The scope a row-level gate classifies against; defaults to the
        *  model-wide scope. */
       graftScope: GraftScope | undefined = this.defaultGraftScope(),
+      /**
+       * `sourceName` is the model's own source whatever caller text can name:
+       * one an exported query reads, reached through that query. Otherwise
+       * it is read as caller text sees the model (surface_view.ts).
+       */
+      wholeModel = false,
    ): Promise<void> {
       if (bypassAuthorize) {
          this.noteAuthorizeBypass("source", sourceName);
@@ -1409,7 +1414,10 @@ export class QueryGovernor {
       // wrongly admitted caller would see compile errors (`'no_such_field' is
       // not defined`) the backstop would have denied.
       const gates = sourceName
-         ? this.entryPointGatesBySource.get(sourceName)
+         ? (wholeModel
+              ? this.allEntryPointGatesBySource
+              : this.entryPointGatesBySource
+           ).get(sourceName)
          : undefined;
       if (gates) {
          for (const entry of gates) {
@@ -2435,6 +2443,8 @@ export class QueryGovernor {
          // compiled struct is the model's whatever caller text can name.
          isModelSource: (name: string) =>
             this.allEntryPointGatesBySource.has(name),
+         isCallerVisibleSource: (name: string) =>
+            this.entryPointGatesBySource.has(name),
          isModelQuery: (name: string) =>
             (this.modelDef?.contents[name] as { type?: string } | undefined)
                ?.type === "query",
@@ -2773,26 +2783,35 @@ export class QueryGovernor {
       const derivations = buildDerivationBaseMap(query);
       for (const [alias, bases] of joins) {
          const seen = new Set<string>();
-         const worklist = [...bases];
+         // Each name with how it was reached: written in the text, or as the
+         // source a model query reads, which is the model's own whatever
+         // caller text can name.
+         const worklist = [...bases].map((name) => ({ name, model: false }));
          for (let i = 0; i < worklist.length; i++) {
-            const name = worklist[i];
+            const { name, model } = worklist[i];
             if (seen.has(name)) continue;
             seen.add(name);
             if (seen.size > REQUEST_CHAIN_MAX_NAMES) break;
-            if (this.offSurface(name)) continue;
-            if (!this.entryPointGatesBySource.has(name)) {
-               for (const base of derivations.get(name) ?? []) {
-                  worklist.push(base);
+            if (!model && this.offSurface(name)) continue;
+            const gatesBySource = model
+               ? this.allEntryPointGatesBySource
+               : this.entryPointGatesBySource;
+            if (!gatesBySource.has(name)) {
+               if (!model) {
+                  for (const base of derivations.get(name) ?? []) {
+                     worklist.push({ name: base, model: false });
+                  }
                }
                // A named-query hop is this join's to decide, under its alias.
                const querySource = this.queries?.find(
                   (q) => q.name === name,
                )?.sourceName;
-               if (querySource) worklist.push(querySource);
+               if (querySource)
+                  worklist.push({ name: querySource, model: true });
                continue;
             }
             if (decided.has(name)) continue;
-            for (const entry of this.entryPointGatesBySource.get(name) ?? []) {
+            for (const entry of gatesBySource.get(name) ?? []) {
                const resolution = await this.resolveGateShape(
                   entry,
                   this.modelDef,
@@ -3881,18 +3900,27 @@ export class QueryGovernor {
          // of it is the caller's own name, or names nothing.
          if (this.offSurface(name)) continue;
          const asQuery = this.queries?.find((q) => q.name === name)?.sourceName;
+         // A query on the surface reads its source whatever caller text can
+         // name: that source's lock is the model's.
+         const throughQuery =
+            asQuery !== undefined &&
+            (this.entryPointGatesBySource.get(name)?.length ?? 0) === 0 &&
+            (this.allEntryPointGatesBySource.get(asQuery)?.length ?? 0) > 0;
          const source =
             (this.entryPointGatesBySource.get(name)?.length ?? 0) > 0
                ? name
-               : asQuery &&
-                   (this.entryPointGatesBySource.get(asQuery)?.length ?? 0) > 0
+               : throughQuery
                  ? asQuery
                  : undefined;
-         if (!source || decided.has(source) || this.offSurface(source)) {
-            continue;
-         }
+         if (!source || decided.has(source)) continue;
          decided.add(source);
-         await this.assertAuthorized(source, givens, bypassAuthorize);
+         await this.assertAuthorized(
+            source,
+            givens,
+            bypassAuthorize,
+            undefined,
+            throughQuery,
+         );
       }
    }
 
@@ -3957,7 +3985,11 @@ export class QueryGovernor {
       let current: string | undefined = target;
       const seen = new Set<string>();
       while (current && !seen.has(current)) {
-         if (this.filterMap.has(current)) return current;
+         // A name off the surface is the caller's own here (surface_view.ts):
+         // its filters are not the model source's.
+         if (this.filterMap.has(current) && !this.offSurface(current)) {
+            return current;
+         }
          seen.add(current);
          current = aliasOf.get(current);
       }

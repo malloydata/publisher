@@ -152,6 +152,12 @@ export interface CallerJoinContext {
    modelQuerySource(name: string): string | undefined;
    /** The URLs of the on-disk model's own files: it and its imports. */
    authorUrls: ReadonlySet<string>;
+   /**
+    * Whether caller text can name the model source `name`: one on the
+    * published surface (surface_view.ts). A text chain ends at such a name;
+    * any other is the caller's own. Absent: every model source.
+    */
+   isCallerVisibleSource?(name: string): boolean;
 }
 
 /**
@@ -523,7 +529,9 @@ export function resolveCallerJoin(
       derivationTerminals(
          start,
          text.derivations(),
-         (name) => context.isModelSource(name),
+         (name) =>
+            context.isCallerVisibleSource?.(name) ??
+            context.isModelSource(name),
          undefined,
          (name) => context.modelQuerySource(name),
       );
