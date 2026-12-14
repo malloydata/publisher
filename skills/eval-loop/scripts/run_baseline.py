@@ -2317,7 +2317,7 @@ def reexecution_summary(art: pathlib.Path, qids: Iterable[str],
         rendered = c.get("rendered") or ""
         if not c.get("query"):
             out["noQuery"] += 1
-        elif rendered.startswith("(re-execution failed"):
+        elif c.get("finalFailed") or rendered.startswith("(re-execution failed"):
             out["attempted"] += 1
             out["failed"] += 1
         elif rendered.startswith("(not re-executed"):
@@ -2594,6 +2594,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
 
     calls, answer, queries = [], [], []
     query_givens: list[dict[str, Any] | None] = []
+    query_model_paths: list[str | None] = []
     n_get, n_exec, n_err, host_tools = 0, 0, 0, 0
     foreign_skills: list[str] = []
     # Skills the answerer actually OPENED. The harness tracked only the breach
@@ -2669,6 +2670,13 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                             # showed the last givens on both.
                             query_givens.append(
                                 as_givens(c["input"].get("givens")))
+                            # And the file it was written against, for the
+                            # same reason: an earlier query re-run against the
+                            # final query's file can fail or answer from a
+                            # different model.
+                            query_model_paths.append(
+                                c["input"].get("modelPath")
+                                or c["input"].get("model_path"))
                         # The query AND the file it was written against go onto
                         # the call, not into lists beside it: picking the final
                         # query needs to know which of them the server actually
@@ -2811,6 +2819,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
         "queries": queries,
         # The givens each entry of `queries` was sent with, index for index.
         "query_givens": query_givens,
+        # The model file each entry of `queries` was sent with, index for index.
+        "query_model_paths": query_model_paths,
         "final_query": final_query,
         "final_query_source": final_source,
         "final_model_path": final_path,
@@ -3493,6 +3503,19 @@ def judge_unusable(events: list[dict[str, Any]], text: str) -> bool:
         parse_verdict(text).get("reason") == "judge_unparseable")
 
 
+def platform_reexec(publisher: str | None) -> bool:
+    """Whether a platform run re-executes predictions through a hosted data plane.
+
+    A hosted data plane serves the same REST query API as a local Publisher,
+    behind a login. With its https base passed as --publisher and a token in
+    EVAL_PUBLISHER_TOKEN, the judge grades the rows a user would see in the
+    product instead of the answer's prose about them. Without either, a
+    platform run keeps the old behaviour: no re-execution.
+    """
+    return bool(os.environ.get("EVAL_PUBLISHER_TOKEN") and publisher
+                and publisher.startswith("https://"))
+
+
 def prediction_for(case: dict[str, Any], att: dict[str, Any],
                    a: argparse.Namespace, art: pathlib.Path,
                    reexec: bool) -> str:
@@ -3539,13 +3562,45 @@ def prediction_for(case: dict[str, Any], att: dict[str, Any],
         # that file. Then the case's, then the run default.
         mp = (att.get("final_model_path") or case.get("modelPath")
               or a.model_path)
+        # A platform run pins one published version; without it the REST API
+        # answers from the latest, which can be a different model.
+        version = a.target_version if getattr(a, "target", None) == "platform" else None
         rows, err, cut = try_query_cut(a.publisher, a.environment, a.package, mp, q,
-                                       givens=givens)
+                                       givens=givens, version=version)
         # A result the server's default row limit cut off still ran: the
         # judge reads its first rows, told they are not all of them.
         rendered = (f"(re-execution failed: {err})" if err
                     else cut_said(cut) + "\n" + format_rows(rows) if cut is not None
                     else format_rows(rows))
+        # A user sees every result table the agent produced, not just the last.
+        # Re-run the agent's other distinct queries (most recent first, up to
+        # 5) so a multi-part answer is graded on all of its tables.
+        # One query text run under two different givens is two result tables,
+        # so the key is the text AND its givens.
+        def _key(text: str, g: dict[str, Any] | None) -> tuple[str, str]:
+            return text, json.dumps(g or None, sort_keys=True, default=str)
+        others, seen = [], {_key(q, givens)}
+        qs = att.get("queries") or []
+        qg = att.get("query_givens") or [None] * len(qs)
+        qm = att.get("query_model_paths") or [None] * len(qs)
+        for oq, og, om in reversed(list(zip(qs, qg, qm))):
+            og = as_givens(og)
+            if oq and _key(oq, og) not in seen:
+                seen.add(_key(oq, og))
+                others.append((oq, og, om or case.get("modelPath") or a.model_path))
+            if len(others) >= 5:
+                break
+        if others:
+            parts = ["FINAL QUERY RESULT:", rendered]
+            for i, (oq, og, om) in enumerate(others, 1):
+                orows, oerr, ocut = try_query_cut(a.publisher, a.environment,
+                                                  a.package, om, oq, givens=og,
+                                                  version=version)
+                parts += ["", f"EARLIER QUERY {i} (the agent also ran):", oq,
+                          f"(re-execution failed: {oerr})" if oerr
+                          else (cut_said(ocut) + "\n" if ocut is not None else "")
+                          + format_rows(orows, limit=30)]
+            rendered = "\n".join(parts)
     cache.parent.mkdir(parents=True, exist_ok=True)
     # The rows themselves too, capped, for `code_score`: the rendering is for
     # the judge and may be cut, and the code scorer needs the values. Not the
@@ -3553,6 +3608,10 @@ def prediction_for(case: dict[str, Any], att: dict[str, Any],
     raw = rows if (not err and cut is None and isinstance(rows, list)) else None
     cache.write_text(json.dumps(
         {"query": q, "givens": givens, "rendered": rendered,
+         # Whether the FINAL query's replay failed, kept apart from the
+         # rendering: with earlier queries appended, the rendering starts with
+         # a heading, not the failure notice the summary used to look for.
+         "finalFailed": bool(q and reexec and err),
          **({"rows": raw[:CODE_SCORE_MAX_ROWS]} if raw is not None else {})},
         indent=2, default=str))
     return rendered
@@ -5030,10 +5089,17 @@ def main(argv: list[str] | None = None) -> int:
             print("  ! no --scope, so the version reaches run.json but not the "
                   "calls: the answerer will get whatever version the workspace "
                   "serves. Pass --scope ENV/PACKAGE@VERSION to pin them.")
-        model_src, pinned_sha, reexec, served = "", None, False, None
-        print("  ! platform target: predictions are not re-executed and the "
-              "judge does not see the model source; verdicts rest on the "
-              "answer text and the golden alone")
+        model_src, pinned_sha, served = "", None, None
+        # Re-execute through the hosted data plane when it was given explicitly
+        # with a token: the judge then grades the rows a user would see, not the
+        # answer's prose about them.
+        reexec = platform_reexec(a.publisher)
+        if reexec:
+            print(f"  platform target: re-executing predictions through {a.publisher}")
+        else:
+            print("  ! platform target: predictions are not re-executed and the "
+                  "judge does not see the model source; verdicts rest on the "
+                  "answer text and the golden alone")
     else:
         snap = a.out / "model.malloy"
         served = served_model_path(a.publisher, a.environment, a.package,
