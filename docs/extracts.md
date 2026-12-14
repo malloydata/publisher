@@ -169,6 +169,15 @@ generation its binding names, at the snapshot it names.
 Model text cannot read another package's extracts. To share an extract's data, read it through the
 owning package's sources, over its API, where that package's gates apply.
 
+This boundary holds on a managed connection and on the connection a package extracts into, the
+only ways Publisher itself gives model text to a destination's catalog. A connection that reaches a
+destination's catalog any other way (a DuckLake or DuckDB connection an operator configures over
+it, or a `setupSQL` that attaches it) is not held to it: it reads the destination's tables as any
+reader of the database may, so keeping such a connection away from packages is the operator's job.
+A destination that shares its catalog with a managed connection builds into a `destinationSchema`
+of its own, never `main` ([ducklake.md](ducklake.md)); one that does not fails the environment's
+load.
+
 Everything else in a destination's schema is refused, with the code `extract-read-out-of-scope`:
 
 - another package's extract;

@@ -12,6 +12,9 @@ answered a late `200`, the admin listener refuses `Host`s it does not list and c
 browsers, a memory governor stuck on native memory now restarts the process, a published version's inputs
 are held to its contract (a drifted input refuses its sources), Postgres and SQL Server sessions
 are budgeted per database, with new statuses and settings, and every DuckDB instance has a memory limit by default.
+0.25.1 is a patch that is deliberately breaking too: model text reads only its own package's
+extracts, and a storage destination that shares its catalog with a managed connection must build
+into a schema of its own ([section 1](#model-text-reads-only-its-own-packages-extracts-0251)).
 This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
@@ -26,12 +29,12 @@ the full note for each change.
 
 ## What 0.25.0 includes
 
-Every change below has merged to `main` and ships in 0.25.0. Each row cites the pull request that
+Every change below shipped in 0.25.0 unless marked 0.25.1. Each row cites the pull request that
 made it: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479, #2480, #2482,
 #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506,
 #2507, #2528, #2534 and #2537. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
 0.24.0. One section, #2517, ships in the 0.25.1 patch
-([below](#model-text-reads-only-its-own-packages-extracts-0251)). Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
+([below](#model-text-reads-only-its-own-packages-extracts-0251)). Until the 0.25.1 release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
 issue lists every merged change, including those that need no action.
 
 ## 1. Package authors (models)
@@ -248,12 +251,19 @@ not bind. Model text cannot read another package's extracts: to share them, read
 package's sources, over its API. Raw SQL routes are unchanged: who may call them is the gateway's
 to decide. See [extracts.md](extracts.md#what-model-text-reads-in-a-destinations-schema).
 
+The boundary holds on a managed connection and on the connection a package extracts into, the only
+ways Publisher itself gives model text to a destination's catalog. A connection that reaches a
+destination's catalog any other way (a DuckLake or DuckDB connection an operator configures over
+it, or a `setupSQL` that attaches it) reads its tables as any reader of the database may: keep such
+a connection away from packages.
+
 | Written | 0.25.0 and earlier | 0.25.1 | What to do |
 | --- | --- | --- | --- |
 | Another package's extract generation read by its physical name (`credible.table('extracts.orders__x…__g3')`, or in a `.sql()` or `sql_*`), on a connection the package extracts into | Read, at any version, with a `physical-table-read-by-name` warning | **Stricter:** refused, `extract-read-out-of-scope`: a `.table()` fails the load, a `.sql()` its compile, a `sql_*` each query (the caller gets the 400, never the rows) | Read the data through the owning package's sources, over its API |
 | A table of a storage destination's schema read on a managed connection the package declares no extract into | Read | **Stricter:** fails the load, `extract-read-out-of-scope` | As above |
 | A stored table (`#(materialize)`, `#@ persist`, `#(rollup)`) in a storage destination's schema, read by its physical name | Read, with a `physical-table-read-by-name` warning | **Stricter:** refused, `extract-read-out-of-scope` | Read it through the model that declares it |
 | Any table read at a version (`AT (VERSION => n)`) in model text, other than the snapshot a binding names, this package's own extract generations included | Read | **Stricter:** refused, `extract-read-out-of-scope` | Read the extract through its target, which reads its bound generation |
+| A storage destination with no `destinationSchema`, or `destinationSchema: "main"`, on the catalog of a managed connection (operators) | Loaded; its tables were built into `main`, beside the database's own, which docs/ducklake.md already said it must not do | **Stricter:** the environment fails to load, and a destination or connection update that would make that pair answers 400, naming both: `a destination that shares its catalog with a managed connection sets ducklakeConnection.destinationSchema to a schema of its own, not main` | Create a schema (`PUT /catalogs/{catalog}/schemas/{schema}`) and set it as the destination's `destinationSchema` before the upgrade; its next builds write there |
 
 ## 2. API clients and hosts
 
@@ -637,3 +647,6 @@ file); with it unset or `0` nothing here changes.
     A package that loads on 0.25.0 with a `physical-table-read-by-name` warning reads one of those
     tables by name: on 0.25.1 that read is refused unless it is the package's own extract read
     through its target.
+24. **(0.25.1) Find storage destinations that share a catalog with a managed connection and set no
+    `destinationSchema`, or set it to `main`** ([section 1](#model-text-reads-only-its-own-packages-extracts-0251)): on 0.25.1 the environment fails
+    to load. Create a schema of the destination's own and set it first.

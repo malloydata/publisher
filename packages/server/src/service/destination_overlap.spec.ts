@@ -338,6 +338,38 @@ describe("refuseListedDestinationSchema", () => {
       }
    });
 
+   it("refuses a destination that builds into main on the catalog of a managed connection, which reads main as the database's own (M1)", () => {
+      const managedView = { ...lake("view", catalog), managed: true };
+      for (const schema of [undefined, "", "main", "MAIN"]) {
+         let error: unknown;
+         try {
+            refuseListedDestinationSchema([managedView], [builds(schema)]);
+         } catch (e) {
+            error = e;
+         }
+         expect([schema, error instanceof BadRequestError]).toEqual([
+            schema,
+            true,
+         ]);
+         expect((error as Error).message).toContain('"dest"');
+         expect((error as Error).message).toContain('"view"');
+         expect((error as Error).message).toContain("destinationSchema");
+      }
+      // Its own schema, an unmanaged connection, or a managed one on another
+      // catalog, is let through.
+      refuseListedDestinationSchema([managedView], [builds("materialized")]);
+      refuseListedDestinationSchema([lake("view", catalog)], [builds()]);
+      refuseListedDestinationSchema(
+         [
+            {
+               ...lake("apart", { host: "pg", databaseName: "x" }),
+               managed: true,
+            },
+         ],
+         [builds()],
+      );
+   });
+
    it("lets through a list that omits the schema, a connection on another catalog, and main", () => {
       refuseListedDestinationSchema(
          [listing("stripe")],

@@ -583,9 +583,10 @@ it, so in a mixed-version deployment upgrade every server before any config leav
 destination puts every table an extract's build writes in that schema (`materialized`, say) instead of
 `main`, and the serve binding reads it from there. A table PUT may write people's own tables in `main` (an upload lands
 there); a load may not, so loads, and the tables a load will later merge into, go in a schema you create with
-`PUT /catalogs/{catalog}/schemas/{schema}`. A destination that shares its catalog with a managed read-only
-connection must set `destinationSchema`, since every managed connection reads `main`, and a build without one
-writes there. No build creates the schema: the catalog's owner does, and a build into a destination whose
+`PUT /catalogs/{catalog}/schemas/{schema}`. A destination that shares its catalog with a managed
+connection must set `destinationSchema` to a schema other than `main`, since every managed connection reads
+`main`, and a build without one writes there: the environment's load fails otherwise, and a destination or
+connection update that would make that pair answers 400. No build creates the schema: the catalog's owner does, and a build into a destination whose
 `destinationSchema` the catalog lacks is refused with a message naming both.
 
 Publisher builds the schema a storage destination builds into (`destinationSchema`, or `main` when it

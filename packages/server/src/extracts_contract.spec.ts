@@ -968,6 +968,14 @@ describe("the extracts contract", () => {
       expect(flat(docs)).toContain(
          "is refused, with the code `extract-read-out-of-scope`",
       );
+      // The boundary is a managed connection's; any other route to a
+      // destination's catalog is the operator's to keep from packages.
+      expect(flat(docs)).toContain(
+         "This boundary holds on a managed connection and on the connection a package extracts into",
+      );
+      expect(flat(docs)).toContain(
+         "builds into a `destinationSchema` of its own, never `main`",
+      );
       expect(row("extract-origin-unsupported")).toContain(
          "`<conn>.sql(…), a managed destination catalog`",
       );
