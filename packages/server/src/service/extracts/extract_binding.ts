@@ -3578,6 +3578,7 @@ export class ExtractBinder {
          });
       }
       out.push(...(this.adopted?.storageWarnings ?? []));
+      out.push(...(this.adopted?.freshnessWarnings ?? []));
       for (const [key, { declaration: d, notices }] of this.noticed) {
          if (!served.has(key)) continue;
          for (const n of notices) {

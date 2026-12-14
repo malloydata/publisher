@@ -43,7 +43,7 @@ is no longer read.
 | `freshness-reader-fresher-than-input` | a stored table built from another with a shorter window, or with a window when that one has none. A link through a view, a named query or a rollup's join stays a warning from 0.27.0; reference and inlined joins are not links |
 | `freshness-key-on-follower` | a freshness key on a rollup, index or extension whose source has a stored table |
 | `freshness-shared-table-mismatch` | sources sharing one table with different resolved freshness |
-| `freshness-max-below-window` | `freshness.max` shorter than the window a table takes from the package default or the table it follows |
+| `freshness-max-below-window` | `freshness.max` shorter than the window a table takes from the package default or the table it follows. An extract whose `freshness.max` is shorter than the package default window used to fail the load (`extract-invalid`); it now warns, since before 0.26.0 a model file's `## freshness` window could stand between |
 | `freshness-fallback-not-allowed` | `freshness.fallback` on `#(index)` |
 | `materialization-key-unknown` | a key under `materialization` in `publisher.json` other than `scope`, `schedule`, `freshness` and `queryMetadata`, and `materialization.freshness.max` (declare the bound on the table) |
 | `freshness-key-unknown` | a key in `materialization.freshness` other than `window` and `fallback` (`check` included), `refresh=` on `#(index)`, and a model file's `## freshness` |
