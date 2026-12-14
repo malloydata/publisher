@@ -506,6 +506,9 @@ export async function predictInlineRefusal(
          try {
             const bounded = await context.budget.run(async (abortSignal) => {
                try {
+                  // Over the joined source as compiled (no `storedJoin`):
+                  // a run whose build reads the joined source's stored
+                  // table checks that table instead.
                   await assertInlinedJoinsUnique(
                      plan,
                      connection,

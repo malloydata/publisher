@@ -58,6 +58,8 @@ interface ParityCase {
    name: string;
    files: Record<string, string>;
    env?: Record<string, string>;
+   /** The table steps the simulation notes, `step/code/source`, sorted. */
+   refusals?: string[];
 }
 
 function readTree(dir: string): Record<string, string> {
@@ -87,6 +89,10 @@ const REFUSAL_CASES: ParityCase[] = [
       // run's inlined join_one check fails the table before it is written,
       // and the view over it is refused for its missing upstream.
       name: "an inlined join_one whose key repeats, and a view over it",
+      refusals: [
+         "inline_join/inlined_join_not_unique/orders_r",
+         "upstream_not_built/chained_upstream_missing/orders_r__by_status__view",
+      ],
       files: {
          ...DATA_FILES,
          "raw.malloy": RAW_MODEL,
@@ -115,6 +121,7 @@ source: orders_c is orders_raw extend {
       // check failed, and the view compiled over it, which relies on the
       // check, is refused.
       name: "a pair table whose leaf key check fails, and a view over it",
+      refusals: ["pair_leaf/schema_incompatible/s__by_cust__view"],
       files: {
          "m.malloy": `##! experimental { persistence }
 source: items is duckdb.sql("""
@@ -236,7 +243,7 @@ async function settled(
 /** Simulate, then really build, `c`; each one's decisions. */
 async function bothDecisions(
    c: ParityCase,
-): Promise<{ simulated: Decisions; real: Decisions }> {
+): Promise<{ simulated: Decisions; real: Decisions; refusals: string[] }> {
    const restore = installSettings({
       env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true", ...c.env },
    }).restore;
@@ -294,7 +301,17 @@ async function bothDecisions(
                .map(([a, e]) => [a, decisionOf(e)]),
          ),
       };
-      return { simulated, real };
+      const TABLE_STEPS = [
+         "render",
+         "pair_leaf",
+         "inline_join",
+         "upstream_not_built",
+      ];
+      const refusals = simulation.notes
+         .filter((n) => TABLE_STEPS.includes(n.step))
+         .map((n) => `${n.step}/${n.code}/${n.sourceName}`)
+         .sort();
+      return { simulated, real, refusals };
    } finally {
       await env?.closeAllConnections().catch(() => undefined);
       if (db && root) await disposeTempStorage({ db, root });
@@ -313,8 +330,10 @@ describe("a simulated build decides what the real run decides", () => {
 
    for (const c of CASES) {
       it(c.name, async () => {
-         const { simulated, real } = await bothDecisions(c);
+         const { simulated, real, refusals } = await bothDecisions(c);
          expect(simulated).toEqual(real);
+         // Why the simulation left each table out, as the run refuses it.
+         expect(refusals).toEqual(c.refusals ?? []);
       });
    }
 });
