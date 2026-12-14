@@ -19,6 +19,7 @@ this module, so the two cannot drift.
 """
 from __future__ import annotations
 
+import sys
 import time
 import urllib.error
 from typing import Any, Callable
@@ -147,6 +148,56 @@ def ask(args: dict[str, Any], send: Callable[[dict[str, Any]], Any]) -> tuple[An
     return payload, error, round(time.time() - t0, 3)
 
 
+# How long a check waits for retrieval to be ready before it sends anything, and how often it asks.
+READY_WAIT_S = 180
+READY_EVERY_S = 3
+
+
+class NotReady(Exception):
+    """The server still answered `retrieval: indexing` when the wait ended: nothing was sent."""
+
+    def __init__(self, why: str, fix: str):
+        super().__init__(why)
+        self.fix = fix
+
+
+def wait_ready(probe: dict[str, Any], send: Callable[[dict[str, Any]], Any], where: str,
+               say: Callable[[str], None], sleep: Callable[[float], None] = time.sleep,
+               clock: Callable[[], float] = time.time, wait_s: float | None = None,
+               every_s: float | None = None) -> tuple[Any, str | None, float]:
+    """Wait until the server ranks a search for this package. The signal is
+    the answer itself: after a load or a reload get_context answers
+    `retrieval: indexing` with nothing ranked, on a lexical server too, where
+    the index status route already reads ready. So `probe`, the first call
+    the check would send, is sent until its answer is ranked. It says what it
+    waits for, once. Past `wait_s` it raises NotReady: nothing was sent as a
+    measurement, so nothing is recorded. An answer that is an error of
+    another kind is not waited on: the check's own calls will say it.
+    Returns the probe's last answer as `ask` gives it, which the check keeps
+    as that call's answer: every call is still sent once."""
+    wait_s = READY_WAIT_S if wait_s is None else wait_s
+    every_s = READY_EVERY_S if every_s is None else every_s
+    started, told = clock(), False
+    while True:
+        payload, error, latency = ask(probe, send)
+        if not (isinstance(payload, dict) and payload.get("retrieval") == "indexing"):
+            if told:
+                say(f"retrieval on {where} is ready after {round(clock() - started)} s")
+            return payload, error, latency
+        if clock() - started >= wait_s:
+            raise NotReady(
+                f"retrieval on {where} still answered `indexing` after {wait_s} s"
+                + (f" ({payload.get('retrieval_reason')})" if payload.get("retrieval_reason") else "")
+                + ". No search was sent and nothing is recorded as measured.",
+                "see why the index is not built (the server's log; GET <publisher>/api/v0/status and its "
+                "loadErrors), reload the package if it needs it, then run the check again")
+        if not told:
+            told = True
+            say(f"waiting for retrieval on {where}: the server answers `indexing` (it builds the package's "
+                f"index after a load or a reload). Asking again every {every_s} s, for up to {wait_s} s")
+        sleep(every_s)
+
+
 def key_fields_in(item: dict[str, Any]) -> list[str]:
     """Every field of an item, of one of its targets or of one of its tries'
     calls, that is not a workload field: a golden that leaked in. Empty for a
@@ -166,13 +217,16 @@ def key_fields_in(item: dict[str, Any]) -> list[str]:
 
 def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str,
             send: Callable[[dict[str, Any]], Any], progress: Callable[[int, int], None] | None = None,
-            settings: dict[str, Any] | None = None) -> values.Measurement:
+            settings: dict[str, Any] | None = None, say: Callable[[str], None] | None = None,
+            sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.time
+            ) -> values.Measurement:
     """Send every call of every try of every item, once. An item's `request`
     is {"tries": [{"run", "calls": [arguments]}]} and its `event` {"tries":
     [{"run", "calls": [tool_call events]}]}, call for call. Its `latency_s`
     is the time of its calls together, and its `error` the first a call met.
     An item with nothing to send is recorded with an error and nothing sent,
-    so Score still sees it. Refuses an item that carries a key field: the
+    so Score still sees it. Before the first call it waits until the server
+    ranks a search (`wait_ready`), and raises NotReady when it never does. Refuses an item that carries a key field: the
     workload is built without them. The Measurement's settings are the scope
     a call without its own is sent with, and what the caller adds
     (`settings`, the timeout)."""
@@ -184,6 +238,12 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
     scope = {"environment": subject.environment, "package": subject.package}
     if subject.model_path:
         scope["model_path"] = subject.model_path
+    # Nothing is sent as a measurement until the server ranks a search (wait_ready).
+    probe = next((c for it in items for t in tries_of(it, scope) for c in t["calls"]), None)
+    first = None
+    if probe is not None:
+        first = wait_ready(probe, send, f"{subject.environment}/{subject.package}",
+                           say or (lambda line: print(f"# {line}", file=sys.stderr)), sleep, clock)
     started = ledger.now()
     out = []
     for n, it in enumerate(items, 1):
@@ -196,7 +256,9 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
         for k, t in enumerate(tries, 1):
             events = []
             for args in t["calls"]:
-                payload, error, latency = ask(args, send)
+                # The probe was this call: its answer is kept, so the call is sent once.
+                payload, error, latency = first if first is not None and args == probe else ask(args, send)
+                first = None
                 events.append(call_event(it["qid"], args, payload, error, sample=k))
                 first_error = first_error or error
                 total += latency

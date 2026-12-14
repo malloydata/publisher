@@ -61,8 +61,6 @@ class NoKeys(unittest.TestCase):
         self.assertEqual(measure_search.key_fields_in({**item, "context": case["context"]}), ["context.nextMessage"])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class SendsWhatTheAgentSent(unittest.TestCase):
@@ -79,3 +77,55 @@ class SendsWhatTheAgentSent(unittest.TestCase):
             {"target_type": "dimension", "search_text": "product category", "example_values": ["Jeans"]},
             {"target_type": "measure", "search_text": "revenue"},
             {"target_type": "dimension", "search_text": "brand"}])
+
+
+class WaitsForTheIndex(unittest.TestCase):
+    """Right after a load or a reload the server answers `retrieval: indexing` with nothing ranked. Sent
+    then, a check read every call as an error (live: 0 measured, 88 errors). So the check waits first."""
+    ITEM = {"qid": "q", "searchTargets": [{"target_type": "measure", "search_text": "revenue"}]}
+    GOOD = {"retrieval": "lexical", "sources": []}
+
+    def test_the_check_waits_while_the_server_answers_indexing_then_sends_every_call(self):
+        answers = [{"retrieval": "indexing"}, {"retrieval": "indexing"}, self.GOOD]
+        said, slept = [], []
+        m = measure_search.measure([self.ITEM], fixtures.SUBJECT, "wl-1", lambda args: answers.pop(0),
+                                   say=said.append, sleep=slept.append)
+        # Two answers said indexing. The third was ranked, and is kept as the call's answer: sent once.
+        self.assertEqual(([i["error"] for i in m.items], m.finished, answers), ([None], True, []))
+        self.assertEqual(slept, [measure_search.READY_EVERY_S] * 2)
+        self.assertEqual(len(said), 2)
+        self.assertIn("waiting for retrieval on e/p: the server answers `indexing`", said[0])
+        self.assertIn("retrieval on e/p is ready", said[1])
+
+    def test_past_the_bound_it_stops_and_nothing_is_measured(self):
+        clock = iter(range(0, 10_000, 100))
+        with self.assertRaises(measure_search.NotReady) as e:
+            measure_search.measure([self.ITEM], fixtures.SUBJECT, "wl-1", lambda args: {"retrieval": "indexing"},
+                                   say=lambda _: None, sleep=lambda _: None, clock=lambda: next(clock))
+        self.assertIn(f"still answered `indexing` after {measure_search.READY_WAIT_S} s", str(e.exception))
+        self.assertIn("No search was sent and nothing is recorded", str(e.exception))
+        self.assertIn("then run the check again", e.exception.fix)
+
+    def test_a_server_that_ranks_at_once_is_not_made_to_wait(self):
+        said = []
+        measure_search.measure([self.ITEM], fixtures.SUBJECT, "wl-1", lambda args: self.GOOD, say=said.append,
+                               sleep=lambda _: self.fail("it slept"))
+        self.assertEqual(said, [])
+
+    def test_a_call_that_errors_later_is_not_judged_and_is_counted(self):
+        from boxes import score_search
+        answers = [self.GOOD, {"retrieval": "indexing", "retrieval_reason": "a reload"}]
+        two = [self.ITEM, {**self.ITEM, "qid": "r"}]
+        m = measure_search.measure(two, fixtures.SUBJECT, "wl-1", lambda args: answers.pop(0), say=lambda _: None)
+        self.assertEqual([i["error"] for i in m.items], [None, "retrieval indexing mid-run (a reload)"])
+        self.assertEqual(measure_search.said(m.items), "1 measured, 0 skipped (no search targets), 1 errors")
+        self.assertFalse(m.finished)
+        # Not judged: an errored call is never read as "never returned".
+        route = {"qid": "r", "missing": [], "routes": [{"source": "s", "fields": ["revenue"], "state": "reproduces",
+                                                         "needs": ["measure:s:revenue"]}]}
+        v = score_search.verdict(m.items[1], {"qid": "r"}, route)
+        self.assertEqual(v["status"], "undecided")
+
+
+if __name__ == "__main__":
+    unittest.main()
