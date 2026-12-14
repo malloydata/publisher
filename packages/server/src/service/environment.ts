@@ -542,7 +542,7 @@ export function changedConnectionNames(
  * What makes two manifest binds the same bind: the manifest's location, the
  * version it binds, and a SHA-256 of every entry it holds as fetched, both
  * tiers, by source entity id (each entry whole: its table, destination,
- * freshness, contract, digests and build fields), and of the configuration
+ * `dataAsOf`, contract, digests and build fields), and of the configuration
  * of each storage destination those entries name, as the environment holds
  * it now. Any difference in any of them binds in full
  * ({@link Environment.bindManifest}).
