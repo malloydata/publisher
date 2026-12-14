@@ -1174,10 +1174,10 @@ the eligibility gate refuses logs `materialization.build.refused` with the refus
 it to the run's record, which holds the failure's or the refusal's message: the log carries only its
 code, since a driver's message can quote SQL or a value.
 
-A reclaim pass that dropped, kept or retained a table logs `materialization.reclaim.finished`
-(`info`; `warn` when a drop failed) with its `pass` (`failed_run`, `retired_runs`, `renamed`,
+A reclaim pass that dropped or kept a table logs `materialization.reclaim.finished`
+(`info`; `warn` when a drop failed) with its `pass` (`retired_runs`, `renamed`,
 `version_archived`, `owed`, `version_deleted`, `startup`, `swept`), the package and run it reclaimed for,
-and how many tables it `dropped`, `failed` to drop, `kept` and `retained`, and its `durationMs`. A
+and how many tables it `dropped`, `failed` to drop and `kept`, and its `durationMs`. A
 simulated materialization logs `materialization.simulation.finished` once per simulated build, with
 `environmentName`, `packageName`, the `tables` it predicted, how many reads it made (`read`), how
 many never answered (`unread`: they failed, or never started once its budget was spent), how many
@@ -1292,7 +1292,7 @@ source, model, table, destination, connection or query.
 | `publisher_extract_column_type_mismatch_total{stage,declared}` | Counter | Stored columns whose type does not serve as Malloy declares it: `stage` `build` with `declared` `cast_failed`, when an extract's build's cast to the declared type failed, failing the build. |
 | `publisher_extract_build_attribution_skipped_total{reason}` | Counter | Extract builds whose warehouse read ran unattributed while tagging was on: the read and the build succeeded, but the label in the warehouse's query history and the cost were lost. `reason`: `job_listing_unavailable`, `tag_failed`, `read_row_not_found`, `read_row_ambiguous`, `cost_query_failed`. |
 | `publisher_extract_refusals_total{reason}` | Counter | Queries an extract would answer, refused at serve time. `reason`: `awaiting_build`, `refused` (the extract's state, a 409; since 0.25.0 an extract past its freshness bound answers `SOURCE_REFUSED` instead, so `expired` is no longer emitted), `refinement`, `timezone` (what the query asked of the copy, a 400), or `catalog_unreadable` (the extract destination's catalog could not be read, a 503 `EXTRACT_CATALOG_UNREADABLE`). |
-| `publisher_source_refused_total{queryClass}` | Counter | Queries answered `409 SOURCE_REFUSED`: they read a source of a published version whose input fails its binding check ([inputs](inputs.md#5-serving-and-refusal)). `queryClass`: the query's class as its caller set it, `unknown` when none. |
+| `publisher_source_refused_total{queryClass}` | Counter | Queries answered `409 SOURCE_REFUSED` on the model's own path: they read a source of a published version whose input fails its binding check ([inputs](inputs.md#5-serving-and-refusal)), or a stored table whose `freshness.fallback` is `refuse` and that is expired, never built or withdrawn (`load-table-expired`, `load-table-unbuilt`, `load-table-withdrawn`). An extract's reader refused for its extract is not counted. `queryClass`: the query's class as its caller set it, `unknown` when none. |
 | `publisher_input_refused_handles` | Gauge | Inputs of the loaded published versions bound to the refusal provider: their sources answer `SOURCE_REFUSED`. Alert above 0. |
 | `publisher_input_check_duration_seconds{trigger}` | Histogram | How long a re-check of a version's inputs took (`trigger`: `recheck`). |
 | `publisher_input_check_incomplete_total` | Counter | Inputs a binding check could not fully read by its deadline, or whose read failed without saying the table is gone or not permitted (`load-check-incomplete`); each kept the verdict it had. |
