@@ -2856,7 +2856,8 @@ paths:
             it was not loaded, or the copy a bind naming another contract
             location loads in place of the one served, each counted from that
             load's own start; or the recompile the manifest needed of the copy
-            served, counted from when a package-load worker takes its job. The
+            served, counted from when a package-load worker takes its job (or,
+            for a rebind that compiles nothing, from its own start). The
             manifest row and the contract location are put back, and a copy
             loaded before keeps serving.
           content:

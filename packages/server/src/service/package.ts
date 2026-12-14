@@ -4992,8 +4992,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // load (a bind before that load commits), whose deadline bounds it and
       // which commits it.
       const ownLoad = packageLoadSignal() === undefined;
-      return withPackageLoadDeadline(this.packageName, () =>
-         this.reloadAllModelsBounded(entries, options, ownLoad),
+      // A rebind that compiles nothing dispatches no worker job, so no
+      // worker would start its clock: it counts from its own start.
+      const rebindOnly =
+         options.ifChanged === true &&
+         this.isCompiledFor(Package.compileKeyOf(entries));
+      return withPackageLoadDeadline(
+         this.packageName,
+         () => this.reloadAllModelsBounded(entries, options, ownLoad),
+         rebindOnly ? { startedAt: performance.now() } : {},
       );
    }
 

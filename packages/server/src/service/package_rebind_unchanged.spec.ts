@@ -23,6 +23,9 @@ import type { FreshnessManifest } from "./materialization/domain/types";
 import { GeneratedFiles } from "./materialization/text/generated_files";
 import type { Package } from "./package";
 import { contractFor } from "../test_helpers/contract_fixture";
+import { installSettings } from "../test_helpers/settings_env";
+import { PackageLoadTimeoutError } from "../errors";
+import { packageLoadSignal } from "./package_load_deadline";
 
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
@@ -148,6 +151,52 @@ describe("a rebind of the same manifest", () => {
       expect(pkg.getModel("m.malloy")!.servedCopySourceIDs()).toEqual(
          new Set([expect.stringContaining("summary@")]),
       );
+   });
+
+   it("bounds a rebind that compiles nothing by packageLoad.timeoutMs, from its start", async () => {
+      await pkg.reloadAllModels(manifest("summary_a"), { ifChanged: true });
+      const compiles = reloads.mock.calls.length;
+      // The same tables with other schemas: the bind moves, no compile runs,
+      // so no worker would start the load's clock.
+      const rebind = manifest("summary_a");
+      const [id] = Object.keys(rebind);
+      rebind[id] = {
+         ...rebind[id],
+         schema: [
+            { name: "a", type: "INTEGER" },
+            { name: "n", type: "INTEGER" },
+         ],
+      };
+      // A table read that stops only when the load is cancelled, as a
+      // statement the session broker cancels does.
+      const read = spyOn(
+         pkg.materialization(),
+         "readDatabaseColumns",
+      ).mockImplementation(
+         () =>
+            new Promise((_, reject) => {
+               const signal = packageLoadSignal();
+               signal?.addEventListener("abort", () => reject(signal.reason));
+            }),
+      );
+      const { restore } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "100" },
+      });
+      try {
+         const outcome = await Promise.race([
+            pkg.reloadAllModels(rebind, { ifChanged: true }).then(
+               () => "bound",
+               (error: unknown) => error,
+            ),
+            new Promise((r) => setTimeout(() => r("still running"), 2_000)),
+         ]);
+         expect(outcome).toBeInstanceOf(PackageLoadTimeoutError);
+         expect(read).toHaveBeenCalledTimes(1);
+         expect(reloads.mock.calls.length).toBe(compiles);
+      } finally {
+         restore();
+         read.mockRestore();
+      }
    });
 
    it("binds a host's manifest URI again with no recompile, unless a PATCH asks", async () => {

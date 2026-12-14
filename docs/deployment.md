@@ -203,7 +203,9 @@ of the package's location and the waits for the package's lock and for a package
 against it. A load nobody waits on (a boot load, a watch-mode recompile, a background retry, a
 manifest bind's recompile) counts from when a package-load worker takes its job, so a boot whose
 packages queue behind one worker loads every one of them however deep the queue. Until a worker takes
-its job, such a load's fetch and lock wait are not bounded. The first load of a published version is the exception: every request and query
+its job, such a load's fetch and lock wait are not bounded. A rebind that compiles nothing (a manifest
+naming the tables the models already compile over, with other schemas or freshness) takes no worker,
+so it counts from its own start. The first load of a published version is the exception: every request and query
 needing that version shares it, and it counts from its own start, so restoring its files and its waits
 for the files lock and for a worker count against it. A request that runs out of time waiting on it
 answers 504 and stops waiting; the shared load keeps its own deadline and, if it finishes, serves later
