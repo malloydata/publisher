@@ -44,15 +44,42 @@ export function unlessAborted<T>(
 }
 
 /**
- * Waits for every one of `tasks` to settle, then throws the first failure,
- * if any: a cancel rejects one task at once, and its caller removes the
- * staging tree, which a directory another task was still making would
- * otherwise outlive.
+ * Runs `task` for each of `items` as one group, waits for every task to
+ * settle, then throws the first failure, if any. The group's signal, which
+ * each task waits on its network calls with, aborts at the first failure as
+ * well as with `signal`: a sibling still transferring stops being waited on
+ * (an S3 request is aborted), so one object's failure is answered at once,
+ * not after the slowest download. Its filesystem work (a directory being
+ * made, a body being written) still settles first, since the caller then
+ * removes the staging tree, which that work would otherwise outlive.
  */
-export async function settledOrThrow(tasks: Promise<unknown>[]): Promise<void> {
-   const settled = await Promise.allSettled(tasks);
-   const failed = settled.find((s) => s.status === "rejected");
-   if (failed) throw (failed as PromiseRejectedResult).reason;
+export async function settledOrThrow<T>(
+   items: readonly T[],
+   signal: AbortSignal | undefined,
+   task: (item: T, groupSignal: AbortSignal) => Promise<unknown>,
+): Promise<void> {
+   const group = new AbortController();
+   const onAbort = () => group.abort(signal?.reason);
+   if (signal?.aborted) onAbort();
+   else signal?.addEventListener("abort", onAbort, { once: true });
+   let failure: { reason: unknown } | undefined;
+   try {
+      await Promise.allSettled(
+         items.map(async (item) => {
+            try {
+               await task(item, group.signal);
+            } catch (error) {
+               // The first failure is the group's answer; a sibling stopped
+               // by it rejects with it too.
+               failure ??= { reason: error };
+               group.abort(error);
+            }
+         }),
+      );
+   } finally {
+      signal?.removeEventListener("abort", onAbort);
+   }
+   if (failure) throw failure.reason;
 }
 
 /**

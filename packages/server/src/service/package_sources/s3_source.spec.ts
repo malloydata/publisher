@@ -174,10 +174,52 @@ describe("S3PackageSource cancellation", () => {
             signal: controller.signal,
          },
       );
-      expect(options).toEqual([
-         { abortSignal: controller.signal },
-         { abortSignal: controller.signal },
+      // The listing takes the load's signal; each object's request takes its
+      // group's, which aborts with the load's.
+      const [listing, object] = options as { abortSignal: AbortSignal }[];
+      expect(listing.abortSignal).toBe(controller.signal);
+      expect(object.abortSignal.aborted).toBe(false);
+   });
+
+   it("aborts every sibling request at the first object's failure, and answers it at once", async () => {
+      const failure = new Error("object read failed");
+      const siblings: AbortSignal[] = [];
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [
+                  { Key: "pkg/slow.malloy" },
+                  { Key: "pkg/bad.malloy" },
+               ],
+            }),
+            send: async (
+               command: { input: { Key: string } },
+               opts: { abortSignal: AbortSignal },
+            ) => {
+               if (command.input.Key === "pkg/bad.malloy") {
+                  await new Promise((r) => setTimeout(r, 10));
+                  throw failure;
+               }
+               // A transfer that ends only when its request is aborted.
+               siblings.push(opts.abortSignal);
+               return new Promise(() => {});
+            },
+         }) as unknown as S3;
+      // No load signal: a configured mount's fetch carries none.
+      const fetching = new S3PackageSource(s3).fetch(
+         "s3://bucket/pkg",
+         path.join(root, "pkg"),
+         { environmentName: "env", packageName: "pkg" },
+      );
+      const outcome = await Promise.race([
+         fetching.then(
+            () => "resolved",
+            (error: unknown) => error,
+         ),
+         new Promise((r) => setTimeout(() => r("still waiting"), 1_000)),
       ]);
+      expect(outcome).toBe(failure);
+      expect(siblings.map((signal) => signal.aborted)).toEqual([true]);
    });
 
    it("stops waiting on a request that ignores the abort (credentials still resolving)", async () => {

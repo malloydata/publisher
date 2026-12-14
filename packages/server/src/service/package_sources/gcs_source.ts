@@ -59,17 +59,17 @@ export class GcsPackageSource implements PackageSource {
                recursive: true,
             });
             await settledOrThrow(
-               files
-                  .filter((file) => !file.name.endsWith("/"))
-                  .map(async (file) => {
-                     // Not started once cancelled: only a download already
-                     // running is left to finish unwaited.
-                     signal?.throwIfAborted();
-                     return fs.promises.writeFile(
-                        archivePath,
-                        await unlessAborted(file.download(), signal),
-                     );
-                  }),
+               files.filter((file) => !file.name.endsWith("/")),
+               signal,
+               async (file, group) => {
+                  // Not started once cancelled: only a download already
+                  // running is left to finish unwaited.
+                  group.throwIfAborted();
+                  return fs.promises.writeFile(
+                     archivePath,
+                     await unlessAborted(file.download(), group),
+                  );
+               },
             );
          });
          logger.info(
@@ -82,35 +82,33 @@ export class GcsPackageSource implements PackageSource {
          force: true,
       });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
-      // Every file's task settles before a failure is answered: a cancel
-      // rejects one at once, and its caller removes the staging tree, which a
-      // directory another task was still making would otherwise outlive.
-      await settledOrThrow(
-         files.map(async (file) => {
-            // Strip a leading `/` (prefix without trailing slash), which
-            // `safeJoinUnderRoot` would reject as absolute.
-            const relativeFilePath = file.name
-               .replace(prefix, "")
-               .replace(/^\/+/, "");
-            const absoluteFilePath = safeJoinUnderRoot(
-               absoluteDirPath,
-               relativeFilePath,
-            );
-            if (file.name.endsWith("/")) {
-               return;
-            }
-            await fs.promises.mkdir(path.dirname(absoluteFilePath), {
-               recursive: true,
-            });
-            // Not started once cancelled: only a download already running is
-            // left to finish unwaited.
-            signal?.throwIfAborted();
-            return fs.promises.writeFile(
-               absoluteFilePath,
-               await unlessAborted(file.download(), signal),
-            );
-         }),
-      );
+      // Every file's directory work settles before a failure is answered,
+      // and the first failure stops the others' downloads being waited on
+      // (see settledOrThrow).
+      await settledOrThrow(files, signal, async (file, group) => {
+         // Strip a leading `/` (prefix without trailing slash), which
+         // `safeJoinUnderRoot` would reject as absolute.
+         const relativeFilePath = file.name
+            .replace(prefix, "")
+            .replace(/^\/+/, "");
+         const absoluteFilePath = safeJoinUnderRoot(
+            absoluteDirPath,
+            relativeFilePath,
+         );
+         if (file.name.endsWith("/")) {
+            return;
+         }
+         await fs.promises.mkdir(path.dirname(absoluteFilePath), {
+            recursive: true,
+         });
+         // Not started once cancelled: only a download already running is
+         // left to finish unwaited.
+         group.throwIfAborted();
+         return fs.promises.writeFile(
+            absoluteFilePath,
+            await unlessAborted(file.download(), group),
+         );
+      });
       logger.info(`Downloaded GCS directory ${gcsPath} to ${absoluteDirPath}`);
    }
 }
