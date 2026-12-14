@@ -77,17 +77,20 @@ export function probeProgram(
    const getSourceFile = host.getSourceFile.bind(host);
    const fileExists = host.fileExists.bind(host);
    const readFile = host.readFile.bind(host);
-   host.fileExists = (f) => f === file || fileExists(f);
-   host.readFile = (f) => (f === file ? text : readFile(f));
+   // TypeScript hands the host its own spelling of a path (forward slashes
+   // on Windows too), so the probe is matched by the file it resolves to.
+   const probe = path.resolve(file);
+   const isProbe = (f: string) => path.resolve(f) === probe;
+   host.fileExists = (f) => isProbe(f) || fileExists(f);
+   host.readFile = (f) => (isProbe(f) ? text : readFile(f));
    host.getSourceFile = (f, version, onError, create) =>
-      f === file
+      isProbe(f)
          ? ts.createSourceFile(f, text, version, true)
          : getSourceFile(f, version, onError, create);
    const program = ts.createProgram([file], options, host);
-   return {
-      checker: program.getTypeChecker(),
-      sourceFile: program.getSourceFile(file)!,
-   };
+   const sourceFile = program.getSourceFile(file);
+   if (!sourceFile) throw new Error(`the probe ${file} is not in its program`);
+   return { checker: program.getTypeChecker(), sourceFile };
 }
 
 /** `symbol`, through any import alias, to what it names. */
