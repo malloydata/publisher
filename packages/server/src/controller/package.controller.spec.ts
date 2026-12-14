@@ -1799,6 +1799,55 @@ describe("PackageController.dryRunPackage", () => {
       expect(seen[1].validate!(drifted)).toBeUndefined();
    });
 
+   it("places a version whose request carries a contractLocation without strictPublish, unless strict=true", async () => {
+      versioningOn();
+      const drifted = {
+         formatInvalidExplores: () => "",
+         formatInvalidPersistencePolicy: () => "",
+         formatLoadGateText: () => "",
+         getInputFindings: () => [
+            {
+               id: "f",
+               scope: "source",
+               cause: "origin",
+               code: "load-type-field-missing",
+               severity: "error",
+               message: "m",
+               why: "w",
+               phase: "load",
+               detectedAt: "t",
+            },
+         ],
+      };
+      const versions = versionsPublishing(drifted);
+      const environmentStore = fakeOf<PackageAdmin>({
+         publisherConfigIsFrozen: false,
+         getEnvironment: sinon.stub().resolves({
+            getVersionService: () => versions,
+         }),
+         addPackageToDatabase: sinon.stub().resolves(undefined),
+      });
+      const controller = new PackageController(
+         environmentStore,
+         testRetrieval(environmentStore),
+      );
+      const publish = { name: "pkg", location: "gs://bucket/pkg.zip" };
+      const placement = {
+         ...publish,
+         contractLocation: "gs://bucket/pkg/1.0.0/contract.json",
+      };
+      // A publish stays strict under strictPublish (on by default).
+      await expect(
+         controller.addPackage("env", publish as never),
+      ).rejects.toBeInstanceOf(InputsRefusedError);
+      // A placement of an accepted version degrades instead.
+      await controller.addPackage("env", placement as never);
+      // Unless the host asks for a strict load.
+      await expect(
+         controller.addPackage("env", placement as never, true),
+      ).rejects.toBeInstanceOf(InputsRefusedError);
+   });
+
    it("with versioning on, reads the tree's version and names it in the answer", async () => {
       versioningOn();
       const { controller, seen } = controllerWith(
