@@ -3851,7 +3851,7 @@ export class Environment {
                this.refreshStatusVersions(packageName),
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.transition(packageName, { type: "versionServing" });
-               this.scheduleRefusedRecheck(packageName, loaded);
+               this.reconcileRefusedRecheck(packageName, loaded);
                void this.settleSharedBindings(packageName, loaded);
                // The package's load failure, and the retrieval index (keyed
                // by package name), both belong to the version a request
@@ -3967,12 +3967,23 @@ export class Environment {
       packageName: string,
       versionId: string,
       trigger: "route" | "query" | "handles" | "timer",
+      /**
+       * The copy a timed re-check was scheduled for: if it is no longer the
+       * one served once the locks are held, the re-check loads nothing and
+       * rejects with {@link StaleRecheckError}.
+       */
+      scheduledFor?: Package,
    ): Promise<Package> {
       // One re-check of a version at a time: a second joins it.
       const key = versionInputsKey(packageName, versionId);
       const running = this.rechecks.get(key);
       if (running) return running;
-      const started = this.recheckVersionOnce(packageName, versionId, trigger);
+      const started = this.recheckVersionOnce(
+         packageName,
+         versionId,
+         trigger,
+         scheduledFor,
+      );
       this.rechecks.set(key, started);
       void started.then(
          () => this.rechecks.delete(key),
@@ -3985,6 +3996,7 @@ export class Environment {
       packageName: string,
       versionId: string,
       trigger: "route" | "query" | "handles" | "timer",
+      scheduledFor?: Package,
    ): Promise<Package> {
       const versions = this.versionService;
       if (!versions) {
@@ -3997,6 +4009,11 @@ export class Environment {
       const loaded = await this.withPackageLock(packageName, () =>
          versions.withVersionLock(packageName, versionId, async () => {
             const resident = versions.cache.peek(packageName, versionId);
+            // A timed re-check whose copy unloaded, or was replaced, while
+            // it waited for the locks: never load the version for it.
+            if (scheduledFor && resident !== scheduledFor) {
+               throw new StaleRecheckError(packageName, versionId);
+            }
             if (resident) {
                // Admitted before the new copy loads, so memory pressure
                // answers 503 with the copy still serving.
@@ -4030,7 +4047,7 @@ export class Environment {
                // copy replaced: its connections are released once the build
                // settles.
                if (beside) {
-                  return await versions.reloadBeside(
+                  const fresh = await versions.reloadBeside(
                      packageName,
                      versionId,
                      (previous) =>
@@ -4040,6 +4057,10 @@ export class Environment {
                            previous,
                         ),
                   );
+                  // The environment closed while it loaded: its copies were
+                  // released, and this one must not outlive it.
+                  if (this.closed) versions.cache.evict(packageName, versionId);
+                  return fresh;
                }
                const now = await versions.getLoaded(packageName, versionId);
                if (!now) {
@@ -4047,6 +4068,7 @@ export class Environment {
                      `Version ${versionId} of package ${packageName} is not published here.`,
                   );
                }
+               if (this.closed) versions.cache.evict(packageName, versionId);
                return now.loaded;
             } finally {
                this.recheckPrevious.delete(key);
@@ -4208,12 +4230,32 @@ export class Environment {
          // a re-check that failed leaves this copy serving, tried again later.
          this.refusedRecheckCarried.set(key, attempt);
          this.timedRechecksRunning++;
-         const running = this.recheckVersion(packageName, versionId, "timer");
+         const running = this.recheckVersion(
+            packageName,
+            versionId,
+            "timer",
+            served,
+         );
          void running.then(
-            () => this.timedRechecksRunning--,
+            (now) => {
+               this.timedRechecksRunning--;
+               // The copy it loaded keeps a timer while it still refuses,
+               // even if its served notice (which waits on reading
+               // `latest`) never comes.
+               if (
+                  now !== served &&
+                  this.versionService?.cache.peek(packageName, versionId) ===
+                     now
+               ) {
+                  this.reconcileRefusedRecheck(packageName, now);
+               }
+            },
             () => this.timedRechecksRunning--,
          );
          void running.catch((error) => {
+            // The copy it was scheduled for left service before the
+            // re-check reached it: nothing to re-check.
+            if (error instanceof StaleRecheckError) return;
             logger.warn(
                "A timed re-check of a version's refused inputs failed",
                {
@@ -4232,6 +4274,32 @@ export class Environment {
       }, delay);
       timer.unref?.();
       this.refusedRechecks.set(key, { copy, attempt, timer });
+   }
+
+   /**
+    * Start, keep or stop `loaded`'s timed re-check as its verdicts stand
+    * now, while it is the copy served: one holding a missing table's refusal
+    * keeps the timer it has, or gets one; one that holds none has its timer
+    * stopped.
+    */
+   private reconcileRefusedRecheck(packageName: string, loaded: Package): void {
+      const versionId = loaded.getVersionId();
+      if (versionId === undefined) return;
+      if (this.versionService?.cache.peek(packageName, versionId) !== loaded) {
+         return;
+      }
+      const entry = this.refusedRechecks.get(
+         versionInputsKey(packageName, versionId),
+      );
+      if (!holdsTableRefusal(loaded)) {
+         this.stopRefusedRecheck(packageName, versionId, loaded);
+         this.refusedRecheckCarried.delete(
+            versionInputsKey(packageName, versionId),
+         );
+         return;
+      }
+      if (entry && entry.copy.deref() === loaded) return;
+      this.scheduleRefusedRecheck(packageName, loaded);
    }
 
    /** Stop `loaded`'s timed re-check: it no longer serves. */
@@ -4400,6 +4468,9 @@ export class Environment {
       for (const target of targets) {
          if (target.applyRecordedVerdicts(verdicts, at)) appliedTo ??= target;
       }
+      // A refusal or heal the record set on the copy served starts or stops
+      // its timed re-check.
+      if (served) this.reconcileRefusedRecheck(packageName, served);
       // Kept for the content they were set on: the version's, or the one
       // its last load reached them for.
       const prior = this.lastVerdicts.get(key);
@@ -5242,6 +5313,8 @@ export class Environment {
                ) === loaded
             ) {
                keepVerdicts(verdicts);
+               // A refusal or heal in place starts or stops its timer.
+               this.reconcileRefusedRecheck(packageName, loaded);
             }
          });
          // A query the warehouse rejects (a column or table gone) checks the
@@ -9270,6 +9343,15 @@ export function refusedRecheckDelay(
  * binder refused, which a reload does not change.
  */
 const TABLE_REFUSAL_CODES = new Set(["load-table-missing"]);
+
+/** A timed re-check whose copy left service before it ran: it loads nothing. */
+class StaleRecheckError extends Error {
+   constructor(packageName: string, versionId: string) {
+      super(
+         `Version ${versionId} of package ${packageName} left service before its timed re-check ran.`,
+      );
+   }
+}
 
 /** Whether `loaded` holds a refusal a missing table made. */
 export function holdsTableRefusal(

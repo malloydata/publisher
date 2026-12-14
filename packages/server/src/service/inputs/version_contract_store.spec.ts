@@ -1445,9 +1445,14 @@ describe("what a version's binding check reports", () => {
       const after = await env.recheckVersion(PKG, "1.0.0", "route");
       await swapped;
       expect(after.refusedInputCount()).toBe(0);
-      expect(after.getInputFindings().map((f) => f.code)).not.toContain(
-         "load-table-missing",
-      );
+      // Checked in full from the confirming read: nothing missing, and
+      // nothing left unread.
+      const codes = after.getInputFindings().map((f) => f.code);
+      expect(codes).not.toContain("load-table-missing");
+      expect(codes).not.toContain("load-check-incomplete");
+      expect(after.inputsAnswer().inputs?.[0]).toMatchObject({
+         verdict: "bound",
+      });
    }, 60_000);
 
    /** `env` with its timed re-check of refused tables brought down to `ms`. */
@@ -1484,12 +1489,22 @@ describe("what a version's binding check reports", () => {
       expect(await until(() => recheck.mock.calls.length >= 1, 20_000)).toBe(
          true,
       );
-      expect(recheck.mock.calls[0]).toEqual([PKG, "1.0.0", "timer"]);
+      expect(recheck.mock.calls[0]?.slice(0, 3)).toEqual([
+         PKG,
+         "1.0.0",
+         "timer",
+      ]);
+      // That re-check finishes with the table still missing, still refused;
+      // only a later timed re-check can heal it.
+      const first = (await recheck.mock.results[0]?.value) as Package;
+      expect(first.refusedInputCount()).toBe(1);
+      const before = recheck.mock.calls.length;
       fs.renameSync(held, data);
       const served = () => env.getVersionService()!.cache.peek(PKG, "1.0.0");
       expect(
          await until(() => served()?.refusedInputCount() === 0, 30_000),
       ).toBe(true);
+      expect(recheck.mock.calls.length).toBeGreaterThan(before);
       expect(served()!.inputsAnswer().inputs?.[0]).toMatchObject({
          verdict: "bound",
          reason: "healed",
@@ -1499,6 +1514,109 @@ describe("what a version's binding check reports", () => {
       await new Promise((resolve) => setTimeout(resolve, 600));
       expect(recheck.mock.calls.length).toBe(calls);
    }, 60_000);
+
+   it("loads nothing for a timed re-check whose copy left service while it waited", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      const scheduled = await version(env, "1.0.0");
+      const versions = env.getVersionService()!;
+      versions.cache.evict(PKG, "1.0.0");
+      const failed = await env
+         .recheckVersion(PKG, "1.0.0", "timer", scheduled)
+         .catch((e: unknown) => e);
+      expect(failed).toBeInstanceOf(Error);
+      // Not loaded for the timer: only a request loads it.
+      expect(versions.cache.peek(PKG, "1.0.0")).toBeUndefined();
+   }, 60_000);
+
+   it("keeps a timer for a still-refused copy a timed re-check loaded when reading latest fails", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      fs.rmSync(path.join(envPath, PKG, "1.0.0", "data", "t.csv"));
+      const env = await newEnvironment();
+      quickRefusedRechecks(env, 3_600_000);
+      const refused = await version(env, "1.0.0");
+      expect(refused.refusedInputCount()).toBe(1);
+      const versions = env.getVersionService()!;
+      // The served notice of the copy the re-check loads never comes.
+      const latest = spyOn(
+         versions as unknown as { latestOf(p: string): Promise<string> },
+         "latestOf",
+      ).mockRejectedValue(new Error("registry unavailable"));
+      const recheck = spyOn(env, "recheckVersion");
+      try {
+         quickRefusedRechecks(env, 50);
+         (
+            env as unknown as {
+               scheduleRefusedRecheck(p: string, c: Package, b: boolean): void;
+            }
+         ).scheduleRefusedRecheck(PKG, refused, false);
+         expect(await until(() => recheck.mock.calls.length >= 1, 20_000)).toBe(
+            true,
+         );
+         const now = (await recheck.mock.results[0]?.value) as Package;
+         expect(now).not.toBe(refused);
+         expect(now.refusedInputCount()).toBe(1);
+         const timers = (
+            env as unknown as {
+               refusedRechecks: Map<string, { copy: WeakRef<Package> }>;
+            }
+         ).refusedRechecks;
+         expect(
+            await until(
+               () =>
+                  timers.get(JSON.stringify([PKG, "1.0.0"]))?.copy.deref() ===
+                  now,
+               5_000,
+            ),
+         ).toBe(true);
+      } finally {
+         latest.mockRestore();
+         quickRefusedRechecks(env, 3_600_000);
+      }
+   }, 60_000);
+
+   it.each([
+      ["beside the copy served", undefined],
+      [
+         "in place, with no room for a second copy",
+         {
+            isBackpressured: () => false,
+            getStatus: () => ({ rssBytes: 75, lowWaterBytes: 70 }),
+         },
+      ],
+   ])(
+      "never keeps a re-check's copy once its environment has closed (%s)",
+      async (_how, governor) => {
+         await publish(await newEnvironment(), csvSource("1.0.0"));
+         const env = await newEnvironment();
+         await version(env, "1.0.0");
+         env.setMemoryGovernor(
+            (governor ?? null) as unknown as Parameters<
+               Environment["setMemoryGovernor"]
+            >[0],
+         );
+         const versions = env.getVersionService()!;
+         const internals = versions as unknown as {
+            loadFromRegistry(p: string, v: string): Promise<Package>;
+         };
+         const original = internals.loadFromRegistry.bind(versions);
+         let closed = false;
+         spyOn(internals, "loadFromRegistry").mockImplementation(
+            async (p, v) => {
+               const fresh = await original(p, v);
+               // The environment is deleted while the first copy loads.
+               if (!closed) {
+                  closed = true;
+                  await env.closeAllConnections();
+               }
+               return fresh;
+            },
+         );
+         await env.recheckVersion(PKG, "1.0.0", "route").catch(() => undefined);
+         expect(versions.cache.peek(PKG, "1.0.0")).toBeUndefined();
+      },
+      60_000,
+   );
 
    it("spreads a timed re-check's delay by a fifth either way, backed off and capped", () => {
       expect(refusedRecheckDelay(0, 1000, 8000, () => 0)).toBe(800);
