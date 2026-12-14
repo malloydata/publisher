@@ -4962,9 +4962,17 @@ paths:
             table with this name in any place; the run `materializationId`
             names is the one a version or the package serves; or a loaded
             copy of any package in the environment is bound to a table with
-            this name, in a database or a storage destination; or the warehouse refused the drop because other
-            objects depend on the table (Postgres 2BP01). Delete or replace
-            that run, or those objects, first.
+            this name, in a database or a storage destination; or a registered
+            version on this server, loaded or not (an archived one included),
+            or an unversioned package's `manifestLocation`, binds a build
+            manifest that names it, as its bytes read now (or whose manifest
+            cannot be read, or changed while the drop was checked); or the
+            warehouse refused the drop because other objects depend on the
+            table (Postgres 2BP01). Delete or replace that run, archive,
+            delete or rebind that version, or remove those objects, first.
+            The body's `heldBy` names the holder when one package or version
+            holds it. Never retry it on another replica: the holder is on
+            this one.
           * 409 `TABLE_OWNED_ELSEWHERE`: the table carries another package's
             ownership mark, or the name is held by a view Publisher did not
             create or another package's view; or the warehouse refused the
@@ -5079,8 +5087,14 @@ paths:
           * 409 `TABLE_IN_USE`: a committed run of a loaded (not archived or deleted) version of the package, other than the one `materializationId` names, names the table, so the runs of archived versions in an incremental chain do not block the drop; the run `materializationId` names is the one a version or the package serves; or a loaded copy on this server of any package in the environment is bound to it, through its storage binding or
             through a bound manifest that names an extract generation on it
             (any generation on that table counts: an incremental generation
-            shares its base's table). Delete or replace that run, or rebind
-            that copy, first.
+            shares its base's table); or a registered, unarchived version on
+            this server, loaded or not, or an unversioned package's
+            `manifestLocation`, binds a build manifest that names it, as its
+            bytes read now (or whose manifest cannot be read, or changed
+            while the drop was checked). Delete or replace that run, or
+            archive, delete or rebind that version, first. The body's
+            `heldBy` names the holder when one package or version holds it.
+            Never retry it on another replica: the holder is on this one.
 
         A table that is already gone answers 204 when a run record of this
         package still records it in this destination, so a retried drop
@@ -13227,6 +13241,30 @@ components:
                 its ceiling, or the other lanes' floors are held. `statements`:
                 the database's statement cap. `login_rate`: the login token
                 bucket. `total`: this server's sessions across every database.
+        heldBy:
+          type: object
+          description: >-
+            With `reason: TABLE_IN_USE` from a table drop: what on this server
+            holds the table, when one package or version does. `packageName`,
+            and `versionId` for a version (absent for the package's
+            unversioned slot); `loaded`, whether a copy of it is in memory
+            here; `via`, how it holds the table: `run` (a committed run of it
+            names the table), `binding` (a loaded copy is bound to it) or
+            `manifest` (the build manifest it binds when it loads names it,
+            could not be read, or changed while the drop was checked). Absent
+            when nothing on this server is named, such as a refusal for
+            dependent objects.
+          required: [packageName, loaded, via]
+          properties:
+            packageName:
+              type: string
+            versionId:
+              type: string
+            loaded:
+              type: boolean
+            via:
+              type: string
+              enum: [run, binding, manifest]
         unbuiltReason:
           type: string
           description: >-
@@ -13580,10 +13618,13 @@ components:
             any version, names a table with that name (other than the run the
             caller named, unless that run is the one a version or the package
             serves); a loaded copy of any package in the environment, or any
-            loaded version of one, is bound to a table with that name; or the
-            warehouse refused the drop because other objects depend on the
-            table. Delete or replace that run, rebind that copy, or drop
-            those objects first.
+            loaded version of one, is bound to a table with that name; a
+            registered version, loaded or not, or an unversioned package
+            binds a build manifest that names it (or that cannot be read); or
+            the warehouse refused the drop because other objects depend on
+            the table. Delete or replace that run, archive, delete or rebind
+            that version or copy, or drop those objects first. `heldBy` names
+            the holder when one package or version holds it.
 
             CONTRACT_UNREADABLE, on a 400 from a placement (publish), a
             manifest bind or a reload that names a `contractLocation`, means

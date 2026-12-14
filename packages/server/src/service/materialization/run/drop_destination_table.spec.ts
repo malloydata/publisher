@@ -97,6 +97,12 @@ function drop(
          throw new Error("no destination in this harness");
       },
       getEnvironmentPath: () => options.lake?.environmentPath ?? "/tmp",
+      // No registered manifest (drop_registered_manifest.spec.ts has them).
+      registeredManifests: async () => [],
+      readRegisteredManifest: async () => ({
+         tableNameManifest: {},
+         extractEntries: {},
+      }),
    };
    const reclaimer = new Reclaimer({
       repository: () =>
@@ -164,6 +170,12 @@ describe("drop-storage-materialized-table's guards", () => {
       expect((error as MaterializedTableDropRefusedError).reason).toBe(
          "TABLE_IN_USE",
       );
+      expect((error as MaterializedTableDropRefusedError).heldBy).toEqual({
+         packageName: PKG,
+         versionId: "1.0.0",
+         loaded: false,
+         via: "run",
+      });
    });
 
    it("does not count the runs of an archived version", async () => {
@@ -191,6 +203,11 @@ describe("drop-storage-materialized-table's guards", () => {
          "TABLE_IN_USE",
       );
       expect(error.message).toContain("is bound to it");
+      expect((error as MaterializedTableDropRefusedError).heldBy).toEqual({
+         packageName: PKG,
+         loaded: true,
+         via: "binding",
+      });
    });
 
    it("refuses TABLE_IN_USE while a loaded copy's database binding names it, as every reclaim keeps it", async () => {
