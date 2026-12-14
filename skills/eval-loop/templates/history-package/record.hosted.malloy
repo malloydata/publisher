@@ -24,6 +24,11 @@ source: measurement_void is eval_data.table('opt.measurement_void') extend {
   primary_key: `key`
 }
 
+#(doc) Every stored run_copy row: one per workflow_run_id and run_id.
+source: run_copy is eval_data.table('opt.run_copy') extend {
+  primary_key: `key`
+}
+
 #(doc) Every stored answer_override row: one per run_id, qid and attempt.
 source: answer_override is eval_data.table('opt.answer_override') extend {
   primary_key: `key`

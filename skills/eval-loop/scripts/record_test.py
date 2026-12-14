@@ -7192,6 +7192,46 @@ class ResumeKeepsACandidatesBaseTest(ReopenTest):
         rounds = sorted((r["round"], r["result"]) for r in self.rows("opt_decision__") if r["candidate_id"] == f"{wf}_c2")
         self.assertEqual(rounds, [("0", "dropped"), ("1", "kept")])
 
+    def test_runs_judged_again_after_a_repair_are_still_the_ones_a_decision_reads(self):
+        """A golden was repaired, and the runs were judged again under it as copies. A resume that forgot the
+        copies would decide on the runs as first judged, under the golden that was wrong."""
+        wf = self.rejected()
+        self.R(*self.repair_argv("q1"))
+        self.R("candidate", "--reopen", f"{wf}_c1", "--why", self.WHY)
+        copies = {f"q-{wf}-1a": f"q-{wf}-1a-rp1", f"q-{wf}-1b": f"q-{wf}-1b-rp1",
+                  f"q-{wf}-2a": f"q-{wf}-2a-ro1", f"q-{wf}-2b": f"q-{wf}-2b-ro1"}
+        self.assertEqual(self.state()["rejudged"], copies)
+        self.assertEqual({r["run_id"]: r["copy_run_id"] for r in self.rows("opt_run_copy__")}, copies)
+        self.assertEqual({r["why"] for r in self.rows("opt_run_copy__")}, {"rejudged", "reopened"})
+        self.resume()
+        self.assertEqual(self.state()["rejudged"], copies)
+        self.fake.accept_rc = 0
+        self.R("decide")
+        self.assertEqual(self.accept_call(), {"--run": [f"q-{wf}-2a-ro1", f"q-{wf}-2b-ro1"],
+                                              "--baseline": [f"q-{wf}-1a-rp1", f"q-{wf}-1b-rp1"]})
+
+    def test_a_copy_that_is_not_on_this_machine_refuses_the_decision(self):
+        """On another machine the copy's folder is gone: the decision refuses, and never falls back to the
+        run as first judged."""
+        wf = self.rejected()
+        self.R(*self.repair_argv("q1"))
+        self.R("candidate", "--reopen", f"{wf}_c1", "--why", self.WHY)
+        for d in (self.work / "runs").glob("*-rp1"):
+            shutil.rmtree(d)
+        self.resume()
+        n = len([c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]])
+        self.assertIn(f"q-{wf}-1a-rp1", self.refused("decide"))
+        self.assertEqual(len([c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]]), n)
+
+    def test_a_record_with_no_copy_rows_reads_the_copies_from_their_folders_and_says_so(self):
+        wf = self.rejected()
+        self.R(*self.repair_argv("q1"))
+        for f in self.out.glob("opt_run_copy__*.csv"):
+            f.unlink()  # a run recorded before the copies were stored
+        self.resume()
+        self.assertEqual(self.state()["rejudged"], {f"q-{wf}-1a": f"q-{wf}-1a-rp1", f"q-{wf}-1b": f"q-{wf}-1b-rp1"})
+        self.assertIn("holds no row of the runs judged again", self.err)
+
     def test_a_round_of_reruns_half_done_goes_on_where_it_stopped(self):
         """R decide asked for a round of reruns and two were measured: a resume runs the four left, not six more."""
         self.baseline()
@@ -7743,6 +7783,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name("model_edit", cid), record.table_name("model_edit", "x" * 40)]
         names.append(record.table_name("set_audit", wf))
         names += [record.table_name("golden_pin", wf), record.table_name("golden_pin", f"{wf}_p99_r0a1b")]
+        names.append(record.table_name("run_copy", f"{wf}_cp99_r0a1b"))
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
         names.append(record.table_name("target", record.target_batch("e" * 128, "p" * 128, 9_999_999_999)))
         # The boxes name each batch by its value's id (boxes/store.py).

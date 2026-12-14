@@ -24,6 +24,11 @@ source: measurement_void is duckdb.table('rows/measurement_void.parquet') extend
   primary_key: `key`
 }
 
+#(doc) Every stored run_copy row: one per workflow_run_id and run_id.
+source: run_copy is duckdb.table('rows/run_copy.parquet') extend {
+  primary_key: `key`
+}
+
 #(doc) Every stored answer_override row: one per run_id, qid and attempt.
 source: answer_override is duckdb.table('rows/answer_override.parquet') extend {
   primary_key: `key`

@@ -14,6 +14,11 @@ source: golden_pins is golden_pin extend {
   primary_key: `key`
 }
 
+#(doc) Each run judged or answered again as a copy (R repair, R candidate --reopen): the run it replaces, the copy every comparison reads from then on, why, and for which questions. R begin --resume reads them back.
+source: run_copies is run_copy extend {
+  primary_key: `key`
+}
+
 #(doc) The questions each candidate aimed at (R candidate --targets).
 source: candidate_targets is candidate_target extend {
   primary_key: `key`

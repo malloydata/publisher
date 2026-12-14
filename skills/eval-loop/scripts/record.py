@@ -565,6 +565,17 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "measurement_void": (("run_id",), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("at", "timestamp", V), ("by", "varchar", V), ("why", "varchar", V)]),
+    # A run judged or answered again as a copy (R repair, R candidate
+    # --reopen): the run it replaces, the copy every comparison reads from
+    # then on, why it was made (COPY_WHY) and for which questions. The copy
+    # is a run folder, never a stored measurement, so only this row says it
+    # exists: a resume reads it back (st["rejudged"]), and a decision whose
+    # copy is not on this machine refuses instead of reading the run as it
+    # was first judged.
+    "run_copy": (("workflow_run_id", "run_id"), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
+        ("copy_run_id", "varchar", V), ("why", "varchar", ("cleared", "rejudged", "reopened", "reanswered")),
+        ("qids", "varchar", V), ("at", "timestamp", V)]),
     # A person's correction of one answer's verdict (`R override`). The
     # judge's answer row stays as it was; the history reads this outcome
     # over it, with `scorer` read as `person`.
@@ -3219,7 +3230,7 @@ def truthy(v) -> bool:
 
 # The tables resume reads, and the history package's source for each: the
 # model `history_model.py` writes, which only modelers can read.
-RESUME_TABLES = {"workflow": "workflows", "golden_pin": "golden_pins",
+RESUME_TABLES = {"workflow": "workflows", "golden_pin": "golden_pins", "run_copy": "run_copies",
                  "step": "steps", "measurement": "measurements", "check": "checks",
                  "candidate": "candidates", "candidate_run": "candidate_runs", "candidate_event": "candidate_events",
                  "decision": "decisions",
@@ -3437,6 +3448,7 @@ def resume(a) -> int:
         st["origin"] = {"check": n, "a": list(ck["a"]), "b": list(ck["b"]), "candidate": top.get("id", "")}
         st["baseline_check"], st["base_labels"] = n, list(ck["a"]) + list(ck["b"])
     rebuild_candidates(st, R, events)
+    restore_copies(a, st, R["run_copy"])
     # A confirm check measured before a later candidate's check confirms
     # nothing now: R candidate after it starts one again (cmd_candidate).
     last_cand = max((int(c.get("check") or 0) for c in st.cands().values()), default=0)
@@ -12593,7 +12605,7 @@ def clear_doubt(a, st: State, reason: str) -> int:
                 ev.write_text("\n".join(out) + "\n")
         m[lab] = new
         copied.append(new)
-    st["rejudged"] = m
+    map_copies(a, st, m, [qid])
     st["repair_rows"] = k
     st.setdefault("repairs", []).append({"qid": qid, "changed": "cleared", "reason": reason, "at": now(),
                                          "base_runs": len(copied)})
@@ -12710,6 +12722,44 @@ def rejudged(st: State, labels: list[str]) -> list[str]:
     return out
 
 
+# Why a run was copied, by the mark its copy's label ends with (COPY_OF).
+COPY_WHY = {"cl": "cleared", "rp": "rejudged", "ro": "reopened", "rq": "reanswered"}
+
+
+def map_copies(a, st: State, m: dict[str, str], qids: list[str]) -> None:
+    """Keep which copy replaces each run: in the state, where every comparison reads it (rejudged), and
+    as a `run_copy` row for each one new here, which is all the record holds of a copy."""
+    old = st.get("rejudged") or {}
+    fresh = {src: new for src, new in m.items() if old.get(src) != new}
+    st["rejudged"] = m
+    if not fresh:
+        return
+    k = int(st.get("copy_n") or 0) + 1
+    st["copy_n"] = k
+    write(a.out, "run_copy", f"{st.wf}_cp{k}{resumed_tag(st)}", [{
+        **base_row(st), "run_id": src, "copy_run_id": new, "qids": ",".join(qids), "at": now(),
+        "why": COPY_WHY.get((re.search(r"-(cl|rp|ro|rq)\d+$", new) or ["", ""])[1], "rejudged")}
+        for src, new in fresh.items()])
+
+
+def restore_copies(a, st: State, rows: list[dict]) -> None:
+    """Put back, on resume, which copy replaces each run (R repair, R candidate --reopen), from the run's
+    `run_copy` rows. A record with none, written before they were stored, is read from the copies' own
+    folders on this machine, by their names (COPY_OF), and says so."""
+    m = {r["run_id"]: r["copy_run_id"] for r in rows if r.get("run_id") and r.get("copy_run_id")}
+    if not m:
+        runs = workdir(a) / "runs"
+        here = sorted(d.name for d in runs.iterdir() if d.is_dir() and COPY_OF.match(d.name)
+                      and (RUN_LABEL.match(d.name) or {"wf": ""})["wf"] == st.wf) if runs.is_dir() else []
+        m = {re.sub(r"-(?:cl|rp|ro|rq)\d+$", "", lab): lab for lab in here}
+        if m:
+            print(f"# the record of workflow run {st.wf} holds no row of the runs judged again (it was written "
+                  f"before they were stored): {len(m)} cop{'y' if len(m) == 1 else 'ies'} read from the run "
+                  f"folders here instead. A copy made on another machine is not known.", file=sys.stderr)
+    if m:
+        st["rejudged"] = m
+
+
 def rejudge_runs(a, st: State, labels: list[str], qids: list[str], suffix: str) -> dict[str, tuple[int, int, int]]:
     """Copy each run (its latest judged copy) to <label>-<suffix> and judge
     it again on `qids` alone, under the set's keys now. Each copy judged is
@@ -12751,7 +12801,7 @@ def rejudge_runs(a, st: State, labels: list[str], qids: list[str], suffix: str) 
             t[1] += (v1.get(q) or {}).get("passed") is True
             t[2] += 1
         m[lab] = new
-    st["rejudged"] = m
+    map_copies(a, st, m, qids)
     st.save()
     if missing:
         print(f"# not judged again (not on this machine, or the judge failed): {', '.join(missing)}; those runs "
@@ -12843,7 +12893,7 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
             st.save()
             print(f"# the kept edits ({back['id']}) could not be served again after {qid}'s answers on the "
                   f"model before them: R measures nothing until they are", file=sys.stderr)
-    st["rejudged"] = m
+    map_copies(a, st, m, [qid])
     st.setdefault("repairs", []).append({"qid": qid, "changed": "question", "reason": reason, "at": now(),
                                          "base_runs": done})
     st.save()

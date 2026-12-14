@@ -163,7 +163,9 @@ restore_pins).
 
 What a resume reads of a candidate. An old decision that asked for reruns
 never stored the round it asked for (`rerun_plan_json` stays empty): a
-resume of a round half done asks R decide for the round again.
+resume of a round half done asks R decide for the round again. An old record
+holds no `run_copy` row either: a resume reads the copies judged again from
+their run folders, where they are on this machine.
 
 Other columns. A measurement with no status is complete, as the old reader
 read it; one box.py made, named by its id, gets that id as its measurement_id. A decision question or pooled Comparison item with no fail counts
