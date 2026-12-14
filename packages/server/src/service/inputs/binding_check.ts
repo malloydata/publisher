@@ -620,6 +620,30 @@ export function contractUnreadable(
 }
 
 /**
+ * `load-type-field-widened` for a stored table whose columns read now as a
+ * lossless widening of the types its build recorded: it holds every value
+ * it was built with, so it serves as built. A warning, as for an input.
+ */
+export function storedTableWidened(
+   tableName: string,
+   columns: readonly string[],
+   /** The source the table serves: the finding's subject, so each table's id is its own. */
+   sourceName?: string,
+): FindingDraft {
+   return {
+      scope: sourceName ? "source" : "package",
+      ...(sourceName ? { location: { sourceName } } : {}),
+      cause: "origin",
+      code: "load-type-field-widened",
+      severity: "warn",
+      message:
+         "A stored table of the version reads a column its build widened.",
+      why: "A column of a stored table reads now as a wider type than its build recorded; every value it held is still one it holds, so the table serves as built. Nothing is refused; the next build records the wider type.",
+      detail: { tableName, tableColumns: [...columns] },
+   } as FindingDraft;
+}
+
+/**
  * `load-input-type-unchecked` for a declared input whose type holds columns
  * the check cannot declare (docs/inputs.md, decided 2026-12-12): its contract
  * is refused, so the version runs unchecked. A warning, naming the input and

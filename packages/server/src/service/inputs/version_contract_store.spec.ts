@@ -1507,6 +1507,51 @@ describe("a contract this release cannot fully decode", () => {
    });
 });
 
+describe("a stored table a bind kept, widened", () => {
+   it("is reported as load-type-field-widened on /status, as an input's widening is", async () => {
+      const env = await newEnvironment();
+      const loaded = await publish(env, source("1.0.0"));
+      const widened = spyOn(
+         loaded.materialization(),
+         "widenedTables",
+      ).mockReturnValue([
+         {
+            sourceEntityId: "addr1",
+            tableName: "orders_t",
+            sourceName: "orders",
+            columns: ["id"],
+            detectedAt: "2026-12-01T00:00:00.000Z",
+         },
+         {
+            sourceEntityId: "addr2",
+            tableName: "items_t",
+            sourceName: "items",
+            columns: ["qty"],
+            detectedAt: "2026-12-01T00:00:00.000Z",
+         },
+      ]);
+      try {
+         const findings = loaded
+            .getInputFindings()
+            .filter((f) => f.code === "load-type-field-widened");
+         expect(findings[0]).toMatchObject({
+            severity: "warn",
+            location: { sourceName: "orders" },
+            detail: { tableName: "orders_t", tableColumns: ["id"] },
+            // Stamped when the bind found it, not when it is read.
+            detectedAt: "2026-12-01T00:00:00.000Z",
+         });
+         // One finding per table, each with its own id.
+         expect(new Set(findings.map((f) => f.id)).size).toBe(2);
+         expect(
+            env.inputFindingsForStatus()[0]?.findings.map((f) => f.code),
+         ).toContain("load-type-field-widened");
+      } finally {
+         widened.mockRestore();
+      }
+   });
+});
+
 describe("what a version's binding check reports", () => {
    /** A package over a CSV in its own folder, so a test can change its data. */
    function csvSource(version: string): string {

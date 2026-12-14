@@ -1122,7 +1122,13 @@ previous table as it was.
 Every bind (a run's commit, a manifest bind, a reload, a restart) reads each bound table and holds
 it to its contract with one comparator. A table whose recorded column is gone,
 holds another type or another collation, or whose source now declares another type than it was built for,
-is `incompatible`; one with no contract is `contract_missing`. Both are left out whole and answer
+is `incompatible`. A type is compared by the rule an input's binding check uses
+([inputs §4](inputs.md#4-the-binding-check)): one spelled another way (case, spacing, a synonym
+such as `INT8` for `BIGINT` or `character varying` for `text`) or losslessly widened (a wider
+integer or decimal, a longer text) holds as built, and a widening is reported as the warning
+`load-type-field-widened` on `/status` `inputFindings`, as an input's is. A collation is compared
+by case on Postgres, whose collation names are case sensitive, and without regard to case
+elsewhere. So a reader that spells a type or a collation another way never withdraws a table; one with no contract is `contract_missing`. Both are left out whole and answer
 live; neither is ever cast or narrowed into serving. Both are non-terminal, never a plan-time
 refusal: a rebuild fixes them, and a standalone run rebuilds such a table in full (an incremental
 source reseeds). Each verdict names the table generation it judged (`table`), so a host drops one

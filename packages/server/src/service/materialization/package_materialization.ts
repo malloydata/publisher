@@ -29,6 +29,7 @@
  */
 
 import { mkSourceID, parseSourceID } from "../source_identity";
+import type { WidenedTable } from "./serve/bind";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
@@ -567,6 +568,11 @@ export class PackageMaterialization {
     */
    boundTables(): BoundTables {
       return this.binding;
+   }
+
+   /** See {@link BindingLifecycle.widenedTables}. */
+   widenedTables(): readonly WidenedTable[] {
+      return this.binding.widenedTables();
    }
 
    /** See {@link BindingLifecycle.reportIncompatible}. */

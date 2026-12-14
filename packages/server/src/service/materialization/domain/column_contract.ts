@@ -34,6 +34,7 @@ import {
    type TableCollations,
 } from "./collation";
 import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
+import { losslessWidening } from "./lossless_widening";
 
 /** The contract shape this release writes and reads. */
 const CONTRACT_VERSION = 1;
@@ -591,15 +592,23 @@ interface ObservedTable {
 
 /** What {@link compatible} found. */
 type Compatibility =
-   | { ok: true }
+   | {
+        ok: true;
+        /**
+         * The columns read now as a lossless widening of the type recorded
+         * (`load-type-field-widened`): the table holds as built.
+         */
+        widened?: string[];
+     }
    | { ok: false; code: IncompatibleCode; columns: string[] };
 
 /**
  * Whether a stored table, as a bind reads it now, still matches the contract
  * its build recorded: the one comparator every drift trigger asks. A column
- * the contract records that is gone, holds another native type (case and
- * spacing aside), or, on an engine whose collations are read, another
- * collation, is incompatible; a column the table gained is not. So is a
+ * the contract records that is gone, holds a native type that neither spells
+ * the recorded one nor losslessly widens it ({@link holdsAsRecorded}), or,
+ * on an engine whose collations are read, another collation (case aside
+ * where the dialect's names ignore it), is incompatible; a column the table gained is not. So is a
  * destination whose session default collation is not the one the build
  * recorded (`defaultCollation`), which every string column declared with no
  * collation of its own compares under. The first of gone, retyped and
@@ -615,6 +624,7 @@ export function compatible(
    const gone: string[] = [];
    const retyped: string[] = [];
    const recollated: string[] = [];
+   const widened: string[] = [];
    for (const c of contract.columns) {
       const now = columnNamed(observed.columns, c.name);
       if (!now) {
@@ -624,16 +634,20 @@ export function compatible(
       const type = now.nativeType ?? now.type;
       if (
          type === undefined ||
-         spelledType(type, contract.dialect) !==
-            spelledType(c.nativeType, contract.dialect)
+         !holdsAsRecorded(c.nativeType, type, contract.dialect)
       ) {
          retyped.push(c.name);
          continue;
       }
+      if (widens(c.nativeType, type, contract.dialect)) widened.push(c.name);
       if (
          c.collation !== null &&
          observed.collations !== undefined &&
-         collationOf(observed.collations, now.name) !== c.collation
+         !sameCollation(
+            collationOf(observed.collations, now.name),
+            c.collation,
+            contract.dialect,
+         )
       ) {
          recollated.push(c.name);
       }
@@ -661,7 +675,65 @@ export function compatible(
          return { ok: false, code: "collation_changed", columns: underDefault };
       }
    }
-   return { ok: true };
+   return widened.length > 0 ? { ok: true, widened } : { ok: true };
+}
+
+/**
+ * Whether a column recorded as `recorded` and read now as `now` still holds
+ * every value it was built with, by the rule an input's check uses
+ * (`nativeChange`): the same type whatever its spelling (case, spacing, a
+ * synonym such as `INT4` for `INTEGER`), or a lossless widening of it. A
+ * reader that spells a type another way never withdraws the table.
+ */
+function holdsAsRecorded(
+   recorded: string,
+   now: string,
+   dialect: string | undefined,
+): boolean {
+   return (
+      spelledType(now, dialect) === spelledType(recorded, dialect) ||
+      losslessWidening(
+         committedNativeType(recorded, dialect),
+         committedNativeType(now, dialect),
+      )
+   );
+}
+
+/**
+ * Whether `now` is a wider type than `recorded`, not the same one spelled
+ * another way: a lossless widening that does not widen back.
+ */
+function widens(
+   recorded: string,
+   now: string,
+   dialect: string | undefined,
+): boolean {
+   if (spelledType(now, dialect) === spelledType(recorded, dialect)) {
+      return false;
+   }
+   const from = committedNativeType(recorded, dialect);
+   const to = committedNativeType(now, dialect);
+   return losslessWidening(from, to) && !losslessWidening(to, from);
+}
+
+/** Dialects whose collation names are told apart by case. */
+const CASE_SENSITIVE_COLLATION_DIALECTS = new Set(["postgres"]);
+
+/**
+ * Two collations alike: on a dialect whose collation names are case
+ * sensitive (Postgres, where `"en_US"` and `"en_us"` are two collations)
+ * exactly, elsewhere but for case.
+ */
+function sameCollation(
+   a: string | null,
+   b: string | null,
+   dialect: string | undefined,
+): boolean {
+   if (a === null || b === null) return a === b;
+   return dialect !== undefined &&
+      CASE_SENSITIVE_COLLATION_DIALECTS.has(dialect)
+      ? a === b
+      : a.toLowerCase() === b.toLowerCase();
 }
 
 /**

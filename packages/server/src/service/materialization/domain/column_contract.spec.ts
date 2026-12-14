@@ -228,7 +228,7 @@ describe("compatible: the one comparator", () => {
       expect(
          compatible(contract, {
             columns: [
-               { name: "id", nativeType: "numeric" },
+               { name: "id", nativeType: "integer" },
                { name: "name", nativeType: "integer" },
             ],
             collations,
@@ -246,6 +246,65 @@ describe("compatible: the one comparator", () => {
             },
          }),
       ).toEqual({ ok: false, code: "collation_changed", columns: ["name"] });
+   });
+
+   it("passes a type spelled another way, and a lossless widening, naming the columns it widened", () => {
+      // A synonym of bigint, and text read as varchar: the same types.
+      expect(
+         compatible(contract, {
+            columns: [
+               { name: "id", nativeType: "INT8" },
+               { name: "name", nativeType: "character varying" },
+            ],
+            collations,
+         }),
+      ).toEqual({ ok: true });
+      // A widening holds as built, and is named (load-type-field-widened).
+      expect(
+         compatible(contract, {
+            columns: [
+               { name: "id", nativeType: "numeric(38,0)" },
+               { name: "name", nativeType: "text" },
+            ],
+            collations,
+         }),
+      ).toEqual({ ok: true, widened: ["id"] });
+   });
+
+   it("compares a Postgres collation by case, and another dialect's without", () => {
+      expect(
+         compatible(contract, {
+            columns: [
+               { name: "id", nativeType: "bigint" },
+               { name: "name", nativeType: "text" },
+            ],
+            collations: {
+               byColumn: new Map([["name", "postgres:db|EN_US"]]),
+               otherwise: null,
+            },
+         }),
+      ).toEqual({ ok: false, code: "collation_changed", columns: ["name"] });
+      const duckdb = parseContract({
+         v: 1,
+         dialect: "duckdb",
+         columns: [
+            {
+               name: "name",
+               nativeType: "VARCHAR",
+               collation: "duckdb:nocase",
+               compare: "exact",
+            },
+         ],
+      })!;
+      expect(
+         compatible(duckdb, {
+            columns: [{ name: "name", nativeType: "VARCHAR" }],
+            collations: {
+               byColumn: new Map([["name", "duckdb:NOCASE"]]),
+               otherwise: null,
+            },
+         }),
+      ).toEqual({ ok: true });
    });
 
    it("does not judge collations its engine did not read", () => {

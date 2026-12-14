@@ -84,6 +84,7 @@ import {
    type ConnectionGuard,
    deriveDatabaseServeBindings,
    type IncompatibleTable,
+   type WidenedTable,
    type UnreadTable,
    persistStoredColumnsOf,
 } from "./serve/bind";
@@ -315,10 +316,13 @@ export class BindingLifecycle implements BoundTables {
       contractMissing: string[];
       /** Bound tables that no longer match their contract. */
       incompatible: IncompatibleTable[];
+      /** Bound tables kept whose columns read now as a lossless widening. */
+      widened: WidenedTable[];
    } = {
       unread: [],
       contractMissing: [],
       incompatible: [],
+      widened: [],
    };
    /** {@link contractVerdicts}, for the snapshot it was read from. */
    private contractVerdictsMemo:
@@ -777,6 +781,19 @@ export class BindingLifecycle implements BoundTables {
          ],
          contractMissing: observed.contractMissing,
          incompatible: observed.incompatible,
+         // Stamped when a bind first finds a table widened: a later
+         // snapshot that finds the same columns keeps the stamp.
+         widened: observed.widened.map((w) => {
+            const before = this.observedOutcome.widened.find(
+               (p) =>
+                  p.sourceEntityId === w.sourceEntityId &&
+                  p.columns.join("\u0000") === w.columns.join("\u0000"),
+            );
+            return {
+               ...w,
+               detectedAt: before?.detectedAt ?? new Date().toISOString(),
+            };
+         }),
       };
       const { addresses, binding: asOfBuild } = this.asOfBuildTables();
       // Every table held to its declarations alone: their window, fallback
@@ -1638,6 +1655,15 @@ export class BindingLifecycle implements BoundTables {
          }
       }
       return out;
+   }
+
+   /**
+    * The bound tables the last bind kept whose columns read now as a
+    * lossless widening of what their build recorded, reported as
+    * `load-type-field-widened` beside the version's input findings.
+    */
+   widenedTables(): readonly WidenedTable[] {
+      return this.observedOutcome.widened;
    }
 
    /**
