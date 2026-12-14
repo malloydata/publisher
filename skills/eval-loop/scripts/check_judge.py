@@ -250,9 +250,12 @@ def judge_sample(a: argparse.Namespace) -> int:
                                     for g in judged),
                      # The repeats landed on different outcomes.
                      "mixed": score_rules.mixed(judged)})
+        # A held-out question is named with whether the judge agreed with itself, never with a verdict:
+        # the conductor reads this output, and may not learn how a held-out question was answered.
         print(f"  {'changed' if rows[-1]['changed'] else 'same   '} {s['qid']:34s} "
-              f"recorded {s['recorded']} (confidence {s['confidence']}) "
-              f"got {'/'.join(str(g) for g in got)}  (judge spend so far ${cost:.2f})")
+              + ("held out: its verdicts are not shown" if ledger.is_held_out(c) else
+                 f"recorded {s['recorded']} (confidence {s['confidence']}) got {'/'.join(str(g) for g in got)}")
+              + f"  (judge spend so far ${cost:.2f})")
     errors = sum(r["errors"] for r in rows)
     # An answer every judgement of which failed tells nothing about the judge.
     rows_judged = [r for r in rows if r["errors"] < len(r["got"])]

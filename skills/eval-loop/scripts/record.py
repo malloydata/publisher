@@ -4856,7 +4856,7 @@ RUN_LABEL = re.compile(r"^q-(?P<wf>\d{12}_[0-9a-f]{6})-")
 COPY_OF = re.compile(r"^(?P<src>.+?)(?:-(?:cl|rp|ro|rq)\d+)+$")
 
 
-def paid_calls(run: pathlib.Path) -> list[tuple[str, tuple, float]]:
+def charged_calls(run: pathlib.Path) -> list[tuple[str, tuple, float]]:
     """Each paid call a run's events hold: ("answer" or "judge", what tells it from every other call, its
     dollars). An answer is told by its question, try, cost, tokens, turns and seconds; a judgement by its
     question, try, cost and the judge's own words. A copy of a run holds the same events, so its calls
@@ -4892,7 +4892,7 @@ def run_costs(run: pathlib.Path, counted: dict | None = None) -> tuple[float, fl
     root = m["src"] if m else run.name
     ans = judge = 0.0
     n = 0
-    for kind, mark, usd in paid_calls(run):
+    for kind, mark, usd in charged_calls(run):
         if counted is not None:
             by = counted.setdefault((kind, mark), set())
             if root in by or (m and by):

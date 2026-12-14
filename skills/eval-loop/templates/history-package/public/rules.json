@@ -533,7 +533,7 @@
   "statuses": {
    "copy": {
     "label": "found on a copy",
-    "words": "every field of one way to answer it came back, some only as the copy on a source built on that way's source, and the same query on that source gives the golden's value. It counts as found. The package publishes a source built on another published source, which is a finding about the package"
+    "words": "every field of one way to answer it came back, some only as the copy on a source built on that way's source, and the same query on that source gives the golden's value. It counts as found. The package publishes a source built on another published source: a finding about the package when it has no index.malloy, and its own choice when it has one"
    },
    "miss": {
     "label": "missed",
@@ -553,7 +553,7 @@
    },
    "undecided": {
     "label": "not judged",
-    "words": "the search failed, or nobody has written how to answer the question on this model, so search could not be judged"
+    "words": "the search failed, nobody has written how to answer the question on this model, or a field came back only on a source where the way to answer it could not be run, so search could not be judged"
    }
   }
  },

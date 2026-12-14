@@ -340,18 +340,24 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
         for need, cause, owner in keys]
 
 
-def lines(f: values.Finding) -> list[str]:
-    """A Finding in plain words, for box.py."""
+def lines(f: values.Finding, hidden: frozenset[str] | set[str] = frozenset()) -> list[str]:
+    """A Finding in plain words, for box.py. A question in `hidden` (a held-out one, when the conductor
+    reads this) is counted, and never named with its status, its searches or what came back."""
     head = f"{f.id}: {f.cause}: {f.need} ({len(f.items)} item(s); " \
            + (f"{f.code}, " if f.code else "") + f"owner {f.owner})"
     out = [head]
     for it in f.items:
+        if it["qid"] in hidden:
+            continue
         out.append(f"  {it['qid']} ({it['status']})")
         for s in it["searches"]:
             out.append(f"    {s['target_type']} \"{s['search_text']}\": first hits "
                        + (", ".join(s["first_hits"]) or "nothing"))
         if it["siblings"]:
             out.append(f"    on another source: {', '.join(it['siblings'])}")
+    held = sum(1 for it in f.items if it["qid"] in hidden)
+    if held:
+        out.append(f"  and {held} held-out question(s), not shown")
     for k, v in f.model.items():
         out.append(f"  {k.replace('_', ' ')}: {v}")
     return out

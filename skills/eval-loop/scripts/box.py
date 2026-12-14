@@ -325,9 +325,15 @@ def cmd_diagnose(a: argparse.Namespace) -> int:
                          fields=st.subject_fields(sc.subject_id))
     st.write_findings(sc.id, found)
     items = {i["qid"] for f in found for i in f.items}
-    print(f"diagnosed {sc.id}: {len(found)} finding(s) over {len(items)} item(s)")
+    # The conductor runs this (R show prints it as the way to read a search check's evidence), so a
+    # held-out question is counted and never named with its searches, its answer or how it was wrong
+    # (paid run 9, item 7). The Scorecard's Workload holds each question's split. A person reads those in the
+    # history app.
+    hidden = frozenset(i["qid"] for i in st.workload(sc.workload_id).items if ledger.is_held_out(i))
+    print(f"diagnosed {sc.id}: {len(found)} finding(s) over {len(items)} item(s)"
+          + (f", {len(items & hidden)} of them held out and not shown" if items & hidden else ""))
     for f in found:
-        print("\n".join(box.lines(f)))
+        print("\n".join(box.lines(f, hidden)))
     return 0
 
 

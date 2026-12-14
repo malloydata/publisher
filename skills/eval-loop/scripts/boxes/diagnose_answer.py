@@ -44,7 +44,11 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
                            failure_group=finding_group(code))]
 
 
-def lines(f: values.Finding) -> list[str]:
-    """A Finding in plain words, for box.py and R show."""
+def lines(f: values.Finding, hidden: frozenset[str] | set[str] = frozenset()) -> list[str]:
+    """A Finding in plain words, for box.py and R show. A question in `hidden` (a held-out one, when the
+    conductor reads this) is counted, and never named with why its route is stale: that names its route."""
+    held = sum(1 for i in f.items if i["qid"] in hidden)
     return [f"{f.id}: {f.cause} ({len(f.items)} question(s); {f.code}, owner {f.owner}, {f.failure_group})",
-            *[f"  {i['qid']}: {i.get('why') or 'a stored route is stale'}; fix: {FIX}" for i in f.items]]
+            *[f"  {i['qid']}: {i.get('why') or 'a stored route is stale'}; fix: {FIX}" for i in f.items
+              if i["qid"] not in hidden],
+            *([f"  and {held} held-out question(s), not shown"] if held else [])]

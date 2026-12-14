@@ -162,6 +162,26 @@ class JudgeSample(unittest.TestCase):
                          [("match", True, True), ("needs_human", True, False)])
         self.assertEqual(r["unstable"], 1)
 
+    def test_a_held_out_answer_is_named_without_its_verdicts(self):
+        # Paid run 9, item 7: the conductor reads this output, and may not learn how a held-out question
+        # was answered. The line still says whether the judge agreed with itself.
+        import contextlib
+        import io
+        from unittest import mock
+        (self.set / "cases.jsonl").write_text('{"qid": "q0", "split": "dev"}\n{"qid": "q1", "split": "holdout"}\n')
+        said = io.StringIO()
+        votes = {"q0": iter(["match", "match"]), "q1": iter(["no_match", "match"])}
+        with mock.patch.object(cj.score_answer, "run_judge", lambda c, *a: {"verdict": next(votes[c["qid"]])}), \
+                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
+            cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
+                     "--out", str(self.root / "r.json")])
+        lines = {x.split()[1]: x for x in said.getvalue().splitlines() if x.split()[:1] in (["same"], ["changed"])}
+        self.assertIn("recorded match (confidence 9) got match/match", lines["q0"])
+        self.assertIn("changed q1", lines["q1"])
+        self.assertIn("held out: its verdicts are not shown", lines["q1"])
+        self.assertNotIn("match", lines["q1"])
+
     def test_a_judge_named_on_the_line_wins(self):
         _, r, seen = self.check(["match"] * 4, "--judge-model", "opus")
         self.assertEqual(set(seen), {"opus"})

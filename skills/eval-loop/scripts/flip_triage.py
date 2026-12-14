@@ -233,6 +233,11 @@ def main(argv: list[str]) -> int:
             f.write(json.dumps({"kind": "flip", **r}) + "\n")
     print(cost_words(cost), file=sys.stderr)
     for r in rows:
+        # A held-out question is named as a flip and no more: the conductor reads this output, and may
+        # not learn how a held-out question was answered or why it flipped. R check reads the file.
+        if ledger.is_held_out(r):
+            print(f"{r['qid']:<48} {r['split'] or '':<8} held out: its verdicts and class are not shown")
+            continue
         print(f"{r['qid']:<48} {r['split'] or '':<8} {r['verdict_a'] or '-':>10} -> {r['verdict_b'] or '-':<10} "
               f"{r['class'] or 'unclassified':<19} {r['owner']}")
     print(f"Wrote {a.b / 'flips.jsonl'}.", file=sys.stderr)

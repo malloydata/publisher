@@ -2607,6 +2607,74 @@ class SearchFirstTest(Base):
     def answer_runs(self):
         return [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]
 
+    # ---- paid run 9, item 7: `box.py diagnose`, which R show prints as the way to read a search check's
+    # evidence, listed held-out questions with the searches their answerers sent and what came back.
+
+    SEALED = ("q0", "q3")   # q0 needs the region and q3 the city: search misses both
+
+    def sealed_run(self):
+        """A run on a set whose q0 and q3 are held out, through every command the workflow has the conductor
+        run up to the search phase. Returns {command: everything it printed}."""
+        import box
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {**c, "split": "holdout" if c["qid"] in self.SEALED else "dev", "patterns": ["by-region"]}) + "\n"
+            for c in cases))
+        self.fake.answers = {}
+        said = {}
+
+        def run(name, *argv):
+            rc, out = self.R(*argv)
+            said[name] = out + self.err
+        run("R begin", "begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        # A held-out question that fails on every try, and one that flips.
+        self.fake.verdicts[f"q-{wf}-1a"] = {**self.fake.default, "q3": "no_match"}
+        self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q3": "no_match", "q0": "no_match"}
+        run("R measure a", "measure"), run("R measure b", "measure"), run("R check", "check")
+        self.judged()
+        run("R show after the check", "show")
+        run("R measure --search", "measure", "--search")
+        run("R show in the search phase", "show")
+        run("R show --json", "show", "--json")
+        sc = self.state()["search"]["base"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            box.main(["diagnose", "--record", str(self.out), "--scorecard", sc])
+        said["box.py diagnose"] = out.getvalue()
+        run("R candidate", "candidate", "--targets", "q1", "--title", "t")
+        run("R show with a candidate", "show")
+        run("R reject", "reject", "--reason", "other")
+        run("R end", "end")
+        return said
+
+    def test_no_command_the_conductor_runs_prints_a_sealed_question_s_searches_or_answer(self):
+        said = self.sealed_run()
+        for name, text in said.items():
+            for q in self.SEALED:
+                # What its answerer searched for, in the fixture's words, and what it answered.
+                for secret in (f"total {q}", f"region {q}", f"city {q}", f"It is 7 for {q}"):
+                    self.assertNotIn(secret, text, f"{name} prints a sealed question's {secret!r}")
+        # The working questions' searches are still there to describe a field with.
+        self.assertIn("region q1", said["box.py diagnose"])
+        self.assertEqual(len(said), 13)   # every command above was read
+
+    def test_the_evidence_command_r_show_prints_names_no_sealed_question(self):
+        said = self.sealed_run()
+        shown = said["box.py diagnose"]
+        self.assertIn("q1 (miss)", shown)
+        for q in self.SEALED:
+            self.assertNotIn(q, shown)
+        # Each finding says how many held-out questions it also covers, and no more.
+        self.assertIn("and 1 held-out question(s), not shown", shown)
+        # R show names the command, and counts the held-out questions on a finding.
+        self.assertIn("box.py diagnose --record", said["R show in the search phase"])
+        self.assertIn("and 1 held out", said["R show in the search phase"])
+
+    def test_r_check_still_names_the_working_questions_on_a_failed_sealed_question_s_patterns(self):
+        said = self.sealed_run()
+        self.assertIn("held-out q3 failed (by-region): working questions on the same patterns: ", said["R check"])
+
     def test_r_measure_says_what_search_returned_as_the_record_reads_it(self):
         """Paid run 7, item 10: the run printed one search share and the app another, with no word on why. R
         measure now prints the record's, which R show and the app use, and says what the run's own counts."""
