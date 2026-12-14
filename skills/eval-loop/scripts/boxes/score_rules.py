@@ -646,9 +646,30 @@ NOT_CHECKABLE = "not_checkable"
 # No verdict, or one whose golden the judge says is wrong: outside the split
 # and outside the search totals.
 NOT_SCORED = "not_scored"
-# A question's status at the search check (boxes/score_search.py STATUSES and
-# undecided), as the history app names and explains it. Found is ready or
-# shaky, or found on a copy (boxes/search_loop.FOUND).
+# FOUND AND NOT FOUND, the one definition. A question's status at the search
+# check (boxes/score_search.py STATUSES and undecided) is found when search
+# returned every need of one route: ready, shaky (found behind a field it does
+# not need) or found on a copy. Every other status is not found: nothing to
+# find, missed, or not judged (undecided: it could not be checked). The search
+# keep rule (boxes/decide.py SEARCH_RULE), Compare's moves, the search loop's
+# account, the record's `found` column and the app read these two lists.
+SEARCH_FOUND = ("ready", "shaky", "copy")
+SEARCH_NOT_FOUND = ("nothing_to_find", "miss", "undecided")
+# Why a question search found before is not found with an edit, by the status
+# it has with the edit. `nothing_to_find` is given only when Golden's routes
+# for that side's model version name a definition the model lacks (`lacks`),
+# and routes belong to a question and a model version: so a question that
+# moves into it had its routes written again for the edited model, which lost
+# the definition, and one that moves out of it gained one. The rule reads
+# that from the status Score stored. It guesses nothing.
+SEARCH_LOSS_WORDS = {
+    "nothing_to_find": "nothing to find, the routes written for the edited model say it lacks a definition "
+                       "the question rests on",
+    "miss": "missed, a field it needs did not come back",
+    "undecided": "not judged, the search failed or the edited model has no routes yet or a field came back only "
+                 "where its route could not be checked",
+}
+# A question's status as the history app names and explains it.
 SEARCH_STATUS_WORDS = {
     "ready": {"label": "found", "words": "every field of one way to answer it came back on that way's source, "
                                         "and each search's first result was one of them"},

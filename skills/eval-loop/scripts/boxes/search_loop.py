@@ -4,7 +4,8 @@ The owner's decisions (the search-first design, "Decided"):
 
 - Stop on a budget, not a target share: up to `max_candidates` candidates
   tried, and stop early when `dropped_in_a_row` in a row are dropped.
-- An item is found when its status is `ready`, `shaky` or `copy` (FOUND).
+- An item is found when its status is `ready`, `shaky` or `copy`
+  (score_rules.SEARCH_FOUND, the one definition).
   `copy` is "found on a copy": the field came back on a source built on the
   route's source that gives the same answer (score_rules.route_search).
 - The bar: the share of working items search finds rose by at least
@@ -30,11 +31,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from boxes import loop_rules, values
+from boxes import loop_rules, score_rules, values
 
 import ledger  # noqa: E402
 
-FOUND = ("ready", "shaky", "copy")
 SETTINGS: dict[str, Any] = dict(loop_rules.SEARCH)
 NEXT_WORDS = {"go_on": "go on", "stop": "stop", "answer_check": "go to the answer check"}
 
@@ -50,7 +50,7 @@ def working(w: values.Workload) -> set[str]:
 
 
 def found(sc: values.Scorecard, work: set[str]) -> list[str]:
-    return [v["qid"] for v in sc.items if v["qid"] in work and v["status"] in FOUND]
+    return [v["qid"] for v in sc.items if v["qid"] in work and v["status"] in score_rules.SEARCH_FOUND]
 
 
 def share(sc: values.Scorecard, work: set[str]) -> dict[str, Any]:
@@ -158,7 +158,7 @@ def report(a: dict[str, Any], final: values.Scorecard, findings: list[values.Fin
             "found_before": a["before"], "found_after": a["after"], "gained": a["gained"], "lost": a["lost"],
             "loop": {"next": a["next"], "why": a["why"], "settings": a["settings"]},
             "candidates": tried,
-            "still_missed": [v["qid"] for v in final.items if v["status"] not in FOUND],
+            "still_missed": [v["qid"] for v in final.items if v["status"] not in score_rules.SEARCH_FOUND],
             "recommendations": recs}
 
 

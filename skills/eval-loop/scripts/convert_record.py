@@ -129,7 +129,7 @@ pointed at the new hash. Question ids are not changed: a qid is named in run
 folders, notes and commits this script does not own.
 
 What the history model used to work out in SQL, now stored where it is
-decided. A search verdict's `found` (search_loop.FOUND); a workload item's
+decided. A search verdict's `found` (score_rules.SEARCH_FOUND); a workload item's
 `split` and `working` (search_loop.is_working); a search check's item summary
 (measure_search.item_summary: the searches sent and the first fields that came
 back); each item a Finding names as a `finding_item` row; an answer verdict's
@@ -496,7 +496,7 @@ def fill_verdict(r: dict) -> None:
     answer verdict that was a near match, or whose status was `near`, is
     read again (from_near_match): no near outcome is stored."""
     if r.get("instrument") == measure_search.INSTRUMENT and r.get("found") in (None, ""):
-        r["found"] = r.get("status") in search_loop.FOUND
+        r["found"] = r.get("status") in score_rules.SEARCH_FOUND
     if r.get("instrument") == "answer":
         d = json.loads(r.get("detail_json") or "{}") or {}
         if d.get("verdict") == "near_match" or r.get("judge_verdict") == "near_match" or r.get("status") == "near":
@@ -663,7 +663,7 @@ def fill_search_values(tables: dict[str, list[dict]]) -> None:
         """The working items of a Scorecard, and those search found."""
         wid = (cards.get(sid) or {}).get("workload_id")
         mine = [v for v in verdicts.get(sid, []) if (work.get((wid, v.get("qid"))) or {}).get("working") not in (False, "false")]
-        return {v["qid"] for v in mine}, {v["qid"] for v in mine if v.get("status") in search_loop.FOUND}
+        return {v["qid"] for v in mine}, {v["qid"] for v in mine if v.get("status") in score_rules.SEARCH_FOUND}
 
     for d in rows("decision"):
         if d.get("instrument") != "search" or d.get("bar_reached") not in (None, ""):

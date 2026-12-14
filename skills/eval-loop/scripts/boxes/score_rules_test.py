@@ -433,7 +433,7 @@ class FoundOnACopy(unittest.TestCase):
     def test_the_status_has_its_words_and_counts_as_found(self):
         from boxes import score_search, search_loop
         self.assertEqual(R.SEARCH_STATUS_WORDS["copy"]["label"], "found on a copy")
-        self.assertIn("copy", search_loop.FOUND)
+        self.assertIn("copy", R.SEARCH_FOUND)
         self.assertEqual(score_search.STATUSES, ["ready", "shaky", "copy", "nothing_to_find", "miss"])
         self.assertIn("copy", R.ROUTE_SEARCH)
 

@@ -19,7 +19,7 @@ class Outcomes(unittest.TestCase):
         d = decide.decide(c, decide.SEARCH_RULE, ["a"], "cd-1")
         self.assertEqual(d.result, "kept")
         self.assertEqual(d.reason, "kept: every item judged on both sides or neither; no aimed item got "
-                                   "worse, and 1 of 1 improved: a; no item went from ready or shaky or copy to miss; "
+                                   "worse, and 1 of 1 improved: a; no item search found before is not found with it; "
                                    "recall exact held (0.750 -> 1.000)")
         self.assertEqual(d.lost, [])
 
@@ -29,7 +29,8 @@ class Outcomes(unittest.TestCase):
         d = decide.decide(c, decide.SEARCH_RULE, [], "cd-1")
         self.assertEqual(d.result, "dropped")
         self.assertEqual(d.reason, "dropped: no aimed items, so recall exact did not rise (0.833 -> 0.833); "
-                                   "1 item(s) went from ready or shaky or copy to miss; items lost (1): b")
+                                   "1 item(s) search found before not found with it: missed, a field it needs did not "
+                                   "come back: b; items lost (1): b")
         # Lost is a question search found before and misses now: ready to shaky is still found.
         self.assertEqual(d.lost, ["b"])
 
@@ -73,6 +74,88 @@ class AimedScores(unittest.TestCase):
         items = [("a", "miss", 0.5), ("b", "ready", 1.0)]
         d = decide.decide(comparison(items, items, 0.75, 0.75), decide.SEARCH_RULE, ["a"], "cd")
         self.assertEqual((d.result, d.reason), ("dropped", "dropped: no aimed item improved (1 aimed)"))
+
+
+class FoundItemLost(unittest.TestCase):
+    """The outside review of 2026-12-14, P2-b: the search rule kept an edit after a question went from
+    ready to nothing to find, with that question in its own lost list. A found question that is no longer
+    found is a loss, whatever it became (score_rules.SEARCH_FOUND, SEARCH_NOT_FOUND)."""
+
+    def lost(self, base, cand, aims=("a",), recalls=(0.5, 1.0)):
+        d = decide.decide(comparison(base, cand, *recalls), decide.SEARCH_RULE, list(aims), "cd")
+        return d, {x["name"]: x for x in d.conditions}["no_found_item_lost"]
+
+    def test_the_reviewers_case_ready_to_nothing_to_find_beside_miss_to_ready(self):
+        d, cond = self.lost([("a", "miss", 0.0), ("b", "ready", 1.0)], [("a", "ready", 1.0), ("b", "nothing_to_find", None)])
+        self.assertEqual((d.result, d.lost, cond["held"]), ("dropped", ["b"], False))
+        self.assertEqual(d.reason, "dropped: 1 item(s) search found before not found with it: nothing to find, "
+                                   "the routes written for the edited model say it lacks a definition the "
+                                   "question rests on: b; items lost (1): b")
+
+    def test_each_found_status_to_each_not_found_status_is_a_loss(self):
+        from boxes import score_rules
+        self.assertEqual((score_rules.SEARCH_FOUND, score_rules.SEARCH_NOT_FOUND),
+                         (("ready", "shaky", "copy"), ("nothing_to_find", "miss", "undecided")))
+        for was in score_rules.SEARCH_FOUND:
+            for now in score_rules.SEARCH_NOT_FOUND:
+                d, cond = self.lost([("a", "miss", 0.0), ("b", was, 1.0)], [("a", "ready", 1.0), ("b", now, None)])
+                self.assertIs(cond["held"], False, (was, now))
+                # A question that could not be checked with the edit leaves the decision undecided (the rule's
+                # first condition asks for it to be measured again), and the loss is still named.
+                self.assertEqual(d.result, "undecided" if now == "undecided" else "dropped", (was, now))
+        # Still found, in another way, is no loss.
+        d, cond = self.lost([("a", "miss", 0.0), ("b", "ready", 1.0)], [("a", "ready", 1.0), ("b", "copy", 1.0)])
+        self.assertEqual((d.result, cond["held"], cond["detail"]),
+                         ("kept", True, "no item search found before is not found with it"))
+
+    def test_a_question_the_candidate_did_not_measure_is_not_found(self):
+        d, cond = self.lost([("a", "miss", 0.0), ("b", "ready", 1.0)], [("a", "ready", 1.0)])
+        self.assertEqual((d.result, cond["held"]), ("undecided", False))
+        self.assertIn("not judged, the search failed or the edited model has no routes yet or a field came back "
+                      "only where its route could not be checked: b", cond["detail"])
+
+    def test_the_words_say_why_each_was_lost(self):
+        d, cond = self.lost([("a", "miss", 0.0), ("b", "ready", 1.0), ("c", "shaky", 1.0)],
+                            [("a", "ready", 1.0), ("b", "miss", 0.5), ("c", "nothing_to_find", None)])
+        self.assertEqual(cond["detail"], "2 item(s) search found before not found with it: nothing to find, the "
+                                         "routes written for the edited model say it lacks a definition the "
+                                         "question rests on: c; missed, a field it needs did not come back: b")
+
+
+class RoutesRewritten(unittest.TestCase):
+    """A question's status is `nothing_to_find` only when Golden's routes for that side's model version name
+    a definition the model lacks (score_rules.lacks). So a move into or out of it is a change of the routes,
+    which the rule reads from the status, with no guess."""
+
+    def decide(self, base, cand, aims, recalls=(0.5, 0.5)):
+        return decide.decide(comparison(base, cand, *recalls), decide.SEARCH_RULE, aims, "cd")
+
+    def test_the_model_gained_a_definition_and_search_finds_it_is_a_gain(self):
+        d = self.decide([("a", "nothing_to_find", None), ("b", "ready", 1.0)], [("a", "ready", 1.0), ("b", "ready", 1.0)],
+                        ["a"], (1.0, 1.0))
+        self.assertEqual((d.result, d.conditions[1]["detail"]),
+                         ("kept", "no aimed item got worse, and 1 of 1 improved: a"))
+
+    def test_the_model_gained_a_definition_search_does_not_find_yet_is_not_worse(self):
+        # Nothing to find ranked above a miss, so an edit that defined the term read "aimed items got worse".
+        d = self.decide([("a", "nothing_to_find", None)], [("a", "miss", 0.5)], ["a"])
+        self.assertEqual((d.result, d.conditions[1]["detail"]),
+                         ("dropped", "no aimed item improved (1 aimed); not found before or with it, and what "
+                                     "there is to find changed with the model: a (nothing_to_find -> miss)"))
+
+    def test_the_model_lost_a_definition_of_a_missed_question_is_no_improvement(self):
+        # A miss that became nothing to find read as an aimed item that improved: taking the definition
+        # away is no gain.
+        d = self.decide([("a", "miss", 0.5), ("b", "ready", 1.0)], [("a", "nothing_to_find", None), ("b", "ready", 1.0)],
+                        ["a"], (0.75, 1.0))
+        self.assertEqual((d.result, d.conditions[1]["held"], d.lost), ("dropped", False, []))
+        self.assertIn("what there is to find changed with the model: a (miss -> nothing_to_find)",
+                      d.conditions[1]["detail"])
+
+    def test_the_model_lost_a_definition_of_a_found_question_is_a_loss(self):
+        d = self.decide([("a", "ready", 1.0)], [("a", "nothing_to_find", None)], ["a"])
+        self.assertEqual((d.result, d.lost), ("dropped", ["a"]))
+        self.assertIn("the routes written for the edited model say it lacks a definition", d.reason)
 
 
 if __name__ == "__main__":

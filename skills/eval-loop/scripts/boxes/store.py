@@ -20,7 +20,7 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import instruments, keep_answer, measure_replay, measure_search, propose_rules, search_loop, values
+from boxes import instruments, keep_answer, measure_replay, measure_search, propose_rules, score_rules, search_loop, values
 from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
@@ -323,7 +323,7 @@ class Store:
             "flags": ",".join(f for f in FLAGS if v.get(f)), "item_sha": v.get("item_sha"),
             "golden_sha": v.get("golden_sha"),
             "detail_json": j({k: x for k, x in inst.detail_out(v).items() if k not in VERDICT_COLUMNS}),
-            "found": v["status"] in search_loop.FOUND if sc.instrument == measure_search.INSTRUMENT else None,
+            "found": v["status"] in score_rules.SEARCH_FOUND if sc.instrument == measure_search.INSTRUMENT else None,
             **inst.columns(v)}
             for n, v in enumerate(sc.items, 1)])
         for table, rows in inst.extra_rows(sc).items():

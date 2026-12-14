@@ -218,7 +218,6 @@ def keep_rule(a: Any) -> dict[str, Any]:
 
 
 def _spec():
-    from boxes import search_loop
     from boxes.instruments import Instrument, by_status
     return Instrument(
         name=INSTRUMENT, loop="quality", statuses=tuple(STATUSES), measure=measure_cli, live=True,
@@ -227,10 +226,10 @@ def _spec():
         context_of=lambda sc, w: {"set": w.set_dir, "routes_id": sc.routes_id}, score=score_cli, line=line,
         headline=("exact recall", "recall_exact"), keep_rule=keep_rule,
         rest_totals=lambda vs, t: totals(vs), extra_rows=need_rows, diagnose="boxes.diagnose_search",
-        # Found is ready, shaky or found on a copy (search_loop.FOUND), and a question gained or lost is one
-        # that became found or stopped being found: the words of a search decision agree with the statuses.
-        found=search_loop.FOUND,
-        readings={"found": by_status(search_loop.FOUND, ("miss",))})
+        # Found is ready, shaky or found on a copy (score_rules.SEARCH_FOUND), and a question gained or lost
+        # is one that became found or stopped being found: the words of a search decision agree with the statuses.
+        found=score_rules.SEARCH_FOUND,
+        readings={"found": by_status(score_rules.SEARCH_FOUND, ("miss",))})
 
 
 SPEC = _spec()

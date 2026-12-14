@@ -243,7 +243,7 @@ ENTITY_NEEDS = """select n.target, n.qid, n.entity, coalesce(f.kind, n.kind) as 
 # of every quality number (measurements.malloy measurement_named); these read them on their own.
 #
 # Each search Scorecard with its found share: `ready`, `shaky` or `copy`
-# (found on a copy) is found (boxes/search_loop.FOUND), over every item and
+# (found on a copy) is found (boxes/score_rules.SEARCH_FOUND), over every item and
 # over the working items, the ones not held out (a workload item's split).
 # A Scorecard has no column for the items found on a copy: they are counted
 # from its verdicts.

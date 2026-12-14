@@ -142,8 +142,13 @@ counts in `items`. `recall_exact` is the share of the closest route's needs retu
 The keep rule is `decide.SEARCH_RULE`, written as data: every item is judged on
 both sides or neither (else the decision is undecided); no aimed item got
 worse and at least one improved, as Compare moved them (with none named,
-exact recall rises); no `ready`, `shaky` or `copy` item becomes a `miss`; and exact
-recall does not fall. An aimed item that stays the same, because it needs a
+exact recall rises); no found item stops being found; and exact
+recall does not fall. Found is `ready`, `shaky` or `copy`, and every other status is not found
+(`score_rules.SEARCH_FOUND`, `SEARCH_NOT_FOUND`). So a found item that has nothing to find with the
+edit is lost, like one that is missed. A status of `nothing_to_find` comes only from the routes
+written for that model version, so the decision says that the edited model lost a definition. An item
+that is missed on one side and has nothing to find on the other is neither better nor worse. An aimed
+item that stays the same, because it needs a
 second field the candidate did not address, does not block a real gain.
 
 The same Measure and Score also run on an answer candidate's edit before its

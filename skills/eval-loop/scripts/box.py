@@ -68,7 +68,7 @@ from boxes import compare as compare_box  # noqa: E402
 from boxes import finish as finish_box  # noqa: E402
 from boxes import redo as redo_box  # noqa: E402
 from boxes import decide as decide_box  # noqa: E402
-from boxes import decide_rules, instruments, pin, values  # noqa: E402
+from boxes import decide_rules, instruments, pin, score_rules, values  # noqa: E402
 from boxes import pin_replay, score_answer, score_search, score_simulation  # noqa: E402
 from boxes import search_loop  # noqa: E402
 from boxes.store import Store  # noqa: E402
@@ -432,7 +432,7 @@ def cmd_report(a: argparse.Namespace) -> int:
     st = store_for(a)
     acc, final = loop_state(a, st)
     found = st.findings(final.id)
-    if not found and any(v["status"] not in search_loop.FOUND for v in final.items):
+    if not found and any(v["status"] not in score_rules.SEARCH_FOUND for v in final.items):
         print(f"Refused: scorecard {final.id} has no Findings stored, so what is still missed cannot be reported.\n"
               f"Fix: python3 box.py diagnose --record {a.record} --scorecard {final.id}")
         return 1

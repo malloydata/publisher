@@ -15,7 +15,11 @@ one of the checks below, which read only the comparison:
                 How an item moved is Compare's: its status first, then its
                 score. With no aimed items, the `otherwise` total check
                 applies instead.
-  no_move       no item moved from a status in `from` to one in `to`.
+  no_move       no item moved from a status in `from` to one in `to`. An
+                item the candidate does not hold has the status `unjudged`
+                names, when the condition names one. `said` gives the words
+                for held and failed, and `why` the reason for each status an
+                item moved to; the detail names each item under its reason.
   total         a total compared base to candidate: `rose` (higher) or
                 `held` (not lower).
   answer_keep   one of accept.py's rules for the answer run, read from a
@@ -61,19 +65,33 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
-from boxes import values
+from boxes import score_rules, values
 from boxes.compare import moves
 from boxes import decide_rules, keep_answer
 from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_replay used to import it here)
 
+# The search check's keep rule. Its version is stored with each decision. 2: a
+# question search found before that is not found with the edit is lost,
+# whatever it became (missed, nothing to find, or not judged): the rule reads
+# found and not found from their one definition (score_rules.SEARCH_FOUND,
+# SEARCH_NOT_FOUND). Before, only a move to `miss` counted, so an edit that
+# took a definition away from a found question could be kept. And a question
+# not found on either side whose status changed (nothing to find and missed)
+# is neither better nor worse (compare.score_move).
+SEARCH_RULE_VERSION = 2
 SEARCH_RULE: dict[str, Any] = {
     "name": "search_check_keep",
     "instrument": "search",
+    "version": SEARCH_RULE_VERSION,
     "conditions": [
         {"name": "every_item_judged", "check": "all_judged", "required": True},
         {"name": "aimed_items_improve", "check": "aimed_scores",
          "otherwise": {"total": "recall_exact", "op": "rose"}},
-        {"name": "no_found_item_lost", "check": "no_move", "from": ["ready", "shaky", "copy"], "to": ["miss"]},
+        {"name": "no_found_item_lost", "check": "no_move", "from": list(score_rules.SEARCH_FOUND),
+         "to": list(score_rules.SEARCH_NOT_FOUND), "unjudged": "undecided",
+         "said": {"held": "no item search found before is not found with it",
+                  "failed": "item(s) search found before not found with it"},
+         "why": dict(score_rules.SEARCH_LOSS_WORDS)},
         {"name": "exact_recall_holds", "check": "total", "total": "recall_exact", "op": "held"},
     ],
 }
@@ -110,7 +128,18 @@ def scored_move(c: values.Comparison, i: dict[str, Any]) -> str:
     if i.get("base_status") not in order or i.get("candidate_status") not in order:
         return "same"
     return compare.score_move({"status": i["base_status"], "score": i.get("base_score")},
-                              {"status": i["candidate_status"], "score": i.get("candidate_score")}, order)
+                              {"status": i["candidate_status"], "score": i.get("candidate_score")}, order,
+                              instruments.get(c.instrument).found)
+
+
+def rerouted(c: values.Comparison, i: dict[str, Any]) -> bool:
+    """An item not found on either side whose status changed (compare.score_move's `found` case): what
+    there is to find changed with the model, so it is neither better nor worse."""
+    from boxes import instruments
+    spec = instruments.get(c.instrument)
+    a, b = i.get("base_status"), i.get("candidate_status")
+    return bool(spec.found) and a in spec.statuses and b in spec.statuses and a != b \
+        and a not in spec.found and b not in spec.found
 
 
 def no_aims(cond: dict[str, Any], c: values.Comparison, aside: list[str]) -> tuple[bool | None, str]:
@@ -150,25 +179,34 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
                 f"{fmt(i['candidate_score'])})"
                 for q in aims if q not in unread for i in [by[q]] if way[q] == "lost"]
         rose = [q for q in aims if q not in unread and way[q] == "gained"]
+        changed = [f"{q} ({by[q]['base_status']} -> {by[q]['candidate_status']})"
+                   for q in aims if q not in unread and rerouted(c, by[q])]
+        said = (f"; not found before or with it, and what there is to find changed with the model: "
+                f"{', '.join(changed)}" if changed else "")
         if fell:
             return False, f"aimed items got worse: {', '.join(fell)}"
         if unread:
             return None, f"aimed items not judged on both sides: {', '.join(unread)}"
         if not rose:
-            return False, f"no aimed item improved ({len(aims)} aimed)"
-        return True, f"no aimed item got worse, and {len(rose)} of {len(aims)} improved: {', '.join(rose)}"
+            return False, f"no aimed item improved ({len(aims)} aimed){said}"
+        return True, f"no aimed item got worse, and {len(rose)} of {len(aims)} improved: {', '.join(rose)}{said}"
     if check == "all_judged":
         one = [i["qid"] for i in c.items if i["moved"] == "undecided"]
         if one:
             return None, f"{len(one)} item(s) judged on one side only: {', '.join(one)}; measure that side again"
         return True, "every item judged on both sides or neither"
     if check == "no_move":
-        hit = [i["qid"] for i in judged(c)
-               if i["base_status"] in cond["from"] and i["candidate_status"] in cond["to"]]
+        def now(i: dict[str, Any]) -> str | None:
+            return i["candidate_status"] or cond.get("unjudged")
+        hit = [i for i in judged(c) if i["base_status"] in cond["from"] and now(i) in cond["to"]]
         frm, to = " or ".join(cond["from"]), " or ".join(cond["to"])
+        said, why = cond.get("said") or {}, cond.get("why") or {}
         if hit:
-            return False, f"{len(hit)} item(s) went from {frm} to {to}"
-        return True, f"no item went from {frm} to {to}"
+            # Each item under the reason for the status it moved to, in the order `to` gives.
+            named = "; ".join(f"{why.get(s, s)}: {', '.join(i['qid'] for i in hit if now(i) == s)}"
+                              for s in cond["to"] if any(now(i) == s for i in hit))
+            return False, f"{len(hit)} {said.get('failed') or f'item(s) went from {frm} to {to}'}: {named}"
+        return True, said.get("held") or f"no item went from {frm} to {to}"
     if check == "total_above":
         x = c.candidate_totals.get(cond["total"])
         name = cond["total"].replace("_", " ")

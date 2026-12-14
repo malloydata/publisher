@@ -315,7 +315,7 @@ class OneHome(unittest.TestCase):
         self.assertEqual(s["bar"], {k: loop_rules.SEARCH[k] for k in ("gain_points", "gain_items")})
         self.assertEqual((s["max_candidates"], s["dropped_in_a_row"]),
                          (loop_rules.SEARCH["max_candidates"], loop_rules.SEARCH["dropped_in_a_row"]))
-        self.assertEqual(s["found"], list(search_loop.FOUND))
+        self.assertEqual(s["found"], list(score_rules.SEARCH_FOUND))
         self.assertEqual(s["statuses"], score_rules.SEARCH_STATUS_WORDS)
         # Where a candidate was settled: every condition the search rule can stop at, its own kept reason and
         # the one an answer check leaves on an edit kept at search, each a reason with words. A reason the

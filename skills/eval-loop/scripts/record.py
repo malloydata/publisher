@@ -1185,7 +1185,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("target", "varchar", V), ("instrument", "varchar", BOX_INSTRUMENTS), ("qid", "varchar", V),
         ("seq", "integer", V), ("status", "varchar", V), ("score", "double", V), ("flags", "varchar", V),
         ("item_sha", "varchar", V), ("golden_sha", "varchar", V), ("detail_json", "varchar", V),
-        # A search verdict: whether search found the item (boxes/search_loop.FOUND).
+        # A search verdict: whether search found the item (boxes/score_rules.SEARCH_FOUND).
         ("found", "boolean", V),
         # An answer verdict (boxes/score_answer.verdict_columns): its split,
         # the judge's verdict, outcome, reason, votes, scorer and cost, whether

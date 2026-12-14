@@ -277,7 +277,7 @@ REASONS: dict[str, tuple[str, str]] = {
     # quality, the free search check: the search rule's conditions (boxes/decide.py SEARCH_RULE)
     "every_item_judged": ("undecided", "search could not judge a question on both sides"),
     "aimed_items_improve": ("dropped", "search did not get better for the questions it was aimed at"),
-    "no_found_item_lost": ("dropped", "a question search found before was missed with it"),
+    "no_found_item_lost": ("dropped", "a question search found before was not found with it"),
     "exact_recall_holds": ("dropped", "search returned fewer of the fields the questions need under their own names"),
     "search_undecided": ("undecided", "the search check could not decide it"),
     # latency, dropped
@@ -590,11 +590,11 @@ def _search_rules() -> dict[str, Any]:
     search phase goes on while a search finding is open), its limits, which statuses count as found, and
     each status in words; the parts of a run the app names; and which reason codes the search check settles a
     candidate with, with the words for where a candidate was settled."""
-    from boxes import loop_rules, score_rules, search_loop  # here: loop_rules imports this module
+    from boxes import loop_rules, score_rules  # here: loop_rules imports this module
     return {"bar": {k: loop_rules.SEARCH[k] for k in ("gain_points", "gain_items")},
             "max_candidates": loop_rules.SEARCH["max_candidates"],
             "dropped_in_a_row": loop_rules.SEARCH["dropped_in_a_row"],
-            "found": list(search_loop.FOUND), "statuses": dict(score_rules.SEARCH_STATUS_WORDS),
+            "found": list(score_rules.SEARCH_FOUND), "statuses": dict(score_rules.SEARCH_STATUS_WORDS),
             "phases": {k: dict(v) for k, v in loop_rules.APP_PHASES.items()},
             "settled_at_search": list(SETTLED_AT_SEARCH), "settled": dict(SETTLED_WORDS)}
 

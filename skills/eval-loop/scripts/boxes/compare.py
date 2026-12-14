@@ -109,10 +109,19 @@ def moved(a: dict[str, Any] | None, b: dict[str, Any] | None, order: list[str],
     return score_move(a, b, order)
 
 
-def score_move(a: dict[str, Any], b: dict[str, Any], order: list[str] | tuple[str, ...]) -> str:
+def score_move(a: dict[str, Any], b: dict[str, Any], order: list[str] | tuple[str, ...],
+               found: tuple[str, ...] = ()) -> str:
     """gained, lost or same by status first and score second: a better status
-    is gained, and within one status a higher score is. Both sides judged."""
+    is gained, and within one status a higher score is. Both sides judged.
+    With `found` (the instrument's statuses that count as found), two
+    different statuses that are both not found are not ranked against each
+    other: the item is the same. For the search check that is a question with
+    nothing to find on one side and missed on the other. What there is to find
+    changed with the model (score_rules.SEARCH_LOSS_WORDS), so the question
+    is neither better nor worse, and its two scores are of different routes."""
     sa, sb = a["status"], b["status"]
+    if found and sa != sb and sa not in found and sb not in found:
+        return "same"
     ra, rb = order.index(sa), order.index(sb)
     if ra != rb:
         return "gained" if rb < ra else "lost"

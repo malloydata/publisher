@@ -391,7 +391,7 @@
   },
   "no_found_item_lost": {
    "result": "dropped",
-   "words": "a question search found before was missed with it"
+   "words": "a question search found before was not found with it"
   },
   "no_held_out_question_broke": {
    "result": "dropped",

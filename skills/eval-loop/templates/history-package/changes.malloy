@@ -306,7 +306,7 @@ source: candidate_status is candidate_as_stored extend {
       pick 'nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml' when orr.outcome_reason = 'reruns_not_served'
       pick 'search could not judge a question on both sides' when orr.outcome_reason = 'every_item_judged'
       pick 'search did not get better for the questions it was aimed at' when orr.outcome_reason = 'aimed_items_improve'
-      pick 'a question search found before was missed with it' when orr.outcome_reason = 'no_found_item_lost'
+      pick 'a question search found before was not found with it' when orr.outcome_reason = 'no_found_item_lost'
       pick 'search returned fewer of the fields the questions need under their own names' when orr.outcome_reason = 'exact_recall_holds'
       pick 'the search check could not decide it' when orr.outcome_reason = 'search_undecided'
       pick 'a call returned other rows with its tables' when orr.outcome_reason = 'rows_changed'
