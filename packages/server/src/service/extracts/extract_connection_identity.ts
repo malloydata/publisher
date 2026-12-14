@@ -70,8 +70,8 @@
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { toPublicConnection } from "../connection_public_view";
-import { databricksHostName, databricksSettingName } from "./databricks_names";
-import { snowflakeSettingName } from "./snowflake_table_path";
+import { TablePath } from "../quoting";
+import { databricksHostName } from "./databricks_names";
 import { trinoPathPrefix } from "./trino_session";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -229,8 +229,14 @@ function attachmentIdentity(a: AttachedDatabase): unknown {
          ? {
               snowflake: [
                  snowflakeAccountName(a.snowflakeConnection.account),
-                 snowflakeSettingName(a.snowflakeConnection.database),
-                 snowflakeSettingName(a.snowflakeConnection.schema),
+                 TablePath.settingName(
+                    a.snowflakeConnection.database,
+                    "snowflake",
+                 ),
+                 TablePath.settingName(
+                    a.snowflakeConnection.schema,
+                    "snowflake",
+                 ),
               ],
            }
          : {}),
@@ -388,8 +394,8 @@ function locatingFields(
          // `SALES`) name one extract, and `"sales"` (exact) another.
          const fields = {
             account: snowflakeAccountName(s?.account),
-            database: snowflakeSettingName(s?.database),
-            schema: snowflakeSettingName(s?.schema),
+            database: TablePath.settingName(s?.database, "snowflake"),
+            schema: TablePath.settingName(s?.schema, "snowflake"),
          };
          return (
             requires(
@@ -441,8 +447,8 @@ function locatingFields(
          // name one extract.
          const fields = {
             host: databricksHostName(d?.host),
-            catalog: databricksSettingName(d?.defaultCatalog),
-            schema: databricksSettingName(d?.defaultSchema),
+            catalog: TablePath.settingName(d?.defaultCatalog, "databricks"),
+            schema: TablePath.settingName(d?.defaultSchema, "databricks"),
          };
          return (
             requires({ host: fields.host }, "databricks", "set its host") ?? {

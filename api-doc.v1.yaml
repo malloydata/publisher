@@ -6103,7 +6103,11 @@ components:
         than one results page): the query is refused rather than answered short, and a retry returns the same page.
         RESULT_SHAPE_MISMATCH (502) means the database answered but a row does not fit the schema Malloy declared for
         the result, so the result could not be built; not the caller's to fix, and the server logs the cause.
-        VERSION_ID_INVALID (400) means a version id that is not a version reference (`VersionRef`)."
+        VERSION_ID_INVALID (400) means a version id that is not a version reference (`VersionRef`).
+        CONTRACT_UNREADABLE (400) means a `contractLocation` a placement, a manifest bind or a reload names holds no
+        contract this server can read (nothing there, over the size limit, or not a contract; any other read failure is
+        INTERNAL); a malformed location,
+        or one outside the allowed roots, is INVALID_REQUEST."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -6167,6 +6171,7 @@ components:
         - RESOURCE_NOT_EMPTY
         - IDEMPOTENCY_KEY_REUSED
         - MANIFEST_UNAVAILABLE
+        - CONTRACT_UNREADABLE
         - VERSION_LOAD_FAILED
         - FILE_EXISTS
         - FILE_NOT_WRITABLE
@@ -6453,14 +6458,12 @@ components:
         which an extract's entry always carries and from which its age is
         measured. A host echoes `dataAsOf` with `extract`, unchanged, on
         every manifest it binds, an external one included: it is required on
-        an extract's entry. A standalone run stamps it by the one freshness
-        rule every kind's entry follows: its declared window, its fallback,
-        `refuse`, fixed, and its declared max (v0
+        an extract's entry. Its freshness is decided by the one rule every
+        kind follows, from its declaration alone: its declared window, its
+        fallback, `refuse`, fixed, and its declared max (v0
         `PersistSourcePlan.freshnessMaxSeconds`, v1
-        `BuildPlanEntry.freshness.maxSeconds`). The declaration owns the
-        bound: a max a host sends only tightens it, and a looser one is
-        clamped to the declaration's. A generation's echo is read without
-        its freshness fields. The entry carries no `neverLive` (Publisher
+        `BuildPlanEntry.freshness.maxSeconds`), aged from the entry's
+        `dataAsOf`. A window, fallback or max an entry carries is ignored. The entry carries no `neverLive` (Publisher
         derives it from the resolved fallback).
 
 
@@ -7242,10 +7245,16 @@ components:
         or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
-        source), never a physical table. A router may retry a refusal whose
-        `details.legacyReason` is `EXTRACT_AWAITING_BUILD` once on another
-        replica, which may hold a newer generation; one whose legacy reason
-        is `EXTRACT_REFUSED` is the version's own and is not retried, nor are
+        source), never a physical table. A `SOURCE_REFUSED` is not retried on
+        another replica, with one exception: a router may retry once, on
+        another replica, which may hold a newer generation, a refusal whose
+        finding's code is `load-table-unbuilt` and that carries this object
+        (an extract with no generation bound or visible here). Branch on
+        those two, not on `details.legacyReason`, which is kept for one minor
+        only. Nothing else is retried: one past its bound
+        (`load-table-expired`) is not retried, since every replica computes
+        the same instant; one refused when the package loaded (an `extract-*`
+        finding) is the version's own and is not retried, nor are
         `EXTRACT_REFINEMENT_REFUSED`
         and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
         refinement of the target that the stored copy cannot answer, and a
@@ -7359,7 +7368,7 @@ components:
             (`BuildPlanEntry.freshness`), for every kind: a stored source, a rollup, a persisted view or query, and an
             extract. Never inherited from a model file or a package, and never on a refused source. The declaration's
             `freshness.max=`, in seconds: the table's freshness bound, measured from its manifest entry's `dataAsOf`,
-            past which it loses its binding. The declaration owns it: a host may tighten it, never loosen it. Absent: the
+            past which it loses its binding. The declaration alone decides it: no manifest changes it. Absent: the
             bound is twice the freshness window, and with no window the table never expires."
       readOnly: true
 
@@ -7678,18 +7687,11 @@ components:
           description: "The database refused: a transient database error (out of sessions, shutting down, a session
             lost, a connect refused or timed out, a DuckDB instance being replaced, a lost DuckLake catalog), not a fault in the version. Without `stale`, its load failed on every
             attempt for about 5 minutes, and the next read tries again. With `stale`, it still serves: its rebind from
-            the store or its manifest bind failed for that window, or its stored tables (`sources`) serve over an
-            upstream a transient error left unread, until a read succeeds. A wrong host or port reads as transient too,
+            the store or its manifest bind failed for that window. A wrong host or port reads as transient too,
             so a lasting entry is most often a connection's configuration. Absent on every other failure."
         attempts:
           type: integer
           description: How many attempts the transient error stopped, for a load, a rebind or a bind.
-        sources:
-          type: array
-          items:
-            type: string
-          description: The sources serving their stored tables over an upstream a transient error left unread. Only
-            with `transient`.
         lastError:
           type: string
           description: The last attempt's error, as the database or its driver reported it. Only with `transient`.
@@ -7862,8 +7864,8 @@ components:
               $ref: "#/components/schemas/Freshness"
               readOnly: true
               description: "The freshness objective the entry was built under, resolved as on `BuildPlanEntry.freshness`.
-                Its `maxSeconds`, when a host sends one, only tightens the declaration's `freshness.max=`: a larger value
-                is clamped to the declaration's, which owns the bound."
+                It never carries `maxSeconds`, and enforcement never reads it: the declaration alone decides a table's
+                freshness, and one a host sends is ignored."
             incremental:
               $ref: "#/components/schemas/IncrementalBoundary"
               readOnly: true

@@ -70,8 +70,10 @@ a table the moment its window passes.
   from.
 - A run does not check whether a table's inputs have new data. A scheduled fire rebuilds every
   table, carrying none forward (an incremental table still takes its delta).
-- When a host drives builds, the host's manifest supplies each table's `dataAsOf`; the declaration
-  decides its freshness, and the host decides when to build.
+- When a host drives builds, the host decides when to build and its manifest supplies each table's
+  `dataAsOf`, and nothing else about its freshness. The declaration alone decides the window, the
+  fallback and the bound: a window, fallback or max the host still sends on an entry is ignored,
+  neither obeyed nor refused.
 
 ### 2.4 The package schedule
 
@@ -268,8 +270,6 @@ In order:
 - A cron per source, a cron beside a window, and crons combined across sources. (The earlier
   `refresh.*` draft that proposed them is not adopted.)
 - Folding: the narrowest window and strictest fallback across sources that share a table.
-- A host tightening an input's window.
-- A host overriding freshness through the build manifest, already removed in 0.25.0.
 - `freshness.fallback` and `refresh` on `#(index)`.
 - `stale_ok`, already retired in 0.25.0.
 

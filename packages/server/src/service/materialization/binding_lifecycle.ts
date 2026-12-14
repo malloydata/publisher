@@ -46,8 +46,7 @@ import {
 import {
    expiresAt,
    refusesPastBound,
-   stampFreshnessFallback,
-   stampFreshnessMax,
+   withDeclaredFreshness,
    storeFailureFallbackOf,
 } from "./domain/freshness";
 import { entryGeneration } from "./domain/extract_generation";
@@ -701,8 +700,6 @@ export class BindingLifecycle implements BoundTables {
          plan.materializePlans,
          plan.databaseSourceEligibility,
          plan.asOfBuild,
-         plan.withdrawn,
-         plan.withdrawnUnread,
          plan.compilerKeys,
          this.owner.models(),
          this.mode(),
@@ -782,31 +779,16 @@ export class BindingLifecycle implements BoundTables {
          incompatible: observed.incompatible,
       };
       const { addresses, binding: asOfBuild } = this.asOfBuildTables();
-      // Every table held to the one rule for its bound and its fallback:
-      // the declaration's, tightened by the host's, never loosened
-      // (domain/freshness.ts). Sources sharing a table hold it to the
-      // strictest of theirs: the narrowest window and max, and `refuse`
-      // over `live` (declaredFreshnessIndex).
+      // Every table held to its declarations alone: their window, fallback
+      // and max, whatever its manifest entry carried (domain/freshness.ts).
+      // Sources sharing a table hold it to the strictest of theirs: the
+      // narrowest window and max, and `refuse` over `live`
+      // (declaredFreshnessIndex).
       const declared = declaredFreshnessIndex(this.plan.servingPlan());
       const bindings = observed.bindings.map((b) => {
-         const bounded = stampFreshnessMax(
-            {
-               ...b,
-               ...(observed.entries[b.virtualHandle]?.freshnessMaxSeconds !==
-               undefined
-                  ? {
-                       freshnessMaxSeconds:
-                          observed.entries[b.virtualHandle]!
-                             .freshnessMaxSeconds,
-                    }
-                  : {}),
-            },
-            declared.factsAt(b.virtualHandle)?.freshnessMaxSeconds,
-            declared.factsAt(b.virtualHandle)?.freshnessWindowSeconds,
-         );
-         const stamped = stampFreshnessFallback(
-            bounded,
-            declared.factsAt(b.virtualHandle)?.freshnessFallback,
+         const stamped = withDeclaredFreshness(
+            b,
+            declared.factsAt(b.virtualHandle),
          );
          const resolved = storeFailureFallbackOf(
             stamped.kind,
@@ -834,14 +816,7 @@ export class BindingLifecycle implements BoundTables {
             .filter(([id]) => !failed.has(id))
             .map(([id, e]) => [
                id,
-               stampFreshnessFallback(
-                  stampFreshnessMax(
-                     e,
-                     declared.factsAt(id)?.freshnessMaxSeconds,
-                     declared.factsAt(id)?.freshnessWindowSeconds,
-                  ),
-                  declared.factsAt(id)?.freshnessFallback,
-               ),
+               withDeclaredFreshness(e, declared.factsAt(id)),
             ]),
       );
       const snapshot = makeSnapshot(
@@ -894,16 +869,10 @@ export class BindingLifecycle implements BoundTables {
       for (const [sourceID, source] of Object.entries(
          this.plan.servingPlan()?.sources ?? {},
       )) {
-         // The fallback the declaration and the host's manifest give it
-         // together (tighten-only): a host's `refuse` holds while the table
-         // is withdrawn, when no binding is left to carry it.
-         if (
-            source.extract ||
-            (!refusesPastBound(source.freshness?.fallback) &&
-               !refusesPastBound(
-                  named[source.sourceEntityId]?.freshnessFallback,
-               ))
-         ) {
+         // The fallback its declaration gives it, which alone decides: a
+         // declared `refuse` holds while the table is withdrawn, when no
+         // binding is left to carry it.
+         if (source.extract || !refusesPastBound(source.freshness?.fallback)) {
             continue;
          }
          const at = out.get(source.sourceEntityId);
@@ -1050,9 +1019,8 @@ export class BindingLifecycle implements BoundTables {
     * a rebind may skip its reads and its commit: it is the manifest the last
     * manifest bind bound, it is still bound, and since then nothing else
     * moved what is bound or served (no commit, no publish, no mark), the
-    * models were not replaced, the plan not derived again, no table the
-    * bind read is unread or awaiting its retry, and no upstream withdrawn
-    * for a failed read is waiting to be read again. Each of those makes a
+    * models were not replaced, the plan not derived again, and no table the
+    * bind read is unread or awaiting its retry. Each of those makes a
     * rebind a full one.
     */
    manifestRebindUnchanged(key: string): boolean {
@@ -1066,7 +1034,6 @@ export class BindingLifecycle implements BoundTables {
          this.manifestBindingStatus === "bound" &&
          this.committing === undefined &&
          this.readFailed.size === 0 &&
-         this.plan.withdrawnUnread.size === 0 &&
          !this.hasUnreadDatabaseTables()
       );
    }

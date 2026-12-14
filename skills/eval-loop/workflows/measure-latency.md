@@ -114,9 +114,14 @@ measured locally", has the rule and its sources.
    with `dataAsOf`, how old its data is. Say that age beside its time.
    **A query an extract refused** failed. It was not slow, and it did not
    run live: an extract never falls back. The replay names its reason: on
-   Publisher 0.25.0 the refusal is `SOURCE_REFUSED`, and the reason below is
-   its `detail.legacyReason`. `EXTRACT_AWAITING_BUILD` (no copy built yet)
-   was retried once and still refused. `EXTRACT_EXPIRED` (the copy is past
+   Publisher 0.25.0 the refusal is `SOURCE_REFUSED` with an `extract` object,
+   and the reason below is named from its `finding.code` (`load-table-unbuilt`,
+   `load-table-expired`, or an `extract-*` code for `EXTRACT_REFUSED`), not
+   from `detail.legacyReason`, which the server keeps for one minor only.
+   `EXTRACT_AWAITING_BUILD` (`load-table-unbuilt` with an `extract` object: no
+   copy built here yet) was retried once and still refused; it is the only
+   refusal retried, and a stored `refuse` table's `load-table-unbuilt`, which
+   carries no `extract` object, is not. `EXTRACT_EXPIRED` (the copy is past
    its bound: its `freshness.max`, or twice its window; only a newer build
    clears it), `EXTRACT_REFUSED` (refused when the package loaded),
    `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED` (the copy
