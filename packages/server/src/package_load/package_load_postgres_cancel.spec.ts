@@ -83,9 +83,9 @@ describe.skipIf(!url)("a package load past its deadline, on Postgres", () => {
       );
       malloyConfig.wrapConnections(() => connections);
       const pool = new PackageLoadPool(1, undefined, { jobTimeoutMs: 600_000 });
-      const settings = installSettings({
-         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "3000" },
-      });
+      // The short deadline applies only to the timed load, after the
+      // warm-up: a slow first Postgres login must not time out the warm-up.
+      let settings: { restore: () => void } | undefined;
       try {
          // A worker started by an earlier load: the reads of the next load
          // must run under that load's own signal, not the context the worker
@@ -123,6 +123,9 @@ describe.skipIf(!url)("a package load past its deadline, on Postgres", () => {
          } finally {
             fs.rmSync(warm, { recursive: true, force: true });
          }
+         settings = installSettings({
+            env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "3000" },
+         });
          const started = Date.now();
          const loading = withPackageLoadDeadline("pkg", () =>
             pool.loadPackage({
@@ -161,7 +164,7 @@ describe.skipIf(!url)("a package load past its deadline, on Postgres", () => {
          }
          expect(left).toBe(0);
       } finally {
-         settings.restore();
+         settings?.restore();
          await pool.shutdown();
          await pg.close().catch(() => undefined);
          await duckdb.close();

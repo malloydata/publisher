@@ -205,8 +205,13 @@ describe("S3PackageSource cancellation", () => {
       const controller = new AbortController();
       const why = new Error("cancelled");
       controller.abort(why);
+      let calls = 0;
+      const counted = () => {
+         calls += 1;
+         return client(false)();
+      };
       await expect(
-         new S3PackageSource(client(false)).fetch(
+         new S3PackageSource(counted).fetch(
             "s3://bucket/pkg",
             path.join(root, "pkg"),
             {
@@ -216,6 +221,8 @@ describe("S3PackageSource cancellation", () => {
             },
          ),
       ).rejects.toBe(why);
+      // No client made, no listing sent.
+      expect(calls).toBe(0);
    });
 
    it("sends no object request once the load is cancelled during its directory work", async () => {

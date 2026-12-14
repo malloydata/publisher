@@ -218,8 +218,10 @@ import {
    loadCancelledByClient,
    logLoadFailure,
    outsideLoadSignal,
+   packageLoadSignal,
    runExclusiveUnlessAborted,
    throwIfLoadAborted,
+   waitUnlessAborted,
    withPackageLoadDeadline,
 } from "./package_load_deadline";
 import {
@@ -7430,8 +7432,12 @@ export class Environment {
       let applying = false;
       try {
          // Timed out to live, since binding runs before the package serves.
-         fetchedManifest = await (fetched ??
-            this.fetchManifestEntriesWithTimeout(manifestLocation));
+         // Inside a load, no longer waited on once the load is cancelled.
+         fetchedManifest = await waitUnlessAborted(
+            undefined,
+            fetched ?? this.fetchManifestEntriesWithTimeout(manifestLocation),
+            () => undefined,
+         );
          const { tableNameManifest, extractEntries, digest } = fetchedManifest;
          applying = true;
          // A table the host built once a container this plan refused for
@@ -7542,6 +7548,10 @@ export class Environment {
             recompiled,
          });
       } catch (err) {
+         // The load this bind runs in was cancelled: answered as the load's,
+         // never as a bind failure that serves live.
+         const loadSignal = packageLoadSignal();
+         if (loadSignal?.aborted && err === loadSignal.reason) throw err;
          const timedOut =
             err instanceof Error && err.message.includes("Timed out after");
          // Stopped before it applied anything: the tables bound before

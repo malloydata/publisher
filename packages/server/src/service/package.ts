@@ -5473,7 +5473,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packagePath: string,
    ): Promise<Map<string, string> | undefined> {
       try {
-         const files = await listPackageTree(packagePath);
+         const files = await listPackageTree(packagePath, throwIfLoadAborted);
          const inventory = new Map<string, string>();
          for (const file of files) {
             // A load cancelled mid-walk stops here, not after the last stat.
@@ -6966,6 +6966,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       malloyConfig: MalloyConfig,
       signal?: AbortSignal,
    ): Promise<ApiDatabase[]> {
+      // The load stopped waiting: no sandbox is made for it.
+      if (signal?.aborted) return [];
       const conn = await malloyConfig.connections.lookupConnection("duckdb");
       return await Promise.all(
          databasePaths.map(async (databasePath): Promise<ApiDatabase> => {

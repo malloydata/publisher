@@ -349,7 +349,14 @@ export function logLoadFailure(
    fields: Record<string, unknown>,
 ): void {
    const load = frames.getStore();
-   if (load && !load.committed && load.signal.aborted) {
+   // A load that failed for its own reason before it was cancelled is
+   // logged as the failure it is.
+   if (
+      load &&
+      !load.committed &&
+      load.signal.aborted &&
+      load.failure === undefined
+   ) {
       if (load.signal.reason instanceof PackageLoadTimeoutError) {
          logger.warn(summary, fields);
       } else {

@@ -412,6 +412,36 @@ describe("logLoadFailure", () => {
       expect(await levelOf(() => undefined)).toEqual(["warn"]);
    });
 
+   it("logs a load that failed for its own reason before its client left at error", async () => {
+      const levels: string[] = [];
+      const spies = (["error", "warn", "info"] as const).map((level) =>
+         spyOn(logger, level).mockImplementation(((message: string) => {
+            if (message.startsWith("Error loading package")) {
+               levels.push(level);
+            }
+            return logger;
+         }) as never),
+      );
+      const disconnect = new AbortController();
+      try {
+         await withPackageLoadDeadline(
+            "pkg",
+            async () => {
+               const failure = new Error("the manifest is invalid");
+               noteLoadFailure(failure);
+               // The client goes during the failure's cleanup.
+               disconnect.abort(new Error("client disconnected"));
+               logLoadFailure("Error loading package pkg", { error: failure });
+               throw failure;
+            },
+            { disconnect: disconnect.signal, startedAt: performance.now() },
+         ).catch(() => undefined);
+      } finally {
+         for (const spy of spies) spy.mockRestore();
+      }
+      expect(levels).toEqual(["error"]);
+   });
+
    it("logs any other failed load at error, as before", () => {
       const levels: string[] = [];
       const spy = spyOn(logger, "error").mockImplementation((() => {

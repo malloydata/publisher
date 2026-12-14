@@ -113,6 +113,7 @@ import {
    checkLoadPackageResult,
 } from "./protocol_decode";
 import { extractBinderOf } from "../service/extracts/extract_binding";
+import { unlessAborted } from "../service/package_sources/types";
 import {
    boundExtractFiles,
    withGeneratedNamesMapped,
@@ -684,7 +685,9 @@ export class PackageLoadPool {
       const dispatched = loadDispatchHandle();
       const setPhase = loadPhaseSetter();
       signal?.throwIfAborted();
-      const compiled = await compileConnections(request);
+      // Preparing the extracts can read a build manifest: the load stops
+      // waiting for it when cancelled, and a late result is never adopted.
+      const compiled = await unlessAborted(compileConnections(request), signal);
       const { connections, adopt, mapNames } = compiled;
       request = compiled.request;
       signal?.throwIfAborted();

@@ -159,6 +159,49 @@ describe("a package load past its deadline", () => {
       expect(await serving.servedFilesUnchanged()).toBe(true);
    }, 30_000);
 
+   it("stops waiting for a reload's build manifest at its deadline, and keeps serving", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const pkgDir = path.join(envPath, "pkg");
+      writePackageFiles(
+         pkgDir,
+         { "model.malloy": GOOD_MODEL },
+         {
+            manifest: {
+               name: "pkg",
+               manifestLocation: path.join(rootDir, "manifest.json"),
+            },
+         },
+      );
+      // The first load's read fails (serves live); the reload's never answers.
+      let hang = false;
+      const fetches = spyOn(
+         Environment.prototype as unknown as {
+            fetchManifestEntriesWithTimeout: (
+               ...args: unknown[]
+            ) => Promise<unknown>;
+         },
+         "fetchManifestEntriesWithTimeout",
+      ).mockImplementation(() =>
+         hang
+            ? new Promise(() => {})
+            : Promise.reject(new Error("no manifest yet")),
+      );
+      spies.push(fetches as unknown as Mock<(...args: never[]) => unknown>);
+      await env.addPackage("pkg");
+      const serving = await env.getPackage(parsePackageName("pkg"), false);
+      hang = true;
+      deadline(300);
+      const failure = await withPackageLoadDeadline(
+         "pkg",
+         () => env.getPackage(parsePackageName("pkg"), true),
+         { startedAt: performance.now() },
+      ).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(await env.getPackage(parsePackageName("pkg"), false)).toBe(
+         serving,
+      );
+   }, 30_000);
+
    it("stops waiting for the package lock, and leaves the lock free", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       writePackage(path.join(envPath, "pkg"), GOOD_MODEL);
@@ -552,7 +595,9 @@ describe("a package load past its deadline", () => {
       })) as unknown as typeof simpleGit;
       const sources = new PackageSources({ simpleGit: git }, (p) => p);
 
-      deadline(300);
+      // The clone never finishes, so a deadline with room for a slow
+      // runner's staging setup still ends in the clone.
+      deadline(1500);
       // A publish request: its deadline runs from its arrival, fetch included.
       const failure = await withPackageLoadDeadline(
          "pkg",
