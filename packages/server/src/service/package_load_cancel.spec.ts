@@ -131,6 +131,34 @@ describe("a package load past its deadline", () => {
       await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
    });
 
+   it("reads a touched model whose bytes did not change as unchanged, and an edited one as changed", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const pkgDir = path.join(envPath, "pkg");
+      writePackage(pkgDir, GOOD_MODEL);
+      await env.addPackage("pkg");
+      const serving = await env.getPackage(parsePackageName("pkg"), false);
+      const model = path.join(pkgDir, "model.malloy");
+      // Only its modification time moves.
+      const later = new Date(Date.now() + 60_000);
+      await fs.utimes(model, later, later);
+      expect(await serving.servedFilesUnchanged()).toBe(true);
+      await fs.writeFile(model, NEW_MODEL);
+      expect(await serving.servedFilesUnchanged()).toBe(false);
+   }, 30_000);
+
+   it("does not read a change outside the package, through a link it refuses, as a change to it", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const pkgDir = path.join(envPath, "pkg");
+      writePackage(pkgDir, GOOD_MODEL);
+      const outside = path.join(rootDir, "outside.txt");
+      await fs.writeFile(outside, "before");
+      await fs.symlink(outside, path.join(pkgDir, "out_link.txt"));
+      await env.addPackage("pkg");
+      const serving = await env.getPackage(parsePackageName("pkg"), false);
+      await fs.writeFile(outside, "after, and longer");
+      expect(await serving.servedFilesUnchanged()).toBe(true);
+   }, 30_000);
+
    it("stops waiting for the package lock, and leaves the lock free", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       writePackage(path.join(envPath, "pkg"), GOOD_MODEL);

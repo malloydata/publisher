@@ -725,18 +725,6 @@ function contractLoadRequest(
    };
 }
 
-/** Whether two package-tree inventories list the same files, unchanged. */
-function sameInventory(
-   a: ReadonlyMap<string, string>,
-   b: ReadonlyMap<string, string>,
-): boolean {
-   if (a.size !== b.size) return false;
-   for (const [file, stamp] of a) {
-      if (b.get(file) !== stamp) return false;
-   }
-   return true;
-}
-
 /** See {@link Package.reloadAllModels}. */
 interface ReloadAllModelsOptions {
    ifChanged?: boolean;
@@ -5405,7 +5393,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (
          this.treeInventoryAtLoad === undefined ||
          now === undefined ||
-         !sameInventory(now, this.treeInventoryAtLoad)
+         !(await this.sameServedInventory(now, this.treeInventoryAtLoad))
       ) {
          return false;
       }
@@ -5431,6 +5419,52 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * Whether `now` lists the same files as `atLoad`, each unchanged. A file
+    * whose stamp moved but whose bytes a compile recorded (a model or a file
+    * it imports) is unchanged when it still hashes to that digest: a touch
+    * that only moved its modification time changes nothing served. Any other
+    * file whose stamp moved, or one added or removed, is a change.
+    */
+   private async sameServedInventory(
+      now: ReadonlyMap<string, string>,
+      atLoad: ReadonlyMap<string, string>,
+   ): Promise<boolean> {
+      if (now.size !== atLoad.size) return false;
+      let digests: Map<string, string> | undefined;
+      for (const [file, stamp] of atLoad) {
+         const current = now.get(file);
+         if (current === undefined) return false;
+         if (current === stamp) continue;
+         digests ??= this.compiledDigestsByPath();
+         const digest = digests.get(canonicalPath(file));
+         if (digest === undefined) return false;
+         const text = await fs.readFile(file, "utf8").catch(() => undefined);
+         if (
+            text === undefined ||
+            createHash("sha256").update(text).digest("hex") !== digest
+         ) {
+            return false;
+         }
+      }
+      return true;
+   }
+
+   /** Every compiled file's digest, by its canonical path. */
+   private compiledDigestsByPath(): Map<string, string> {
+      const byPath = new Map<string, string>();
+      for (const files of this.compiledFrom.values()) {
+         for (const [url, digest] of files) {
+            try {
+               byPath.set(canonicalPath(fileURLToPath(url)), digest);
+            } catch {
+               // Not a file URL: nothing on disk to compare.
+            }
+         }
+      }
+      return byPath;
+   }
+
+   /**
     * Every file of the package as it stands, by path, size and modification
     * time, hashed: equal for an unchanged tree. Undefined when the tree
     * cannot be listed.
@@ -5444,7 +5478,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          for (const file of files) {
             // A load cancelled mid-walk stops here, not after the last stat.
             throwIfLoadAborted();
-            inventory.set(file, await Package.fileStamp(file));
+            inventory.set(file, await Package.fileStamp(file, packagePath));
          }
          throwIfLoadAborted();
          return inventory;
@@ -5455,21 +5489,31 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
    }
 
-   /** A file's size and modification time, as {@link treeInventory} records them. */
-   private static async fileStamp(file: string): Promise<string> {
-      try {
-         const stat = await fs.stat(file);
-         return `${stat.size}\t${stat.mtimeMs}`;
-      } catch (error) {
-         // A link the walk does not follow (out of the package, or dangling)
-         // is stamped as a link: it serves nothing, so it must not make the
-         // whole tree unreadable.
-         const link = await fs.lstat(file).catch(() => undefined);
-         if (link?.isSymbolicLink()) {
-            return `link\t${link.size}\t${link.mtimeMs}`;
-         }
-         throw error;
-      }
+   /**
+    * A file's size and modification time, as {@link treeInventory} records
+    * them. A link is stamped by what it reaches inside the package, as the
+    * package's walk resolves it; a link the walk refuses (out of the package,
+    * or dangling) is stamped as the link itself, never its target: it serves
+    * nothing, so a change outside the package is not a change to it, and it
+    * must not make the whole tree unreadable.
+    */
+   private static async fileStamp(
+      file: string,
+      packagePath: string,
+   ): Promise<string> {
+      const entry = await fs.lstat(file);
+      if (!entry.isSymbolicLink()) return `${entry.size}\t${entry.mtimeMs}`;
+      const real = await confinedPackagePath(
+         packagePath,
+         pathToFileURL(file),
+      ).catch(() => undefined);
+      const target =
+         real === undefined
+            ? undefined
+            : await fs.stat(real).catch(() => undefined);
+      return target
+         ? `${target.size}\t${target.mtimeMs}`
+         : `link\t${entry.size}\t${entry.mtimeMs}`;
    }
 
    /**
@@ -5488,7 +5532,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (this.treeInventoryAtLoad === undefined) return;
       const file = path.join(this.packagePath, relativePath);
       try {
-         this.treeInventoryAtLoad.set(file, await Package.fileStamp(file));
+         this.treeInventoryAtLoad.set(
+            file,
+            await Package.fileStamp(file, this.packagePath),
+         );
       } catch {
          this.treeInventoryAtLoad.delete(file);
       }
@@ -5503,7 +5550,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async servedFileCurrent(relativePath: string): Promise<boolean> {
       if (this.treeInventoryAtLoad === undefined) return false;
       const file = path.join(this.packagePath, relativePath);
-      const stamp = await Package.fileStamp(file).catch(() => undefined);
+      const stamp = await Package.fileStamp(file, this.packagePath).catch(
+         () => undefined,
+      );
       return stamp === this.treeInventoryAtLoad.get(file);
    }
 
