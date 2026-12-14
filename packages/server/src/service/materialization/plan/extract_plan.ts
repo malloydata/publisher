@@ -3,11 +3,7 @@
 
 /**
  * A package's extracts in its build plan (docs/extracts.md, "The build
- * plan"): each extract its models declare is a `PersistSourcePlan` keyed by
- * its sourceID, carrying `extract` (`ExtractPlan`), its compiled SQL and
- * output columns, its resolved freshness window and its `freshness.max=`;
- * one refused at load is a `refusedSources` entry with reason
- * `extract_finding` and its `extractFinding`. Each is a node of its origin
+ * plan"). Each is a node of its origin
  * connection's build graph, depending on the package's extracts and stored
  * tables it reads, in a level after every level of that graph holding one
  * of them, so a host builds an upstream before an extract over it.
@@ -96,7 +92,6 @@ export function withExtractPlan(
       };
       Object.assign(entry, neverLiveOf(entry.freshness));
       sources[p.sourceID] = entry;
-      // It waits for each extract and each stored table it reads.
       const dependsOn = [
          ...p.upstreams.flatMap((u) => {
             const id = sourceIdOf.get(u);
