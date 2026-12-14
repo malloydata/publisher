@@ -3618,7 +3618,6 @@ def rebuild_candidates(st: State, R: dict[str, list[dict]], events: dict[str, di
     for c in st.cands().values():
         for side, runs in (c.get("reruns") or {}).items():
             for run in runs:
-                m = RUN_LABEL.match(run)
                 rnd = re.search(r"r(\d+)[bc]\d+(?:-\d+)?$", run)
                 if rnd:
                     done[(c["id"], int(rnd[1]), side)] = done.get((c["id"], int(rnd[1]), side), 0) + 1
