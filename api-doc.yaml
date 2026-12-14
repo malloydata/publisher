@@ -2049,6 +2049,27 @@ paths:
           $ref: "#/components/responses/InternalServerError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "504":
+          description: |
+            The publish, or the dry run, did not finish within
+            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS from the request's arrival, or
+            its compile ran past twice PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS
+            (`reason` `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). It was
+            cancelled with nothing committed, and the message names the phase
+            it was in. One exception: publishing a version this server
+            already holds with a new `manifestLocation` records the location
+            before the version loads, and a load that then runs out of time
+            leaves it recorded; the message says so. A client that disconnects
+            cancels the publish the same way, and is answered nothing, until it
+            commits: once such a publish has recorded its `manifestLocation`,
+            its bind runs to the end despite a disconnect. A bind of a version
+            already loaded that runs out of time is not this 504: as any bind
+            failure, the publish answers 200 with `manifestBindingStatus`
+            `bind_failed`, and the location stays recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/packages/{packageName}:
     get:
@@ -2178,6 +2199,33 @@ paths:
           $ref: "#/components/responses/InternalServerError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "504":
+          description: |
+            The load (`reload=true`, or the first load of a package not
+            loaded yet) did not finish within
+            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or its compile ran past twice
+            PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
+            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). It was cancelled with
+            nothing committed: a reloaded package keeps serving the model it
+            served before. A reload that timed out while it
+            recompiled reports
+            the package stale in `/status` `loadErrors`; one that timed out
+            before (fetching from its location, waiting for the package's
+            lock) reports nothing there. The message names the phase it was
+            in. A client that disconnects from
+            a reload cancels it the same way, and is answered nothing, with
+            one exception: a package not loaded yet is first loaded as a load
+            of its own, and a disconnect during that first load only stops
+            this request's wait (the first load runs on, and serves if it
+            finishes); the reload after it is cancelled. For a
+            published version not loaded yet, the 504 (or the disconnect)
+            stops only this request's wait: the version's shared first load
+            runs on under its own deadline, from its own start, and if it
+            finishes serves later requests.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     patch:
       tags:
         - packages
@@ -2294,8 +2342,9 @@ paths:
         "500":
           description: >-
             The `manifestLocation` could not be fetched or bound (`reason`
-            `MANIFEST_UNAVAILABLE`; nothing of it was applied), or another
-            internal error.
+            `MANIFEST_UNAVAILABLE`; nothing of it was applied), a bind whose
+            recompile ran out of time (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS)
+            included, or another internal error.
           content:
             application/json:
               schema:
@@ -2792,6 +2841,22 @@ paths:
                 $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "504":
+          description: |
+            A load within the bind did not finish within
+            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or its compile ran past twice
+            PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
+            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`): the version's load when
+            it was not loaded, or the copy a bind naming another contract
+            location loads in place of the one served, each counted from that
+            load's own start; or the recompile the manifest needed of the copy
+            served, counted from when a package-load worker takes its job. The
+            manifest row and the contract location are put back, and a copy
+            loaded before keeps serving.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/packages/{packageName}/latest:
     put:
@@ -3111,9 +3176,30 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          description: >-
+            The package did not reload with the new text, so the previous
+            text was put back (a rolled-back write), or another internal
+            error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "504":
+          description: >-
+            The reload with the new text ran out of time
+            (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or a compile past twice
+            PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS; `reason`
+            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). The write was rolled
+            back: the previous text was put back (a created file removed),
+            and the previous report keeps serving. The rollback reloads the
+            previous text under a deadline of its own, so this can hold the
+            client for up to about twice PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/packages/{packageName}/models/{path}/query:
     post:
@@ -3330,6 +3416,18 @@ paths:
           $ref: "#/components/responses/InternalServerError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "504":
+          description: |
+            A `scope: "package"` compile ran its package-load worker past
+            twice PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
+            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`): the worker was stopped
+            and nothing was compiled. This compile has no request deadline of
+            its own (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS bounds publishes and
+            reloads); a worker pool that is unavailable still answers 503.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/packages/{packageName}/reports:
     get:
@@ -6022,8 +6120,11 @@ components:
                   The codes of the load failure's coded lines (each line of
                   `message` that ends `[code]`, such as `persist-unknown-key` or
                   `rollup-invalid`), in order, each once, so a client never
-                  parses the message for them. Absent when the message carries
-                  none.
+                  parses the message for them. A load cancelled at its
+                  deadline (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or twice
+                  PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS for its compile)
+                  carries `package-load-timeout`. Absent when the message
+                  carries none.
               extractFindings:
                 type: array
                 items:
@@ -13288,6 +13389,26 @@ components:
             The message names the connection. The database is shared, so
             another server meets the same one: wait and retry.
 
+            PACKAGE_LOAD_TIMEOUT, on a 504 with no `Retry-After`, means a
+            package load (a publish, a dry run, a reload) did not finish
+            within PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, counted from the
+            request's arrival to the commit (from when a worker took its job,
+            for a load no request waits on; from its own start, for the
+            shared first load of a published version, which a request that
+            times out stops waiting on while it keeps its own deadline), or
+            its compile ran past twice PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS.
+            It was cancelled (a git clone killed, an S3 request aborted, its
+            package-load worker job stopped, a cancel sent to the database
+            for each of its Postgres statements, which can fail to arrive; a
+            GCS download is only no longer waited on, and a statement on a
+            database other than Postgres runs to its end) and nothing was committed: the package serves
+            what it served before. The message
+            names the phase the load was in and the setting, and ends
+            `[package-load-timeout]`. Do not retry at once in a loop: the same
+            load usually meets the same bound. A retry later can succeed when
+            the time went to waiting (another operation held the package, a
+            database was slow); otherwise raise the setting.
+
             CONNECTION_CRASHED_BY_QUERY, on a 400 from running a query, means
             the request crashed its connection's DuckDB instance (an INTERNAL
             or FATAL error; the message names the class but not DuckDB's text,
@@ -13584,7 +13705,8 @@ components:
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
             STORED_DATA_MISSING, ADMISSION_REFUSED,
-            CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
+            CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY,
+            PACKAGE_LOAD_TIMEOUT, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, MODEL_REFUSED,
             VERSION_LOAD_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,

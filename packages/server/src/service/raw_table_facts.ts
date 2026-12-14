@@ -20,10 +20,12 @@ import type { Runtime } from "@malloydata/malloy";
  * table, not through any model, so no gate applies (as a raw SQL route's
  * read); the text is built here, so nothing but a count of a raw table runs.
  * `tableString` is the table path, already a quoted Malloy string literal.
+ * `signal` stops the count (a package load's, cancelled or past its deadline).
  */
 export async function rawTableFacts(
    runtime: Pick<Runtime, "loadModel">,
    tableString: string,
+   signal?: AbortSignal,
 ): Promise<{ fields: readonly unknown[]; rowCount: number }> {
    // malloy-text: a raw table read, with the path as a Malloy string literal
    const model = runtime.loadModel(
@@ -37,7 +39,7 @@ export async function rawTableFacts(
    ).fields;
    const result = await model
       .loadQuery("run: temp->{aggregate: row_count is count()}")
-      .run();
+      .run(signal ? { abortSignal: signal } : {});
    const rowCount = result.data.value[0].row_count?.valueOf() as number;
    return { fields, rowCount };
 }

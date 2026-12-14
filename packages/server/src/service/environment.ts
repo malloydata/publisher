@@ -86,6 +86,7 @@ import {
    WriteRolledBackError,
    WriteVerifyError,
    withFilesystemPath,
+   PackageLoadTimeoutError,
 } from "../errors";
 import { isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
@@ -212,6 +213,18 @@ import { StatusSnapshot } from "./status_snapshot";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
 import { readManifestVersion, VersionStore } from "./versions/version_store";
+import {
+   commitLoad,
+   enterLoadPhase,
+   loadCancelledByClient,
+   logLoadFailure,
+   outsideLoadSignal,
+   packageLoadSignal,
+   runExclusiveUnlessAborted,
+   throwIfLoadAborted,
+   waitUnlessAborted,
+   withPackageLoadDeadline,
+} from "./package_load_deadline";
 import {
    ownedVersionOf,
    ServingReader,
@@ -2149,7 +2162,12 @@ export class Environment {
       fn: () => Promise<T>,
    ): Promise<T> {
       assertSafePackageName(packageName);
-      return this.getOrCreatePackageMutex(packageName).runExclusive(fn);
+      // Inside a package load, the wait ends when the load is cancelled.
+      return runExclusiveUnlessAborted(
+         this.getOrCreatePackageMutex(packageName),
+         "waiting for the package lock",
+         fn,
+      );
    }
 
    /** Every copy of the package in memory: its single slot and its versions. */
@@ -2453,6 +2471,25 @@ export class Environment {
                   ? {}
                   : { reloadError: errMessage(reloadError) }),
             });
+            // A reload that ran out of time answers as one (504), saying the
+            // write was undone: the timed-out load committed nothing, so the
+            // package serves what it served before the write.
+            if (error instanceof PackageLoadTimeoutError) {
+               throw new PackageLoadTimeoutError(
+                  error.packageName,
+                  error.phase,
+                  error.setting,
+                  error.limitMs,
+                  undefined,
+                  `the write was rolled back: ` +
+                     (previous === undefined
+                        ? `the new \`${modelPath}\` was removed, and the package keeps serving what it served before`
+                        : `\`${modelPath}\` has its previous text again, and the previous report keeps serving`) +
+                     (reloadError === undefined
+                        ? ""
+                        : ` (the package did not reload the restored text, and may need a reload)`),
+               );
+            }
             // Only a refusal worded for the caller is echoed; anything else can carry a server path.
             const reason =
                error instanceof WriteVerifyError ? error.message : undefined;
@@ -3726,10 +3763,14 @@ export class Environment {
                this.isVersionBuilding(packageName, versionId),
             onVersionArchived: (packageName, versionId) =>
                this.versionArchivedHook?.(packageName, versionId),
+            // Only a version with no row: its publish rolled back, so the
+            // host mark its load set names nothing.
+            publishRolledBack: (packageName, versionId) =>
+               this.forgetHostMark(packageName, versionId),
             onVersionDeleted: (packageName, versionId) => {
                // A version published again under this id starts unmarked,
                // with no binding record applied.
-               this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
+               this.forgetHostMark(packageName, versionId);
                this.forgetBindingRecord(packageName, versionId);
                this.queryRecheckAt.delete(
                   versionInputsKey(packageName, versionId),
@@ -5518,9 +5559,13 @@ export class Environment {
                         // (keepModelsThroughRefusedReload): no model compiled,
                         // or a file changed since.
                         // Any 503 but a busy database is retried here; past the retries a transient one keeps serving only under keepServingOnTransient.
+                        // A recompile that ran out of time is retried as
+                        // the worker pool's 503 it replaced was: a slow
+                        // schema read now may answer on the next attempt.
                         const workersBusy =
-                           error instanceof ServiceUnavailableError &&
-                           !(error instanceof DatabaseBusyError);
+                           (error instanceof ServiceUnavailableError &&
+                              !(error instanceof DatabaseBusyError)) ||
+                           error instanceof PackageLoadTimeoutError;
                         if (workersBusy && attempt < REBIND_ATTEMPTS) {
                            return "retry";
                         }
@@ -5778,6 +5823,11 @@ export class Environment {
       await pkg.reloadAllModels({});
       await pkg.materialization().bindCompiled({ extracts: {} });
       return true;
+   }
+
+   /** Forget that a host owns `versionId`: a version published again starts unmarked. */
+   private forgetHostMark(packageName: string, versionId: string): void {
+      this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
    }
 
    /**
@@ -6125,23 +6175,25 @@ export class Environment {
          options.allowAdmission === true,
       );
 
-      return this.withPackageLock(packageName, async () => {
-         // Re-checked under the lock: a first versioned publish
-         // may have committed while this waited, and its folder now holds
-         // versions, not a package.
-         if (this.versionService && !this.packages.has(packageName)) {
-            const versioned = await this.versionService.getLoaded(
+      return withPackageLoadDeadline(packageName, () =>
+         this.withPackageLock(packageName, async () => {
+            // Re-checked under the lock: a first versioned publish
+            // may have committed while this waited, and its folder now holds
+            // versions, not a package.
+            if (this.versionService && !this.packages.has(packageName)) {
+               const versioned = await this.versionService.getLoaded(
+                  packageName,
+                  options.versionId?.requested(),
+               );
+               if (versioned) return versioned.loaded;
+            }
+            return this._loadOrGetPackageLocked(
                packageName,
-               options.versionId?.requested(),
+               reload,
+               options.refreshSchemas === true,
             );
-            if (versioned) return versioned.loaded;
-         }
-         return this._loadOrGetPackageLocked(
-            packageName,
-            reload,
-            options.refreshSchemas === true,
-         );
-      });
+         }),
+      );
    }
 
    /** Load (or reload) a package from disk. Caller holds the package mutex. */
@@ -6224,7 +6276,9 @@ export class Environment {
 
             return _package;
          } catch (error) {
-            logger.error(`Failed to load package ${packageName}`, { error });
+            logLoadFailure(`Failed to load package ${packageName}`, {
+               error,
+            });
             if (existingPackage !== undefined) {
                // A failed reload keeps serving the last good model (replaced
                // only on success) rather than evicting the package. Recorded
@@ -6232,6 +6286,20 @@ export class Environment {
                // staleness to /status; cleared on the next successful load.
                // Its stored tables keep serving within their bound
                // (docs/inputs.md, §5).
+               // A reload its client went away from is no evidence the files
+               // are stale: when the served model's files are unchanged on
+               // disk, the package goes back to serving as it was, any
+               // earlier refusal kept, and no new one blocks its builds.
+               if (
+                  loadCancelledByClient() &&
+                  // Read outside the cancelled load, whose walk would stop.
+                  (await outsideLoadSignal(() =>
+                     existingPackage.servedFilesUnchanged(),
+                  ))
+               ) {
+                  this.transition(packageName, { type: "restored" });
+                  throw error;
+               }
                const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
                );
@@ -6329,10 +6397,17 @@ export class Environment {
       },
    ): Promise<void> {
       const { replaces } = options;
+      // The new copy's bindings are prepared under the load (a bind that
+      // recompiles shares its deadline), before anything serves it.
       if (options.bindServeState) {
          await this.bindManifestIfConfigured(pkg);
          await this.rebindServeBindingsFromLocalStore(pkg, replaces);
       }
+      // The load commits here, just before the copy serves: a cancelled
+      // one (its deadline passed during the binds, say) changes nothing and
+      // its copy is released. An install committed earlier, in its rollback
+      // window, so this is then a no-op.
+      await this.commitOrRelease(pkg, packageName);
       if (replaces) {
          this.retireConnectionGeneration(`package ${packageName}`, () =>
             replaces.releaseConnections(),
@@ -6390,11 +6465,13 @@ export class Environment {
          },
       );
 
-      return this.withPackageLock(packageName, () =>
-         this._addPackageLocked(
-            packageName,
-            options.refreshSchemas === true,
-            options.validate,
+      return withPackageLoadDeadline(packageName, () =>
+         this.withPackageLock(packageName, () =>
+            this._addPackageLocked(
+               packageName,
+               options.refreshSchemas === true,
+               options.validate,
+            ),
          ),
       );
    }
@@ -6438,11 +6515,12 @@ export class Environment {
                );
                throw new BadRequestError(refusal);
             }
+            await this.commitOrRelease(addedPackage, packageName);
             await this.commitLoadedPackage(packageName, addedPackage, {
                bindServeState: false,
             });
          } catch (error) {
-            logger.error("Error adding package", { error });
+            logLoadFailure("Error adding package", { error });
             this.transition(packageName, { type: "unregister" });
             throw error;
          }
@@ -6485,9 +6563,11 @@ export class Environment {
             : "install a package",
          options.allowAdmission === true,
       );
-      return measurePackageOperation("install", () =>
-         this.trackPackageLoad(packageName, () =>
-            this._installPackageTracked(packageName, downloader, options),
+      return withPackageLoadDeadline(packageName, () =>
+         measurePackageOperation("install", () =>
+            this.trackPackageLoad(packageName, () =>
+               this._installPackageTracked(packageName, downloader, options),
+            ),
          ),
       );
    }
@@ -6530,7 +6610,9 @@ export class Environment {
          // Counted for the memory governor: a dry run's load holds no query
          // slot and no package-load entry.
          return await trackBackgroundWork(() =>
-            this.dryRunInstallAdmitted(packageName, downloader, options),
+            withPackageLoadDeadline(packageName, () =>
+               this.dryRunInstallAdmitted(packageName, downloader, options),
+            ),
          );
       } finally {
          Environment.dryRunsInFlight--;
@@ -6613,11 +6695,11 @@ export class Environment {
       });
       const downloadStartedAt = performance.now();
       try {
+         enterLoadPhase("fetching the package");
          await downloader(stagingPath);
+         throwIfLoadAborted();
       } catch (err) {
-         await fs.promises
-            .rm(stagingPath, { recursive: true, force: true })
-            .catch(() => {});
+         await this.removeStagedTree(packageName, stagingPath);
          throw err;
       }
       logger.debug("install.phase1.download.completed", {
@@ -6688,6 +6770,25 @@ export class Environment {
       return pkg;
    }
 
+   /**
+    * Commit the current load ({@link commitLoad}), or, when it was cancelled,
+    * close `pkg`'s connections, which nothing will serve, and throw why.
+    */
+   private async commitOrRelease(
+      pkg: Package,
+      packageName: string,
+   ): Promise<void> {
+      try {
+         commitLoad();
+      } catch (error) {
+         await Environment.releasePackageConnections(
+            pkg,
+            `cancelled load of ${packageName}`,
+         );
+         throw error;
+      }
+   }
+
    /** Close a package's own connections now; for a package nothing serves. */
    private static async releasePackageConnections(
       pkg: Package,
@@ -6708,124 +6809,165 @@ export class Environment {
       options: { update?: ApiPackage },
    ): Promise<Package> {
       const stagingPath = await this.stageDownload(packageName, downloader);
-
-      return this.withPackageLock(packageName, async () => {
-         try {
-            await this.assertNotVersionedLocked(
-               packageName,
-               this.packages.get(packageName),
-            );
-         } catch (err) {
-            await fs.promises
-               .rm(stagingPath, { recursive: true, force: true })
-               .catch(() => {});
-            throw err;
+      // Set once the lock is held, from where the callback owns the staging
+      // tree; a wait for the lock that a cancel ends removes it here.
+      let locked = false;
+      try {
+         return await this.withPackageLock(packageName, async () => {
+            locked = true;
+            return this._installStagedLocked(packageName, stagingPath, options);
+         });
+      } catch (error) {
+         if (!locked) {
+            await this.removeStagedTree(packageName, stagingPath);
          }
-         logger.debug("install.phase2.swap.started", {
+         throw error;
+      }
+   }
+
+   /**
+    * Remove a staged tree that will not be installed. A failure is logged
+    * and does not replace the error the caller is answering (a cancel, a
+    * refusal): the tree is left for the next boot's staging sweep.
+    */
+   private async removeStagedTree(
+      packageName: string,
+      stagingPath: string,
+   ): Promise<void> {
+      await fs.promises
+         .rm(stagingPath, { recursive: true, force: true })
+         .catch((error: unknown) =>
+            logger.warn("Could not remove a staged package tree", {
+               environmentName: this.environmentName,
+               packageName,
+               code: errorCodeOf(error),
+               error: errMessage(error),
+            }),
+         );
+   }
+
+   /** Phases 2 and 3 of an install, holding the package lock. */
+   private async _installStagedLocked(
+      packageName: string,
+      stagingPath: string,
+      options: { update?: ApiPackage },
+   ): Promise<Package> {
+      try {
+         await this.assertNotVersionedLocked(
+            packageName,
+            this.packages.get(packageName),
+         );
+      } catch (err) {
+         await this.removeStagedTree(packageName, stagingPath);
+         throw err;
+      }
+      logger.debug("install.phase2.swap.started", {
+         environmentName: this.environmentName,
+         packageName,
+      });
+      const canonicalPath = safeJoinUnderRoot(
+         this.environmentPath,
+         packageName,
+      );
+      let retiredPath: string | undefined;
+
+      const oldPackage = this.packages.get(packageName);
+      const oldExistsOnDisk = await fs.promises
+         .access(canonicalPath)
+         .then(() => true)
+         .catch(() => false);
+
+      if (oldExistsOnDisk) {
+         retiredPath = this.allocateRetiredPath(packageName);
+         await fs.promises.mkdir(path.dirname(retiredPath), {
+            recursive: true,
+         });
+         await fs.promises.rename(canonicalPath, retiredPath);
+         logger.debug("install.phase2.retired_old", {
             environmentName: this.environmentName,
             packageName,
+            retiredPath,
          });
-         const canonicalPath = safeJoinUnderRoot(
-            this.environmentPath,
+      }
+
+      const update = options.update;
+
+      let newPackage: Package;
+      try {
+         await fs.promises.rename(stagingPath, canonicalPath);
+
+         this.transition(packageName, { type: "beginLoad" });
+         // A refusal is thrown inside the try so the swap rolls back.
+         newPackage = await this.loadStagedTree(
             packageName,
+            canonicalPath,
+            undefined,
+            { dryRun: false },
          );
-         let retiredPath: string | undefined;
-
-         const oldPackage = this.packages.get(packageName);
-         const oldExistsOnDisk = await fs.promises
-            .access(canonicalPath)
-            .then(() => true)
-            .catch(() => false);
-
-         if (oldExistsOnDisk) {
-            retiredPath = this.allocateRetiredPath(packageName);
-            await fs.promises.mkdir(path.dirname(retiredPath), {
-               recursive: true,
-            });
-            await fs.promises.rename(canonicalPath, retiredPath);
-            logger.debug("install.phase2.retired_old", {
-               environmentName: this.environmentName,
-               packageName,
-               retiredPath,
-            });
+         // The body's listing decides what the gates judge, so a refusal
+         // here rolls the swap back rather than 400ing a tree already live.
+         const gateMsg = update
+            ? await this.gatesRefuseUnder(newPackage, update)
+            : "";
+         if (gateMsg) {
+            throw new BadRequestError(gateMsg);
          }
-
-         const update = options.update;
-
-         let newPackage: Package;
-         try {
-            await fs.promises.rename(stagingPath, canonicalPath);
-
-            this.transition(packageName, { type: "beginLoad" });
-            // A refusal is thrown inside the try so the swap rolls back.
-            newPackage = await this.loadStagedTree(
-               packageName,
-               canonicalPath,
-               undefined,
-               { dryRun: false },
-            );
-            // The body's listing decides what the gates judge, so a refusal
-            // here rolls the swap back rather than 400ing a tree already live.
-            const gateMsg = update
-               ? await this.gatesRefuseUnder(newPackage, update)
-               : "";
-            if (gateMsg) {
-               throw new BadRequestError(gateMsg);
-            }
-            logger.debug("install.phase2.committed", {
-               environmentName: this.environmentName,
-               packageName,
-               canonicalPath,
-            });
-         } catch (err) {
-            await this.rollbackInstallSwap(packageName, err, {
-               canonicalPath,
-               retiredPath,
-               stagingPath,
-               oldPackage,
-            });
-            // The package it would have replaced keeps serving, its stored
-            // tables within their bound (docs/inputs.md, §5).
-            throw err;
-         }
-
-         // Outside the rollback window: an unfetchable manifest must not undo
-         // a successful install (it serves live instead).
-         await this.commitLoadedPackage(packageName, newPackage, {
-            bindServeState: true,
-            replaces: oldPackage,
+         // Inside the rollback window: a load cancelled by now puts the
+         // old tree back, and one that passes commits below.
+         await this.commitOrRelease(newPackage, packageName);
+         logger.debug("install.phase2.committed", {
+            environmentName: this.environmentName,
+            packageName,
+            canonicalPath,
          });
+      } catch (err) {
+         await this.rollbackInstallSwap(packageName, err, {
+            canonicalPath,
+            retiredPath,
+            stagingPath,
+            oldPackage,
+         });
+         // The package it would have replaced keeps serving, its stored
+         // tables within their bound (docs/inputs.md, §5).
+         throw err;
+      }
 
-         if (retiredPath) {
-            this.scheduleRetiredTreeCleanup(packageName, retiredPath);
-         }
-
-         // Same lock hold: as a separate step, a delete queued behind the
-         // swap could run first and the update would 404 for completed work.
-         // The install has committed and is serving, so a metadata update
-         // that fails now (a read-only manifest, a full disk) is logged, not
-         // answered as a failure of the publish that already took effect.
-         if (update !== undefined) {
-            try {
-               await this._updatePackageLocked(packageName, update, {
-                  recordLocation: true,
-                  regated: true,
-               });
-            } catch (error) {
-               logger.error(
-                  "The package installed and is serving, but its metadata " +
-                     "update after the install failed",
-                  {
-                     environmentName: this.environmentName,
-                     packageName,
-                     error,
-                  },
-               );
-            }
-         }
-
-         return newPackage;
+      // Outside the rollback window: an unfetchable manifest must not undo
+      // a successful install (it serves live instead).
+      await this.commitLoadedPackage(packageName, newPackage, {
+         bindServeState: true,
+         replaces: oldPackage,
       });
+
+      if (retiredPath) {
+         this.scheduleRetiredTreeCleanup(packageName, retiredPath);
+      }
+
+      // Same lock hold: as a separate step, a delete queued behind the
+      // swap could run first and the update would 404 for completed work.
+      // The install has committed and is serving, so a metadata update
+      // that fails now (a read-only manifest, a full disk) is logged, not
+      // answered as a failure of the publish that already took effect.
+      if (update !== undefined) {
+         try {
+            await this._updatePackageLocked(packageName, update, {
+               recordLocation: true,
+               regated: true,
+            });
+         } catch (error) {
+            logger.error(
+               "The package installed and is serving, but its metadata " +
+                  "update after the install failed",
+               {
+                  environmentName: this.environmentName,
+                  packageName,
+                  error,
+               },
+            );
+         }
+      }
+
+      return newPackage;
    }
 
    /**
@@ -7291,8 +7433,12 @@ export class Environment {
       let applying = false;
       try {
          // Timed out to live, since binding runs before the package serves.
-         fetchedManifest = await (fetched ??
-            this.fetchManifestEntriesWithTimeout(manifestLocation));
+         // Inside a load, no longer waited on once the load is cancelled.
+         fetchedManifest = await waitUnlessAborted(
+            undefined,
+            fetched ?? this.fetchManifestEntriesWithTimeout(manifestLocation),
+            () => undefined,
+         );
          const { tableNameManifest, extractEntries, digest } = fetchedManifest;
          applying = true;
          // A table the host built once a container this plan refused for
@@ -7403,6 +7549,10 @@ export class Environment {
             recompiled,
          });
       } catch (err) {
+         // The load this bind runs in was cancelled: answered as the load's,
+         // never as a bind failure that serves live.
+         const loadSignal = packageLoadSignal();
+         if (loadSignal?.aborted && err === loadSignal.reason) throw err;
          const timedOut =
             err instanceof Error && err.message.includes("Timed out after");
          // Stopped before it applied anything: the tables bound before
@@ -7868,7 +8018,7 @@ export class Environment {
    private async restorePackageManifestFile(
       packageName: string,
       text: string | null,
-   ): Promise<void> {
+   ): Promise<boolean> {
       const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
       const manifestPath = safeJoinUnderRoot(packagePath, "publisher.json");
       const temporary = path.join(
@@ -7878,13 +8028,14 @@ export class Environment {
       try {
          if (text === null) {
             await fs.promises.rm(manifestPath, { force: true });
-            return;
+            return true;
          }
          await fs.promises.writeFile(temporary, text, {
             encoding: "utf-8",
             flag: "wx",
          });
          await fs.promises.rename(temporary, manifestPath);
+         return true;
       } catch (error) {
          await fs.promises.rm(temporary, { force: true }).catch(() => {});
          logger.error(
@@ -7895,6 +8046,7 @@ export class Environment {
                error: errMessage(error),
             },
          );
+         return false;
       }
    }
 
@@ -8078,6 +8230,9 @@ export class Environment {
          _package.setName(body.name);
       }
 
+      // Read before the write: a manifest edited on disk since this copy
+      // loaded keeps that edit through the write, unserved.
+      const manifestServed = await _package.servedFileCurrent("publisher.json");
       await this.writePackageManifest(packageName, {
          name: packageName,
          description: body.description ?? undefined,
@@ -8093,6 +8248,11 @@ export class Environment {
             ? body.materialization
             : undefined,
       });
+      // The copy serving now is the one this write describes, when it
+      // started from the manifest that copy served.
+      if (manifestServed) {
+         await _package.noteServedFileWritten("publisher.json");
+      }
 
       // Apply a manifestLocation change now: a URI rebinds, null/empty binds
       // what this server's own store holds, else reverts to live.
@@ -8117,10 +8277,17 @@ export class Environment {
                // the package served if the bind got as far as moving it.
                _package.setPackageMetadata(existing);
                _package.setName(nameBefore);
-               await this.restorePackageManifestFile(
+               const restored = await this.restorePackageManifestFile(
                   packageName,
                   manifestFileBefore ?? null,
                );
+               // Back to what served, or, the restore failed, a refused
+               // manifest left on disk that no load served.
+               if (restored && manifestServed) {
+                  await _package.noteServedFileWritten("publisher.json");
+               } else {
+                  _package.forgetServedFile("publisher.json");
+               }
                if (error.applied) {
                   await this.restoreBinding(_package, bindingBefore);
                }

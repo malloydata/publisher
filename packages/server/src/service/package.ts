@@ -34,6 +34,16 @@ import {
    type VersionContract,
 } from "./inputs/contract";
 import { trackBackgroundWork } from "./background_work";
+import {
+   commitLoad,
+   enterLoadPhase,
+   logLoadFailure,
+   noteLoadFailure,
+   packageLoadSignal,
+   throwIfLoadAborted,
+   waitUnlessAborted,
+   withPackageLoadDeadline,
+} from "./package_load_deadline";
 import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
    ALL_PEERS,
@@ -714,6 +724,19 @@ function contractLoadRequest(
       contractLargeColumns: settings.get("contractLargeColumns"),
       ...(checkFile ? { checkFile } : {}),
    };
+}
+
+/** See {@link Package.reloadAllModels}. */
+interface ReloadAllModelsOptions {
+   ifChanged?: boolean;
+   /**
+    * A manifest bind over a binding that serves: a table at an address
+    * served from a stored table now whose read failed on a transient
+    * database error stops the reload before it changes anything
+    * (TransientTableReadError), so the tables bound before keep
+    * serving instead of answering live.
+    */
+   refuseTransientlyUnread?: ReadonlySet<string>;
 }
 
 export class Package implements LoadGatedPackage, ReportViewPackage {
@@ -1545,21 +1568,25 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             "publisher.package.dry_run": options.dryRun === true,
          },
          () =>
-            // A failed load's message names the package's files
-            // package-relative, whichever path loaded it.
-            withPackageRelativeErrors(packagePath, () =>
-               Package.load(
-                  environmentName,
-                  packageName,
-                  packagePath,
-                  environmentMalloyConfig,
-                  cleanupDirectoryOnFailure,
-                  options.dryRun === true,
-                  options.versionId,
-                  options.database,
-                  options.refreshSchemas === true,
-                  options.extracts,
-                  options.inputs,
+            // Under the load's deadline: the caller's, or one of its own
+            // for a load no entry bounds (a version restored from its row).
+            withPackageLoadDeadline(packageName, () =>
+               // A failed load's message names the package's files
+               // package-relative, whichever path loaded it.
+               withPackageRelativeErrors(packagePath, () =>
+                  Package.load(
+                     environmentName,
+                     packageName,
+                     packagePath,
+                     environmentMalloyConfig,
+                     cleanupDirectoryOnFailure,
+                     options.dryRun === true,
+                     options.versionId,
+                     options.database,
+                     options.refreshSchemas === true,
+                     options.extracts,
+                     options.inputs,
+                  ),
                ),
             ),
       );
@@ -1580,6 +1607,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    ): Promise<Package> {
       assertSafeEnvironmentPath(packagePath);
       const startTime = performance.now();
+      enterLoadPhase("reading the package manifest");
       await Package.validatePackageManifestExistsOrThrowError(packagePath);
       const manifestValidationTime = performance.now();
       logger.info("Package manifest validation completed", {
@@ -1609,11 +1637,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                : undefined,
          );
 
+         // Read before the compile: what the served copy was loaded from.
+         const inventory = await Package.treeInventory(packagePath);
          // Everything the load runs on the package's own sandbox (the data-file
          // probe, an extract's DESCRIBE and collation reads) is its upkeep,
          // never a query (package_sandbox_use.ts).
          const config = malloyConfig;
-         return await withPackageSandboxUse({ upkeep: true }, () =>
+         const loaded = await withPackageSandboxUse({ upkeep: true }, () =>
             Package.loadViaWorker(
                environmentName,
                packageName,
@@ -1628,7 +1658,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                inputs,
             ),
          );
+         loaded.treeInventoryAtLoad = inventory;
+         return loaded;
       } catch (error) {
+         // Before the cleanup's awaits: a deadline passing during them must
+         // not replace this load's own error with a timeout.
+         noteLoadFailure(error);
          // No caller ever holds a package whose load failed, so its own
          // connections (the package DuckDB the load opened) close here; the
          // environment's connections are not the package's and stay open.
@@ -1667,7 +1702,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          });
          return;
       }
-      logger.error(`Error loading package ${packageName}`, {
+      logLoadFailure(`Error loading package ${packageName}`, {
          error: errMessage(error),
       });
       this.packageLoadHistogram().record(performance.now() - startTime, {
@@ -2230,12 +2265,27 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             adoptExtracts: true,
          }),
       );
+      // The probes stop with the load (their queries take its signal), and
+      // when the worker's job fails: nothing waits on them then, and a large
+      // file's count would hold the package's DuckDB until it finished.
+      const probesStop = new AbortController();
+      workerOutcome.catch((error: unknown) => probesStop.abort(error));
+      const loadSignal = packageLoadSignal();
+      const probeSignal = loadSignal
+         ? AbortSignal.any([loadSignal, probesStop.signal])
+         : probesStop.signal;
       const [outcome, databases, databaseEntries] = await Promise.all([
          workerOutcome,
-         Package.readDatabases(packagePath, malloyConfig),
+         // The load does not wait for a probe that does not stop.
+         waitUnlessAborted(
+            undefined,
+            Package.readDatabases(packagePath, malloyConfig, probeSignal),
+            () => undefined,
+         ),
          // The bind that follows reports a failed read; this load serves live.
          database?.catch(() => undefined),
       ]);
+      enterLoadPhase("checking the compiled package");
       assertOutcomeStagesAvailable(outcome);
       if (outcome.refused) {
          await Package.refuseLoad(
@@ -2260,6 +2310,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
            }
          | undefined;
       if (databaseEntries && Object.keys(databaseEntries).length > 0) {
+         enterLoadPhase("quoting the bound table names");
          compiledFor = {
             key: Package.compileKeyOf(databaseEntries),
             requested: JSON.stringify(databaseEntries),
@@ -2335,6 +2386,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       let hydrationTimings: { hydrateMs: number; renderValidationMs: number };
       const nameProblems: PersistNameProblem[] = [];
       try {
+         enterLoadPhase("hydrating the compiled models");
          ({
             models,
             renderTagWarnings,
@@ -2492,6 +2544,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       let entitiesMs: number;
       let indexUpstreamsMs: number;
       try {
+         enterLoadPhase("discovering reports");
          reportTimings = await pkg.discoverReports("load");
          // After discovery: which findings a tile explains depends on the reports.
          pkg.renderTagWarnings =
@@ -2504,6 +2557,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // No manifest is bound yet, so this serves live until a bind.
          pkg.mz.wireServingResolvers();
 
+         enterLoadPhase("applying the build plan");
          buildPlanMs = await pkg.mz.applyLoadBuildPlan(outcome.buildPlan);
          // Before any bind, so a database rollup bound later is routed.
          pkg.mz.pushServedCopyContextToModels();
@@ -2519,15 +2573,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             pkg.storedUpstreamRefusal(address),
          );
          // What the build plan and `/status` say of each extract.
+         enterLoadPhase("reading the package's extracts");
          await pkg.refreshExtracts();
          void pkg.mz.recordStringCapabilitiesAtLoad();
 
+         enterLoadPhase("checking the load gates");
          await applyLoadGates(pkg);
          pkg.gatedDigests = Package.readDigestsOf(outcome);
+         enterLoadPhase("computing entities");
          const entitiesStarted = performance.now();
          await pkg.computeEntities(Package.entityPlansOf(outcome));
          entitiesMs = performance.now() - entitiesStarted;
+         enterLoadPhase("recording index upstreams");
          indexUpstreamsMs = await pkg.recordIndexUpstreams(outcome.indexReach);
+         throwIfLoadAborted();
          pkg.logEmptyDiscoveryWarnings();
          // Compiled against them, bound to none yet (see `database`).
          if (compiledFor) {
@@ -4927,18 +4986,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public async reloadAllModels(
       entries: FreshnessManifest,
-      options: {
-         ifChanged?: boolean;
-         /**
-          * A manifest bind over a binding that serves: a table at an address
-          * served from a stored table now whose read failed on a transient
-          * database error stops the reload before it changes anything
-          * (TransientTableReadError), so the tables bound before keep
-          * serving instead of answering live.
-          */
-         refuseTransientlyUnread?: ReadonlySet<string>;
-      } = {},
+      options: ReloadAllModelsOptions = {},
    ): Promise<boolean> {
+      // A load of its own, under its own deadline, unless it runs inside a
+      // load (a bind before that load commits), whose deadline bounds it and
+      // which commits it.
+      const ownLoad = packageLoadSignal() === undefined;
+      return withPackageLoadDeadline(this.packageName, () =>
+         this.reloadAllModelsBounded(entries, options, ownLoad),
+      );
+   }
+
+   /** {@link reloadAllModels} under its deadline; `ownLoad`: it commits it. */
+   private async reloadAllModelsBounded(
+      entries: FreshnessManifest,
+      options: ReloadAllModelsOptions,
+      ownLoad: boolean,
+   ): Promise<boolean> {
+      const commit = () => (ownLoad ? commitLoad() : throwIfLoadAborted());
       const requested = JSON.stringify(entries);
       const compiledFor = Package.compileKeyOf(entries);
       if (options.ifChanged && this.isCompiledFor(compiledFor)) {
@@ -4966,6 +5031,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          if (options.refuseTransientlyUnread) {
             refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
          }
+         // A rebind cancelled by now binds nothing.
+         commit();
          await this.mz.bindCompiled({
             database: quoted,
             databaseAsGiven: true,
@@ -4984,6 +5051,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          return false;
       }
       // Quote BEFORE any projection: everything downstream reads these entries.
+      enterLoadPhase("reading the bound tables");
       entries = await this.quoteBoundTableNames(entries);
       // Each table's columns as its warehouse holds them now, read once for
       // this bind (one schema read per table), before the models move.
@@ -5037,6 +5105,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                error,
                entries,
                observed,
+               commit,
             ))
          ) {
             return false;
@@ -5044,9 +5113,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          throw error;
       }
 
+      enterLoadPhase("hydrating the compiled models");
       assertOutcomeStagesAvailable(outcome);
       assertServingIdentityShipped(outcome);
       if (!this.readsGatedText(outcome)) {
+         commit();
          await this.bindOverGatedModels(entries, observed);
          return false;
       }
@@ -5074,9 +5145,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const kept = this.keepLastGoodModels(nextModels, outcome.fileDigests);
       // Discover before installing, then install models and reports in one
       // synchronous step: a query must never see one without the other.
+      enterLoadPhase("discovering reports");
       const discoveryStarted = performance.now();
       const discovery = await this.discoverReportsIn(nextModels, "reload");
       const discoveryMs = performance.now() - discoveryStarted;
+      // Nothing has changed yet: a cancelled reload stops here, and one that
+      // passes installs.
+      commit();
       this.models = nextModels;
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);
@@ -5255,6 +5330,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       observed: Awaited<
          ReturnType<PackageMaterialization["readDatabaseColumns"]>
       >,
+      /** The reload's commit check: throws, changing nothing more, when it was cancelled. */
+      commit: () => void,
    ): Promise<boolean> {
       const compiled = [...this.models].filter(
          ([modelPath, model]) =>
@@ -5290,6 +5367,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             refusal: error.kind,
          },
       );
+      // A reload cancelled by now keeps nothing and binds nothing.
+      commit();
       this.recompileFailedWarnings = kept.map(recompileFailedWarning);
       this.keptModelStaleness = {
          message: this.recompileFailedWarnings.map((w) => w.message).join(" "),
@@ -5303,6 +5382,188 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       });
       // Not compiled for these entries: the next reload compiles again.
       return true;
+   }
+
+   /**
+    * Whether every file the served models were compiled from reads on disk
+    * as it did then: a reload that stopped (its client gone) left nothing
+    * stale to report. False for a model with no record of its files.
+    */
+   public async servedFilesUnchanged(): Promise<boolean> {
+      // The whole tree first: a file added, removed or edited anywhere
+      // (a new model, publisher.json, a skill) since this copy loaded.
+      const now = await Package.treeInventory(this.packagePath);
+      if (
+         this.treeInventoryAtLoad === undefined ||
+         now === undefined ||
+         !(await this.sameServedInventory(now, this.treeInventoryAtLoad))
+      ) {
+         return false;
+      }
+      for (const modelPath of this.models.keys()) {
+         const files = this.compiledFrom.get(modelPath);
+         // A notebook records no compile inputs; its file, and every file it
+         // reads, were compared in the tree above.
+         if (!files && modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) continue;
+         if (!files) return false;
+         for (const [url, digest] of files) {
+            const text = await fs
+               .readFile(new URL(url), "utf8")
+               .catch(() => undefined);
+            if (
+               text === undefined ||
+               createHash("sha256").update(text).digest("hex") !== digest
+            ) {
+               return false;
+            }
+         }
+      }
+      return true;
+   }
+
+   /**
+    * Whether `now` lists the same files as `atLoad`, each unchanged. A file
+    * whose stamp moved but whose bytes a compile recorded (a model or a file
+    * it imports) is unchanged when it still hashes to that digest: a touch
+    * that only moved its modification time changes nothing served. Any other
+    * file whose stamp moved, or one added or removed, is a change.
+    */
+   private async sameServedInventory(
+      now: ReadonlyMap<string, string>,
+      atLoad: ReadonlyMap<string, string>,
+   ): Promise<boolean> {
+      if (now.size !== atLoad.size) return false;
+      let digests: Map<string, string> | undefined;
+      for (const [file, stamp] of atLoad) {
+         const current = now.get(file);
+         if (current === undefined) return false;
+         if (current === stamp) continue;
+         digests ??= this.compiledDigestsByPath();
+         const digest = digests.get(canonicalPath(file));
+         if (digest === undefined) return false;
+         const text = await fs.readFile(file, "utf8").catch(() => undefined);
+         if (
+            text === undefined ||
+            createHash("sha256").update(text).digest("hex") !== digest
+         ) {
+            return false;
+         }
+      }
+      return true;
+   }
+
+   /** Every compiled file's digest, by its canonical path. */
+   private compiledDigestsByPath(): Map<string, string> {
+      const byPath = new Map<string, string>();
+      for (const files of this.compiledFrom.values()) {
+         for (const [url, digest] of files) {
+            try {
+               byPath.set(canonicalPath(fileURLToPath(url)), digest);
+            } catch {
+               // Not a file URL: nothing on disk to compare.
+            }
+         }
+      }
+      return byPath;
+   }
+
+   /**
+    * Every file of the package as it stands, by path, size and modification
+    * time, hashed: equal for an unchanged tree. Undefined when the tree
+    * cannot be listed.
+    */
+   private static async treeInventory(
+      packagePath: string,
+   ): Promise<Map<string, string> | undefined> {
+      try {
+         const files = await listPackageTree(packagePath, throwIfLoadAborted);
+         const inventory = new Map<string, string>();
+         for (const file of files) {
+            // A load cancelled mid-walk stops here, not after the last stat.
+            throwIfLoadAborted();
+            inventory.set(file, await Package.fileStamp(file, packagePath));
+         }
+         throwIfLoadAborted();
+         return inventory;
+      } catch (error) {
+         // The cancel, not an unreadable tree.
+         if (packageLoadSignal()?.aborted) throw error;
+         return undefined;
+      }
+   }
+
+   /**
+    * A file's size and modification time, as {@link treeInventory} records
+    * them. A link is stamped by what it reaches inside the package, as the
+    * package's walk resolves it; a link the walk refuses (out of the package,
+    * or dangling) is stamped as the link itself, never its target: it serves
+    * nothing, so a change outside the package is not a change to it, and it
+    * must not make the whole tree unreadable.
+    */
+   private static async fileStamp(
+      file: string,
+      packagePath: string,
+   ): Promise<string> {
+      const entry = await fs.lstat(file);
+      if (!entry.isSymbolicLink()) return `${entry.size}\t${entry.mtimeMs}`;
+      const real = await confinedPackagePath(
+         packagePath,
+         pathToFileURL(file),
+      ).catch(() => undefined);
+      const target =
+         real === undefined
+            ? undefined
+            : await fs.stat(real).catch(() => undefined);
+      return target
+         ? `${target.size}\t${target.mtimeMs}`
+         : `link\t${entry.size}\t${entry.mtimeMs}`;
+   }
+
+   /**
+    * {@link treeInventory} as this copy was loaded from, for
+    * {@link servedFilesUnchanged}, moved on for a file this server wrote
+    * itself and applied to this copy ({@link noteServedFileWritten}).
+    */
+   private treeInventoryAtLoad: Map<string, string> | undefined;
+
+   /**
+    * This server wrote `relativePath` (publisher.json, by a metadata PATCH)
+    * and this copy serves what it wrote: the baseline moves for that file
+    * alone, so an edit no load has served anywhere else still reads as one.
+    */
+   public async noteServedFileWritten(relativePath: string): Promise<void> {
+      if (this.treeInventoryAtLoad === undefined) return;
+      const file = path.join(this.packagePath, relativePath);
+      try {
+         this.treeInventoryAtLoad.set(
+            file,
+            await Package.fileStamp(file, this.packagePath),
+         );
+      } catch {
+         this.treeInventoryAtLoad.delete(file);
+      }
+   }
+
+   /**
+    * Whether `relativePath` reads on disk as it did when this copy loaded
+    * (or as {@link noteServedFileWritten} last recorded it): a write that
+    * starts from anything else may carry an edit no load has served, so it
+    * must not move the baseline.
+    */
+   public async servedFileCurrent(relativePath: string): Promise<boolean> {
+      if (this.treeInventoryAtLoad === undefined) return false;
+      const file = path.join(this.packagePath, relativePath);
+      const stamp = await Package.fileStamp(file, this.packagePath).catch(
+         () => undefined,
+      );
+      return stamp === this.treeInventoryAtLoad.get(file);
+   }
+
+   /** `relativePath` no longer reads as served (a rollback that failed). */
+   public forgetServedFile(relativePath: string): void {
+      this.treeInventoryAtLoad?.delete(
+         path.join(this.packagePath, relativePath),
+      );
    }
 
    /**
@@ -6680,6 +6941,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private static async readDatabases(
       packagePath: string,
       malloyConfig: MalloyConfig,
+      /** Stops every probe's query (the load's, or its worker's failure). */
+      signal?: AbortSignal,
    ): Promise<ApiDatabase[]> {
       const databasePaths = await Package.getDatabasePaths(packagePath);
       if (databasePaths.length === 0) {
@@ -6690,7 +6953,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // probe is the package's upkeep, not a query (package_sandbox_use.ts).
       return withPackageSandboxUse(
          { trigger: "read_databases", upkeep: true },
-         () => Package.probeDatabases(packagePath, databasePaths, malloyConfig),
+         () =>
+            Package.probeDatabases(
+               packagePath,
+               databasePaths,
+               malloyConfig,
+               signal,
+            ),
       );
    }
 
@@ -6698,7 +6967,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packagePath: string,
       databasePaths: string[],
       malloyConfig: MalloyConfig,
+      signal?: AbortSignal,
    ): Promise<ApiDatabase[]> {
+      // The load stopped waiting: no sandbox is made for it.
+      if (signal?.aborted) return [];
       const conn = await malloyConfig.connections.lookupConnection("duckdb");
       return await Promise.all(
          databasePaths.map(async (databasePath): Promise<ApiDatabase> => {
@@ -6709,6 +6981,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      packagePath,
                      databasePath,
                      conn,
+                     signal,
                   ),
                   type: "embedded" as const,
                };
@@ -6783,6 +7056,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packagePath: string,
       databasePath: string,
       conn: Connection,
+      signal?: AbortSignal,
    ): Promise<ApiTableDescription> {
       const fullPath = path.join(packagePath, databasePath);
 
@@ -6810,7 +7084,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // That literal sits in a Malloy string, so the module escapes it
       // (quotes, backslashes and any control character a file name holds).
       const malloyString = stringLiteral(tableLiteral);
-      const { fields, rowCount } = await rawTableFacts(runtime, malloyString);
+      // A load's probe stops with it: a large file's count is interrupted.
+      const { fields, rowCount } = await rawTableFacts(
+         runtime,
+         malloyString,
+         signal,
+      );
       const schema = (fields as SourceDef["fields"]).map((field): ApiColumn => {
          return { type: field.type, name: field.name };
       });
