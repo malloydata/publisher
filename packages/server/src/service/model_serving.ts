@@ -1230,7 +1230,9 @@ export class ModelServing {
          code: errorCodeOf(error),
          packageName: this.host.packageName,
          modelPath: this.host.modelPath,
-         query,
+         // Its length, never its text: a caller's query carries literals,
+         // and the access log leaves query text out at `info`.
+         queryLength: query?.length,
          queryName,
          sourceName,
       });
@@ -2017,7 +2019,8 @@ export class ModelServing {
                code: errorCodeOf(err),
                packageName: this.host.packageName,
                modelPath: this.host.modelPath,
-               query,
+               // Its length, never its text (see "Query parsing error").
+               queryLength: query?.length,
                queryName,
                sourceName,
             }),

@@ -12,7 +12,7 @@ import {
 import { LegDecline } from "../domain/leg_decline";
 import { makeLegs } from "./leg";
 import { ReadAdmission } from "./read_admission";
-import { PersistedViewServe } from "./view_variants";
+import { compileFailureLogFields, PersistedViewServe } from "./view_variants";
 
 /**
  * The persisted view leg against a real compile: which query texts call a
@@ -244,8 +244,11 @@ describe("PersistedViewServe (database)", () => {
             Record<string, unknown>,
          ];
          expect(message).toBe("A persisted-view variant did not compile");
-         // The compile's text never reaches the log.
-         expect(meta).not.toHaveProperty("error");
+         // Why it did not compile, so an operator can tell why it answers live.
+         expect(meta).toMatchObject({
+            errorCode: "variant_unavailable",
+            error: "no context",
+         });
       } finally {
          warn.restore();
       }
@@ -392,5 +395,49 @@ describe("PersistedViewServe (a table altered outside its build)", () => {
       expect(decline.callerDetail).toBe(
          "the stored result cannot answer `by_region` with live's columns: the stored `total` (VARCHAR) cannot be read as live's number",
       );
+   });
+});
+
+describe("compileFailureLogFields", () => {
+   it("keeps the compiler's reasons and cuts every fragment of the model and the query", () => {
+      // Malloy's own shape: a FILE line, each diagnostic, then the offending
+      // line quoted with a caret under it.
+      const error = [
+         "Error(s) compiling model:",
+         "FILE: internal://loadModel/secret_model.malloy",
+         "line 3: `secret_region` is not defined",
+         "  | run: orders -> { where: secret_region = 'ACME-42' group_by: carrier }",
+         "  |                         ^",
+         "line 4: 'ACME-42' cannot be compared with \"hidden_col\"",
+      ].join("\n");
+      const fields = compileFailureLogFields(error);
+      expect(fields).toEqual({
+         errorCode: "compile_error",
+         error: "… is not defined; … cannot be compared with …",
+      });
+      const logged = JSON.stringify(fields);
+      for (const fragment of [
+         "secret_model",
+         "secret_region",
+         "ACME-42",
+         "hidden_col",
+         "orders",
+         "carrier",
+         "where:",
+      ]) {
+         expect(logged).not.toContain(fragment);
+      }
+   });
+
+   it("cuts quotes from a reason of this module's own, and keeps only its first line", () => {
+      expect(
+         compileFailureLogFields("unreadable source `m.malloy`\nmore text"),
+      ).toEqual({
+         errorCode: "variant_unavailable",
+         error: "unreadable source …",
+      });
+      expect(compileFailureLogFields(undefined)).toEqual({
+         errorCode: "unknown",
+      });
    });
 });

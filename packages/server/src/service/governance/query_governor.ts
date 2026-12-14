@@ -3098,7 +3098,9 @@ export class QueryGovernor {
          recordRowLevelGateDecision("denied_by_gate", siteOf(rowLevel[0]));
          const rebound = this.modelRebindDenial(err, rowLevel, givens, region);
          if (rebound) throw rebound;
-         logger.debug("Row-level authorize attach failed; denying", {
+         // Denies every query of this gate until it attaches: an operator
+         // must see it at the default level.
+         logger.warn("Row-level authorize attach failed; denying", {
             modelPath: this.modelPath,
             error: err instanceof Error ? err.message : String(err),
          });
