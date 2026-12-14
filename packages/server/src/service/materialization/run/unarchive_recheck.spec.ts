@@ -12,7 +12,13 @@
  * `load-table-unbuilt`, and a stored table follows its fallback.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as connection from "../../connection";
+import { storageDestinationFile } from "../../connection_config";
+import * as buildSession from "./materialization_build_session";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import {
@@ -80,7 +86,18 @@ function run(
 /** Re-check version 1.0.0 over `runs`; the runs as the store then holds them. */
 async function recheck(
    runs: Materialization[],
-   { destination = true }: { destination?: boolean } = {},
+   {
+      destination = true,
+      config,
+      environmentPath,
+      timeoutMs,
+   }: {
+      destination?: boolean;
+      /** Another destination than the lake, at `environmentPath`. */
+      config?: Record<string, unknown>;
+      environmentPath?: string;
+      timeoutMs?: number;
+   } = {},
 ): Promise<{
    runs: Materialization[];
    repository: Record<string, unknown>;
@@ -100,16 +117,19 @@ async function recheck(
    const environment = {
       getEnvironmentName: () => "e1",
       getStorageDestination: () => {
-         if (destination) return lake.destination;
-         throw new Error("no such destination");
+         if (!destination) throw new Error("no such destination");
+         return config ?? lake.destination;
       },
-      getEnvironmentPath: () => lake.environmentPath,
+      getEnvironmentPath: () => environmentPath ?? lake.environmentPath,
    };
    const reclaimer = new Reclaimer({
       repository: () => repository as never,
       host: {} as never,
       lifecycle: {} as never,
       dropManifestEntries: async () => [],
+      ...(timeoutMs !== undefined
+         ? { destinationProbeTimeoutMs: timeoutMs }
+         : {}),
    });
    await reclaimer.recheckUnarchivedVersion(
       environment as never,
@@ -164,5 +184,51 @@ describe("re-checking an unarchived version's destination tables", () => {
          destination: false,
       });
       expect(superseded(after.runs[0])).toEqual([]);
+   });
+
+   it("reads a plain DuckDB destination read-only: a missing file is unknown, and is not created", async () => {
+      const environmentPath = mkdtempSync(join(tmpdir(), "unarchive-recheck-"));
+      try {
+         const after = await recheck([run("1", "1.0.0", [generation(GONE)])], {
+            config: { name: "lake", type: "duckdb" },
+            environmentPath,
+         });
+         expect(superseded(after.runs[0])).toEqual([]);
+         expect(
+            existsSync(storageDestinationFile(environmentPath, "lake")),
+         ).toBe(false);
+      } finally {
+         rmSync(environmentPath, { recursive: true, force: true });
+      }
+   });
+
+   it("attaches a DuckLake destination read-only: a catalog that is not there is unknown", async () => {
+      const absent = spyOn(
+         connection,
+         "attachDuckLakeReadOnlyIfPresent",
+      ).mockImplementation(async () => false);
+      try {
+         const after = await recheck([run("1", "1.0.0", [generation(GONE)])]);
+         expect(superseded(after.runs[0])).toEqual([]);
+      } finally {
+         absent.mockRestore();
+      }
+   });
+
+   it("marks nothing when the probe outlasts its deadline, and goes on", async () => {
+      const hung = spyOn(
+         buildSession,
+         "withDestinationSession",
+      ).mockImplementation(() => new Promise(() => {}));
+      try {
+         const started = Date.now();
+         const after = await recheck([run("1", "1.0.0", [generation(GONE)])], {
+            timeoutMs: 50,
+         });
+         expect(Date.now() - started).toBeLessThan(5_000);
+         expect(superseded(after.runs[0])).toEqual([]);
+      } finally {
+         hung.mockRestore();
+      }
    });
 });

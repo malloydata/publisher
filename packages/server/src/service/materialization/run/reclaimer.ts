@@ -101,6 +101,8 @@ import { onWritableConnection } from "./managed_build";
 import {
    atTableSite,
    databaseTableSite,
+   DESTINATION_PROBE_TIMEOUT_MS,
+   destinationTableExists,
    type TableSiteContext,
 } from "./table_site";
 import { capabilitiesOf } from "../domain/dialect";
@@ -965,6 +967,11 @@ export class Reclaimer {
           * ({@link SWEPT_DROP_DEADLINE_MS}).
           */
          sweptDropDeadlineMs?: number;
+         /**
+          * How long one probe of a destination table may take
+          * ({@link DESTINATION_PROBE_TIMEOUT_MS}).
+          */
+         destinationProbeTimeoutMs?: number;
       },
    ) {}
 
@@ -2903,10 +2910,10 @@ export class Reclaimer {
             }
          }
          if (tables.size === 0) return;
-         // Destination tables only: no source connection is reached.
-         const siteContext: TableSiteContext = {
-            connectionFor: () => undefined,
-            destinationFor: (name) => {
+         // Destination tables only, each read on a read-only session, with a
+         // deadline: the version's lock is held meanwhile.
+         const siteContext = {
+            destinationFor: (name: string) => {
                try {
                   return environment.getStorageDestination(name);
                } catch {
@@ -2917,19 +2924,31 @@ export class Reclaimer {
                return environment.getEnvironmentPath();
             },
          };
+         // One deadline for every probe: past it, nothing is marked and the
+         // unarchive goes on, the records as they were.
+         const deadline =
+            Date.now() +
+            (this.deps.destinationProbeTimeoutMs ??
+               DESTINATION_PROBE_TIMEOUT_MS);
          const gone = new Set<string>();
          for (const [place, e] of tables) {
-            const exists = await atTableSite(
-               {
-                  connectionName: e.connectionName ?? "",
-                  storageDestinationName: entryDestination(e),
-               },
+            const exists = await destinationTableExists(
                siteContext,
-               async (site) =>
+               entryDestination(e)!,
+               e.physicalTableName,
+               async (site, name) =>
                   capabilitiesOf(site.dialect).catalogHidesTables
                      ? undefined
-                     : tableExistsAt(site, e.physicalTableName),
-            ).catch(() => undefined);
+                     : tableExistsAt(site, name),
+               Math.max(1, deadline - Date.now()),
+            );
+            if (Date.now() >= deadline) {
+               logger.warn(
+                  "Re-checking an unarchived version's destination tables timed out: none is marked",
+                  { environmentName, packageName, versionId },
+               );
+               return;
+            }
             if (exists !== false) continue;
             gone.add(place);
             logger.warn(
