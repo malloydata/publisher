@@ -220,10 +220,12 @@ At either bound the load is cancelled: the git clone is killed and an S3 request
 job is taken off the queue or its worker terminated, and a cancel is sent to the database for each
 Postgres statement it sent. The cancel is an attempt: one that does not reach the database (its
 connection fails first) leaves that statement running on its session until it finishes. Nothing is
-committed, so a package that was serving keeps serving what it served before, with one exception: a
-publish of a version this server already holds with a new `manifestLocation` records the location
-before the version loads, and a load that then runs out of time leaves it recorded (the 504's message
-says so).
+committed, so a package that was serving keeps serving what it served before, with two exceptions,
+each of which the 504's message names. A publish of a version this server already holds with a new
+`manifestLocation` records the location before the version loads, and a load that then runs out of
+time leaves it recorded. And a published version's first load, with no stored contract, stores the
+input contract it captured before it returns, so a deadline that refuses it after that leaves the
+contract stored (it is the one the next load would capture).
 
 Some work is not cancelled, and is only no longer waited on, or still waited on:
 
@@ -238,7 +240,12 @@ Some work is not cancelled, and is only no longer waited on, or still waited on:
   read the worker sent ends with the worker, which is terminated, and a main-thread phase stops being
   waited on at its next phase check, so the answer can overshoot the deadline by that one step.
 
-None of these commits anything (the recorded `manifestLocation` above is the one exception). A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
+None of these commits anything (the recorded `manifestLocation` and the stored input contract above
+are the two exceptions). Every
+load commits just before its copy serves, after its manifest bind: a publish or a reload from a
+location whose bind is cancelled, or runs past the deadline, puts the previous tree back and the
+previous copy serves on. A bind that simply fails (a manifest that cannot be fetched or read) is not
+a cancel: the new copy installs and serves live. A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
 the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
 worker`, `compiling`, and so on) and the setting. A boot or watch load reports the same message in
 `loadErrors`, with `codes: ["package-load-timeout"]`. That entry refuses nothing: a reload that only

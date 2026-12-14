@@ -240,12 +240,20 @@ import { assertTestSeam } from "../test_seam";
  *    canonical path under the lock once complete.
  *  - `.retired/<pkg>-<uuid>/` — the previous canonical tree, renamed aside
  *    during a swap or delete and removed after the lock is released.
+ *  - `.retired/restore-<uuid>-<pkg>/` — a previous tree an install's rollback
+ *    is putting back: renamed to its restore name first, so a crash before
+ *    it lands at the canonical path is finished at the next boot
+ *    ({@link Environment.sweepStaleInstallDirs}).
  *
  * Dot-prefixed so anything that walks an environment for packages never finds
  * a half-downloaded or superseded copy.
  */
 export const STAGING_DIR_NAME = ".staging";
 const RETIRED_DIR_NAME = ".retired";
+/** The prefix of a tree an install's rollback is putting back (see above). */
+const RESTORE_PREFIX = "restore-";
+/** The length of a `crypto.randomUUID()`. */
+const UUID_LENGTH = 36;
 
 // Binding happens before a package is SERVING, so a slow manifest store must
 // not block it: past this, the package serves live.
@@ -2549,6 +2557,7 @@ export class Environment {
       environmentPath: string,
    ): Promise<void> {
       assertSafeEnvironmentPath(environmentPath);
+      await Environment.finishInterruptedRestores(environmentPath);
       for (const dirName of [STAGING_DIR_NAME, RETIRED_DIR_NAME]) {
          const dir = safeJoinUnderRoot(environmentPath, dirName);
          // Sanitizer barriers in the shape CodeQL's `js/path-injection`
@@ -2561,6 +2570,52 @@ export class Environment {
             logger.warn(`Failed to sweep stale ${dirName} dir at ${dir}`, {
                error: err,
             });
+         }
+      }
+   }
+
+   /**
+    * Finish each install rollback a previous run stopped mid-way: a tree
+    * under its restore name in `.retired/` is the package's tree, so it goes
+    * back to the canonical path, and whatever stands there (the rolled-back
+    * install's tree) is moved aside to `.staging/`, which the sweep removes.
+    * Best-effort: a failure is logged and the sweep goes on.
+    */
+   private static async finishInterruptedRestores(
+      environmentPath: string,
+   ): Promise<void> {
+      const retired = safeJoinUnderRoot(environmentPath, RETIRED_DIR_NAME);
+      const entries = await fs.promises.readdir(retired).catch(() => []);
+      for (const entry of entries) {
+         if (!entry.startsWith(RESTORE_PREFIX)) continue;
+         const packageName = entry.slice(
+            RESTORE_PREFIX.length + UUID_LENGTH + 1,
+         );
+         if (!packageName) continue;
+         try {
+            const canonical = safeJoinUnderRoot(environmentPath, packageName);
+            const aside = safeJoinUnderRoot(
+               environmentPath,
+               STAGING_DIR_NAME,
+               `${packageName}-${crypto.randomUUID()}`,
+            );
+            await fs.promises.mkdir(path.dirname(aside), { recursive: true });
+            await fs.promises.rename(canonical, aside).catch((error) => {
+               if (errorCodeOf(error) !== "ENOENT") throw error;
+            });
+            await fs.promises.rename(
+               safeJoinUnderRoot(retired, entry),
+               canonical,
+            );
+            logger.warn(
+               "Finished restoring a package tree an interrupted install rollback left aside",
+               { environmentPath, packageName },
+            );
+         } catch (error) {
+            logger.error(
+               "Could not finish restoring a package tree an interrupted install rollback left aside",
+               { environmentPath, packageName, error: errMessage(error) },
+            );
          }
       }
    }
@@ -6431,13 +6486,12 @@ export class Environment {
       // The new copy's bindings are prepared under the load (a bind that
       // recompiles shares its deadline), before anything serves it.
       if (options.bindServeState) {
-         await this.bindManifestIfConfigured(pkg);
-         await this.rebindServeBindingsFromLocalStore(pkg, replaces);
+         await this.prepareServeBindings(pkg, replaces);
       }
       // The load commits here, just before the copy serves: a cancelled
       // one (its deadline passed during the binds, say) changes nothing and
-      // its copy is released. An install committed earlier, in its rollback
-      // window, so this is then a no-op.
+      // its copy is released. An install binds and commits at the end of its
+      // rollback window instead, so this is then a no-op.
       await this.commitOrRelease(pkg, packageName);
       if (replaces) {
          this.retireConnectionGeneration(`package ${packageName}`, () =>
@@ -6460,6 +6514,19 @@ export class Environment {
       this.notifyPackageLoaded(pkg);
       // Serving, and a package that failed earlier is fixed without a restart.
       this.transition(packageName, { type: "loaded" });
+   }
+
+   /**
+    * Bind a new copy's serve state before it serves: its host manifest (a
+    * failure serves live, best-effort) and what this server's own store holds
+    * for it. Under the load that made the copy, so its deadline bounds both.
+    */
+   private async prepareServeBindings(
+      pkg: Package,
+      replaces: Package | undefined,
+   ): Promise<void> {
+      await this.bindManifestIfConfigured(pkg);
+      await this.rebindServeBindingsFromLocalStore(pkg, replaces);
    }
 
    public async addPackage(
@@ -6947,8 +7014,21 @@ export class Environment {
          if (gateMsg) {
             throw new BadRequestError(gateMsg);
          }
-         // Inside the rollback window: a load cancelled by now puts the
-         // old tree back, and one that passes commits below.
+         // The bindings are prepared inside the rollback window too, so the
+         // load commits just before the copy serves, as every other load
+         // does: a cancel or the deadline during a bind puts the old tree
+         // back and the old copy serves on. An ordinary bind failure is not
+         // thrown (the copy serves live), so it still installs.
+         const prepared = newPackage;
+         await this.prepareServeBindings(prepared, oldPackage).catch(
+            async (error: unknown) => {
+               await Environment.releasePackageConnections(
+                  prepared,
+                  `cancelled install of ${packageName}`,
+               );
+               throw error;
+            },
+         );
          await this.commitOrRelease(newPackage, packageName);
          logger.debug("install.phase2.committed", {
             environmentName: this.environmentName,
@@ -6967,10 +7047,9 @@ export class Environment {
          throw err;
       }
 
-      // Outside the rollback window: an unfetchable manifest must not undo
-      // a successful install (it serves live instead).
+      // Committed and bound: the copy switches in.
       await this.commitLoadedPackage(packageName, newPackage, {
-         bindServeState: true,
+         bindServeState: false,
          replaces: oldPackage,
       });
 
@@ -7025,15 +7104,32 @@ export class Environment {
          oldPackage: Package | undefined;
       },
    ): Promise<void> {
-      // Best-effort wipe (often already gone) so the rename-back has a clean
-      // destination.
-      await fs.promises
-         .rm(canonicalPath, { recursive: true, force: true })
-         .catch(() => {});
+      // The previous tree takes its restore name first, so a crash from here
+      // on is finished at the next boot (finishInterruptedRestores); the
+      // rolled-back tree is then moved aside rather than removed in place,
+      // and the previous tree renamed back. No step leaves the package with
+      // no tree at all.
       let restored = false;
+      let aside: string | undefined;
       if (retiredPath) {
          try {
-            await fs.promises.rename(retiredPath, canonicalPath);
+            const restoring = safeJoinUnderRoot(
+               this.environmentPath,
+               RETIRED_DIR_NAME,
+               `${RESTORE_PREFIX}${crypto.randomUUID()}-${packageName}`,
+            );
+            await fs.promises.rename(retiredPath, restoring);
+            aside = safeJoinUnderRoot(
+               this.environmentPath,
+               STAGING_DIR_NAME,
+               `${packageName}-${crypto.randomUUID()}`,
+            );
+            await fs.promises.mkdir(path.dirname(aside), { recursive: true });
+            await fs.promises.rename(canonicalPath, aside).catch((error) => {
+               if (errorCodeOf(error) !== "ENOENT") throw error;
+               aside = undefined;
+            });
+            await fs.promises.rename(restoring, canonicalPath);
             restored = true;
          } catch (restoreErr) {
             logger.error(
@@ -7046,9 +7142,18 @@ export class Environment {
             );
          }
       }
-      await fs.promises
-         .rm(stagingPath, { recursive: true, force: true })
-         .catch(() => {});
+      if (!retiredPath) {
+         // Nothing to put back: the rolled-back tree goes.
+         await fs.promises
+            .rm(canonicalPath, { recursive: true, force: true })
+            .catch(() => {});
+      }
+      for (const leftover of [stagingPath, aside]) {
+         if (leftover === undefined) continue;
+         await fs.promises
+            .rm(leftover, { recursive: true, force: true })
+            .catch(() => {});
+      }
       if (oldPackage && restored) {
          // The old package still serves; unregistering it would hide it from
          // listings (which enumerate registered packages) until a restart.

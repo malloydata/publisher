@@ -601,6 +601,61 @@ describe("a package load past its deadline", () => {
       expect(left).toEqual([]);
    }, 30_000);
 
+   it("rolls a reload from a location back when its manifest bind is held past the deadline, the old tree and copy serving", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const good = path.join(rootDir, "good");
+      const next = path.join(rootDir, "next");
+      writePackage(good, GOOD_MODEL);
+      // The new tree names a host manifest, which its install binds.
+      writePackageFiles(
+         next,
+         { "model.malloy": NEW_MODEL },
+         {
+            manifest: {
+               name: "pkg",
+               manifestLocation: path.join(rootDir, "manifest.json"),
+            },
+         },
+      );
+      await env.installPackage("pkg", (staging) =>
+         fs.cp(good, staging, { recursive: true }),
+      );
+      const serving = await env.getPackage(parsePackageName("pkg"), false);
+
+      // The manifest's fetch answers only once the load is cancelled.
+      const proto = Environment.prototype as unknown as {
+         fetchManifestEntriesWithTimeout: (...args: unknown[]) => unknown;
+      };
+      const fetch = spyOn(
+         proto,
+         "fetchManifestEntriesWithTimeout",
+      ).mockImplementation(() =>
+         untilCancelled().then(() => new Promise(() => {})),
+      );
+      spies.push(fetch as unknown as Mock<(...args: never[]) => unknown>);
+      deadline(1500);
+      const failure = await withPackageLoadDeadline(
+         "pkg",
+         () =>
+            env.installPackage("pkg", (staging) =>
+               fs.cp(next, staging, { recursive: true }),
+            ),
+         { startedAt: performance.now() },
+      ).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(fetch).toHaveBeenCalledTimes(1);
+
+      // Never committed: the old copy serves, from the old tree.
+      expect(await env.getPackage(parsePackageName("pkg"), false)).toBe(
+         serving,
+      );
+      expect(
+         await fs.readFile(path.join(envPath, "pkg", "model.malloy"), "utf-8"),
+      ).toBe(GOOD_MODEL);
+      expect(env.getPackageStatus("pkg")?.status).toBe(PackageStatus.SERVING);
+      expect(await lockIsFree(env)).toBe(true);
+   }, 30_000);
+
    it("refuses the commit of a publish cancelled after its last phase, and rolls it back", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       const good = path.join(rootDir, "good");
