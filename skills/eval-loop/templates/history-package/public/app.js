@@ -44,7 +44,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName, settledAt, settledWords, runSearchLine, timelinePhases, bySearchSide, STILL_LIVE,
-  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
+  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, replacedWords, answersRightWords, searchSplit, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
   searchModeLine, lexicalWarning, auditWords, OWNER, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -169,7 +169,10 @@ const Q = {
   // The search check, the quality loop's free check (history.malloy search_checks, search_items, search_moves).
   searchChecks: all('search_checks', 'over_time'),
   searchRuns: all('search_checks', 'by_run'),
-  searchItems: all('search_items', 'current'),
+  // Each question at the newest search check, and each check's working questions by status, both beside how the
+  // answers came out on the model version the check read (history.malloy search_answers).
+  searchItems: all('search_answers', 'current_answered'),
+  searchSplit: all('search_answers', 'by_status'),
   runSearchChecks: (id) => one('search_checks', 'over_time', 'workflow_run_id', id),
   candidateSearch: (id) => one('search_checks', 'over_time', 'candidate_id', id),
   candidateSearchItems: (id) => one('search_items', 'of_change', 'candidate_id', id),
@@ -679,11 +682,11 @@ function historyChart(kind, points, { notKept = [], markers = [], repairs = [] }
   const n = points.at(-1)?.answers
   const series = quality
     ? [{ name: `Answers right, of ${n}`, values: on(true, (p) => Number(p.right_avg)), color: '--accent', join: true, gaps: false, r: 4 },
-      notKept.length ? { name: 'With a change not kept', values: on(false, (p) => Number(p.right_avg)), color: '--accent', line: false, hollow: true, r: 4 } : null]
+      notKept.length ? { name: 'With a change not kept', values: on(false, (p) => Number(p.right_avg)), color: '--accent', line: false, hollow: true, gaps: false, r: 4 } : null]
     : [{ name: 'Typical query', values: on(true, (p) => log(p.p50_ms)), color: '--accent', join: true, gaps: false, r: 4 },
       { name: 'Slowest 5%', values: on(true, (p) => log(p.p95_ms)), color: '--text-soft', join: true, gaps: false, r: 4 },
-      notKept.length ? { name: 'Typical query, with a change not kept', values: on(false, (p) => log(p.p50_ms)), color: '--accent', line: false, hollow: true, r: 4 } : null,
-      notKept.length ? { name: 'Slowest 5%, with a change not kept', values: on(false, (p) => log(p.p95_ms)), color: '--text-soft', line: false, hollow: true, r: 4 } : null]
+      notKept.length ? { name: 'Typical query, with a change not kept', values: on(false, (p) => log(p.p50_ms)), color: '--accent', line: false, hollow: true, gaps: false, r: 4 } : null,
+      notKept.length ? { name: 'Slowest 5%, with a change not kept', values: on(false, (p) => log(p.p95_ms)), color: '--text-soft', line: false, hollow: true, gaps: false, r: 4 } : null]
   // One mark a point: the changes whose model that point was the first to measure (words.js keptMarks).
   const kept = keptMarks(points, markers, kind).map((k) => ({ ...k, m: k.open, p: points[k.index] }))
   const refs = kept.map(({ m, p, markers: ms, label }) => ({ x: labelOf(p), label,
@@ -794,21 +797,38 @@ const avoidedOf = (runs) => arr(runs).reduce((n, r) => n + Number(r.dropped_free
 function searchHistoryBlock({ overview = false } = {}) {
   return block({
     kicker: 'Questions search found', key: 'history-search', span: 12, period: false, allowEmpty: true, reserve: 300, headline: null,
-    queries: () => [Q.searchChecks, Q.searchRuns],
-    what: `Before an answer run is paid for, the searches the agent sent in the last answer run go to search again, for free. A question is found when search returns every field it needs (a shaky one counts). Each point is a search check: of the model before any change, or with a change. A change kept at search is a marked line; a change dropped there is a hollow dot off the line, and cost no answer run. A check made before a change’s answer check decides nothing: it is on the line once that answer check kept the change. ${searchBarLine()}`,
-    draw: ([rows, runs], body) => {
+    queries: () => [Q.searchChecks, Q.searchRuns, Q.searchSplit],
+    what: `Before an answer run is paid for, the searches the agent sent in the last answer run go to search again, for free. ${SEARCH_CHECK_COUNTS} A question behind an unneeded field, or found on a copy, counts as found. Each point is a search check: of the model before any change, or with a change. A change kept at search is a marked line; a change dropped there is a hollow dot off the line, and cost no answer run. So is a check a later check of the same thing replaced. A check made before a change’s answer check decides nothing: it is on the line once that answer check kept the change, and it is never the headline’s latest. ${searchBarLine()}`,
+    draw: ([rows, runs, split], body) => {
       const all = sortAt(rows)
       if (!all.length) return hide(body)
       if (overview) kickerTo(body, 'quality-search')
-      const now = searchCurrent(all) || all.at(-1)
-      const first = all.find((r) => isTrue(r.is_base))
-      put(body, h('h2', { class: 'block__title' }, first && first !== now ? `Search found ${first.working_found} of ${first.working_items} working questions at the first search check, and ${now.working_found} at the latest.`
-        : `Search found ${now.working_found} of ${now.working_items} working questions at the latest search check.`),
-      h('p', { class: 'split-line', text: avoidedLine(avoidedOf(runs)) }))
+      const head = searchHeadline(all, (id) => changeShort(candidateName(id)))
+      put(body, h('h2', { class: 'block__title', 'data-search-head': `${head.first?.working_found ?? ''}>${head.latest?.working_found ?? ''}`, text: head.title }),
+        ...head.lines.map((t) => h('p', { class: 'split-line', text: t })), h('p', { class: 'split-line', text: avoidedLine(avoidedOf(runs)) }))
+      put(body, searchSplitPart(all, split))
       if (all.length > 1) put(body, searchChart(all))
       put(body, h('p', { class: 'lead2__say' }, link('quality-search', null, 'The Search page: each question, what was sent and what came back')))
     },
   })
+}
+/**
+ * Each search status beside how its questions' answers came out: the working questions of the newest search check
+ * whose model version an answer run measured (the newest check of the model in use first), by status. It shows why
+ * a search status is no limit on right answers: a question search missed can be right on every try.
+ */
+function searchSplitPart(all, split) {
+  const of = (r) => searchSplit(arr(split).filter((x) => x.run_id === r.run_id))
+  const order = [searchCurrent(all), ...[...all].reverse()].filter(Boolean)
+  const r = order.find((x) => of(x).answered > 0)
+  if (!r) return h('p', { class: 'split-line', 'data-search-split': 'none', text: 'No answer run measured a model version a search check read, so no answers are set beside the statuses.' })
+  const s = of(r)
+  const what = isTrue(r.is_base) ? 'the model before any change' : ['the model with ', link('candidate', r.candidate_id, changeShort(candidateName(r.candidate_id)))]
+  return [h('p', { class: 'kicker kicker--runs', text: 'Each search status, beside how the answers came out' }),
+    h('p', { class: 'split-line' }, `The ${plural(s.questions, 'working question')} at the search check of ${when(r.started_at)} (`, what, '), and the answers of the answer check that measured the same model version.'),
+    h('div', { 'data-search-split': r.run_id }, plainTable(s.rows, [{ label: 'Search status', cell: (x) => tone(cap(x.label), searchFound(x.status) ? (x.status === 'ready' ? 'good' : 'watch') : 'bad') },
+      { label: 'Questions', cell: (x) => String(x.questions), num: true }, { label: answersRightWords('every'), cell: (x) => String(x.every), num: true },
+      { label: answersRightWords('some'), cell: (x) => String(x.some), num: true }, { label: answersRightWords('none'), cell: (x) => String(x.none), num: true }]))]
 }
 function searchChart(all) {
   const labels = chartTimes(all.map((r) => r.started_at))
@@ -816,14 +836,14 @@ function searchChart(all) {
   const series = [{ name: `Questions search found, of ${n}`, values: all.map((r) => (searchOnLine(r) ? Number(r.working_found) : null)), color: '--accent', join: true, gaps: false, r: 4 }]
   const off = all.filter((r) => !searchOnLine(r))
   // Off the line: a change dropped at search, and a check of a change that is not kept (dropped later, or still open).
-  const offWords = off.every((r) => r.state === 'dropped') ? 'a change dropped at the search check' : 'a change that is not kept'
-  if (off.length) series.push({ name: `With ${offWords}`, values: all.map((r) => (searchOnLine(r) ? null : Number(r.working_found))), color: '--accent', line: false, hollow: true, r: 4 })
+  const offWords = off.every((r) => r.state === 'dropped') ? 'a change dropped at the search check' : off.every((r) => isTrue(r.replaced)) ? 'a check a later one replaced' : 'a change that is not kept, or a check a later one replaced'
+  if (off.length) series.push({ name: `With ${offWords}`, values: all.map((r) => (searchOnLine(r) ? null : Number(r.working_found))), color: '--accent', line: false, hollow: true, gaps: false, r: 4 })
   // One name per change, at its newest check on the line: a change checked several times before its answer check
   // is still one change.
   const refs = searchMarks(all).map((i) => ({ r: all[i], i })).map(({ r, i }) => ({ x: labels[i], label: `${changeShort(candidateName(r.candidate_id))} ${r.state === 'before_answers' ? 'kept at its answer check' : 'passed search'}${isTrue(r.bar_reached) ? ': bar reached' : ''}`,
     tip: [candidateName(r.candidate_id), searchStateWords(r), 'It opens the change.'], onPick: () => store.open('candidate', r.candidate_id) }))
   if (n) refs.push({ y: n, label: `All ${n} found` })
-  const tip = (i) => { const r = all[i]; return [searchWhat(r), `Found ${r.working_found} of ${r.working_items} working questions.`, isTrue(r.is_base) ? 'The searches the agent sent, on the model before any change.' : searchStateWords(r)] }
+  const tip = (i) => { const r = all[i]; return [searchWhat(r), `Found ${r.working_found} of ${r.working_items} working questions.`, replacedWords(r) || (isTrue(r.is_base) ? 'The searches the agent sent, on the model before any change.' : searchStateWords(r))] }
   const key = h('p', { class: 'trend-key' }, h('span', { class: 'trend-key__item' }, h('i', { class: 'trend-key__swatch trend-key__swatch--accent' }), h('strong', { text: `Questions search found, of ${n}` }), ': working questions, a shaky one counted as found'),
     off.length ? h('span', { class: 'trend-key__item' }, h('i', { class: 'trend-key__swatch trend-key__swatch--hollow' }), h('strong', { text: 'Hollow' }), `: ${offWords}`) : null)
   const el = h('div', { class: 'trend', 'data-guide': 'search-chart' })
@@ -946,13 +966,14 @@ function signoffList(list, into) {
 function runSearchBlock(id) {
   return block({
     kicker: 'Its search checks', period: false, allowEmpty: true, reserve: 120, queries: () => [Q.runSearchChecks(id)],
-    what: `Before an answer run is paid for, the searches the agent sent go to search again, for free. A change dropped there cost no answer run. ${searchBarLine()}`,
+    what: `Before an answer run is paid for, the searches the agent sent go to search again, for free. ${SEARCH_CHECK_COUNTS} A change dropped there cost no answer run. A base measured twice, or a change checked again after an edit, leaves an earlier check: the later one stands, and the earlier one says so. ${searchBarLine()}`,
     headline: ([rows]) => { const list = arr(rows); if (!list.length) return null; const dropped = list.filter((r) => r.state === 'dropped' && !isTrue(r.answer_checked)).length; return avoidedLine(dropped) },
     draw: ([rows], body) => {
       const list = sortAt(rows)
       if (!list.length) return hide(body)
       put(body, plainTable(list, [{ label: 'When', cell: (r) => when(r.started_at) }, { label: 'What it measured', cell: (r) => (isTrue(r.is_base) ? searchWhat(r) : link('candidate', r.candidate_id, candidateName(r.candidate_id))) },
-        { label: 'Working questions found', cell: (r) => `${r.working_found} of ${r.working_items}`, num: true }, { label: 'Result', cell: searchResult }]),
+        { label: 'Working questions found', cell: (r) => `${r.working_found} of ${r.working_items}`, num: true }, { label: 'Result', cell: searchResult },
+        { label: 'Note', cell: (r) => replacedWords(r) || '' }]),
       h('p', { class: 'lead2__say' }, link('quality-search', null, 'The Search page: each question, what was sent and what came back')))
     },
   })
@@ -1239,7 +1260,7 @@ const QUALITY_TIMELINE = 'Every measurement and change, in time order'
 function qualityCards() {
   return [
     // Search first: the loop checks search first, for free. A record with no search check gets one line, not a card.
-    { page: 'quality-search', queries: [Q.searchChecks, Q.searchRuns], only: ([rows]) => Boolean(searchCurrent(rows)), otherwise: NO_SEARCH_IN_RECORD, make: ([rows, runs]) => searchCard(searchCurrent(rows), avoidedOf(runs)) },
+    { page: 'quality-search', queries: [Q.searchChecks, Q.searchRuns], only: ([rows]) => Boolean(searchCurrent(rows)), otherwise: NO_SEARCH_IN_RECORD, make: ([rows, runs]) => searchCard(searchHeadline(sortAt(rows))?.latest || searchCurrent(rows), avoidedOf(runs)) },
     { page: 'quality-questions', queries: [Q.questions], make: ([qs]) => { const c = setCounts(qs); return questionsCard(c.live, c.scorable) } },
     { page: 'quality-score', queries: [Q.qualityHistory], make: ([rows]) => { const f = firstAndLatest(sortAt(rows)); return scoreCard(arr(rows).length, f ? `${avgText(f.latest.right_avg)} of ${f.latest.answers}` : null) } },
     { page: 'quality-failures', queries: [Q.search, Q.candidates, Q.qualityHistory], make: ([rows, cands, qh]) => { const L = latestTries(rows, cands, qh); return L ? failuresCard(notRightWords(L.points).n, (L.sum.missed_wrong ?? 0) + (L.sum.missed_neither ?? 0), L.points.length) : failuresCard(null, null) } },
@@ -1351,7 +1372,7 @@ const qualityFailuresPage = detailPage('quality-failures', 'Why the latest measu
       findingsBlock(),
       block({
         kicker: SEARCH_KICKER, span: 12, period: false, allowEmpty: true, reserve: 260, queries: () => [Q.search, Q.candidates, Q.qualityHistory],
-        what: SEARCH_WHAT,
+        what: `${SEARCH_WHAT} ${ANSWER_SEARCH_COUNTS}`,
         // The same measurement as the list above: the latest of the model people use, all its tries added up.
         headline: ([rows, cands, qh]) => { const L = latestTries(rows, cands, qh); return L ? searchNotRightLine(L.sum, L.points.length) : NO_QUALITY },
         draw: ([rows, cands, qh], body) => { const L = latestTries(rows, cands, qh); if (!L) return put(body, state(NO_QUALITY)); put(body, searchFrom(L.points[0]), searchFigure(L.sum)) },
@@ -1370,6 +1391,8 @@ const qualityFailuresPage = detailPage('quality-failures', 'Why the latest measu
 // The Search page (Quality › Search): each question at the latest search check of the model in use, then every check.
 const SEARCH_ITEM_COLUMNS = [{ label: 'Question', cell: (r) => link('question', r.qid, questionText(r.qid)) },
   { label: 'Search', cell: (r) => tone(cap(searchStatusLabel(r.status)), searchFound(r.status) ? (r.status === 'ready' ? 'good' : 'watch') : 'bad') },
+  // How its answers came out on the model version this check read: a status is no verdict on an answer.
+  { label: 'Its answers on this model', cell: (r) => (r.answers_right ? tone(answersRightWords(r.answers_right), r.answers_right === 'every' ? 'good' : r.answers_right === 'some' ? 'watch' : 'bad') : '') },
   { label: 'Searches sent', cell: (r) => (r.error ? `The search failed: ${errorText(r.error)}` : r.searches || 'None') },
   { label: 'What came back first', cell: (r) => String(r.first_hits || '').split(', ').filter(Boolean).map(entityName).join(', ') || 'Nothing' },
   // A term a later kept change defined is no longer undefined: the row says what the check saw, and which change defined it since.
@@ -1379,12 +1402,12 @@ const SEARCH_ITEM_COLUMNS = [{ label: 'Question', cell: (r) => link('question', 
 const qualitySearchPage = detailPage('quality-search', 'Each question at the latest search check: the searches the agent sent, what came back first, and why the ones not found were missed.', () => blocks(
   block({
     kicker: 'Each question at the latest search check', span: 12, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.searchItems, Q.searchChecks, Q.searchRuns],
-    what: `A search check sends the searches the agent sent in the last answer run to search again, for free, and scores what comes back against what each question needs. ${searchBarLine()} ${searchLimitLine()} ${SEARCH_STALE}`,
+    what: `A search check sends the searches the agent sent in the last answer run to search again, for free, and scores what comes back against what each question needs. ${SEARCH_CHECK_COUNTS} ${SEARCH_NOT_A_LIMIT} “Its answers on this model” is how the question’s tries came out at the answer check of the same model version; it is empty when no answer run measured that version. ${searchBarLine()} ${searchLimitLine()} ${SEARCH_STALE}`,
     headline: ([, rows]) => (searchCurrent(rows) ? firstSentence(searchCountLine(searchCurrent(rows)))[0] : null),
     draw: ([items, rows, runs], body) => {
       const now = searchCurrent(rows)
       if (!now) return put(body, missing(NO_SEARCH_CHECK))
-      put(body, h('p', { class: 'lead2__say', text: firstSentence(searchCountLine(now))[1] }), h('p', { class: 'lead2__say' }, `From the search check of ${when(now.started_at)}, `, isTrue(now.is_base) ? 'on the model before any change' : ['with ', link('candidate', now.candidate_id, candidateName(now.candidate_id))], ', in ', link('run', now.workflow_run_id, runName(now.workflow_run_id)), '.'),
+      put(body, h('p', { class: 'lead2__say', text: firstSentence(searchCountLine(now))[1] }), h('p', { class: 'lead2__say', text: SEARCH_NOT_A_LIMIT }), h('p', { class: 'lead2__say' }, `From the search check of ${when(now.started_at)}, `, isTrue(now.is_base) ? 'on the model before any change' : ['with ', link('candidate', now.candidate_id, candidateName(now.candidate_id))], ', in ', link('run', now.workflow_run_id, runName(now.workflow_run_id)), '.'),
         h('p', { class: 'lead2__say', text: avoidedLine(avoidedOf(runs)) }),
         plainTable(arr(items), SEARCH_ITEM_COLUMNS, { open: (r) => ['question', r.qid] }),
         more('What each word means', h('ul', { class: 'story' }, ['ready', 'shaky', 'copy', 'miss', 'nothing_to_find', 'undecided'].map((x) => h('li', {}, h('strong', { text: cap(searchStatusLabel(x)) }), `: ${searchStatusWords(x)}.`)))))
@@ -1400,7 +1423,7 @@ const qualitySearchPage = detailPage('quality-search', 'Each question at the lat
       put(body, ...ended.map((c) => h('p', { class: 'lead2__say' }, 'The search phase was ended early, at ', link('candidate', c.candidate_id, candidateName(c.candidate_id)), `: ${gateWords(c.gates)}. The reason given: ${withoutMoney(c.why)}`)))
       put(body, plainTable(sortAt(rows), [{ label: 'When', cell: (r) => when(r.started_at) }, { label: 'What it measured', cell: (r) => (isTrue(r.is_base) ? searchWhat(r) : link('candidate', r.candidate_id, candidateName(r.candidate_id))) },
         { label: 'Working questions found', cell: (r) => `${r.working_found} of ${r.working_items}`, num: true }, { label: 'Result', cell: searchResult },
-        { label: 'Why', cell: (r) => (r.result && r.result !== 'kept' && reasonWords(r.reason_code) ? cap(reasonWords(r.reason_code)) : '') }]))
+        { label: 'Why', cell: (r) => replacedWords(r) || (r.result && r.result !== 'kept' && reasonWords(r.reason_code) ? cap(reasonWords(r.reason_code)) : '') }]))
     },
   }),
 ))
@@ -1892,7 +1915,7 @@ function runPage(s) {
       signoffBlock(id),
       block({
         kicker: 'Why answers were wrong before the change', period: false, allowEmpty: true, reserve: 300, queries: () => [Q.runSearch(id), Q.runModes(id)],
-        what: `${SEARCH_WHAT} The numbers are from this run’s first measurement of the model, before any change it tried. Every try of the run is under the toggle.`,
+        what: `${SEARCH_WHAT} ${ANSWER_SEARCH_COUNTS} The numbers are from this run’s first measurement of the model, before any change it tried. Every try of the run is under the toggle.`,
         headline: ([rows]) => { const p = runFirstPoint(rows); return p ? [b(searchHead(p))] : null },
         draw: ([rows, modes], body) => {
           const p = runFirstPoint(rows)

@@ -24,7 +24,7 @@ source: search_card is scorecard extend {
 
 #(doc) Each search Scorecard's counts, one row each.
 source: search_card_counts is search_card -> {
-  group_by: scorecard_id, measurement_id, `at`, items, ready, shaky, miss, undecided, recall_exact
+  group_by: scorecard_id, measurement_id, workload_id, `at`, items, ready, shaky, miss, undecided, recall_exact
   aggregate: working_items, working_found, nothing_to_find, copy
 } extend {
   primary_key: scorecard_id
@@ -36,12 +36,12 @@ source: search_card_counts is search_card -> {
 
 #(doc) The first search Scorecard made of each Measurement: the one its search check reads.
 source: search_card_first is search_card_counts -> {
-  group_by: scorecard_id, measurement_id, `at`, items, ready, shaky, miss, undecided, recall_exact,
+  group_by: scorecard_id, measurement_id, workload_id, `at`, items, ready, shaky, miss, undecided, recall_exact,
     working_items, working_found, nothing_to_find, copy, found, working_found_share
   calculate: nth is row_number() { partition_by: measurement_id; order_by: `at` asc }
 } -> {
   where: nth = 1
-  select: scorecard_id, measurement_id, items, ready, shaky, miss, undecided, recall_exact, working_items,
+  select: scorecard_id, measurement_id, workload_id, items, ready, shaky, miss, undecided, recall_exact, working_items,
     working_found, nothing_to_find, copy, found, working_found_share
 }
 
@@ -92,7 +92,9 @@ source: search_check_rows is measurement extend {
 source: search_check_facts is search_check_rows -> {
   group_by:
     run_id, workflow_run_id, target, started_at, candidate_id is change_id, is_base is change_id is null,
-    s.scorecard_id, s.items, s.ready, s.shaky, s.miss, s.undecided, s.nothing_to_find, s.copy, s.found,
+    // the model version it read: the package's content hash, else its version (answers.malloy model_version)
+    model_key is pick content_hash when (content_hash ?? '') != '' else base_version ?? '',
+    s.scorecard_id, s.workload_id, s.items, s.ready, s.shaky, s.miss, s.undecided, s.nothing_to_find, s.copy, s.found,
     s.working_items,
     s.working_found, s.working_found_share, s.recall_exact,
     c.comparison_id, c.base_scorecard_id, items_gained is c.gained, items_lost is c.lost,
@@ -131,12 +133,38 @@ source: search_check_newest is search_check_facts -> {
   aggregate: newest is max(check_order)
 }
 
+#(doc) The newest check of each thing a run checked more than once with no decision between: its base (`thing` is empty), or one change before its answer check (`thing` is the change). A base measured again (after another session took the run over, say) and a change checked again after an edit each leave an earlier check that the later one replaces. A check the search rule decided is never replaced.
+source: search_check_last is search_check_facts -> {
+  where: comparison_id is null
+  group_by: workflow_run_id, thing is candidate_id ?? ''
+  aggregate: last_order is max(check_order), checks is count()
+}
+
+#(doc) Each search check with whether a later check of the same thing replaced it, and whether it is one the search rule compares: a base, or a change the search rule kept, and not replaced. A check made before a change's answer check is not one: no rule decided it, and the routes of the questions the change aimed at were written again for it, so it is not made the same way.
+source: search_check_compared is search_check_facts extend {
+  join_one: l is search_check_last on l.workflow_run_id = workflow_run_id and l.thing = (candidate_id ?? '')
+  dimension: replaced is (comparison_id is null and l.last_order is not null and check_order != l.last_order) ?? false
+  dimension: compared is not replaced and (is_base or (result ?? '') = 'kept')
+}
+
+#(doc) Each target's first and latest compared check (search_check_compared): the two the headline reads, made the same way.
+source: search_check_ends is search_check_compared -> {
+  where: compared
+  group_by: target
+  aggregate: first_order is min(check_order), latest_order is max(check_order)
+}
+
 #(doc) Each search check a workflow measured, the base's or a change's: how many working questions search found, and for a change the check it was compared with and the search rule's decision.
-source: search_checks is search_check_facts extend {
+source: search_checks is search_check_compared extend {
   primary_key: run_id
   join_one: n is search_check_newest on n.target = target
-  #(doc) The target's newest search check of the model in use: a base, or a change kept at search.
+  join_one: e is search_check_ends on e.target = target
+  #(doc) The target's newest search check of the model in use: a base, a change kept at search, or a check made before the answer check that kept its change.
   dimension: is_current is in_use and check_order = n.newest
+  #(doc) The first check the headline compares: the target's oldest base check that no later base check of its run replaced.
+  dimension: is_first_compared is compared and check_order = e.first_order
+  #(doc) The latest check the headline compares: the newest base or change kept at search. Never a check made before a change's answer check.
+  dimension: is_latest_compared is compared and check_order = e.latest_order
   #(doc) Changes dropped at the search check with no answer check after them: the answer checks not paid for.
   measure: dropped_free is count() { where: state = 'dropped' and not answer_checked }
   #(doc) Changes the search check measured.
@@ -150,6 +178,7 @@ source: search_checks is search_check_facts extend {
   #(doc) Every search check, oldest first: the points of the found-over-time chart.
   view: over_time is {
     select: run_id, workflow_run_id, started_at, candidate_id, is_base, state, is_current, in_use, last_event,
+      replaced, compared, is_first_compared, is_latest_compared, model_key,
       scorecard_id, items, ready, shaky, miss, undecided, nothing_to_find, copy, found, working_items,
       working_found, working_found_share, recall_exact,
       base_scorecard_id, base_working_found, base_working_items, base_ready, base_shaky, base_miss, base_undecided,
@@ -198,17 +227,19 @@ source: defined_by_kept is measurement extend {
   dimension: defined_key is concat(target, '|', qid)
 }
 
-#(doc) Each question at each search check: found, shaky or missed, the searches sent, what came back first, and for one not found the causes and owners Diagnose named. `defined_by` names a kept change whose model version defines the term a question with nothing to find rested on at this check.
+#(doc) Each question at each search check: found, shaky or missed, the searches sent, what came back first, and for one not found the causes and owners Diagnose named. `model_key` is the model version the check read and `working` whether the question is a working one (one the workload does not list counts as working). `defined_by` names a kept change whose model version defines the term a question with nothing to find rested on at this check.
 source: search_items is verdict extend {
   join_one: k is search_checks on k.scorecard_id = scorecard_id
   join_one: mi is measurement_item on mi.run_id = k.run_id and mi.qid = qid
   join_one: fc is search_finding_causes on fc.scorecard_id = scorecard_id and fc.qid = qid
   join_one: db is defined_by_kept on db.defined_key = concat(k.target, '|', qid)
+  join_one: wi is workload_item on wi.workload_id = k.workload_id and wi.qid = qid
 } -> {
   where: instrument = 'search' and k.run_id is not null
   select:
     `key` is concat(k.run_id, '|', qid), k.run_id, k.workflow_run_id, k.target, k.started_at, k.candidate_id,
-    k.is_base, k.scorecard_id, k.is_current, qid, status, found is found = true, mi.searches,
+    k.is_base, k.scorecard_id, k.is_current, k.model_key, working is (wi.working = true or wi.working is null) ?? true,
+    qid, status, found is found = true, mi.searches,
     searches_sent is coalesce(mi.searches_sent, 0), mi.first_hits,
     error is pick null when mi.error = '' else mi.error, fc.causes, fc.owners,
     defined_by is pick db.defined_by when status = 'nothing_to_find' and db.defined_by != coalesce(k.candidate_id, '') else null

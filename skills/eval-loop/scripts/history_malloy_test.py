@@ -74,7 +74,8 @@ class _Loop(record_test.SearchFirstTest):
         self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +3"}, "no held-out question broke": {"ok": True}}
         self.fake.accept_score = {"rise": 0.3, "gained": ["q0", "q1", "q2"], "lost": [], "net": 3}
         for side in "ab":
-            self.fake.run_meta[f"q-{wf}-2{side}-k"] = {"modelSha": "hash-good"}
+            # The package's content hash is the one the kept change's search check read: one model version.
+            self.fake.run_meta[f"q-{wf}-2{side}-k"] = {"modelSha": "hash-good", "packageSha": "hash-good"}
         # The city's finding is still open: the answer check ends the search phase only with a reason.
         self.R("measure", "--why", ENDED_WHY)
         self.R("measure"), self.R("check"), self.R("decide")
@@ -188,6 +189,7 @@ def setUpModule():
         repaired_golden(TMP / "out-decided", TMP / "out-repaired")
     finally:
         decided.tearDown()
+    search_again(TMP / "out-done", TMP / "out-again")
     two = _TwoMeasures()
     two.setUp()
     try:
@@ -197,6 +199,7 @@ def setUpModule():
     fixtures = {"wait": package(TMP / "out-wait", TMP / "wait"), "done": package(TMP / "out-done", TMP / "done"),
                 "two": package(TMP / "out-two", TMP / "two"), "lost": package(TMP / "out-lost", TMP / "lost"),
                 "decided": package(TMP / "out-decided", TMP / "decided"),
+                "again": package(TMP / "out-again", TMP / "again"),
                 "repaired": package(TMP / "out-repaired", TMP / "repaired")}
     for name, writers in FIXTURES.items():
         fixtures[name] = package(fixture(name, *writers), TMP / name)
@@ -867,6 +870,29 @@ def page_later(d: pathlib.Path) -> None:
                          {"term": "summer", "source": "attested", "convention": "summer"}]})}])
 
 
+def search_again(src: pathlib.Path, dest: pathlib.Path) -> None:
+    """The search loop's finished record (out-done), with two more search checks of its run, as a run a second
+    session took over leaves them: an earlier check of the base, which the loop's own base check replaces, and a
+    check of the kept change made before an answer run, which no rule decided."""
+    from boxes import fixtures, measure_search, score_search, values
+    from boxes.store import Store
+    shutil.copytree(src, dest)
+    st, s = Store(dest, TARGET), fixtures.SUBJECT
+    asked = values.Workload(set_name="q", version="v1", items=[
+        {"qid": "q0", "question": "question q0",
+         "searchTargets": [{"target_type": "measure", "search_text": "total"}]}])
+    st.write_workload(asked)
+    for run, cid, at in (("s-early-base", "", "2020-01-01T00:00:00+00:00"), ("s-before-answers", f"{WF}_c2", "2099-01-01T00:00:00+00:00")):
+        sm = measure_search.measure(asked.items, s, asked.id, lambda args: fixtures.response(
+            "measure:customers:customer_count", text="customer count"))
+        sm = dataclasses.replace(sm, started_at=at, ended_at=at)
+        ssc = score_search.score(sm, values.Golden(workload_id=asked.id, items=[{"qid": "q0"}]), asked,
+                                 routes=st.routes_of(None, s.id))
+        st.write_measurement(sm, s, asked, run_id=run, bookkeeping={
+            "workflow_run_id": WF, "candidate_id": cid, "role": "", "base_version": "0.1.0"})
+        st.write_scorecard(ssc)
+
+
 GUIDE_LWF = "t_2612110000"
 
 
@@ -1013,6 +1039,49 @@ class SearchFamily(Served):
             self.assertEqual(r["ready"] + r["shaky"] + r["miss"] + r["nothing_to_find"] + r["undecided"], r["items"], r)
             if not r["is_base"]:
                 self.assertIsNotNone(r["base_nothing_to_find"])
+
+    def test_the_headline_compares_the_first_and_latest_check_made_the_same_way(self):
+        """A base measured twice leaves an earlier check the later one replaces. A check made before an answer
+        run decides nothing: it is the newest check of the model in use, and never the latest the headline
+        compares. So the headline reads the loop's own base check and the change kept at search."""
+        wf = self.wf
+        got = {r["run_id"]: (r["state"], r["replaced"], r["compared"], r["is_first_compared"], r["is_latest_compared"],
+                             r["is_current"]) for r in self.run_view("again", "search_checks", "over_time")}
+        self.assertEqual(got, {
+            "s-early-base": ("base", True, False, False, False, False),
+            f"s-{wf}-base1": ("base", False, True, True, False, False),
+            f"s-{wf}-c1": ("dropped", False, False, False, False, False),
+            # Decided by the search rule: a later check of the same change does not replace it.
+            f"s-{wf}-c2": ("answer_checked", False, True, False, True, False),
+            "s-before-answers": ("before_answers", False, False, False, False, True)})
+
+    def test_each_search_status_reads_beside_the_answers_on_the_same_model_version(self):
+        """A search status is no verdict on an answer: the working questions of a check, by status, with how
+        the answers of the answer check on the same model version came out. A check whose model version no
+        answer run measured has none to show."""
+        wf = self.wf
+        rows = self.run_view("done", "search_answers", "by_status")
+        by = {}
+        for r in rows:
+            by.setdefault(r["run_id"], []).append(r)
+        for run, got in by.items():
+            for r in got:
+                self.assertEqual(r["right_every"] + r["right_some"] + r["right_none"], r["answered"], r)
+                self.assertLessEqual(r["answered"], r["questions"], r)
+        checks = {r["run_id"]: r for r in self.run_view("done", "search_checks", "over_time")}
+        for run, got in by.items():
+            self.assertEqual(sum(r["questions"] for r in got), checks[run]["working_items"], run)
+        # The dropped change's model version was never answered. The kept change's was, by its answer check:
+        # every working question of its search check has answers beside its status.
+        self.assertEqual(sum(r["answered"] for r in by[f"s-{wf}-c1"]), 0)
+        self.assertEqual(sum(r["answered"] for r in by[f"s-{wf}-c2"]), checks[f"s-{wf}-c2"]["working_items"])
+        # The question search missed was right on every try: missed is no verdict on the answer.
+        self.assertEqual({r["status"]: (r["questions"], r["right_every"]) for r in by[f"s-{wf}-c2"]},
+                         {"ready": (6, 6), "shaky": (3, 3), "miss": (1, 1)})
+        # Each question of the newest check carries its own answers, or none.
+        for r in self.run_view("done", "search_answers", "current_answered"):
+            self.assertIn(r["answers_right"], (None, "every", "some", "none"), r)
+            self.assertEqual(r["answers_right"] is None, r["answer_tries"] == 0, r)
 
     def test_the_questions_a_change_moved(self):
         moved = self.run_view("wait", "search_moves", "of_candidate", f"candidate_id = '{self.wf}_c2'")

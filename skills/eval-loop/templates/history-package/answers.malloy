@@ -8,6 +8,7 @@ import "set.malloy"
 import "measurements.malloy"
 import "candidates.malloy"
 import "checks.malloy"
+import "search.malloy"
 
 #(doc) Each stored Routes value: the routes of a workload's questions on one Subject (a model version), and when it was stored.
 source: routes_stored is route -> {
@@ -533,6 +534,56 @@ source: question_stability is answer extend {
   view: by_question is {
     select: qid, question, stability, passes, tries, runs, doubted
     order_by: stability, qid
+    limit: 5000
+  }
+}
+
+#(doc) Each question's tries on one model version (`model_key`: the package's content hash, else its version), over the full answer measurements that were not voided. Never a rerun of chosen questions: these are the tries of the model's checks. `tries` were scored (right or wrong), `right_tries` were right.
+source: model_question_tries is answer extend {
+  join_one: m is measurement_named on m.run_id = run_id
+} -> {
+  // a measurement that recorded neither a content hash nor a version names no model version to pair on
+  where: m.kind = 'quality' and not m.voided and m.is_full
+    and ((m.content_hash ?? '') != '' or (m.base_version ?? '') != '')
+  group_by: target, qid, model_key is pick m.content_hash when (m.content_hash ?? '') != '' else m.base_version ?? ''
+  aggregate: tries is count() { where: scored }, right_tries is count() { where: outcome_code = 'pass' }
+} extend {
+  primary_key: tries_key
+  dimension: tries_key is concat(target, '|', model_key, '|', qid)
+}
+
+#(doc) Each question at each search check (search_items), beside how its answers came out on the same model version: the full answer measurements of the model the search check read (model_question_tries). A search status is no verdict on an answer: an agent can answer a question search missed, so the two are shown side by side. `answers_right` is every, some or none of its scored tries; null when that model version was never answered, or no try of the question was scored.
+source: search_answers is search_items extend {
+  join_one: t is model_question_tries on t.tries_key = concat(target, '|', model_key, '|', qid)
+  dimension:
+    #(doc) Scored tries of the question on the model version the search check read.
+    answer_tries is t.tries ?? 0
+    #(doc) How many of them were right.
+    answer_right_tries is t.right_tries ?? 0
+    #(doc) every, some or none of its scored tries were right; null with no scored try on this model version.
+    answers_right is
+      pick null when (t.tries ?? 0) = 0
+      pick 'every' when t.right_tries = t.tries
+      pick 'none' when t.right_tries = 0
+      else 'some'
+  #(doc) Each question at the newest search check of the model in use, missed first, with how its answers came out on that model version.
+  view: current_answered is {
+    where: is_current
+    select: `key`, qid, status, found, working, searches, searches_sent, first_hits, error, causes, owners, run_id,
+      workflow_run_id, started_at, candidate_id, defined_by, answer_tries, answer_right_tries, answers_right
+    order_by: found, status, qid
+    limit: 5000
+  }
+  #(doc) The working questions of each search check by status, with how the answers of each status came out on the check's model version: `answered` had a scored try, and of those `right_every`, `right_some` and `right_none`. Filter by run_id for one check.
+  view: by_status is {
+    where: working
+    group_by: run_id, status
+    aggregate:
+      questions is count()
+      answered is count() { where: answer_tries > 0 }
+      right_every is count() { where: answers_right = 'every' }
+      right_some is count() { where: answers_right = 'some' }
+      right_none is count() { where: answers_right = 'none' }
     limit: 5000
   }
 }

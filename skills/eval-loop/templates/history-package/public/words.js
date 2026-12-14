@@ -688,7 +688,8 @@ export function searchHead(p, noun = 'question') {
   const unknown = p.not_checkable || 0
   if (!p.checked || !p.entities_needed) return unknown ? `What search returned could be counted for no ${noun}. ${[nothingLine(p, noun), notCheckedLine(p, noun)].filter(Boolean).join(' ')}` : 'Search was not checked: no answer was scored.'
   // A pooled count: the things each checked answer's right answer needs, added over the answers (audit N-27).
-  return `Search returned ${p.entities_found} of the ${p.entities_needed} things the answers to ${n(p.checked)} needed (${pct(p.entities_found / p.entities_needed)}).`
+  // It says which count it is: things over every call of an answer run, never the search check's count of questions.
+  return `Counting things, not questions: the agent’s searches and listings returned ${p.entities_found} of the ${p.entities_needed} things the answers to ${n(p.checked)} needed (${pct(p.entities_found / p.entities_needed)}).`
 }
 /** Each group of questions in words, in the order a person reads them. */
 export const SPLIT_LEAD = { dev: 'Working questions', holdout: 'Holdout questions', test: 'Test questions' }
@@ -978,7 +979,7 @@ export function trafficLine({ queries = 0, runs = 0, sources = 0, asks = 0 } = {
 /** One scored try of the model in use, in Score's one line: "18 of 22 right; the rate is 18 of 20 (90%); left out of the rate: 2 unsure. Search found 84% of what they needed." */
 export function qualityNow(p) {
   if (!p || !p.scored) return null
-  const found = p.entities_needed ? ` Search found ${pct(p.entities_found / p.entities_needed)} of what they needed.` : ''
+  const found = p.entities_needed ? ` Its searches and listings returned ${pct(p.entities_found / p.entities_needed)} of the things they needed.` : ''
   return `${scoreLine({ right: p.passed, asked: p.answers ?? p.scored, decided: p.scored, unsure: p.unsure })}.${found}`
 }
 /** The latest replay in a sentence: "Typical query 0.84 s, slowest 5% 3.20 s; 22% of runs take over 1 second." */
@@ -1148,7 +1149,7 @@ export function qualityPointWhat(p, planted = false) {
   return tryOf ? `${what}, ${tryOf}` : what
 }
 /** One point of the quality trend in counts: ["37 of 40 answers right", "Search found 52 of 60 things they needed"]. */
-export const qualityPointCounts = (p) => [p?.scored ? `${of(p.passed, p.scored)} answers right` : 'Not scored', p?.entities_needed ? `Search found ${p.entities_found} of ${p.entities_needed} things they needed` : null].filter(Boolean)
+export const qualityPointCounts = (p) => [p?.scored ? `${of(p.passed, p.scored)} answers right` : 'Not scored', p?.entities_needed ? `Searches and listings returned ${p.entities_found} of ${p.entities_needed} things they needed` : null].filter(Boolean)
 /**
  * The x labels of a trend: when each point ran, to the minute, or to the second where two share a minute. Never
  * "(2)".
@@ -3077,7 +3078,56 @@ export function searchCountLine(r, prefix = '') {
   if (v('working_found') == null || v('working_items') == null) return null
   const n = (k) => Number(v(k) ?? 0)
   // Every status is counted, so the counts add up to the questions: one with nothing to find is neither found nor missed.
-  return `Search found ${v('working_found')} of ${plural(v('working_items'), 'working question')}. Over every question: ${n('ready')} found, ${n('shaky')} shaky, ${n('copy')} ${searchStatusLabel('copy')}, ${n('miss')} missed, ${n('nothing_to_find')} ${searchStatusLabel('nothing_to_find')}, ${n('undecided')} not judged.`
+  return `The first try’s searches returned a whole route for ${v('working_found')} of ${plural(v('working_items'), 'working question')}. Over every question: ${n('ready')} found, ${n('shaky')} shaky, ${n('copy')} ${searchStatusLabel('copy')}, ${n('miss')} missed, ${n('nothing_to_find')} ${searchStatusLabel('nothing_to_find')}, ${n('undecided')} not judged.`
+}
+/** What a search check counts, said wherever its count of questions is shown. */
+export const SEARCH_CHECK_COUNTS = 'A search check counts questions. Each question’s first try sent searches. The check sends them again, as one request, and asks one thing: did every field of one of the right answer’s routes come back, on that route’s own source?'
+/** A search status is no limit on right answers, said beside every count of questions search found. */
+export const SEARCH_NOT_A_LIMIT = 'It is not a limit on right answers. An agent can still answer a question search missed: it lists a source’s fields, reads the package’s guide, or builds the logic from fields it has.'
+/** What an answer run's own search count is, said wherever it is shown: never the search check's count. */
+export const ANSWER_SEARCH_COUNTS = 'This counts fields, not questions: of the fields the right answers use, how many came back in any call the agent made during the answer run, a search or a listing of a source’s fields, on any source. A search check counts something else (whole questions, from the first try’s searches alone, on the route’s own source), so the two numbers are never compared.'
+/**
+ * The headline of "Questions search found", from search_checks rows, oldest first: { title, lines }. It compares like
+ * with like: the first and latest check the search rule compares (is_first_compared, is_latest_compared: a base, or a
+ * change kept at the search check, and never one a later check replaced). A check made before a change's answer check
+ * decides nothing, so it is never "the latest": when it is the newest check of the model in use, a line says what it
+ * found and why it is not compared. `name(candidate_id)` gives a change's short name. Null for no rows.
+ */
+export function searchHeadline(rows, name = () => 'a change') {
+  const all = Array.isArray(rows) ? rows : []
+  if (!all.length) return null
+  const first = all.find((r) => isTrueish(r.is_first_compared)) || null
+  const latest = all.find((r) => isTrueish(r.is_latest_compared)) || null
+  const now = all.filter((r) => isTrueish(r.is_current)).at(-1) || null
+  const one = latest || first || now || all.at(-1)
+  const title = first && latest && first !== latest
+    ? `The first try’s searches returned a whole route for ${first.working_found} of ${plural(first.working_items, 'working question')} at the first search check, and for ${latest.working_found} at the latest.`
+    : `The first try’s searches returned a whole route for ${one.working_found} of ${plural(one.working_items, 'working question')} at the search check.`
+  const lines = [`${SEARCH_CHECK_COUNTS} ${SEARCH_NOT_A_LIMIT}`]
+  if (first && latest && first !== latest) lines.push(`The two checks were made the same way: ${isTrueish(first.is_base) ? 'the model before any change of its run' : name(first.candidate_id)}, then ${isTrueish(latest.is_base) ? 'the base of a later run' : `${name(latest.candidate_id)}, the newest change kept at the search check`}.`)
+  if (now && now !== one && now.state === 'before_answers') lines.push(`A later check, made before the answer run of ${name(now.candidate_id)}, found ${now.working_found} of ${now.working_items}. It decides nothing and is not compared with the others: the routes of the questions that change aimed at were written again for it.`)
+  return { title, lines, first, latest: one, now }
+}
+/** Why a search check that a later one replaced is listed: a base measured again, or a change checked again after an edit. Null for one that stands. */
+export function replacedWords(r) {
+  if (!isTrueish(r?.replaced)) return null
+  return isTrueish(r.is_base) ? 'Measured again later in this run (a session that takes a run over measures the base again). The later check stands in every comparison.'
+    : 'An earlier check of this change. The change was edited and checked again; the later check stands.'
+}
+/** How a question's answers came out on the model version a search check read (search_answers answers_right), in words. "Right on some tries" is rules.json's own label (framework.series). Empty when that model version was never answered. */
+export const answersRightWords = (v) => ({ every: 'Right on every try', some: framework().series?.some_tries, none: 'Right on no try' }[v] ?? '')
+/**
+ * One search check's working questions by status, beside how their answers came out on the same model version
+ * (search_answers -> by_status rows of one check): rows in the order a person reads the statuses, each
+ * { status, label, questions, answered, every, some, none }, and `answered` over all of them (0: no answer run
+ * measured that model version).
+ */
+export function searchSplit(rows) {
+  const by = new Map((Array.isArray(rows) ? rows : []).map((r) => [r.status, r]))
+  const n = (r, k) => Number(r?.[k] ?? 0)
+  const out = ['ready', 'shaky', 'copy', 'miss', 'nothing_to_find', 'undecided'].filter((s) => by.has(s)).map((s) => ({ status: s, label: searchStatusLabel(s),
+    questions: n(by.get(s), 'questions'), answered: n(by.get(s), 'answered'), every: n(by.get(s), 'right_every'), some: n(by.get(s), 'right_some'), none: n(by.get(s), 'right_none') }))
+  return { rows: out, answered: out.reduce((a, r) => a + r.answered, 0), questions: out.reduce((a, r) => a + r.questions, 0) }
 }
 /** The answer checks the search check saved: a change dropped there cost no answer run. */
 export function avoidedLine(n) {
@@ -3099,7 +3149,7 @@ export function beforeAnswers(r) {
   return { label: 'Decides nothing; the answer check is still to come', tone: 'watch', words: `${what} Its answer check decides whether the change is kept.` }
 }
 /** Whether a search check is a point on the line of the model in use: the base's, a change kept at search, or a check made before the answer check that then kept its change. */
-export const searchOnLine = (r) => isTrueish(r?.is_base) || ['waiting', 'answer_checked'].includes(r?.state) || (r?.state === 'before_answers' && isTrueish(r?.in_use))
+export const searchOnLine = (r) => !isTrueish(r?.replaced) && (isTrueish(r?.is_base) || ['waiting', 'answer_checked'].includes(r?.state) || (r?.state === 'before_answers' && isTrueish(r?.in_use)))
 /** Where a change stands after its search check (a search_checks row's `state`), in a sentence or two. Why it was
  * dropped or undecided is its decision's reason code in the rules' words (`reasonWords`). */
 export function searchStateWords(r) {
@@ -3161,7 +3211,7 @@ export function searchMarks(rows) {
 /** The Quality page's Search card: the latest check of the model in use, and the answer checks saved. */
 export function searchCard(latest, avoided) {
   if (!latest) return { numbers: [], say: NO_SEARCH_CHECK }
-  return { numbers: [['Found', `${latest.working_found} of ${latest.working_items}`], ['Answer checks saved', String(avoided ?? 0)]],
+  return { numbers: [['Whole route found', `${latest.working_found} of ${latest.working_items}`], ['Answer checks saved', String(avoided ?? 0)]],
     say: 'Each question at the latest search check: the searches sent, what came back first, and why the ones not found were missed.' }
 }
 /** Whether a change kept at search brought the loop to its bar (a search_checks row), in a sentence. */
