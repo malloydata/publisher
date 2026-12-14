@@ -56,7 +56,7 @@ consulted. A model file's `## freshness` (and `## materialization.freshness`) is
 | Table | Over a source with a stored table | Over a live source |
 | --- | --- | --- |
 | Rollup | follows that table: each key it does not write is the table's | its own `window`, `max` and `fallback`, else the package default |
-| Index | follows that table's builds | its own window, else the package default window, else the package schedule |
+| Index | follows that table's builds | its own window, else the package default window, else the package schedule, else every 24 hours |
 | Extension with no table of its own | follows that table | does not apply |
 
 A rollup, index or extension over a stored table that writes a freshness key of its own warns
@@ -266,7 +266,7 @@ newest active version's declaration.
 | | Over a source with a stored table | Over a live source |
 | --- | --- | --- |
 | Rollup | follows the table; any freshness key fails the load | its own `window`, `max` and `fallback`, else the package default, else the package schedule |
-| Index | follows the table's builds; a window fails the load | its own window, else the package default, else the package schedule; no other key |
+| Index | follows the table's builds; a window fails the load | its own window, else the package default, else the package schedule, else every 24 hours; no other key |
 | Extension with no table | follows the table; any freshness key fails the load | does not apply |
 
 A rollup over a stored table is built from it in the same run, and skipped when the table has not
@@ -361,7 +361,7 @@ load from 0.27.0.
 | Table built only from stored tables, inputs unchanged | rebuilt when past its window, when it declares a window and has no `dataAsOf`, when the run rebuilds an input, or on every scheduled fire | as 0.25.0 | skipped |
 | `#(index)` `freshness.fallback`, `refresh` | accepted, checked, reported; Publisher acts on none of them | warns `freshness-fallback-not-allowed`, `freshness-key-unknown` | `fallback` fails the load; `refresh` removed |
 | `#(index)` window | reported; Publisher does not act on it | over a stored table: warns `freshness-key-on-follower`; otherwise as 0.25.0 | over a live source: refreshes the index; over a stored table: fails the load |
-| Live-source index values | re-read at an index build once the read is 24 hours old or its definition or bound data changed | as 0.25.0 | its window, else the package default window, else the package schedule |
+| Live-source index values | re-read at an index build once the read is 24 hours old or its definition or bound data changed | as 0.25.0 | its window, else the package default window, else the package schedule, else every 24 hours |
 | Status | `stale` on the path report; no next-due or skip reason | as 0.25.0 | window and origin, state, next due, why a refresh was skipped |
 
 ## 5. Open decisions

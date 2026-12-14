@@ -530,9 +530,11 @@ export function durationText(seconds: number): string {
 /**
  * The window a live-source `#(index)` is held to (docs/freshness.md, §3.5):
  * its own window, else the package default window, else the package
- * schedule. An index over a stored table follows that table's builds and
- * has none of its own. Read by the index refresh (a separate change); here
- * so the rule has one home.
+ * schedule. Undefined when none applies: the index refresh then re-reads
+ * every 24 hours (the index's own default, docs/freshness.md §3.5). An index
+ * over a stored table follows that table's builds and has none of its own.
+ * Read by the index refresh (a separate change); here so the rule has one
+ * home.
  */
 export function resolveIndexFreshness(input: {
    stored: boolean;
