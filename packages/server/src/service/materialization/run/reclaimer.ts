@@ -100,6 +100,7 @@ import { onWritableConnection } from "./managed_build";
 import {
    atTableSite,
    databaseTableSite,
+   destinationTableExists,
    type TableSiteContext,
 } from "./table_site";
 import { capabilitiesOf } from "../domain/dialect";
@@ -964,6 +965,8 @@ export class Reclaimer {
           * ({@link SWEPT_DROP_DEADLINE_MS}).
           */
          sweptDropDeadlineMs?: number;
+         /** How long one probe of a destination table may take. */
+         destinationProbeTimeoutMs?: number;
       },
    ) {}
 
@@ -1435,7 +1438,13 @@ export class Reclaimer {
                connectionName,
                request.connection,
                (connection) =>
-                  this.probeAndDrop({ ...request, connection }, evidence),
+                  this.probeAndDrop(
+                     { ...request, connection },
+                     {
+                        ...evidence,
+                        recorded: evidence.recorded ?? evidence.written,
+                     },
+                  ),
             ),
       });
    }
@@ -1448,8 +1457,12 @@ export class Reclaimer {
     * the table, so the runs of archived versions in an incremental chain do
     * not block a host's drop (docs/extracts.md). Then the table is dropped (a drop of
     * one already gone succeeds), with the backup copy a crash can leave,
-    * when a run record of the package records it in this destination: else
-    * `TableNotFoundError`, since nothing proves it is the package's.
+    * when a committed run's manifest of the package records it in this
+    * destination. A table only a failed run's recorded writes name is not
+    * proven the package's: that answers "absent" when the table is already
+    * gone (a retried drop), read on a read-only session, and
+    * `TableNotFoundError` when it is there or may be; as does a table no
+    * record names.
     */
    async dropDestinationTable(request: {
       environment: MaterializationEnvironment;
@@ -1473,11 +1486,34 @@ export class Reclaimer {
             sameTable(e.physicalTableName),
          kinds: ["boundStorageTableNames", "boundTableNames"],
          archivedRunsHold: false,
-         drop: async ({ recorded }) => {
-            if (!recorded) {
-               throw new TableNotFoundError(
+         drop: async ({ recorded, written }) => {
+            const notFound = () =>
+               new TableNotFoundError(
                   `Table ${where} is not dropped (TABLE_NOT_FOUND): no run record of package ${packageName} records it there, so nothing proves it is this package's.`,
                );
+            if (!recorded) {
+               // A failed run's recorded write proves only a retry: the
+               // table already gone answers as dropped. A table that is
+               // there, or may be, needs a committed run's record.
+               if (!written) throw notFound();
+               const exists = await destinationTableExists(
+                  {
+                     destinationFor: (name) =>
+                        destinationForCleanup(request.environment, name),
+                     get environmentPath() {
+                        return request.environment.getEnvironmentPath();
+                     },
+                  },
+                  destinationName,
+                  physicalTableName,
+                  async (site, name) =>
+                     capabilitiesOf(site.dialect).catalogHidesTables
+                        ? undefined
+                        : tableExistsAt(site, name),
+                  this.deps.destinationProbeTimeoutMs,
+               );
+               if (exists === false) return "absent";
+               throw notFound();
             }
             const dropped = await dropStorageTable(
                request.environment,
@@ -1690,17 +1726,23 @@ export class Reclaimer {
                `'${copyOf.physicalTableName}' instead.`,
          );
       }
-      // Recorded by a manifest entry, or by a run's recorded writes (a
-      // failed build's table), of a terminal run: none is active here.
-      const namedEntry = named
-         ? reclaimableEntries(named).find(site.recordsHere)
-         : undefined;
-      const recorded =
-         namedEntry ??
-         runs.flatMap((m) => reclaimableEntries(m)).find(site.recordsHere);
+      // Recorded by a terminal run's manifest entry (none is active here),
+      // the named run's first; else only by a run's recorded writes.
+      const ordered = named
+         ? [named, ...runs.filter((m) => m !== named)]
+         : runs;
+      const recorded = ordered
+         .flatMap((m) => Object.values(m.manifest?.entries ?? {}))
+         .find(site.recordsHere);
+      const written = recorded
+         ? undefined
+         : ordered.flatMap((m) => reclaimableEntries(m)).find(site.recordsHere);
       return {
-         namedRecordsIt: namedEntry !== undefined,
+         namedRecordsIt:
+            named !== undefined &&
+            reclaimableEntries(named).some(site.recordsHere),
          ...(recorded ? { recorded } : {}),
+         ...(written ? { written } : {}),
       };
    }
 
@@ -3050,8 +3092,13 @@ type ManifestEntryPlace = Pick<
 interface DropEvidence {
    /** The run `materializationId` names records it at the site. */
    namedRecordsIt: boolean;
-   /** A terminal run's entry recording it at the site. */
+   /** A terminal run's manifest entry recording it at the site. */
    recorded?: ManifestEntry;
+   /**
+    * Else, a run's recorded write of it there (a failed build's table),
+    * which names a table the run may never have built.
+    */
+   written?: ManifestEntry;
 }
 
 /**

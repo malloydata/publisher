@@ -282,25 +282,36 @@ describe.skipIf(process.platform === "win32")(
          expect(await tables()).not.toContain(OLD);
       });
 
-      it("answers a retried drop of a failed build's table, which only the run's recorded writes name, as dropped", async () => {
-         // The build failed before it committed: its manifest names nothing,
-         // its recorded writes name the table. The table is gone already.
-         const failed = {
-            ...run("3", "FAILED", []),
-            metadata: {
-               mode: "auto",
-               [WRITES_TARGETS_KEY]: [
-                  {
-                     sourceEntityId: "orders__x0123456789abcdef",
-                     physicalTableName: TABLE,
-                     connectionName: "pg",
-                     storageDestinationName: DEST,
-                  },
-               ],
-            },
-         } as unknown as Materialization;
-         expect(await drop([failed], { lake })).toBe("dropped");
+      // A build that failed before it committed: its manifest names
+      // nothing, its recorded writes name the table.
+      const failed = {
+         ...run("3", "FAILED", []),
+         metadata: {
+            mode: "auto",
+            [WRITES_TARGETS_KEY]: [
+               {
+                  sourceEntityId: "orders__x0123456789abcdef",
+                  physicalTableName: TABLE,
+                  connectionName: "pg",
+                  storageDestinationName: DEST,
+               },
+            ],
+         },
+      } as unknown as Materialization;
+
+      it("404s TABLE_NOT_FOUND for a table that is there when only a failed run's recorded writes name it", async () => {
+         await lake.query(
+            `CREATE TABLE ${DEST}.main.${TABLE} AS SELECT 1 AS id`,
+         );
+         const error = await refusal(drop([failed], { lake }));
+         expect(error).toBeInstanceOf(TableNotFoundError);
+         expect(await tables()).toContain(TABLE);
+         await lake.query(`DROP TABLE ${DEST}.main.${TABLE}`);
+      });
+
+      it("answers a retried drop of a failed build's table that is gone, which only its recorded writes name, as absent", async () => {
          expect(await tables()).not.toContain(TABLE);
+         expect(await drop([failed], { lake })).toBe("absent");
       });
 
       it("404s TABLE_NOT_FOUND once no run record names it", async () => {

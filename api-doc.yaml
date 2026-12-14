@@ -4975,9 +4975,10 @@ paths:
 
         A table that is already gone answers 204 when a run record of this
         package still records it in this destination, so a retried drop
-        succeeds. A record is a terminal run's manifest entry, or the tables
-        a run recorded writing before it failed, as on
-        `drop-materialized-table`. A loaded copy's binding refuses the drop
+        succeeds. A record is a terminal run's manifest entry. The tables a
+        run recorded writing before it failed count only for that retry: a
+        table they alone name answers 204 once it is gone, and 404
+        `TABLE_NOT_FOUND` while it is there. A loaded copy's binding refuses the drop
         in either kind, a database's or a storage destination's. For a DuckLake destination the drop retires the table in
         the catalog; its data files stay until the snapshots that reference
         them are expired and a file cleanup runs.
@@ -5008,8 +5009,8 @@ paths:
         "204":
           description: |
             The table was dropped, or is already gone and a run record of
-            this package (a manifest entry, or a failed run's recorded writes)
-            records it in this destination.
+            this package (a manifest entry, or a failed run's recorded
+            writes) records it in this destination.
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
