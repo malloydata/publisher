@@ -145,8 +145,9 @@ sync any of whose tables another package's mark names is refused alone at load, 
 created is judged by any marked table in `<sync>`. DuckLake refuses only commits that conflict on one table, so alone
 it would let first builds of two streams both commit; to prevent that, the builder takes an advisory lock keyed on the
 sync's schema, the mechanism the admin table lock uses, which holds across processes. It takes it before the table
-lock and holds it across the ownership check and the commit. The loser's build fails `pipeline-not-built`, `retryable:
-false`, the code its package's next load refuses the source alone under. A refused source has a `refusedSources`
+lock and holds it across the ownership check and the commit. Like the table lock it is refused when held, never
+waited on, so a build that meets it fails `LOAD_BUSY` (retryable) and its next attempt finds the owner's mark: the
+loser fails `pipeline-not-built`, `retryable: false`, the code its package's next load refuses the source alone under. A refused source has a `refusedSources`
 record and the package loads. Any package may still read the table by path, as a plain
 `lake.table('<sync>.<stream>')::T` with no note: it reads the head, unpinned, like any table.
 
