@@ -12,8 +12,9 @@ rules, or early when the budget would run out, a held-out golden was read, or
 another conductor holds the lock. An edit that is not kept never stays in the
 model's files: whichever way its candidate ends (dropped, undecided, the
 budget, a refusal, a failed agent, an error, an interrupt), the files go back
-to the last kept model and the server serves it. The rest of this file is the
-same workflow step by step.
+to the last kept model and the server serves it. The same holds for edits
+kept at search whose answer check does not confirm them, an undecided check
+included. The rest of this file is the same workflow step by step.
 
 **Read the run through `R show`**: each check's scores per group, each
 working question's verdicts, where each question stands over its tries (its

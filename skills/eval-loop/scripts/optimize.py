@@ -51,8 +51,10 @@ Each candidate runs inside one lifecycle (proposed_edit). The model's files
 before the conductor edits are remembered, and when the candidate is left any
 way but kept (dropped, undecided, held, never opened, or cut short by the
 budget, a refusal, a failed agent or rerun, an error or an interrupt) the
-files are put back and the server serves them. So the working tree holds the
-last kept model whenever this command returns.
+files are put back and the server serves them. The answer check of the edits
+kept at search runs inside the same lifecycle (unconfirmed_edits): left any
+way but confirmed, the model goes back to the one before them. So the working
+tree holds the last kept and confirmed model whenever this command returns.
 
 Exit 0 when the run reached its end, 1 on a safety breach, 2 when the
 budget stopped it, 3 when it could not start, 4 when R refused a step this
@@ -367,7 +369,10 @@ def candidates(run: Run, why_gate: list[str]) -> None:
             phase = "answer"
         if phase == "confirm":
             # Edits reopened to be confirmed again: this run never reopens one, so a person did.
-            confirm(run, "", origin_tree)
+            if not confirm(run, "", origin_tree):
+                # Undecided: the same check again would cost the same and say the same.
+                run.say("stop: the answer check of the kept edits could not be decided")
+                break
             continue
         if phase != "search" and record.undiagnosed_check(run.ns, st):
             diagnose(run)
@@ -482,6 +487,40 @@ class Edit:
         self.base_tree, self.cid, self.to_origin = base_tree, None, False
 
 
+BLOCKED = "{what} was not kept, and the model's files could not be put back to its base; fix that before another candidate"
+
+
+@contextlib.contextmanager
+def undone_unless_kept(run: Run, settle, what):
+    """Run a block that measures an edit, and settle the edit when the block is
+    left, by any way out: `settle(stopping)` leaves a kept edit alone and puts
+    the model back otherwise, and returns False when it could not. This is
+    the one place an unkept edit is undone (proposed_edit, unconfirmed_edits):
+    no path in the loop restores for itself.
+
+    A restore that fails is the stop the run reports, whatever stopped it
+    first: the files are then not the model the record says is kept. An error
+    or an interrupt goes on as it is, and the failed restore is said."""
+    def settled(stopping: bool) -> bool:
+        try:
+            return settle(stopping)
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 -- the restore itself failed: said, and the run stops
+            run.say(f"{what()}: putting the model back failed: {type(exc).__name__}: {exc}")
+            return False
+    try:
+        yield
+    except (Stop, SystemExit):  # SystemExit: a refusal of R's
+        if not settled(True):
+            raise Stop(EXIT_REFUSED, "blocked", BLOCKED.format(what=what())) from None
+        raise
+    except BaseException:
+        settled(True)
+        raise
+    else:
+        if not settled(False):
+            raise Stop(EXIT_REFUSED, "blocked", BLOCKED.format(what=what()))
+
+
 @contextlib.contextmanager
 def proposed_edit(run: Run, origin_tree: str | None):
     """The lifecycle of one proposed edit. The last kept tree is remembered
@@ -490,34 +529,11 @@ def proposed_edit(run: Run, origin_tree: str | None):
     the model server serves it. A candidate held, never opened, dropped,
     undecided or still open is not kept; so is one cut short by the budget, a
     refusal, a failed agent or rerun, an error or an interrupt. Only a
-    candidate R recorded as kept stays, as R recorded it. This is the one
-    place an unkept edit is undone: no path in the loop restores for itself.
-
-    A restore that fails is the stop the run reports, whatever stopped it
-    first: the files are then not the model the record says is kept."""
+    candidate R recorded as kept stays, as R recorded it. An open candidate's
+    own files are recorded first, so R can serve the edit again."""
     edit = Edit(record.snapshot_tree(run.ns))
-    try:
-        yield edit
-    except (Stop, SystemExit):  # SystemExit: a refusal of R's
-        if not settle(run, edit, origin_tree, stopping=True):
-            raise Stop(EXIT_REFUSED, "blocked", BLOCKED.format(what=edit.cid or "the edit")) from None
-        raise
-    except BaseException:  # an error or an interrupt goes on as it is; a failed restore was said
-        settle(run, edit, origin_tree, stopping=True)
-        raise
-    else:
-        if not settle(run, edit, origin_tree):
-            raise Stop(EXIT_REFUSED, "blocked", BLOCKED.format(what=edit.cid or "the edit"))
 
-
-BLOCKED = "{what} was not kept, and the model's files could not be put back to its base; fix that before another candidate"
-
-
-def settle(run: Run, edit: Edit, origin_tree: str | None, stopping: bool = False) -> bool:
-    """Undo the edit unless its candidate is kept. False when the model could
-    not be put back, which is said. An open candidate's own files are
-    recorded first, so R can serve the edit again."""
-    try:
+    def settle(stopping: bool) -> bool:
         st = run.st()
         c = next((x for x in st.cands().values() if x["id"] == edit.cid), None) if edit.cid else None
         if edit.to_origin:
@@ -530,9 +546,36 @@ def settle(run: Run, edit: Edit, origin_tree: str | None, stopping: bool = False
                 st.save()
             run.say(f"{edit.cid}: left open" + (" as the run stops" if stopping else "") + ", so it is not kept")
         return restore_base(run, edit.cid, edit.base_tree)
-    except (Exception, SystemExit) as exc:  # noqa: BLE001 -- the restore itself failed: said, and the run stops
-        run.say(f"{edit.cid or 'the edit'}: putting the model back failed: {type(exc).__name__}: {exc}")
-        return False
+    with undone_unless_kept(run, settle, lambda: edit.cid or "the edit"):
+        yield edit
+
+
+@contextlib.contextmanager
+def unconfirmed_edits(run: Run, due: list[str], origin_tree: str | None):
+    """The lifecycle of the answer check of edits kept at search (`due`, oldest
+    first). They are in the model's files and kept in the record, and not yet
+    confirmed. When the block is left with the check deciding anything but
+    kept (dropped, undecided, or cut short), the model goes back to the one
+    before the first of them: an edit no answer check confirmed never stays.
+    The newest one's files are recorded first, so R can serve them again."""
+    def settle(stopping: bool) -> bool:
+        st = run.st()
+        if all(cid in (st.get("confirmed") or []) for cid in due):
+            return True
+        by_id = {c["id"]: c for c in st.cands().values()}
+        first, top = by_id.get(due[0]) or {}, by_id.get(due[-1]) or {}
+        if top and not top.get("cand_tree"):
+            top["cand_tree"] = record.snapshot_tree(run.ns)
+            st.save()
+        if first and record.serve_command(run.ns):
+            ok = record.serve_model(run.ns, st, first, "baseline")
+        else:
+            ok = restore_base(run, None, first.get("base_tree") or origin_tree)
+        if ok:
+            run.say(f"{', '.join(due)}: not confirmed, so the model is back to the one before them")
+        return ok
+    with undone_unless_kept(run, settle, lambda: f"the edits kept at search ({', '.join(due)})"):
+        yield
 
 
 def restore_base(run: Run, cid: str | None, base_tree: str | None) -> bool:
@@ -568,18 +611,20 @@ def notes(a) -> list[str]:
     return [f.read_text()[:2000] for f in sorted(d.glob("*.md"))] if d.is_dir() else []
 
 
-def confirm(run: Run, why: str = "", origin_tree: str | None = None) -> None:
+def confirm(run: Run, why: str = "", origin_tree: str | None = None) -> bool:
     """The answer check of kept edits no answer check covered yet: the edits
-    kept at search when no answer edit was made, or an edit kept on focus."""
+    kept at search when no answer edit was made, or an edit kept on focus.
+    False when it was left undecided: the edits are not confirmed, and the
+    model is back to the one before them (unconfirmed_edits)."""
     due = record.confirm_due(run.st())
     if not due:
-        return
+        return True
     run.say(f"the answer check of the kept edits {', '.join(due)}")
-    check(run, *(["--why", why] if why else []))
-    run.R("decide")
-    if dropped_together(run, run.st(), due) or (run.st().get("confirm") or {}).get("decided") == "dropped":
-        if not restore_base(run, None, origin_tree):
-            raise Stop(EXIT_REFUSED, "blocked", BLOCKED.format(what="the edits the answer check dropped"))
+    with unconfirmed_edits(run, due, origin_tree):
+        check(run, *(["--why", why] if why else []))
+        run.R("decide")
+        dropped_together(run, run.st(), due)  # says how to find the edit at fault
+    return bool((run.st().get("confirm") or {}).get("decided"))
 
 
 def finish(run: Run, status: str, reason: str) -> Stop | None:

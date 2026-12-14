@@ -694,6 +694,47 @@ class OptimizeTest(OptimizeBase):
         self.assertEqual(self.state()["checks"]["1"]["verdict"], "VALID")
 
 
+class UnconfirmedEditsTest(SearchRetryOptimizeTest):
+    """P1-5, for the edits kept at search: their answer check runs inside the same lifecycle. Left any way
+    but confirmed (dropped, undecided, the budget, an error), the model served is the one before them."""
+
+    def served(self) -> list[str]:
+        return [w[2].split()[1] for w in self.fake.calls if w[:2] == ["sh", "-c"] and w[2].startswith("serve ")]
+
+    def test_a_confirm_check_that_stays_undecided_serves_the_model_before_the_edits(self):
+        """Round 1 made an unread held-out condition undecided at the confirm check: neither kept nor dropped."""
+        def undecided(a, st, cf):
+            cf["undecided"] = {"reason": "more_runs", "detail": "a held-out question had too few tries", "rounds": 2}
+            st.save()
+            return 0
+        with mock.patch.object(record, "decide_confirm", undecided):
+            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        st = self.state()
+        self.assertIsNone(st["confirm"]["decided"])
+        self.assertEqual(st.get("confirmed") or [], [])
+        self.assertEqual((self.fake.serving, self.served()[-1]), ("baseline", "baseline"), self.err)
+        self.assertIn("not confirmed, so the model is back to the one before them", self.err)
+        # The edits are still the record's: R can serve them again to confirm them.
+        self.assertEqual([st["candidates"][n]["last"] for n in "24"], ["kept", "kept"])
+
+    def test_a_budget_stop_at_the_confirm_check_serves_the_model_before_the_edits(self):
+        real = optimize.Run.afford
+
+        def afford(run, questions, runs, what):
+            if record.confirm_due(run.st()) and what == "a check":
+                raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "the confirm check would cost too much")
+            return real(run, questions, runs, what)
+        with mock.patch.object(optimize.Run, "afford", afford):
+            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
+        self.assertEqual((self.fake.serving, self.served()[-1]), ("baseline", "baseline"), self.err)
+
+    def test_confirmed_edits_stay_served(self):
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertEqual(len(self.state()["confirmed"]), 2)
+        self.assertNotEqual(self.fake.serving, "baseline")
+        self.assertNotIn("not confirmed, so the model is back", self.err)
+
+
 class SafetyStopTest(OptimizeBase):
     """P2-e: the unattended run stops for safety by a refusal's code, never its words. Each refusal of
     record.SAFETY_REFUSALS is raised here through R's own code, and the run returns its safety exit."""
