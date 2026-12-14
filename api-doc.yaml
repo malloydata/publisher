@@ -18017,8 +18017,8 @@ components:
       type: object
       description: >-
         What a 409 `SOURCE_REFUSED` for an extract's reader (whose
-        `detail.legacyReason` is `EXTRACT_AWAITING_BUILD` or
-        `EXTRACT_REFUSED`, the reason 0.24.x answered, kept for one minor),
+        `detail.legacyReason` is `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`
+        or `EXTRACT_EXPIRED`, the reason 0.24.x answered, kept for one minor),
         or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
@@ -18040,7 +18040,8 @@ components:
         answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
-        table here yet", "it was refused when the package loaded", "a refinement of it cannot
+        table here yet", "it was refused when the package loaded", "its bound
+        generation is past its freshness bound", "a refinement of it cannot
         be answered from its stored copy" or "a timezone: query reads a
         stored truncation its copy holds in the build's zone"; `<what>` is `query <queryName>`,
         `view <sourceName>.<viewName>` or `source <sourceName>`; and

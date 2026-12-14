@@ -2593,14 +2593,15 @@ export class IndexSourceUnbuiltError extends Error {
  */
 export type ExtractUnavailableReason =
    | "EXTRACT_AWAITING_BUILD"
-   | "EXTRACT_REFUSED";
+   | "EXTRACT_REFUSED"
+   | "EXTRACT_EXPIRED";
 
 /**
  * The reasons 0.24.x answered an extract's reader with, kept for one minor
  * on a `SOURCE_REFUSED` body's `detail.legacyReason`: since 0.25.0 every
  * one of them answers `SOURCE_REFUSED`, and none is sent as `reason`.
  */
-export type LegacyExtractReason = ExtractUnavailableReason | "EXTRACT_EXPIRED";
+export type LegacyExtractReason = ExtractUnavailableReason;
 
 /**
  * The target an extract refusal names, in its declaration's form: exactly
@@ -2645,6 +2646,7 @@ type ExtractRefusalReason =
 const EXTRACT_REFUSAL_PHRASES: Record<ExtractRefusalReason, string> = {
    EXTRACT_AWAITING_BUILD: "it has no built table here yet",
    EXTRACT_REFUSED: "it was refused when the package loaded",
+   EXTRACT_EXPIRED: "its bound generation is past its freshness bound",
    EXTRACT_REFINEMENT_REFUSED:
       "a refinement of it cannot be answered from its stored copy",
    EXTRACT_TIMEZONE_REFUSED:
@@ -4635,7 +4637,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                   "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
                   error.finding.code === "load-table-unbuilt"
                      ? "Retry once the extract is built."
-                     : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+                     : error.finding.code === "load-table-expired"
+                       ? "The extract's table is past its freshness bound; it answers again once a newer build is bound."
+                       : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
                ];
             }
             const builtTable = STORED_TABLE_SUGGESTIONS[error.finding.code];

@@ -1052,9 +1052,25 @@ query: defaulted_extract is pg.table('main.src_orders') -> { select: id }
       expect(errorReason(error)).toBe("SOURCE_REFUSED");
       const body = internalErrorToHttpError(error as Error, {
          log: false,
-      }).json as { finding?: { code?: string; cause?: string } };
+      }).json as {
+         finding?: { code?: string; cause?: string };
+         extract?: Record<string, unknown>;
+         detail?: { legacyReason?: string };
+         message?: string;
+      };
       expect(body.finding?.code).toBe("load-table-expired");
       expect(body.finding?.cause).toBe("origin");
+      // The extract contract's body and message, as every other extract
+      // refusal answers.
+      expect(body.extract).toEqual({
+         target: "credible.fresh",
+         queryName: "fresh_extract",
+         modelPath: "f.malloy",
+      });
+      expect(body.detail?.legacyReason).toBe("EXTRACT_EXPIRED");
+      expect(body.message).toStartWith(
+         "EXTRACT_EXPIRED: the extract into credible.fresh (query fresh_extract in f.malloy) cannot answer: its bound generation is past its freshness bound.",
+      );
       // The default bound is twice the window.
       expect(
          errorReason(
@@ -2283,6 +2299,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       /** The fields only some reasons carry, by reason. */
       const BY_REASON: Record<string, string[]> = {
          EXTRACT_AWAITING_BUILD: [],
+         EXTRACT_EXPIRED: [],
          EXTRACT_REFUSED: ["findingCode"],
       };
       const reasonFields = new Set(Object.values(BY_REASON).flat());
@@ -2300,10 +2317,12 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          expect(answer.json.finding?.code).toBe(
             reason === "EXTRACT_AWAITING_BUILD"
                ? "load-table-unbuilt"
-               : String(
-                    (answer.json.extract as { findingCode?: string })
-                       .findingCode,
-                 ),
+               : reason === "EXTRACT_EXPIRED"
+                 ? "load-table-expired"
+                 : String(
+                      (answer.json.extract as { findingCode?: string })
+                         .findingCode,
+                   ),
          );
          const extract = answer.json.extract as unknown as Record<
             string,
@@ -2337,8 +2356,8 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          ),
          "EXTRACT_AWAITING_BUILD",
       );
-      // Past its freshness.max: SOURCE_REFUSED, load-table-expired, no
-      // extract object (EXTRACT_EXPIRED is retired).
+      // Past its freshness.max: SOURCE_REFUSED, load-table-expired, and the
+      // extract object every extract refusal carries.
       const expired = await setUp("body_expired");
       expired.manifest.push(
          entryOf(
@@ -2348,19 +2367,14 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             new Date(Date.now() - 3 * 3600_000).toISOString(),
          ),
       );
-      const expiredBody = internalErrorToHttpError(
-         (await failureOf(
+      check(
+         await bodyOf(
             expired.bound.runSQL(
                `SELECT id FROM credible.extracts.${expired.address}`,
             ),
-         )) as Error,
-         { log: false },
+         ),
+         "EXTRACT_EXPIRED",
       );
-      expect([expiredBody.status, expiredBody.json.reason]).toEqual([
-         409,
-         "SOURCE_REFUSED",
-      ]);
-      expect(expiredBody.json.extract).toBeUndefined();
       // Refused at load by a finding of its origin's state.
       await origin.runSQL(
          "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags",

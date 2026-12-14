@@ -2293,12 +2293,13 @@ function pinnedManifest(pinned: Pinned): BuildManifest | undefined {
 function extractRefusalReasonOf(
    error: unknown,
 ): ExtractRefusalReason | undefined {
-   // An extract with no table here answers `load-table-unbuilt`; one refused
-   // at load, its refusal's own code.
+   // An extract with no table here answers `load-table-unbuilt`; one past
+   // its bound, `load-table-expired`; one refused at load, its refusal's own
+   // code.
    if (error instanceof SourceRefusedError && error.extract) {
-      return error.finding.code === "load-table-unbuilt"
-         ? "awaiting_build"
-         : "refused";
+      if (error.finding.code === "load-table-unbuilt") return "awaiting_build";
+      if (error.finding.code === "load-table-expired") return "expired";
+      return "refused";
    }
    if (error instanceof ExtractRefinementRefusedError) return "refinement";
    if (error instanceof ExtractTimezoneRefusedError) return "timezone";

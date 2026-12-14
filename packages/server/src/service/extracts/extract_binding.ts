@@ -2302,8 +2302,10 @@ export class ExtractBoundConnection implements Connection {
                at,
             ) === "expired"
          ) {
-            throw new SourceRefusedError(
+            throw extractUnavailable(
+               "EXTRACT_EXPIRED",
                target.declared,
+               extractTargetForm(target.declaration),
                tableExpiredFinding(
                   target.declared,
                   {
@@ -2312,7 +2314,6 @@ export class ExtractBoundConnection implements Connection {
                   },
                   at,
                ),
-               "EXTRACT_EXPIRED",
             );
          }
          renames.set(target.address, {
@@ -2679,7 +2680,9 @@ export class ExtractBoundConnection implements Connection {
    }
 
    private unavailable(
-      reason: ExtractUnavailableReason,
+      // An expired extract's finding is the stored tables' own
+      // (tableExpiredFinding), built where it is thrown.
+      reason: Exclude<ExtractUnavailableReason, "EXTRACT_EXPIRED">,
       target: BoundTarget,
       detail?: string,
       facts?: { findingCode?: string },
