@@ -9,6 +9,11 @@
  * hashed with. The one place an address is computed.
  */
 
+import {
+   declaredBuild,
+   targetBuildSQL,
+   targetKeySQL,
+} from "../../build_statement";
 import type {
    BuildManifest,
    BuildTarget,
@@ -210,7 +215,7 @@ export function addressSQL(
    source: PersistSource,
    target?: BuildTarget,
 ): string {
-   return buildTargetOf(source, target).sql;
+   return targetKeySQL(declaredBuild(buildTargetOf(source, target)));
 }
 
 /**
@@ -223,7 +228,10 @@ export function buildSQLOf(
    manifest: BuildManifest,
    target?: BuildTarget,
 ): string {
-   return buildTargetOf(source, target).buildSQL(manifest);
+   return targetBuildSQL(
+      declaredBuild(buildTargetOf(source, target)),
+      manifest,
+   );
 }
 
 /**
@@ -345,7 +353,8 @@ export function computeSourceEntityId(
    // which leaves the SQL as it was, still re-addresses the table.
    const resolved = buildTargetOf(source, target);
    const fold = tableFolds?.[source.sourceID];
-   const upstream = upstreamFoldOf(source, upstreamSchemas, resolved.sql);
+   const keySQL = targetKeySQL(declaredBuild(resolved));
+   const upstream = upstreamFoldOf(source, upstreamSchemas, keySQL);
    const chosen = testAddresses.get(resolved);
    if (chosen !== undefined) {
       const layout = addressText("", fold, upstream);
@@ -356,7 +365,7 @@ export function computeSourceEntityId(
    // every such connection's sources with one SQL would share one address,
    // so the source has none: not built, answered live.
    if (digest === undefined) throw new ConnectionUnresolvedError(source);
-   return makeDigest(digest, addressText(resolved.sql, fold, upstream));
+   return makeDigest(digest, addressText(keySQL, fold, upstream));
 }
 
 /** `err`'s code, when it names more than its class (`errorCodeOf`). */

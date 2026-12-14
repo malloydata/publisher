@@ -19,6 +19,7 @@
  * resolves the plan, once per file it serves.
  */
 
+import { compileFactsNow } from "../compile_facts";
 import { pathToFileURL } from "node:url";
 import {
    type InfoConnection,
@@ -40,7 +41,6 @@ import {
 } from "./dim_index_discovery";
 import {
    buildFingerprintQuery,
-   computeSqlFingerprint,
    type DimIndexFingerprintInputs,
 } from "./dim_index_entity_id";
 import type { RecordedBuildIds } from "../materialization/domain/index_upstreams";
@@ -380,7 +380,7 @@ async function buildDimIndexFingerprintLookup(args: {
          ),
          candidate.gateDimensions,
       );
-      let sql: string;
+      let sqlFingerprint: string;
       let prepared: PreparedQuery;
       try {
          const queryModel = await Malloy.compile({
@@ -392,7 +392,9 @@ async function buildDimIndexFingerprintLookup(args: {
          prepared = queryModel.preparedQuery;
          // Extraction runs before any manifest is bound, so this SQL names the
          // source's own tables, never materialized ones that churn.
-         sql = prepared.preparedResult.sql;
+         // The fingerprint is the SQL's digest; an inspection never holds the
+         // SQL itself.
+         sqlFingerprint = compileFactsNow(prepared).sqlDigest;
       } catch (err) {
          const value: FingerprintFailure = {
             sourceName: candidate.sourceName,
@@ -417,7 +419,7 @@ async function buildDimIndexFingerprintLookup(args: {
       fingerprints.set(
          makeDimIndexLookupKey(candidate.sourceName, candidate.fieldName),
          {
-            sqlFingerprint: computeSqlFingerprint(sql),
+            sqlFingerprint,
             requiredFilterDimensions: candidate.requiredFilterDimensions,
             recordedBuildIds: reach,
          },

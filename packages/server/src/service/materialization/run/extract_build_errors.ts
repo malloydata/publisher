@@ -8,6 +8,7 @@
  * `reason` and whether a retry may build it.
  */
 
+import { EXTRACT_GATE_REFUSAL } from "../domain/gate_refusal";
 import type { components } from "../../../api";
 import { errMessage } from "../../../utils";
 import {
@@ -65,6 +66,17 @@ export class ExtractUnconfirmedError extends ExtractBuildRefusedError {
          `generation ${generation} of ${address} committed, but its snapshot could not be confirmed: build generation ${generation + 1} next, and never build ${generation} again`,
       );
    }
+}
+
+/**
+ * A build whose query depends on a caller (`extract-caller-dependent`): it
+ * carries a gate or reads a given, which a build, with no caller, cannot
+ * decide. The extract scan refuses such a query at load; this is the
+ * build's own refusal when governance (`QueryGovernor.governBuild`) finds
+ * one the scan let through. Never retried.
+ */
+export class ExtractCallerDependentError extends ExtractBuildRefusedError {
+   override readonly code = EXTRACT_GATE_REFUSAL;
 }
 
 /**

@@ -28,6 +28,7 @@ import {
    parseBindingRecord,
 } from "./binding_record";
 import type { LoadFinding } from "./binding_check";
+import * as refusal from "./refusal";
 
 const ENV_ID = "env-1";
 const ENV_NAME = "testEnv";
@@ -106,6 +107,36 @@ async function served(): Promise<{
 }
 
 /**
+ * A published version 1.0.0 whose table is gone when it loads, so its own
+ * check refuses it (load-table-missing), with its timed re-check scheduled
+ * far off.
+ */
+async function refusedHere(): Promise<{
+   env: Environment;
+   loaded: Package;
+   connectionName: string;
+   handle: string;
+}> {
+   await publish(await newEnvironment(), csvSource("1.0.0"));
+   fs.rmSync(path.join(envPath, PKG, "1.0.0", "data", "t.csv"));
+   const env = await newEnvironment();
+   Object.assign(env as unknown as Record<string, number>, {
+      refusedRecheckBaseMs: 3_600_000,
+      refusedRecheckMaxMs: 3_600_000,
+   });
+   const loaded = await version(env, "1.0.0");
+   const row = loaded.inputsAnswer().inputs![0];
+   expect(row.verdict).toBe("refused");
+   expect(row.findings?.map((f) => f.code)).toContain("load-table-missing");
+   return {
+      env,
+      loaded,
+      connectionName: row.connectionName,
+      handle: row.handle,
+   };
+}
+
+/**
  * Wait until `reached` (the load got to the point a test holds it at), or
  * fail at once when `loading` settles first, rather than wait for a signal
  * that cannot come.
@@ -161,6 +192,17 @@ function record(
          },
       ],
    });
+}
+
+/** `env`'s timed re-checks of refused tables, by `<package>@<version>` key. */
+function refusedRechecksOf(
+   env: Environment,
+): Map<string, { copy: WeakRef<Package> }> {
+   return (
+      env as unknown as {
+         refusedRechecks: Map<string, { copy: WeakRef<Package> }>;
+      }
+   ).refusedRechecks;
 }
 
 /** The controller over `env`, as the routes call it. */
@@ -321,6 +363,122 @@ describe("a host's push of a version's binding record", () => {
          creates.mockRestore();
       }
    });
+
+   it("starts no timed re-check for a missing table's refusal a push set, nor on a reload that keeps it", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const timers = refusedRechecksOf(env);
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      await controllerFor(env).putInputs(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         record(1, connectionName, handle, "refused"),
+      );
+      expect(loaded.refusedInputCount()).toBe(1);
+      // The host owns the refusal: a timer would reload the version for
+      // nothing until the host heals it.
+      expect(timers.has(key)).toBe(false);
+      // A reload whose check does not finish keeps the host's refusal, and
+      // still starts no timer.
+      const original = refusal.verdictsOf;
+      const verdicts = spyOn(refusal, "verdictsOf").mockImplementation(
+         (contract, findings, previous, at) =>
+            original(contract, findings, previous, at, new Set()),
+      );
+      try {
+         const reloaded = await env.recheckVersion(PKG, "1.0.0", "route");
+         expect(reloaded).not.toBe(loaded);
+         expect(reloaded.refusedInputCount()).toBe(1);
+         expect(timers.has(key)).toBe(false);
+      } finally {
+         verdicts.mockRestore();
+      }
+   });
+
+   it("keeps the timed re-check of a missing table its own check refused when a push refuses it too", async () => {
+      const { env, loaded, connectionName, handle } = await refusedHere();
+      const timers = refusedRechecksOf(env);
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      expect(timers.get(key)?.copy.deref()).toBe(loaded);
+      await controllerFor(env).putInputs(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         record(1, connectionName, handle, "refused"),
+      );
+      // The server's own finding governs: its timer runs on.
+      expect(
+         loaded.inputsAnswer().inputs?.[0].findings?.map((f) => f.id),
+      ).toEqual(expect.arrayContaining([finding().id]));
+      expect(timers.get(key)?.copy.deref()).toBe(loaded);
+   }, 60_000);
+
+   it("stops the timed re-check of a missing table its own check refused when a push heals it", async () => {
+      const { env, loaded, connectionName, handle } = await refusedHere();
+      const timers = refusedRechecksOf(env);
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      expect(timers.get(key)?.copy.deref()).toBe(loaded);
+      await controllerFor(env).putInputs(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         record(1, connectionName, handle, "bound"),
+      );
+      expect(loaded.refusedInputCount()).toBe(0);
+      expect(timers.has(key)).toBe(false);
+   }, 60_000);
+
+   it("keeps the server's own refusal beneath a host's when no copy is loaded, for the next load to keep", async () => {
+      const { env, loaded, connectionName, handle } = await refusedHere();
+      const timers = refusedRechecksOf(env);
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      // Nor a compiled copy waiting to serve.
+      (
+         env as unknown as { compiledCopies: Map<string, unknown> }
+      ).compiledCopies.delete(key);
+      expect(timers.has(key)).toBe(false);
+      // No copy takes the record (the evicted one, whose contract it is
+      // checked against, takes nothing): the verdicts the next load keeps do.
+      const applies = spyOn(loaded, "applyRecordedVerdicts").mockReturnValue(
+         false,
+      );
+      (
+         env as unknown as {
+            applyBindingRecord(
+               p: string,
+               v: string,
+               r: ReturnType<typeof record>,
+               m: "push" | "placement",
+               c: Package | undefined,
+            ): void;
+         }
+      ).applyBindingRecord(
+         PKG,
+         "1.0.0",
+         record(1, connectionName, handle, "refused"),
+         "placement",
+         loaded,
+      );
+      expect(applies).toHaveBeenCalled();
+      // The next load's check does not finish and finds nothing: it keeps
+      // those verdicts, and the server's own refusal beneath the host's
+      // keeps its timer.
+      const original = refusal.verdictsOf;
+      const verdicts = spyOn(refusal, "verdictsOf").mockImplementation(
+         (contract, _findings, previous, at) =>
+            original(contract, [], previous, at, new Set()),
+      );
+      try {
+         const reloaded = await version(env, "1.0.0");
+         expect(
+            reloaded.inputsAnswer().inputs?.[0].findings?.map((f) => f.id),
+         ).toContain(finding().id);
+         expect(timers.get(key)?.copy.deref()).toBe(reloaded);
+      } finally {
+         verdicts.mockRestore();
+      }
+   }, 60_000);
 
    it("answers 409 to a push no newer than the applied generation, and applies nothing", async () => {
       const { env, loaded, connectionName, handle } = await served();

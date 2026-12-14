@@ -24,8 +24,8 @@ import { recordConnectionType } from "../connection_type";
 import {
    describeExtractColumns,
    type ExtractDescription,
-   extractQueryOf,
 } from "./describe_extract";
+import { extractQueryOf } from "../../test_helpers/extract_query";
 import { duckdbFileReadIn } from "./duckdb_describe";
 import { parseDuckdbType } from "./duckdb_type";
 
