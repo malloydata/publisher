@@ -1059,7 +1059,7 @@ describe.skipIf(!url)("extract builds", () => {
       expect(await idsAt(`${pb.address}__g1`)).toEqual([1, 2, 3]);
    });
 
-   it("builds a chained extract from its upstream's generation, full and then incremental", async () => {
+   it("builds a chained extract from its upstream's generation, in full even when asked for incremental", async () => {
       const up = planned("up", { incremental: { watermark: "updated_at" } });
       const down = planned("down", {
          originConnection: "credible",
@@ -1098,8 +1098,9 @@ describe.skipIf(!url)("extract builds", () => {
       ]);
       expect(downEntry.dataAsOf).toBe(upEntry.dataAsOf);
       expect(await idsAt(`${down.address}__g1`)).toEqual([1, 2]);
-      // The upstream gains a row as generation 2; the downstream extends
-      // its own head from it, reading generation 2 as the host echoes it.
+      // The upstream gains a row as generation 2; the downstream, asked to
+      // extend its head, builds generation 2 in full instead (a chained
+      // extract never extends), reading generation 2 as the host echoes it.
       await origin.runSQL(
          "INSERT INTO public.up VALUES (3, '2026-01-03', 3.30)",
       );
@@ -1113,8 +1114,10 @@ describe.skipIf(!url)("extract builds", () => {
       expect(down2.entry.extract?.upstreams).toEqual([
          { kind: "extract", target: "credible.up", generation: 2 },
       ]);
+      expect(down2.entry.physicalTableName).toBe(`${down.address}__g2`);
+      expect(down2.entry.extract?.base).toBeUndefined();
       expect(
-         await idsAt(`${down.address}__g1`, down2.entry.extract!.snapshot!),
+         await idsAt(`${down.address}__g2`, down2.entry.extract!.snapshot!),
       ).toEqual([1, 2, 3]);
       // A full generation read from the upstream's generation 1 reads it at
       // its own snapshot, never its table's head, which generation 2 moved.
