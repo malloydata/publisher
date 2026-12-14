@@ -98,7 +98,10 @@ Two consequences for models:
   schema can read an unlisted one, its catalog-held rows and statistics included (the storage scope
   still stops its files). List only schemas whose views read listed schemas. An extract's
   copy, which its storage destination writes in its own `destinationSchema`, is read through that
-  destination's session.
+  destination's session. A model's own text reads a destination's schema more narrowly than raw SQL
+  does: only its own package's extracts, through their targets, at the bound snapshot, and no
+  other table there (`extract-read-out-of-scope`,
+  [extracts.md](extracts.md#what-model-text-reads-in-a-destinations-schema)).
 
 A catalog with nothing to scope to, a config with no `bucketUrl` whose catalog records no data path, is
 not attached: the attach fails naming the catalog, and the next lookup retries it. A `publisher` proxy
@@ -580,9 +583,11 @@ it, so in a mixed-version deployment upgrade every server before any config leav
 destination puts every table an extract's build writes in that schema (`materialized`, say) instead of
 `main`, and the serve binding reads it from there. A table PUT may write people's own tables in `main` (an upload lands
 there); a load may not, so loads, and the tables a load will later merge into, go in a schema you create with
-`PUT /catalogs/{catalog}/schemas/{schema}`. A destination that shares its catalog with a managed read-only
-connection must set `destinationSchema`, since every managed connection reads `main`, and a build without one
-writes there. No build creates the schema: the catalog's owner does, and a build into a destination whose
+`PUT /catalogs/{catalog}/schemas/{schema}`. A destination that shares its catalog with a managed
+connection must set `destinationSchema` to a schema other than `main`, since every managed connection reads
+`main`, and a build without one writes there. Such a destination's tables in `main` (extracts and stored tables) are not protected
+from other packages' model text. In 0.25.1 the environment's load, and a destination or connection update that
+makes that pair, warn `destination-builds-into-main`, naming both; from 0.26.0 the load fails and the update answers 400. No build creates the schema: the catalog's owner does, and a build into a destination whose
 `destinationSchema` the catalog lacks is refused with a message naming both.
 
 Publisher builds the schema a storage destination builds into (`destinationSchema`, or `main` when it

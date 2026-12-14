@@ -145,30 +145,71 @@ refused.
 
 A managed connection reads its catalog's `main`, the schemas its `readableSchemas` lists, and the
 `destinationSchema` of each storage destination over the same catalog, where Publisher writes
-extracts; all read-only. In a package that declares extracts, SQL on that connection runs on the
-storage destination's session, held to those same schemas: every table named in full, in `main`
-or a `readableSchemas` schema (a base table made only of files the managed connection may read),
-or a base table of the `destinationSchema`, named as the managed connection names it
-(`<schema>.<table>`) or in full as `<destination>.<destinationSchema>.<table>`, in a `.table()`
-path too.
-A reader's own generation is read at the snapshot its binding names; any other read of a table
-there, at any version, is a read of it by name. A `.sql()` source's tables move as a `.table()`
-path's do, each in place in its text,
-and the rest of its text is kept as written; one that names a declared target is refused when it
-compiles (`A .sql() source on '<connection>' names '<path>', the extract target <target>: read an
-extract through its target's .table()`), since its name in `main` is not the extract. A `sql_*`
-expression's SQL runs as written. A statement that reads past that scope fails the query with a
-400 that names what it read.
+extracts; all read-only. That is what its raw SQL routes read (below). Model text (a `.table()`
+path, a `.sql()` source or a `sql_*` expression) is held more narrowly: it reads `main` and the
+`readableSchemas` schemas, and a destination's schema only as this section says.
 
-A model may read another package's extract, or any table Publisher wrote, by its physical name,
-as any reader of the database may: the copy is written in the same environment, with the
-destination's credentials. Its load warns `physical-table-read-by-name` (`<what> on '<connection>'
-reads <table> by its physical name, a table Publisher wrote (a stored table or an extract). The
-read is allowed, but the name is not stable: a rebuild writes a new table under a new name, and
-reclaiming drops the old one. Read it through the model that declares it.`), for a stored table's
-name (`#(materialize)`, `#@ persist`, `#(rollup)`) and an extract's alike, in a `.table()` path, a
-`.sql()` source or a `sql_*` expression. A package's own readers, which compile to its extracts'
-addresses, are not reads by name.
+In a package that declares extracts, SQL on that connection runs on the storage destination's
+session, held to those same schemas: every table named in full, in `main` or a `readableSchemas`
+schema (a base table made only of files the managed connection may read), or the package's own
+extracts in the `destinationSchema`, as the next section says. A `.sql()` source's tables
+move as a `.table()` path's do, each in place in its text, and the rest of its text is kept as
+written; one that names a declared target is refused when it compiles (`A .sql() source on
+'<connection>' names '<path>', the extract target <target>: read an extract through its target's
+.table()`), since its name in `main` is not the extract. A `sql_*` expression's SQL runs as
+written. A statement that reads past that scope fails the query with a 400 that names what it
+read.
+
+### What model text reads in a destination's schema
+
+Model text reads a table of a destination's schema only one way: **its own package's extracts,
+through their targets.** A reader compiles to its extract's address, and each statement reads the
+generation its binding names, at the snapshot it names.
+
+Model text cannot read another package's extracts. To share an extract's data, read it through the
+owning package's sources, over its API, where that package's gates apply.
+
+This boundary holds on a managed connection and on the connection a package extracts into, the
+only ways Publisher itself gives model text to a destination's catalog. A connection that reaches a
+destination's catalog any other way (a DuckLake or DuckDB connection an operator configures over
+it, or a `setupSQL` that attaches it) is not held to it: it reads the destination's tables as any
+reader of the database may, so keeping such a connection away from packages is the operator's job.
+A destination that shares its catalog with a managed connection must build into a
+`destinationSchema` of its own, never `main` ([ducklake.md](ducklake.md)). One that builds into
+`main` leaves its tables in `main` (extracts and stored tables) unprotected from other packages' model text, since `main`
+is the database's own schema, which model text reads: 0.25.1 warns `destination-builds-into-main` at the
+environment's load and on each connection or destination update, and from 0.26.0 the load
+fails.
+
+Everything else in a destination's schema is refused, with the code `extract-read-out-of-scope`:
+
+- another package's extract;
+- a stored table (`#(materialize)`, `#@ persist`, `#(rollup)`);
+- any table at a version (`AT (VERSION => n)`) other than the one this package's binding names,
+  this package's own generations included.
+
+The message reads:
+
+```
+extract-read-out-of-scope: <what> on '<connection>' reads <table>, which it may not. Model text
+reads a table Publisher wrote in a storage destination's schema only as the package's own extract
+readers do: through its extracts' targets, at the bound snapshot. It reads no other package's
+extract, no stored table, and no table at a version (AT (VERSION ...)) its package does not bind.
+Read another package's data through that package's sources, over its API.
+```
+
+Where each is refused:
+
+- A `.table()` path fails the package's load.
+- A `.sql()` source fails its compile, and with it the load.
+- A `sql_*` expression is checked on every statement, so a caller of a source that reads past the
+  scope gets the 400, never the rows. It still loads, with a `physical-table-read-by-name` warning
+  when it names a table Publisher wrote.
+- On a managed connection the package declares no extract into, any of the three that reads a
+  destination's schema, or a table at a version, fails the load.
+
+Raw SQL routes are not model text, and are unchanged: who may call them is the gateway's to decide
+(below, and [security-posture.md](security-posture.md)).
 
 At package scope, a connection the package extracts into does not show a declared target in `main`
 as a table: a listing leaves it out, and a read of its columns, collations or stats answers 400
