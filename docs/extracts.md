@@ -145,30 +145,71 @@ refused.
 
 A managed connection reads its catalog's `main`, the schemas its `readableSchemas` lists, and the
 `destinationSchema` of each storage destination over the same catalog, where Publisher writes
-extracts; all read-only. In a package that declares extracts, SQL on that connection runs on the
-storage destination's session, held to those same schemas: every table named in full, in `main`
-or a `readableSchemas` schema (a base table made only of files the managed connection may read),
-or a base table of the `destinationSchema`, named as the managed connection names it
-(`<schema>.<table>`) or in full as `<destination>.<destinationSchema>.<table>`, in a `.table()`
-path too.
-A reader's own generation is read at the snapshot its binding names; any other read of a table
-there, at any version, is a read of it by name. A `.sql()` source's tables move as a `.table()`
-path's do, each in place in its text,
-and the rest of its text is kept as written; one that names a declared target is refused when it
-compiles (`A .sql() source on '<connection>' names '<path>', the extract target <target>: read an
-extract through its target's .table()`), since its name in `main` is not the extract. A `sql_*`
-expression's SQL runs as written. A statement that reads past that scope fails the query with a
-400 that names what it read.
+extracts; all read-only. That is what its raw SQL routes read (below). Model text (a `.table()`
+path, a `.sql()` source or a `sql_*` expression) is held more narrowly: it reads `main` and the
+`readableSchemas` schemas, and a destination's schema only as this section says.
 
-A model may read another package's extract, or any table Publisher wrote, by its physical name,
-as any reader of the database may: the copy is written in the same environment, with the
-destination's credentials. Its load warns `physical-table-read-by-name` (`<what> on '<connection>'
-reads <table> by its physical name, a table Publisher wrote (a stored table or an extract). The
-read is allowed, but the name is not stable: a rebuild writes a new table under a new name, and
-reclaiming drops the old one. Read it through the model that declares it.`), for a stored table's
-name (`#(materialize)`, `#@ persist`, `#(rollup)`) and an extract's alike, in a `.table()` path, a
-`.sql()` source or a `sql_*` expression. A package's own readers, which compile to its extracts'
-addresses, are not reads by name.
+In a package that declares extracts, SQL on that connection runs on the storage destination's
+session, held to those same schemas: every table named in full, in `main` or a `readableSchemas`
+schema (a base table made only of files the managed connection may read), or the package's own
+extracts in the `destinationSchema`, as the next section says. A `.sql()` source's tables
+move as a `.table()` path's do, each in place in its text, and the rest of its text is kept as
+written; one that names a declared target is refused when it compiles (`A .sql() source on
+'<connection>' names '<path>', the extract target <target>: read an extract through its target's
+.table()`), since its name in `main` is not the extract. A `sql_*` expression's SQL runs as
+written. A statement that reads past that scope fails the query with a 400 that names what it
+read.
+
+### What model text reads in a destination's schema
+
+Model text reads a table of a destination's schema only one way: **its own package's extracts,
+through their targets.** A reader compiles to its extract's address, and each statement reads the
+generation its binding names, at the snapshot it names.
+
+Model text cannot read another package's extracts. To share an extract's data, read it through the
+owning package's sources, over its API, where that package's gates apply.
+
+This boundary holds on a managed connection and on the connection a package extracts into, the
+only ways Publisher itself gives model text to a destination's catalog. A connection that reaches a
+destination's catalog any other way (a DuckLake or DuckDB connection an operator configures over
+it, or a `setupSQL` that attaches it) is not held to it: it reads the destination's tables as any
+reader of the database may, so keeping such a connection away from packages is the operator's job.
+A destination that shares its catalog with a managed connection must build into a
+`destinationSchema` of its own, never `main` ([ducklake.md](ducklake.md)). One that builds into
+`main` leaves its tables in `main` (extracts and stored tables) unprotected from other packages' model text, since `main`
+is the database's own schema, which model text reads: 0.25.1 warns `destination-builds-into-main` at the
+environment's load and on each connection or destination update, and from 0.26.0 the load
+fails.
+
+Everything else in a destination's schema is refused, with the code `extract-read-out-of-scope`:
+
+- another package's extract;
+- a stored table (`#(materialize)`, `#@ persist`, `#(rollup)`);
+- any table at a version (`AT (VERSION => n)`) other than the one this package's binding names,
+  this package's own generations included.
+
+The message reads:
+
+```
+extract-read-out-of-scope: <what> on '<connection>' reads <table>, which it may not. Model text
+reads a table Publisher wrote in a storage destination's schema only as the package's own extract
+readers do: through its extracts' targets, at the bound snapshot. It reads no other package's
+extract, no stored table, and no table at a version (AT (VERSION ...)) its package does not bind.
+Read another package's data through that package's sources, over its API.
+```
+
+Where each is refused:
+
+- A `.table()` path fails the package's load.
+- A `.sql()` source fails its compile, and with it the load.
+- A `sql_*` expression is checked on every statement, so a caller of a source that reads past the
+  scope gets the 400, never the rows. It still loads, with a `physical-table-read-by-name` warning
+  when it names a table Publisher wrote.
+- On a managed connection the package declares no extract into, any of the three that reads a
+  destination's schema, or a table at a version, fails the load.
+
+Raw SQL routes are not model text, and are unchanged: who may call them is the gateway's to decide
+(below, and [security-posture.md](security-posture.md)).
 
 At package scope, a connection the package extracts into does not show a declared target in `main`
 as a table: a listing leaves it out, and a read of its columns, collations or stats answers 400
@@ -1119,12 +1160,19 @@ then the model file's `## freshness.window`, then `publisher.json`'s
 `materialization.freshness.window`. The plan entry carries the resolved window, and none when no
 layer sets one; an extract with no window anywhere is never late.
 
+> **Planned (freshness design v1).** An extract's window is its tag's, else the package default:
+> the model file's layer is no longer read. In windows mode the window is also the cadence: a
+> host refreshes the extract before it passes, and open-source Publisher refreshes it on a run. A stored table built on an extract needs a window at least
+> as long as the extract's, or the load fails, and it is skipped when the extract's copy has not
+> changed. A `freshness.fallback=` on `#(extract)` keeps failing the load. None of the new rules is
+> built; see [freshness §3](freshness.md#3-planned-freshness-design-v1).
+
 The max is the plan entry's own too, beside the window rather than in `extract`: v0
 `PersistSourcePlan.freshnessMaxSeconds`, v1 `BuildPlanEntry.freshness.maxSeconds` (v1 nests it
 in the `freshness` object, as it does `windowSeconds`). It is the declaration's `freshness.max=` in
 seconds, optional, and read from the tag only: never inherited from the model file or the
-package. The declaration owns it, as it does for every stored table: a host may tighten it, never
-loosen it. Absent, the bound is twice the extract's window; with no window either, the last good
+package. The declaration alone decides it, as it does for every stored table: no manifest entry
+changes it. Absent, the bound is twice the extract's window; with no window either, the last good
 table serves while refreshes fail. Stored tables declare their own `freshness.max` the same way
 ([materialization](materialization.md#freshness-a-window-and-a-fallback)).
 
@@ -1143,8 +1191,10 @@ resolves to `refuse`, and so does every stored entry, planned or refused, whose 
 ### Building a generation
 
 The host chooses each build's generation. An extract's `BuildInstruction` carries
-`extract.generation` (`ExtractInstruction`, an integer of 1 or more): required on an extract's
-instruction, refused (400) on any other. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
+`generation` (an integer of 1 or more): required on an extract's instruction, refused (400) on any
+other. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read for one release
+when `generation` is absent (counted as `publisher_deprecated_usage_total{feature="extract_generation"}`);
+when both are sent they must be equal, or the request answers 400. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
 `destinationSchema`, as every storage build's table is), and its destination the storage
 destination over the target connection's catalog; otherwise the request answers 400.
 
@@ -1221,10 +1271,20 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
   cap's clock and zone](materialization.md#incremental-refresh)). The generation's `extract.markRule`
   names the rule that placed the boundary it recorded (`zoned_clock`, `zoneless_clock_minus_12h` or
   `newest_value`); a generation an earlier release built carries none. This is the stored-table range ([Incremental
-  refresh](materialization.md#incremental-refresh)). A chained extract's delta works the same way:
-  the mark is the base generation's, and the delta reads the upstream's rows at or past it, less
-  `lookback=`. No echoed upstream snapshot decides where it starts; the upstream
-  generation read is still recorded in `extract.upstreams` (`target`, `generation`).
+  refresh](materialization.md#incremental-refresh)).
+- **A chained extract builds in full.** A chained extract, or an extract over a stored source,
+  declared `refresh="incremental"` builds a new full generation every time, never a delta. A delta
+  from its own mark would never see a row its upstream restated, deleted or received late below
+  that mark, nor an upstream reseeded, so it would serve wrong answers until rebuilt. In `auto` mode
+  it is planned full; an orchestrated incremental instruction for it is built as a full generation
+  of the same number instead (`<address>__g<generation>`, its entry with no `base`) rather than
+  refused, and the run logs `Extract reads an upstream, so it builds a full generation` with
+  reason `chained`. A host always binds the returned entry, not the instruction's
+  `physicalTableName`. It costs a full read of the upstream's copy each build. In `auto` mode each
+  build writes a new full table, and every generation of a loaded version is kept until the
+  version is archived, as for any full extract, so a scheduled chained extract keeps one full copy
+  per run: archive old versions to reclaim them. The upstream generation read is recorded in
+  `extract.upstreams` (`target`, `generation`).
 - **NULL watermarks.** A row whose watermark is NULL is in every delta. A non-finite value (NaN, `Infinity`, `-Infinity`) is treated like NULL: always in the delta, and never counted toward the high-water mark. A range replace deletes
   `<wm> IS NULL OR <wm> >= <start>` and inserts the rows matching the same predicate from the
   origin; a merge replaces by key as usual. When the base's high-water mark is NULL (every row's
@@ -1264,7 +1324,7 @@ and `upstreamTables` (v1) cannot hold, so they are a second way to pass upstream
 only.
 
 Each is checked. A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
-`InvalidRequestDetails` naming the field) answers a `base.entry` whose `extract.generation` is not `base.generation`,
+`InvalidRequestDetails` naming the field) answers a `base.entry` whose generation (`generation`, or its deprecated alias `extract.generation`) is not `base.generation`,
 whose `extract.address` or `extract.target` is not this version's plan's, whose table name does not
 follow the name rule for that generation and its `base`, or whose destination is not the one over
 the target's catalog; and an `upstreams` entry whose `extract.target` is not one this extract reads,
@@ -1287,18 +1347,17 @@ version's included, as it does `ledger`.
 | `dataAsOf` | required, for an extract | the extract's age is now minus `dataAsOf`, and `freshness.max` is measured from it. The host echoes it with `extract`, unchanged, an external manifest included (v1's `manifestLocation` file carries both) |
 | `extract.target` | required | as `ExtractPlan.target` |
 | `extract.address` | required | as `ExtractPlan.address` |
-| `extract.generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it |
+| `generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it |
+| `extract.generation` | v0 only, deprecated | the same generation, written beside `generation` for one release; read only when the entry has no `generation`, and an entry whose two differ is refused |
 | `extract.snapshot` | required | the DuckLake snapshot readers read the generation at: for a full generation the snapshot that created its table, for an incremental one the snapshot holding its delta, either way the commit the build tagged with its address and generation ([Incremental extracts](#incremental-extracts)) |
 | `extract.base.generation` | exactly on an incremental generation | the generation it extends, whose table it shares |
 | `extract.watermark` | | the high-water mark an incremental extract reached, informational (the next delta starts from the boundary its generation recorded in its snapshot's tag): Publisher's own rendering, echoed unchanged and never parsed by a host |
 | `extract.upstreams` | with a chained extract, or one over a stored source | each upstream read: an extract generation (`kind` `extract`) or a stored table (`kind` `stored`) |
 
-A standalone run stamps the entry by the one freshness rule every kind's entry follows: its
-declared window as `freshnessWindowSeconds`, `freshnessFallback` `refuse`, fixed, and its declared
-max as `freshnessMaxSeconds`. The declaration owns the bound: a `freshnessMaxSeconds` a host sends
-only tightens it, and a looser one is clamped to the declaration's. Reading a generation's echo
-ignores these fields. The entry carries no `neverLive` (Publisher derives it from the resolved
-fallback).
+The entry carries `dataAsOf` and nothing else about its freshness: the one freshness rule every
+kind follows reads the window, the fallback (`refuse`, fixed) and the max from the declaration
+alone. A window, fallback or max a host still sends on the entry is ignored, neither obeyed nor
+refused. The entry carries no `neverLive` (Publisher derives it from the resolved fallback).
 A manifest names at most one generation per target, and a version's manifest may name a generation
 built for another version with the same `address`. An entry Publisher cannot accept (an `address`
 that is not this version's, an entry with no `snapshot`, a full generation's name that is not
@@ -1384,8 +1443,9 @@ sufficient: a host that rewrites one URI in place cannot tell two builds apart b
 | `catalog_unreadable` | 503 `EXTRACT_CATALOG_UNREADABLE` with `Retry-After: 5`, to retry: the destination's catalog could not be read here (a metadata read failed) and no generation was served here before; `problem` names the error. What the catalog holds is not known, so it is never reported as unbuilt. A target that served a generation here before stays `bound` to it while the catalog cannot be read, with `problem` saying so |
 
 There is no separate "not bound on this replica" state or error: a lagging replica serves its
-previous table, one with none answers `SOURCE_REFUSED` (`detail.legacyReason`
-`EXTRACT_AWAITING_BUILD`), and the router retries once elsewhere.
+previous table, one with none answers `SOURCE_REFUSED` with `finding.code` `load-table-unbuilt`
+and an `extract` object (`detail.legacyReason` `EXTRACT_AWAITING_BUILD` for one minor), and the
+router retries once elsewhere ([Retries](#the-extract_-errors)).
 
 ### Findings
 
@@ -1657,12 +1717,17 @@ error body: v0 adds `extract`, and v1 carries the same object as
 | `field` | with `EXTRACT_TIMEZONE_REFUSED` | the stored zone-dependent field the query read, in model names |
 | `findingCode` | with the legacy reason `EXTRACT_REFUSED` | the refusing finding's code |
 
-**Retries.** A refusal whose `detail.legacyReason` is `EXTRACT_AWAITING_BUILD` is worth one retry on
-another replica, which may hold a newer generation. One past the bound is not: every replica
-computes the same instant from the same binding record. One whose legacy reason is
-`EXTRACT_REFUSED` belongs to the version itself and is not
-retried, nor are `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED` (each a 400), which no
-replica answers.
+**Retries.** A `409 SOURCE_REFUSED` is not retried on another replica, with one exception: an
+extract with no generation bound or visible here, which answers `finding.code`
+`load-table-unbuilt` with an `extract` object in the body (over MCP, `details.finding.code` and
+`details.extract`), is worth one retry on another replica, which may hold a newer generation.
+Branch on those two, not on `detail.legacyReason` (`EXTRACT_AWAITING_BUILD`), the 0.24.x reason
+kept for one minor. One past the bound (`load-table-expired`) is not retried: every replica
+computes the same instant from the same binding record. A stored `refuse` table's
+`load-table-unbuilt`, which carries no `extract` object, is not retried either. One refused when
+the package loaded (an `extract-*` code, legacy reason `EXTRACT_REFUSED`) belongs to the version
+itself and is not retried, nor are `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED`
+(each a 400), which no replica answers.
 
 The message is
 `<reason>: the extract into <target> (<what> in <file>) cannot answer: <phrase>[ (<detail>)]. Its readers are answered only from its own table, never from its origin or from another table of <connection>.`

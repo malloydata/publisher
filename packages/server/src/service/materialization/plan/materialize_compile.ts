@@ -10,6 +10,7 @@
  * against the author's edits.
  */
 
+import { buildSQL, declaredBuild, buildTargetsOf } from "../../build_statement";
 import { mkSourceID, parseSourceID } from "../../source_identity";
 import { storesOwnOutput } from "../domain/identity_build";
 import { errorCodeOf } from "../../../error_code";
@@ -873,36 +874,37 @@ async function compileCompanion(
    for (const plan of plans) {
       // The key type probe's SQL, which a build describes and never runs.
       if (plan.keyTypeProbe) {
-         plan.keyTypeProbe.sql = await materializer
-            .loadQueryByName(plan.keyTypeProbe.queryName)
-            .getSQL()
-            .catch((error: unknown) => {
-               throw new CompanionCompileError(
-                  error,
-                  overlay,
-                  copyOwners,
-                  plan.sourceID,
-               );
-            });
+         plan.keyTypeProbe.sql = await buildSQL(
+            declaredBuild(
+               materializer.loadQueryByName(plan.keyTypeProbe.queryName),
+            ),
+         ).catch((error: unknown) => {
+            throw new CompanionCompileError(
+               error,
+               overlay,
+               copyOwners,
+               plan.sourceID,
+            );
+         });
       }
       for (const check of plan.uniquenessChecks ?? []) {
-         check.sql = await materializer
-            .loadQueryByName(check.queryName)
-            .getSQL()
-            .catch((error: unknown) => {
-               throw new CompanionCompileError(
-                  error,
-                  overlay,
-                  copyOwners,
-                  plan.sourceID,
-               );
-            });
+         check.sql = await buildSQL(
+            declaredBuild(materializer.loadQueryByName(check.queryName)),
+         ).catch((error: unknown) => {
+            throw new CompanionCompileError(
+               error,
+               overlay,
+               copyOwners,
+               plan.sourceID,
+            );
+         });
          checkCompilers.set(
             keyCheckCompilerKey(plan.sourceID, check.queryName),
             (buildManifest, connectionDigests) =>
-               materializer
-                  .loadQueryByName(check.queryName)
-                  .getSQL({ buildManifest, connectionDigests }),
+               buildSQL(
+                  declaredBuild(materializer.loadQueryByName(check.queryName)),
+                  { buildManifest, connectionDigests },
+               ),
          );
       }
    }
@@ -974,7 +976,7 @@ async function copyDeclaredBuilds(
       }),
    );
    const urlOf = (id: string) => parseSourceID(id)?.url;
-   const targets = await generated.runtime.getBuildTargets(generated.model);
+   const targets = await buildTargetsOf(generated.runtime, generated.model);
    const groups = [
       ...targets.connections.flatMap((c) =>
          c.targets.map((t) => t.sources.map((s) => s.sourceID)),
@@ -1473,7 +1475,7 @@ function copyRefusal(
          refusal: "reads_given",
       };
    }
-   // An upper-bound current-time term (option A): taken out of the copy
+   // An upper-bound current-time term: taken out of the copy
    // wherever this file writes it, the source's own or a base's.
    const elsewhere = windowsOut.find((t) =>
       t.at.some((use) => localPath(use.url) !== modelFile),
@@ -2125,7 +2127,7 @@ export async function otherFileBases(
       // files' bases stay available to their downstreams.
       let targets;
       try {
-         targets = await generated.runtime.getBuildTargets(generated.model);
+         targets = await buildTargetsOf(generated.runtime, generated.model);
       } catch (error) {
          reportPlanDiagnostic(
             "warn",

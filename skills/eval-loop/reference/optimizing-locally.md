@@ -263,7 +263,8 @@ A dry run builds nothing. A real build needs a server started without
 package next reloads: a server started with `--init` (any fresh or `--reinit`
 start) does not restore it, and after any edit the extract is
 `awaiting_build` and its queries fail with `SOURCE_REFUSED`
-(`detail.legacyReason` `EXTRACT_AWAITING_BUILD`) until it is built again.
+(`finding.code` `load-table-unbuilt`, with an `extract` object) until it is
+built again.
 
 ## What a local run cannot do
 

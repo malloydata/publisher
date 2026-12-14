@@ -65,6 +65,9 @@ What a host asks one run to build. Defined today by:
 One build: its states, trigger, cancellation, and the slot it holds. Defined today by:
 
 - v0 `Materialization` and `MaterializationStatus`, v1 `Run` and `RunStatus`;
+- one walk of the run's build graph (`materialization/run/run_walk.ts`): every table, whatever
+  its kind, after every table of the run it reads, each built by its mechanism's builder (stored
+  or extract); a cancel stops the walk before its next table of any kind;
 - [build a materialization](materialization.md#build-a-materialization): states, the auto-load,
   cancellation, one active run per slot;
 - [package versions](package-versions.md#materializations): per-version slots;
@@ -75,8 +78,8 @@ One build: its states, trigger, cancellation, and the slot it holds. Defined tod
 What a run built, bound by the replicas that serve it. Defined today by:
 
 - v0 `BuildManifest` and `ManifestEntry`, v1 `RunManifest` and `ManifestEntry`;
-- [freshness](materialization.md#freshness-a-window-and-a-fallback): `freshnessWindowSeconds`,
-  `freshnessFallback` and `dataAsOf`, and who stamps them;
+- [freshness](materialization.md#freshness-a-window-and-a-fallback): `dataAsOf`, the one freshness
+  fact an entry carries (the window, fallback and bound are the declaration's alone);
 - [extracts](extracts.md#manifest-entries): an extract's entry, `snapshot`, `upstreams`;
 - [supplying the ledger yourself](materialization.md#supplying-the-ledger-yourself): `ledger`;
 - [package versions](package-versions.md#bind-a-version-to-a-build-manifest): binding a manifest.
@@ -107,9 +110,100 @@ Whether a query is answered from a built table, and why not. Defined today by:
   contract, live (a warehouse-backed source under `live`, with a healthy upstream) or refused (a
   warehouse-backed source under `refuse` or with a broken upstream, and an extract or ingest
   source);
-- [freshness](freshness.md): the open freshness decisions.
+- [freshness](freshness.md): freshness in 0.25.0, and the planned freshness design v1.
 
 In v1 the serve verdict is a row of `VersionStatus.serveVerdicts` (Decision 3).
+
+## Policy over data (rule K-1)
+
+A query reaches SQL in two layers, always in this order:
+
+1. **Data binding** (per version). Which relation answers each source: the built table, the
+   extract generation, or live. The pin decides it once per query, the same for every caller.
+   It never carries a gate, a given or a filter.
+2. **Routing.** The legs (served copy, persisted view or query, rollup, extract read, live)
+   produce one runnable, together with the model it was compiled from (`graftScope`).
+3. **Policy** (per caller). `govern()` grafts every `#(access_filter)` onto that same model,
+   and holds the routed answer to live's gate set (`sameGateSet`, `proveGates`). It checks
+   `#(authorize)` and the `#(carries)` ceiling.
+4. **SQL generation.** It binds the givens, and the `virtualMap` or build manifest from step 1.
+
+A data choice can change *which relation* a source reads, never *which rows* of it a caller sees.
+That holds because every runnable that reaches SQL went through step 3.
+
+The code enforces the order by type, not by convention. A compiled query becomes SQL in exactly
+three modules, one per kind, plus a fourth for a raw file's row count (`packages/server/src/service/`):
+
+| Kind | Made only by | Becomes SQL only in | What comes out |
+|---|---|---|---|
+| `CallerRunnable` | `QueryGovernor.govern()` | `query_execution.ts` | a caller's rows (`prepareAndRun`); that run's SQL (`preparedSQL`); `/compile`'s `sql` (`compiledSQL`) |
+| `BuildRunnable` | `declaredBuild()` (an author's declaration, or a model's `BuildTarget`) and `QueryGovernor.governBuild()` (an extract's query routed over stored tables) | `build_statement.ts` | the SQL a build runs to fill a table and the checks it runs before writing (`buildSQL`, `buildPrepared`), a build target's key SQL and build SQL (`targetKeySQL`, `targetBuildSQL`), and a model's build targets (`buildTargetsOf`) |
+| inspection (`CompileFacts`) | `compileFacts()` | `compile_facts.ts`, pure: it compiles and runs nothing | facts only, never SQL text: the result's shape, which tables the SQL reads, its digest, the build IDs it looks up, and a persistent struct's build ID (`persistBuildIdOf`). Through `readMetadata` (imported only by the extract binder and the collation reads), a describe's column types or a column's collation, typed so no row value can leave |
+| a raw data file's row count | `rawTableFacts()`, over the file with no model | `raw_table_facts.ts`, imported only by `package.ts` | the count for the package's data-file listing, withheld when any model of the package carries a gate or did not compile |
+
+- **Neither brand can generate SQL by itself.** Neither is assignable to a Malloy
+  `QueryMaterializer`.
+- **The brands are the primary enforcement.** Only `govern()` makes a `CallerRunnable`, and
+  nothing else can be handed to the run. The specs below are the backstop for code that never
+  holds a brand.
+- **The specs that pin the rule:**
+  - `governance/sql_generation_sites.spec.ts` uses the type checker to find every read of a
+    Malloy SQL member: `QueryMaterializer`'s `run`, `getPreparedResult`, `getSQL` and the rest,
+    `PreparedQuery.preparedResult`, `PreparedResult.sql`, `PersistSource.getSQL`,
+    `Runtime.getBuildTargets`, `BuildTarget.sql` and `buildSQL`, and `ModelMaterializer.search`
+    and `searchValueMap`. It matches each by its declaring symbol, so a `Pick<>` or an alias is
+    caught. It also catches a structural stand-in, a literal, constant or computed element
+    access, a destructuring, and an `as any` cast of a SQL-bearing value. It fails on any of them
+    outside the four modules above; there is no list of allowed sites. It also pins who may
+    import `build_statement.ts`, `readMetadata` and `raw_table_facts.ts`.
+  - Two ratchets in the same spec cover what hides a SQL member from those checks. Both are
+    keyed by file and enclosing symbol, so a new site, or one more in a symbol, fails:
+    - every type assertion (`as T`, `<T>x`, `as never`) whose value holds a SQL member, or whose
+      value is opaque (`unknown`, `any`, `never`) and whose target type holds one;
+    - every SQL-bearing value passed to a parameter typed `unknown`, `any`, `object` or `{}`, or a
+      function's bare type parameter (`Reflect.get`, a generic indexed helper).
+
+    The pinned sites are the compiled-IR readers' views. The hand-off ratchet exempts a call into
+    a SQL module, which holds because none of their exports returns a parameter it took as
+    `unknown`, `any` or a bare type parameter; the spec pins that too. Only a standard or
+    library container's type parameter (`Map<K, V>`, `Promise<T>`) is treated as keeping a
+    value typed.
+  - Its check for "holds a SQL member" is one level deep: a value wrapped in an object or an
+    array (`{ q }`, `[q]`) is not seen.
+  - It also checks that `compile_facts.ts` never runs a query.
+  - A probe module in the spec proves each form is caught, the ratchets' included.
+  - `governance/governed_runnable_audit.spec.ts` uses the type checker, so it sees through
+    aliases. It pins who mints and unwraps each brand, flags any cast to a brand, and pins the
+    callers of `declaredBuild()`. It has a probe of its own.
+- **What "an author's declaration" means is enforced by who may call `declaredBuild()`.** The
+  audit spec pins its callers to `materialization/plan/`, `materialization/run/` and `extracts/`.
+  No request path reaches those modules with a caller's text.
+- **`governBuild()` fails closed.** A build has no caller and no givens. It refuses a query that
+  carries any gate, reads any given, or whose gate walk cannot decide. The refusal is
+  `extract-caller-dependent`, the finding the extract scan raises for the same query at load. It is
+  never retried.
+- **A built table holds every caller's rows.** Every read of it is a `CallerRunnable`, so it is
+  governed. The plan's refusals keep any access decision out of a build: `tableKeepsGates`,
+  `assertTierEligible` and `extract-caller-dependent`.
+
+**The one exception: raw SQL routes.** `sqlQuery`, `sqlSource` and `sqlTemporaryTable`, environment-
+and package-scoped, run the caller's SQL on a connection through `Connection.runSQL`.
+
+- They compile no model, so there is no gate for policy to apply.
+- They are out of this rule by construction.
+- The gateway must restrict them ([security posture](security-posture.md), item 4).
+
+**Specs that show a gate holds on every leg:**
+
+| Leg | Spec |
+|---|---|
+| served copy | `tests/component/r4/g3_gates.component.spec.ts` |
+| persisted view | `tests/component/r4/persisted_view.component.spec.ts` |
+| persisted query | `tests/component/r4/persisted_query.component.spec.ts` |
+| rollup | `tests/component/r4/gated_rollup.component.spec.ts` |
+| live | `tests/component/authorize/row_level_enforcement.spec.ts`, `tests/component/authorize/gate_semantics.spec.ts` |
+| extract read | `tests/integration/extracts/extracts_binding.integration.spec.ts` ("filters a copy's rows per caller by an #(access_filter) on its target's own source"; opt-in, needs Postgres) |
+| extract over a stored source (build) | `tests/component/r4/build_route_governed.component.spec.ts` |
 
 ## Known divergences
 
@@ -132,6 +226,18 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   (`PackageMaterialization.serveVerdicts`). v0 keeps the `/status` entry's `extracts[]` as an
   extract's generation detail; v1 has `VersionStatus.serveVerdicts` alone, each extract's row
   carrying its `ExtractStatus`.
+- **Divergence 3. Instruction: the generation is the instruction's and the entry's own** (removed in
+  0.25.0, the generation only). `BuildInstruction.generation` and `ManifestEntry.generation` name
+  it for every kind built in generations; v0 reads `extract.generation` as a deprecated alias for
+  one release, and v1 has no alias (`materialization/domain/extract_instructions.ts`;
+  `namedGeneration` in `materialization/domain/extract_generation.ts`). The fixed table name and the destination stay the extract's, below.
+- **Divergence 4. Run: one walk of the build graph** (removed in 0.25.0). A run walks its tables once
+  (`materialization/run/run_walk.ts`), a builder per mechanism (the stored tables' in
+  `materialization/run/instructed_build.ts`, the extracts' `extractBuilder`), so a table of any
+  kind follows every table of the run it reads, a cancel stops the walk before its next table of
+  any kind, and a pipeline built in place is one more builder, with no pass of its own. Auto mode's
+  choice of an extract's generation (`materialization/run/extract_auto_orders.ts`) stays, a property
+  of the generational builder.
 - **Divergence 2. Plan: `neverLive` was set only on extracts** (removed in 0.25.0). It is now
   derived from the entry's resolved `freshness.fallback`, never its kind, by one call where the plan
   attaches freshness (`materialization/domain/never_live.ts` `neverLiveOf`, from
@@ -139,13 +245,13 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   every planned entry or refused source declared `refuse` carries it, and an extract resolves to
   `refuse`, fixed ([freshness](freshness.md), Decision 6).
 - **Divergence 5. Manifest: freshness was stamped on every entry but an extract's** (removed in
-  0.25.0). A standalone run stamps every kind's entry by one rule
+  0.25.0). Every kind is held to one rule, from its declaration alone
   (`materialization/run/freshness_stamp.ts`, `declaredFreshnessIndex` with the package's
-  extracts): the declared window, the fallback (an extract's `refuse`, fixed) and the declared max;
-  an extract keeps the `dataAsOf` its build read at. The bound is the declaration's for every kind,
-  and a host's `freshnessMaxSeconds` only tightens it (`domain/freshness.ts`
-  `effectiveFreshnessMax`), an extract's included. The echo check (`readEchoedGeneration`) ignores
-  the freshness fields.
+  extracts, read by the bind through `domain/freshness.ts` `withDeclaredFreshness`): the declared
+  window, the fallback (an extract's `refuse`, fixed) and the declared max. A manifest entry
+  carries only `dataAsOf` (an extract keeps the one its build read at); a window, fallback or max
+  a host still sends on one is ignored, an extract's included. The echo check
+  (`readEchoedGeneration`) ignores the freshness fields.
 - **Divergence 11. Serving verdict: a rollup answered live on any store failure, whatever its
   fallback** (removed in 0.25.0). The behaviour Decision 6 decided stays (a rollup falls to its base
   source, unless `refuse`), because a rollup only accelerates: its base answers the same question.
@@ -174,18 +280,13 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   built table (see the principle). The plan lists indexes in `indexes[]`, and re-embedding after a
   run is a step the host follows
   ([re-embedding dimensional indexes](materialization.md#re-embedding-dimensional-indexes-after-a-run)).
+- **Divergence 3 (the rest). Instruction: only an extract carries a fixed table name or a
+  destination.** An extract's instruction names `<address>__g<n>`, where other kinds take the table
+  name the host chooses (`materialization/domain/extract_instructions.ts`), and only an extract's
+  instruction may carry a `destination`, a fact of the managed catalog its generations are written
+  to: on a stored table it is retired, and refused (`materialization/run/run_instructions.ts`).
 
 ### Open
-
-- **Divergence 3. Instruction: only an extract carries a generation, a fixed table name, or a destination.**
-  An extract's instruction requires `extract.generation` and the name `<address>__g<n>`; other
-  kinds take the table name the host chooses
-  (`materialization/domain/extract_instructions.ts`). Only an extract's instruction may carry a
-  `destination`: on a stored table it is retired, and refused
-  (`materialization/run/run_instructions.ts`).
-- **Divergence 4. Run: extracts build in a pass of their own** after the stored tables
-  (`materialization/run/materialization_service.ts`, `withExtractBuilds`), and in auto mode only an
-  extract chooses its generation (`materialization/run/extract_auto_orders.ts`).
 
 Number 10, an index over extracts listing no upstreams, was a bug, fixed by #2462 before this
 audit (`materialization/plan/index_upstreams.ts` counts the package's extracts).

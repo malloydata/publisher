@@ -1,8 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { rawTableFacts } from "./raw_table_facts";
 import { recordInputCheckIncomplete } from "./inputs/inputs_metrics";
 import { inputKey } from "./governance/ir/column_reads";
+import { coverVerdict } from "./inputs/verdict";
 import { settings } from "../settings";
 import {
    contractUnreadable,
@@ -32,7 +34,16 @@ import {
    type VersionContract,
 } from "./inputs/contract";
 import { trackBackgroundWork } from "./background_work";
-import { outsideQueryPin } from "./extracts/extract_pin";
+import {
+   commitLoad,
+   enterLoadPhase,
+   logLoadFailure,
+   noteLoadFailure,
+   packageLoadSignal,
+   throwIfLoadAborted,
+   waitUnlessAborted,
+   withPackageLoadDeadline,
+} from "./package_load_deadline";
 import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
    ALL_PEERS,
@@ -62,6 +73,7 @@ import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
 import {
    managedSchemas,
    managedSchemasOf,
+   publisherSchemasOf,
    extractScopeOf,
    recordConnectionType,
 } from "./connection_type";
@@ -69,7 +81,6 @@ import {
    readTargetContainers,
    readUpstreamSchemas,
    reportRefusedLoadPlan,
-   type UpstreamReadFailure,
    withNameProblems,
    withheldKeysOf,
    connectionMismatch,
@@ -80,7 +91,6 @@ import {
 import {
    type UpstreamSchemaReadings,
    type UpstreamTable,
-   upstreamSchemaFold,
    upstreamTableKey,
 } from "./materialization/domain/upstream_schemas";
 import {
@@ -241,7 +251,6 @@ import {
    FreshnessManifest,
    ManifestEntry,
    entryDestination,
-   isFailedRead,
 } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import type {
@@ -353,14 +362,7 @@ import {
    TablePath,
    UnquotableIdentifierError,
 } from "./quoting";
-import {
-   transientRetryDelayMs,
-   UPSTREAM_REREAD_ATTEMPTS,
-} from "./transient_retry";
-import {
-   isTransientDatabaseError,
-   refuseTransientlyUnread,
-} from "../transient_database_errors";
+import { refuseTransientlyUnread } from "../transient_database_errors";
 import { redactSecrets } from "../redaction";
 import { Model, RENDER_TAG_CHECK_FAILED_CODE, RENDER_TAG_CODE } from "./model";
 import {
@@ -485,105 +487,21 @@ export const DEFINITION_REPLAN_BACKOFF_MS = 30_000;
 const DEFINITION_REPLAN_BACKOFF_CAP_MS = 30 * 60_000;
 
 /**
- * What {@link Package.withdrawChangedUpstreams} found (serving does not read
- * it since 0.25.0; docs/inputs.md, §5): the
- * sources whose upstream changed, with the tables that changed, and the
- * sources whose upstream could not be read, with the tables it could not
- * read (`undefined` when the read failed before it could tell which).
+ * The `model-recompile-failed` warning for `kept`, naming its sources.
  */
-export interface UpstreamWithdrawal {
-   sources: string[];
-   tables: string[];
-   unread: { sources: string[]; tables: string[] | undefined };
-   /**
-    * The sources whose upstream could not be read that a refresh kept
-    * serving (`keepUnread`), with the tables it could not read: nothing was
-    * withdrawn for them, and the read is retried in the background.
-    */
-   keptUnread?: { sources: string[]; tables: string[] | undefined };
-}
-
-const NOTHING_WITHDRAWN: UpstreamWithdrawal = {
-   sources: [],
-   tables: [],
-   unread: { sources: [], tables: [] },
-};
-
-/**
- * The sentences that say what `withdrawn` took out of serving, of the
- * sources `among` (every source when absent): those whose upstream changed,
- * then those whose upstream could not be read. Empty when it took nothing.
- */
-export function upstreamWithdrawalSentences(
-   withdrawn: UpstreamWithdrawal,
-   among?: readonly string[],
-): string[] {
-   const pick = (sources: string[]) =>
-      among ? sources.filter((s) => among.includes(s)) : sources;
-   const changed = pick(withdrawn.sources);
-   const unread = pick(withdrawn.unread.sources);
-   const out: string[] = [];
-   if (changed.length > 0) {
-      out.push(
-         `Upstream table ${withdrawn.tables.join(", ")} changed since the ` +
-            `last build: ${changed.join(", ")} keep serving their stored ` +
-            `tables within their freshness bound, and a rebuild over the ` +
-            `changed upstream waits for a reload that compiles.`,
-      );
-   }
-   if (unread.length > 0) {
-      const tables = withdrawn.unread.tables;
-      out.push(
-         (tables && tables.length > 0
-            ? `Upstream table ${tables.join(", ")} could not be read`
-            : `The upstream tables of ${unread.join(", ")} could not be read`) +
-            `, so whether it changed since the last build is not known: ` +
-            `${unread.join(", ")} keep serving their stored tables within ` +
-            `their freshness bound, and it is read again (the package's next ` +
-            `manifest bind or rebind) or planned afresh by a reload.`,
-      );
-   }
-   const kept = pick(withdrawn.keptUnread?.sources ?? []);
-   if (kept.length > 0) {
-      const tables = withdrawn.keptUnread?.tables;
-      out.push(
-         (tables && tables.length > 0
-            ? `Upstream table ${tables.join(", ")} could not be read`
-            : `The upstream tables of ${kept.join(", ")} could not be read`) +
-            ` (upstream_unread), so whether it changed since the last build ` +
-            `is not known: ${kept.join(", ")} keep serving their stored ` +
-            `tables while it is read again in the background, and answer ` +
-            `live if that read finds it changed.`,
-      );
-   }
-   return out;
-}
-
-/**
- * The `model-recompile-failed` warning for `kept`, naming its sources and
- * which of them `withdrawn` found built over a changed or unread upstream
- * (they keep serving within their freshness bound).
- */
-function recompileFailedWarning(
-   kept: KeptModel,
-   withdrawn: UpstreamWithdrawal,
-): ApiPackageWarning {
-   const parts = [
-      `${kept.modelPath} did not recompile, so its sources ` +
-         `(${kept.sources.join(", ") || "none"}) are served from the model ` +
-         `it last compiled: ${kept.error}`,
-      ...upstreamWithdrawalSentences(withdrawn, kept.sources),
-   ];
+function recompileFailedWarning(kept: KeptModel): ApiPackageWarning {
    return {
       code: MODEL_RECOMPILE_FAILED,
       model: kept.modelPath,
       reason: "compile_failed",
-      message: parts.join(" "),
+      message:
+         `${kept.modelPath} did not recompile, so its sources ` +
+         `(${kept.sources.join(", ") || "none"}) are served from the model ` +
+         `it last compiled: ${kept.error}`,
       severity: "warn",
    };
 }
 type ApiServeVerdict = components["schemas"]["ServeVerdict"];
-type PersistSourcePlan = components["schemas"]["PersistSourcePlan"];
 
 interface ClassificationMemo {
    forModels: Map<string, Model>;
@@ -808,6 +726,19 @@ function contractLoadRequest(
    };
 }
 
+/** See {@link Package.reloadAllModels}. */
+interface ReloadAllModelsOptions {
+   ifChanged?: boolean;
+   /**
+    * A manifest bind over a binding that serves: a table at an address
+    * served from a stored table now whose read failed on a transient
+    * database error stops the reload before it changes anything
+    * (TransientTableReadError), so the tables bound before keep
+    * serving instead of answering live.
+    */
+   refuseTransientlyUnread?: ReadonlySet<string>;
+}
+
 export class Package implements LoadGatedPackage, ReportViewPackage {
    private readonly environmentName: string;
    private packageName: string;
@@ -953,15 +884,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * undefined while every installed model is its files' latest compile.
     */
    private keptModelStaleness: StaleCompileError | undefined;
-   /**
-    * The files {@link reloadAllModels} kept, and what it withdrew for them
-    * ({@link withdrawChangedUpstreams}), so a rebind that does not recompile
-    * can read an unread upstream again and say what is still withdrawn.
-    */
-   private kept: { models: KeptModel[]; withdrawn: UpstreamWithdrawal } = {
-      models: [],
-      withdrawn: NOTHING_WITHDRAWN,
-   };
    /**
     * For each installed model that compiled, the digest of every file it read
     * at that compile, by URL (see {@link compiledFromOf}): what tells a
@@ -1646,21 +1568,25 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             "publisher.package.dry_run": options.dryRun === true,
          },
          () =>
-            // A failed load's message names the package's files
-            // package-relative, whichever path loaded it.
-            withPackageRelativeErrors(packagePath, () =>
-               Package.load(
-                  environmentName,
-                  packageName,
-                  packagePath,
-                  environmentMalloyConfig,
-                  cleanupDirectoryOnFailure,
-                  options.dryRun === true,
-                  options.versionId,
-                  options.database,
-                  options.refreshSchemas === true,
-                  options.extracts,
-                  options.inputs,
+            // Under the load's deadline: the caller's, or one of its own
+            // for a load no entry bounds (a version restored from its row).
+            withPackageLoadDeadline(packageName, () =>
+               // A failed load's message names the package's files
+               // package-relative, whichever path loaded it.
+               withPackageRelativeErrors(packagePath, () =>
+                  Package.load(
+                     environmentName,
+                     packageName,
+                     packagePath,
+                     environmentMalloyConfig,
+                     cleanupDirectoryOnFailure,
+                     options.dryRun === true,
+                     options.versionId,
+                     options.database,
+                     options.refreshSchemas === true,
+                     options.extracts,
+                     options.inputs,
+                  ),
                ),
             ),
       );
@@ -1681,6 +1607,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    ): Promise<Package> {
       assertSafeEnvironmentPath(packagePath);
       const startTime = performance.now();
+      enterLoadPhase("reading the package manifest");
       await Package.validatePackageManifestExistsOrThrowError(packagePath);
       const manifestValidationTime = performance.now();
       logger.info("Package manifest validation completed", {
@@ -1710,11 +1637,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                : undefined,
          );
 
+         // Read before the compile: what the served copy was loaded from.
+         const inventory = await Package.treeInventory(packagePath);
          // Everything the load runs on the package's own sandbox (the data-file
          // probe, an extract's DESCRIBE and collation reads) is its upkeep,
          // never a query (package_sandbox_use.ts).
          const config = malloyConfig;
-         return await withPackageSandboxUse({ upkeep: true }, () =>
+         const loaded = await withPackageSandboxUse({ upkeep: true }, () =>
             Package.loadViaWorker(
                environmentName,
                packageName,
@@ -1729,7 +1658,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                inputs,
             ),
          );
+         loaded.treeInventoryAtLoad = inventory;
+         return loaded;
       } catch (error) {
+         // Before the cleanup's awaits: a deadline passing during them must
+         // not replace this load's own error with a timeout.
+         noteLoadFailure(error);
          // No caller ever holds a package whose load failed, so its own
          // connections (the package DuckDB the load opened) close here; the
          // environment's connections are not the package's and stay open.
@@ -1768,7 +1702,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          });
          return;
       }
-      logger.error(`Error loading package ${packageName}`, {
+      logLoadFailure(`Error loading package ${packageName}`, {
          error: errMessage(error),
       });
       this.packageLoadHistogram().record(performance.now() - startTime, {
@@ -2331,12 +2265,27 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             adoptExtracts: true,
          }),
       );
+      // The probes stop with the load (their queries take its signal), and
+      // when the worker's job fails: nothing waits on them then, and a large
+      // file's count would hold the package's DuckDB until it finished.
+      const probesStop = new AbortController();
+      workerOutcome.catch((error: unknown) => probesStop.abort(error));
+      const loadSignal = packageLoadSignal();
+      const probeSignal = loadSignal
+         ? AbortSignal.any([loadSignal, probesStop.signal])
+         : probesStop.signal;
       const [outcome, databases, databaseEntries] = await Promise.all([
          workerOutcome,
-         Package.readDatabases(packagePath, malloyConfig),
+         // The load does not wait for a probe that does not stop.
+         waitUnlessAborted(
+            undefined,
+            Package.readDatabases(packagePath, malloyConfig, probeSignal),
+            () => undefined,
+         ),
          // The bind that follows reports a failed read; this load serves live.
          database?.catch(() => undefined),
       ]);
+      enterLoadPhase("checking the compiled package");
       assertOutcomeStagesAvailable(outcome);
       if (outcome.refused) {
          await Package.refuseLoad(
@@ -2361,6 +2310,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
            }
          | undefined;
       if (databaseEntries && Object.keys(databaseEntries).length > 0) {
+         enterLoadPhase("quoting the bound table names");
          compiledFor = {
             key: Package.compileKeyOf(databaseEntries),
             requested: JSON.stringify(databaseEntries),
@@ -2436,6 +2386,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       let hydrationTimings: { hydrateMs: number; renderValidationMs: number };
       const nameProblems: PersistNameProblem[] = [];
       try {
+         enterLoadPhase("hydrating the compiled models");
          ({
             models,
             renderTagWarnings,
@@ -2593,6 +2544,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       let entitiesMs: number;
       let indexUpstreamsMs: number;
       try {
+         enterLoadPhase("discovering reports");
          reportTimings = await pkg.discoverReports("load");
          // After discovery: which findings a tile explains depends on the reports.
          pkg.renderTagWarnings =
@@ -2605,6 +2557,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // No manifest is bound yet, so this serves live until a bind.
          pkg.mz.wireServingResolvers();
 
+         enterLoadPhase("applying the build plan");
          buildPlanMs = await pkg.mz.applyLoadBuildPlan(outcome.buildPlan);
          // Before any bind, so a database rollup bound later is routed.
          pkg.mz.pushServedCopyContextToModels();
@@ -2620,15 +2573,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             pkg.storedUpstreamRefusal(address),
          );
          // What the build plan and `/status` say of each extract.
+         enterLoadPhase("reading the package's extracts");
          await pkg.refreshExtracts();
          void pkg.mz.recordStringCapabilitiesAtLoad();
 
+         enterLoadPhase("checking the load gates");
          await applyLoadGates(pkg);
          pkg.gatedDigests = Package.readDigestsOf(outcome);
+         enterLoadPhase("computing entities");
          const entitiesStarted = performance.now();
          await pkg.computeEntities(Package.entityPlansOf(outcome));
          entitiesMs = performance.now() - entitiesStarted;
+         enterLoadPhase("recording index upstreams");
          indexUpstreamsMs = await pkg.recordIndexUpstreams(outcome.indexReach);
+         throwIfLoadAborted();
          pkg.logEmptyDiscoveryWarnings();
          // Compiled against them, bound to none yet (see `database`).
          if (compiledFor) {
@@ -2870,7 +2828,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const next = new Map(
          this.inputVerdicts ?? verdictsOf(contract, [], undefined, at),
       );
-      for (const [key, verdict] of recorded) next.set(key, verdict);
+      for (const [key, verdict] of recorded) {
+         next.set(key, coverVerdict(verdict, next.get(key)));
+      }
       this.inputVerdicts = next;
       this.inputFindings = this.inputFindings.filter(
          (f) => f.code !== "load-nothing-servable",
@@ -4391,11 +4351,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             (connection) => extractScopeOf(connection),
             () => undefined,
          );
+      // The schemas destinations write into, which model text on a managed
+      // connection never reads; one that no longer resolves names none, and
+      // is held to the narrowest scope above.
+      const publisherSchemas = (connectionName: string) =>
+         connectionOf(connectionName).then(
+            (connection) => publisherSchemasOf(connection),
+            () => new Set<string>(),
+         );
       for (const [modelPath, sql] of authorSql) {
          lines.push(
             ...(await authorSqlRefusals(modelPath, sql, {
                managedSchemas: schemasOf,
                extractScope,
+               publisherSchemas,
             })),
          );
       }
@@ -4735,8 +4704,35 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
    }
 
+   /**
+    * The package's data files, each with its columns and row count. A raw
+    * file may back a gated source, and its count is read with no model, so
+    * no gate (rule K-1): it is withheld from every file when any model of
+    * the package carries a gate, or cannot say whether it does.
+    */
    public listDatabases(): ApiDatabase[] {
-      return this.databases;
+      if (!this.anyModelMayGate()) return this.databases;
+      return this.databases.map((database) => {
+         if (!database.info) return database;
+         const { rowCount: _withheld, ...info } = database.info;
+         return { ...database, info };
+      });
+   }
+
+   /**
+    * Whether any model carries a gate; true when one cannot say (fail
+    * closed), a model that did not compile among them: its gates are unread.
+    */
+   private anyModelMayGate(): boolean {
+      for (const model of this.models.values()) {
+         try {
+            if (model.getCompilationError() !== undefined) return true;
+            if (model.governance().declaresAnyGate()) return true;
+         } catch {
+            return true;
+         }
+      }
+      return false;
    }
 
    public getModel(modelPath: string): Model | undefined {
@@ -4765,405 +4761,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * After a reload or publish of this package failed to compile, so this
-    * copy keeps serving: read again the tables its plan's sources read, and
-    * stop serving the stored tables of every source a column of whose
-    * tables that its build SQL names changed or is gone (its address would
-    * move), so they answer live as the warehouse now stands. A source whose
-    * tables did not change, or whose tables cannot be known (no `reads`),
-    * keeps serving.
-    *
-    * A table whose read fails is not known to be unchanged. By default the
-    * call fails closed: every source that reads it stops serving too, as
-    * unread (`upstream_unread`), until a later call reads it and finds it
-    * unchanged, which returns it to serving. A failure that leaves it unable
-    * to tell which tables (anything thrown) withdraws, as unread, every
-    * source of `modelPaths` (every source when absent) and keeps every
-    * source already withdrawn as unread. Never throws.
-    *
-    * `keepUnread`, for a refresh (a failed reload or publish, or a reload the
-    * database was too busy to compile): a source whose upstream could not be
-    * read keeps serving its stored tables instead, and the read is retried
-    * in the background ({@link scheduleUpstreamReread}), so a column change
-    * made meanwhile is caught once the database answers. Withdrawing them
-    * would send every such source's queries to a database that just failed a
-    * read, and keep them there after it recovered.
-    *
-    * `onlyUnread` reads again only the sources withdrawn as unread, and
-    * those kept serving over an unread upstream, now: a rebind that did not
-    * recompile, or whose models all compiled again. `hold` holds what is
-    * withdrawn across a plan derivation (`PlanLifecycle.holdWithdrawn`), for
-    * a failed reload or publish that keeps this package serving, until a
-    * reload replaces it or a rebind compiles every file.
-    */
-   public async withdrawChangedUpstreams(
-      options: {
-         modelPaths?: readonly string[];
-         onlyUnread?: boolean;
-         hold?: boolean;
-         keepUnread?: boolean;
-      } = {},
-   ): Promise<UpstreamWithdrawal> {
-      const plan = this.mz.plan;
-      const unreadBefore = plan.withdrawnUnread;
-      const keptBefore = this.keptUnread;
-      if (
-         options.onlyUnread &&
-         unreadBefore.size === 0 &&
-         keptBefore.names.size === 0
-      ) {
-         return NOTHING_WITHDRAWN;
-      }
-      let inScope: [string, PersistSourcePlan][] = [];
-      let found: {
-         changed: [string, PersistSourcePlan][];
-         changedTables: string[];
-         unread: [string, PersistSourcePlan][];
-         unreadTables: string[] | undefined;
-         transientIds: Set<string>;
-         lastError?: string;
-      };
-      try {
-         inScope = Object.entries(plan.servingPlan()?.sources ?? {}).filter(
-            ([id, source]) =>
-               !options.onlyUnread ||
-               keptBefore.names.has(id) ||
-               (source.sourceEntityId !== undefined &&
-                  unreadBefore.has(source.sourceEntityId)),
-         );
-         found = await this.readChangedUpstreams(inScope);
-      } catch (error) {
-         logger.warn(
-            options.keepUnread
-               ? "Could not read the upstream tables of a package a refresh kept serving; its stored tables keep serving and the read is retried"
-               : "Could not read the upstream tables of a model kept from before a failed recompile; its stored tables answer live until a read succeeds",
-            { packageName: this.packageName, error: errMessage(error) },
-         );
-         // Already withdrawn as changed: it stays so.
-         const changedBefore = (id: string | undefined) =>
-            id !== undefined && plan.withdrawn.has(id) && !unreadBefore.has(id);
-         const unread = inScope.filter(
-            ([id, source]) =>
-               !changedBefore(source.sourceEntityId) &&
-               (keptBefore.names.has(id) ||
-                  (source.sourceEntityId !== undefined &&
-                     unreadBefore.has(source.sourceEntityId)) ||
-                  options.modelPaths === undefined ||
-                  (source.modelPath !== undefined &&
-                     options.modelPaths.includes(source.modelPath))),
-         );
-         found = {
-            changed: [],
-            changedTables: [],
-            unread,
-            unreadTables: undefined,
-            transientIds: isTransientDatabaseError(error)
-               ? new Set(unread.map(([id]) => id))
-               : new Set(),
-            lastError: errMessage(error),
-         };
-         // Nothing in scope to name (the plan itself could not be read):
-         // what is withdrawn now stays withdrawn.
-         if (unread.length === 0) return NOTHING_WITHDRAWN;
-      }
-      // Kept serving rather than withdrawn: unread now for a transient
-      // reason (the database had no room for the read; a permanent failure,
-      // a refused login say, withdraws as it always did), and not already
-      // withdrawn as unread (a fail-closed call's withdrawal stands).
-      const kept = options.keepUnread
-         ? found.unread.filter(
-              ([id, source]) =>
-                 found.transientIds.has(id) &&
-                 (source.sourceEntityId === undefined ||
-                    !unreadBefore.has(source.sourceEntityId)),
-           )
-         : [];
-      const keptIds = new Set(kept.map(([id]) => id));
-      const withdrawnUnread = found.unread.filter(([id]) => !keptIds.has(id));
-      plan.withdraw(
-         found.changed.map(([id]) => id),
-         withdrawnUnread.map(([id]) => id),
-      );
-      if (options.hold && plan.withdrawn.size > 0) plan.holdWithdrawn(true);
-      // A source this call read (or withdrew) leaves the kept set; one it
-      // did not read keeps its place there.
-      const scoped = new Set(inScope.map(([id]) => id));
-      const keptNow = new Map(
-         [...keptBefore.names].filter(([id]) => !scoped.has(id)),
-      );
-      for (const [id, source] of kept) keptNow.set(id, source.name);
-      this.setKeptUnread(
-         keptNow,
-         options.hold === true,
-         kept.length > 0 ? found.lastError : undefined,
-      );
-      const names = (sources: [string, PersistSourcePlan][]) =>
-         [...new Set(sources.map(([, s]) => s.name))].sort();
-      const tablesOf = (sources: [string, PersistSourcePlan][]) =>
-         found.unreadTables === undefined
-            ? undefined
-            : [
-                 ...new Set(
-                    sources.flatMap(([, s]) =>
-                       (s.reads ?? [])
-                          .map((t) => t.table)
-                          .filter((t) => found.unreadTables!.includes(t)),
-                    ),
-                 ),
-              ].sort();
-      return {
-         sources: names(found.changed),
-         tables: found.changedTables,
-         unread: {
-            sources: names(withdrawnUnread),
-            tables: tablesOf(withdrawnUnread),
-         },
-         keptUnread: { sources: names(kept), tables: tablesOf(kept) },
-      };
-   }
-
-   /**
-    * The sources {@link withdrawChangedUpstreams} kept serving although their
-    * upstream could not be read, each plan id with its source's name, and
-    * whether a change a later read finds is held across a derivation.
-    */
-   private keptUnread: {
-      names: ReadonlyMap<string, string>;
-      hold: boolean;
-      /** The last failed read's message, redacted. */
-      lastError?: string;
-      /** When the set first became non-empty. */
-      since?: string;
-   } = { names: new Map(), hold: false };
-
-   /** The background read of {@link keptUnread}'s upstreams, while armed. */
-   private upstreamReread?: {
-      timer: ReturnType<typeof setTimeout>;
-      attempt: number;
-   };
-
-   /** Released: no background read is armed after it. */
-   private released = false;
-
-   private setKeptUnread(
-      names: Map<string, string>,
-      hold: boolean,
-      lastError: string | undefined,
-   ): void {
-      const had = this.keptUnread.names.size > 0;
-      const error = lastError ?? this.keptUnread.lastError;
-      this.keptUnread =
-         names.size === 0
-            ? { names, hold: false }
-            : {
-                 names,
-                 hold: hold || (had && this.keptUnread.hold),
-                 ...(error !== undefined
-                    ? { lastError: redactSecrets(error) }
-                    : {}),
-                 since:
-                    (had && this.keptUnread.since) || new Date().toISOString(),
-              };
-      if (names.size === 0) {
-         this.cancelUpstreamReread();
-      } else if (!this.upstreamReread) {
-         this.scheduleUpstreamReread(1);
-      }
-   }
-
-   /**
     * Whether a rebind of the manifest `key` names may skip its reads and its
-    * commit (`PackageMaterialization.manifestRebindUnchanged`), and no source
-    * is kept serving over an upstream a refresh could not read
-    * ({@link keptUnread}): a manifest bind reads such an upstream again, so
-    * a rebind while one is kept binds in full.
+    * commit (`PackageMaterialization.manifestRebindUnchanged`).
     */
    public manifestRebindUnchanged(key: string): boolean {
-      return (
-         this.keptUnread.names.size === 0 &&
-         this.mz.manifestRebindUnchanged(key)
-      );
-   }
-
-   /**
-    * The names of the sources serving their stored tables although a
-    * refresh could not read their upstream (`upstream_unread`), sorted.
-    */
-   public keptUnreadSources(): string[] {
-      return [...new Set(this.keptUnread.names.values())].sort();
-   }
-
-   /**
-    * The sources serving their stored tables over an upstream a transient
-    * error left unread ({@link keptUnreadSources}), with the last read's
-    * error and when it began, for `/status`; undefined when there are none.
-    */
-   public keptUnreadStatus():
-      | { sources: string[]; lastError?: string; since: string }
-      | undefined {
-      const { names, lastError, since } = this.keptUnread;
-      if (names.size === 0) return undefined;
-      return {
-         sources: this.keptUnreadSources(),
-         ...(lastError !== undefined ? { lastError } : {}),
-         since: since ?? new Date().toISOString(),
-      };
-   }
-
-   private cancelUpstreamReread(): void {
-      if (this.upstreamReread) clearTimeout(this.upstreamReread.timer);
-      this.upstreamReread = undefined;
-   }
-
-   /**
-    * Read again, in the background, the upstream tables of the sources kept
-    * serving over an unread upstream ({@link keptUnread}), with the
-    * transient-retry backoff: one found unchanged leaves the set, one found
-    * changed stops serving its stored tables (as a refresh that read it
-    * would have), one still unread is read again later. Gives up after
-    * {@link UPSTREAM_REREAD_ATTEMPTS}; the next reload, rebind or manifest
-    * bind reads it again.
-    */
-   private scheduleUpstreamReread(attempt: number): void {
-      this.cancelUpstreamReread();
-      if (this.released || this.keptUnread.names.size === 0) return;
-      if (attempt > UPSTREAM_REREAD_ATTEMPTS) {
-         logger.warn(
-            "Gave up reading upstream tables a refresh could not read; their stored tables keep serving until the next reload, rebind or manifest bind reads them",
-            {
-               packageName: this.packageName,
-               sources: this.keptUnreadSources(),
-               attempts: UPSTREAM_REREAD_ATTEMPTS,
-            },
-         );
-         return;
-      }
-      // A timer outlives whatever armed it: never under a query's pin.
-      const timer = setTimeout(() => {
-         void outsideQueryPin(async () => {
-            if (this.upstreamReread?.timer !== timer) return;
-            this.upstreamReread = undefined;
-            const withdrawn = await this.withdrawChangedUpstreams({
-               onlyUnread: true,
-               keepUnread: true,
-               hold: this.keptUnread.hold,
-            });
-            if (withdrawn.sources.length > 0) {
-               logger.warn(
-                  "An upstream table a refresh could not read has changed since the last build; its stored tables answer live",
-                  {
-                     packageName: this.packageName,
-                     sources: withdrawn.sources,
-                     tables: withdrawn.tables,
-                  },
-               );
-            }
-            if (this.keptUnread.names.size > 0 && !this.upstreamReread) {
-               this.scheduleUpstreamReread(attempt + 1);
-            }
-         }).catch((error: unknown) =>
-            logger.warn("Reading upstream tables again failed", {
-               packageName: this.packageName,
-               error: errMessage(error),
-            }),
-         );
-      }, transientRetryDelayMs(attempt));
-      timer.unref?.();
-      this.upstreamReread = { timer, attempt };
-   }
-
-   /**
-    * Of `sources`, those a column of whose tables changed or is gone since
-    * the plan read them, and those a table of whose could not be read now
-    * (and did not change otherwise), each with its tables. See
-    * {@link withdrawChangedUpstreams}.
-    */
-   private async readChangedUpstreams(
-      sources: [string, PersistSourcePlan][],
-   ): Promise<{
-      changed: [string, PersistSourcePlan][];
-      changedTables: string[];
-      unread: [string, PersistSourcePlan][];
-      unreadTables: string[];
-      /** Of `unread`, the plan ids whose every failed read was transient. */
-      transientIds: Set<string>;
-      /** The last failed read's message, when one failed. */
-      lastError?: string;
-   }> {
-      const known = this.mz.plan.upstreamSchemas;
-      const keys = new Set(
-         sources.flatMap(([, s]) =>
-            (s.reads ?? []).map(upstreamTableKey).filter((key) => key in known),
-         ),
-      );
-      const tables = [...keys].map((key) => {
-         const [connectionName, table] = JSON.parse(key) as [string, string];
-         return { connectionName, table };
-      });
-      // A failed read reads as failed, never as the last reading: that
-      // would say an upstream nobody could read is unchanged.
-      const failures = new Map<string, UpstreamReadFailure>();
-      const now =
-         tables.length === 0
-            ? {}
-            : await readUpstreamSchemas({
-                 tables,
-                 connection: (name) => this.getMalloyConnection(name),
-                 refresh: true,
-                 keepLastOnFailure: false,
-                 failures,
-              });
-      const unreadNow = (t: UpstreamTable) => {
-         const key = upstreamTableKey(t);
-         if (!(key in known)) return false;
-         const reading = now[key];
-         return (
-            reading === undefined ||
-            ("unread" in reading && isFailedRead(reading.unread))
-         );
-      };
-      // A source moves when a column its build SQL names changed or is
-      // gone, as its address would (upstreamSchemaFold).
-      const moved = (reads: UpstreamTable[], sql: string) =>
-         upstreamSchemaFold(reads, known, sql) !==
-         upstreamSchemaFold(reads, now, sql);
-      const changed: [string, PersistSourcePlan][] = [];
-      const unread: [string, PersistSourcePlan][] = [];
-      const changedTables = new Set<string>();
-      const unreadTables = new Set<string>();
-      const transientIds = new Set<string>();
-      for (const entry of sources) {
-         const [id, source] = entry;
-         if (source.reads === undefined) continue;
-         const failed = source.reads.filter(unreadNow);
-         const read = source.reads.filter((t) => !unreadNow(t));
-         const movedTables = read.filter((t) => moved([t], source.sql));
-         if (read.length > 0 && moved(read, source.sql)) {
-            changed.push(entry);
-            for (const t of movedTables) changedTables.add(t.table);
-         } else if (failed.length > 0) {
-            unread.push(entry);
-            for (const t of failed) unreadTables.add(t.table);
-            if (
-               failed.every(
-                  (t) => failures.get(upstreamTableKey(t))?.transient === true,
-               )
-            ) {
-               transientIds.add(id);
-            }
-         }
-      }
-      const lastError = [...failures.values()].find(
-         (f) => f.detail !== undefined,
-      )?.detail;
-      return {
-         changed,
-         changedTables: [...changedTables].sort(),
-         unread,
-         unreadTables: [...unreadTables].sort(),
-         transientIds,
-         ...(lastError !== undefined ? { lastError } : {}),
-      };
+      return this.mz.manifestRebindUnchanged(key);
    }
 
    /** See {@link BuildPlanPackage.readTargetContainers}. */
@@ -5347,10 +4949,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * package's and stay open.
     */
    public releaseConnections(): Promise<void> {
-      // Nothing of this package's runs after it is released: its unread
-      // tables' retry timers go too.
-      this.released = true;
-      this.cancelUpstreamReread();
       this.mz.dispose();
       return closeMalloyConfig(this.malloyConfig);
    }
@@ -5388,31 +4986,31 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public async reloadAllModels(
       entries: FreshnessManifest,
-      options: {
-         ifChanged?: boolean;
-         /**
-          * A manifest bind over a binding that serves: a table at an address
-          * served from a stored table now whose read failed on a transient
-          * database error stops the reload before it changes anything
-          * (TransientTableReadError), so the tables bound before keep
-          * serving instead of answering live.
-          */
-         refuseTransientlyUnread?: ReadonlySet<string>;
-      } = {},
+      options: ReloadAllModelsOptions = {},
    ): Promise<boolean> {
+      // A load of its own, under its own deadline, unless it runs inside a
+      // load (a bind before that load commits), whose deadline bounds it and
+      // which commits it.
+      const ownLoad = packageLoadSignal() === undefined;
+      return withPackageLoadDeadline(this.packageName, () =>
+         this.reloadAllModelsBounded(entries, options, ownLoad),
+      );
+   }
+
+   /** {@link reloadAllModels} under its deadline; `ownLoad`: it commits it. */
+   private async reloadAllModelsBounded(
+      entries: FreshnessManifest,
+      options: ReloadAllModelsOptions,
+      ownLoad: boolean,
+   ): Promise<boolean> {
+      const commit = () => (ownLoad ? commitLoad() : throwIfLoadAborted());
       const requested = JSON.stringify(entries);
       const compiledFor = Package.compileKeyOf(entries);
       if (options.ifChanged && this.isCompiledFor(compiledFor)) {
          const last = this.reloadedFor!;
          // Unchanged, but a table the last bind could not read answers live
-         // until one reads it: bind again, which reads it again. So does a
-         // stored table withdrawn while its upstream is unread.
-         if (
-            last.bound === requested &&
-            !this.mz.hasUnreadDatabaseTables() &&
-            this.mz.plan.withdrawnUnread.size === 0 &&
-            this.keptUnread.names.size === 0
-         ) {
+         // until one reads it: bind again, which reads it again.
+         if (last.bound === requested && !this.mz.hasUnreadDatabaseTables()) {
             logger.debug(
                "Skipped reloading models: the manifest is unchanged",
                {
@@ -5433,7 +5031,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          if (options.refuseTransientlyUnread) {
             refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
          }
-         await this.rereadWithdrawnUpstreams();
+         // A rebind cancelled by now binds nothing.
+         commit();
          await this.mz.bindCompiled({
             database: quoted,
             databaseAsGiven: true,
@@ -5452,6 +5051,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          return false;
       }
       // Quote BEFORE any projection: everything downstream reads these entries.
+      enterLoadPhase("reading the bound tables");
       entries = await this.quoteBoundTableNames(entries);
       // Each table's columns as its warehouse holds them now, read once for
       // this bind (one schema read per table), before the models move.
@@ -5505,6 +5105,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                error,
                entries,
                observed,
+               commit,
             ))
          ) {
             return false;
@@ -5512,9 +5113,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          throw error;
       }
 
+      enterLoadPhase("hydrating the compiled models");
       assertOutcomeStagesAvailable(outcome);
       assertServingIdentityShipped(outcome);
       if (!this.readsGatedText(outcome)) {
+         commit();
          await this.bindOverGatedModels(entries, observed);
          return false;
       }
@@ -5536,46 +5139,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // A file that compiled before and does not now (most often a table it
       // reads directly was dropped) keeps its last good model, as a failed
       // package reload keeps the package: one table must not take every
-      // source in the file to a 424. Its sources whose upstream changed stop
-      // serving their stored tables, so they answer live, as the warehouse
-      // now stands; the rest keep serving.
-      // An upstream that could not be read is not known to be unchanged:
-      // its sources stop serving too, until a read finds it unchanged (this
-      // call on a later rebind, the files compiling again included).
-      // A withdrawal held for a failed reload or publish this package
-      // survived (it kept no file itself) is read again in full: it is
-      // released only once every file compiles and that read succeeds.
+      // source in the file to a 424. Its sources keep serving their stored
+      // tables within their bound, even when their upstream changed
+      // (docs/inputs.md, §5).
       const kept = this.keepLastGoodModels(nextModels, outcome.fileDigests);
-      const withdrawn =
-         kept.length > 0
-            ? await this.withdrawChangedUpstreams({
-                 modelPaths: kept.map((k) => k.modelPath),
-              })
-            : await this.withdrawChangedUpstreams(
-                 this.mz.plan.holdingWithdrawn
-                    ? {}
-                    : { onlyUnread: true, keepUnread: true },
-              );
       // Discover before installing, then install models and reports in one
       // synchronous step: a query must never see one without the other.
+      enterLoadPhase("discovering reports");
       const discoveryStarted = performance.now();
       const discovery = await this.discoverReportsIn(nextModels, "reload");
       const discoveryMs = performance.now() - discoveryStarted;
+      // Nothing has changed yet: a cancelled reload stops here, and one that
+      // passes installs.
+      commit();
       this.models = nextModels;
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);
       this.modelPolicy = nextModelPolicy;
-      this.kept = { models: kept, withdrawn };
-      this.recompileFailedWarnings = kept.map((k) =>
-         recompileFailedWarning(k, withdrawn),
-      );
-      // While a kept model stands, or an upstream is unread, no derivation
-      // serves what was withdrawn. Released only once every file compiles
-      // and every upstream read succeeds, never because this package kept
-      // no file of its own.
-      this.mz.plan.holdWithdrawn(
-         kept.length > 0 || this.mz.plan.withdrawnUnread.size > 0,
-      );
+      this.recompileFailedWarnings = kept.map(recompileFailedWarning);
       // A kept model keeps the digests of the compile it came from.
       const compiledFrom = this.compiledFromOf(nextModels, outcome.fileDigests);
       for (const { modelPath } of kept) {
@@ -5727,61 +5308,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * Read again the upstream tables of the stored tables withdrawn as unread
-    * ({@link withdrawChangedUpstreams}), for a bind that does not recompile
-    * (an unchanged manifest's, or one that binds only extract generations):
-    * each found unchanged serves again, each found changed stays withdrawn
-    * as changed, and the `model-recompile-failed` warnings and the stale
-    * report say what is still withdrawn. Nothing compiled, so a hold in
-    * force stays (on what is still withdrawn).
-    */
-   public async rereadWithdrawnUpstreams(): Promise<void> {
-      if (
-         this.mz.plan.withdrawnUnread.size === 0 &&
-         this.keptUnread.names.size === 0
-      ) {
-         return;
-      }
-      const holding = this.mz.plan.holdingWithdrawn;
-      // What a refresh kept serving over an unread upstream stays kept.
-      const reread = await this.withdrawChangedUpstreams({
-         onlyUnread: true,
-         keepUnread: true,
-      });
-      const before = this.kept.withdrawn;
-      const withdrawn: UpstreamWithdrawal = {
-         sources: [...new Set([...before.sources, ...reread.sources])].sort(),
-         tables: [...new Set([...before.tables, ...reread.tables])].sort(),
-         unread: reread.unread,
-      };
-      const models = this.kept.models;
-      this.kept = { models, withdrawn };
-      this.recompileFailedWarnings = models.map((k) =>
-         recompileFailedWarning(k, withdrawn),
-      );
-      this.mz.plan.holdWithdrawn(
-         (holding || models.length > 0) && this.mz.plan.withdrawn.size > 0,
-      );
-      if (this.keptModelStaleness) {
-         this.keptModelStaleness = {
-            ...this.keptModelStaleness,
-            message: this.recompileFailedWarnings
-               .map((w) => w.message)
-               .join(" "),
-         };
-      }
-   }
-
-   /**
     * A reload the database (busy) or its DuckDB instance (being replaced or
     * lost) refused compiled nothing, but this package serves: a lookup has
     * already waited out a replacement before refusing, so the caller's own
     * retries would only take the version out of service. Keep serving its
     * models, as a reload whose every file failed
     * to compile keeps them ({@link keepLastGoodModels}). Each model that
-    * compiled is kept, with `error` as its compile error; its sources whose
-    * upstream changed stop serving their stored tables and answer live
-    * ({@link withdrawChangedUpstreams}); and `entries` are bound, so no
+    * compiled is kept, with `error` as its compile error; its sources keep
+    * serving their stored tables within their bound; and `entries` are bound, so no
     * stored table the new manifest leaves out (one being rebuilt, say) is
     * read. The package reports itself stale until a reload compiles.
     *
@@ -5796,6 +5330,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       observed: Awaited<
          ReturnType<PackageMaterialization["readDatabaseColumns"]>
       >,
+      /** The reload's commit check: throws, changing nothing more, when it was cancelled. */
+      commit: () => void,
    ): Promise<boolean> {
       const compiled = [...this.models].filter(
          ([modelPath, model]) =>
@@ -5831,18 +5367,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             refusal: error.kind,
          },
       );
-      // Busy is a refresh that could not read: an upstream it cannot read
-      // keeps its stored tables serving (keepUnread), so the busy database
-      // is not handed every stored source's queries.
-      const withdrawn = await this.withdrawChangedUpstreams({
-         modelPaths: kept.map((k) => k.modelPath),
-         keepUnread: true,
-      });
-      this.kept = { models: kept, withdrawn };
-      this.recompileFailedWarnings = kept.map((k) =>
-         recompileFailedWarning(k, withdrawn),
-      );
-      this.mz.plan.holdWithdrawn(true);
+      // A reload cancelled by now keeps nothing and binds nothing.
+      commit();
+      this.recompileFailedWarnings = kept.map(recompileFailedWarning);
       this.keptModelStaleness = {
          message: this.recompileFailedWarnings.map((w) => w.message).join(" "),
          failedAt: new Date().toISOString(),
@@ -5855,6 +5382,188 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       });
       // Not compiled for these entries: the next reload compiles again.
       return true;
+   }
+
+   /**
+    * Whether every file the served models were compiled from reads on disk
+    * as it did then: a reload that stopped (its client gone) left nothing
+    * stale to report. False for a model with no record of its files.
+    */
+   public async servedFilesUnchanged(): Promise<boolean> {
+      // The whole tree first: a file added, removed or edited anywhere
+      // (a new model, publisher.json, a skill) since this copy loaded.
+      const now = await Package.treeInventory(this.packagePath);
+      if (
+         this.treeInventoryAtLoad === undefined ||
+         now === undefined ||
+         !(await this.sameServedInventory(now, this.treeInventoryAtLoad))
+      ) {
+         return false;
+      }
+      for (const modelPath of this.models.keys()) {
+         const files = this.compiledFrom.get(modelPath);
+         // A notebook records no compile inputs; its file, and every file it
+         // reads, were compared in the tree above.
+         if (!files && modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) continue;
+         if (!files) return false;
+         for (const [url, digest] of files) {
+            const text = await fs
+               .readFile(new URL(url), "utf8")
+               .catch(() => undefined);
+            if (
+               text === undefined ||
+               createHash("sha256").update(text).digest("hex") !== digest
+            ) {
+               return false;
+            }
+         }
+      }
+      return true;
+   }
+
+   /**
+    * Whether `now` lists the same files as `atLoad`, each unchanged. A file
+    * whose stamp moved but whose bytes a compile recorded (a model or a file
+    * it imports) is unchanged when it still hashes to that digest: a touch
+    * that only moved its modification time changes nothing served. Any other
+    * file whose stamp moved, or one added or removed, is a change.
+    */
+   private async sameServedInventory(
+      now: ReadonlyMap<string, string>,
+      atLoad: ReadonlyMap<string, string>,
+   ): Promise<boolean> {
+      if (now.size !== atLoad.size) return false;
+      let digests: Map<string, string> | undefined;
+      for (const [file, stamp] of atLoad) {
+         const current = now.get(file);
+         if (current === undefined) return false;
+         if (current === stamp) continue;
+         digests ??= this.compiledDigestsByPath();
+         const digest = digests.get(canonicalPath(file));
+         if (digest === undefined) return false;
+         const text = await fs.readFile(file, "utf8").catch(() => undefined);
+         if (
+            text === undefined ||
+            createHash("sha256").update(text).digest("hex") !== digest
+         ) {
+            return false;
+         }
+      }
+      return true;
+   }
+
+   /** Every compiled file's digest, by its canonical path. */
+   private compiledDigestsByPath(): Map<string, string> {
+      const byPath = new Map<string, string>();
+      for (const files of this.compiledFrom.values()) {
+         for (const [url, digest] of files) {
+            try {
+               byPath.set(canonicalPath(fileURLToPath(url)), digest);
+            } catch {
+               // Not a file URL: nothing on disk to compare.
+            }
+         }
+      }
+      return byPath;
+   }
+
+   /**
+    * Every file of the package as it stands, by path, size and modification
+    * time, hashed: equal for an unchanged tree. Undefined when the tree
+    * cannot be listed.
+    */
+   private static async treeInventory(
+      packagePath: string,
+   ): Promise<Map<string, string> | undefined> {
+      try {
+         const files = await listPackageTree(packagePath, throwIfLoadAborted);
+         const inventory = new Map<string, string>();
+         for (const file of files) {
+            // A load cancelled mid-walk stops here, not after the last stat.
+            throwIfLoadAborted();
+            inventory.set(file, await Package.fileStamp(file, packagePath));
+         }
+         throwIfLoadAborted();
+         return inventory;
+      } catch (error) {
+         // The cancel, not an unreadable tree.
+         if (packageLoadSignal()?.aborted) throw error;
+         return undefined;
+      }
+   }
+
+   /**
+    * A file's size and modification time, as {@link treeInventory} records
+    * them. A link is stamped by what it reaches inside the package, as the
+    * package's walk resolves it; a link the walk refuses (out of the package,
+    * or dangling) is stamped as the link itself, never its target: it serves
+    * nothing, so a change outside the package is not a change to it, and it
+    * must not make the whole tree unreadable.
+    */
+   private static async fileStamp(
+      file: string,
+      packagePath: string,
+   ): Promise<string> {
+      const entry = await fs.lstat(file);
+      if (!entry.isSymbolicLink()) return `${entry.size}\t${entry.mtimeMs}`;
+      const real = await confinedPackagePath(
+         packagePath,
+         pathToFileURL(file),
+      ).catch(() => undefined);
+      const target =
+         real === undefined
+            ? undefined
+            : await fs.stat(real).catch(() => undefined);
+      return target
+         ? `${target.size}\t${target.mtimeMs}`
+         : `link\t${entry.size}\t${entry.mtimeMs}`;
+   }
+
+   /**
+    * {@link treeInventory} as this copy was loaded from, for
+    * {@link servedFilesUnchanged}, moved on for a file this server wrote
+    * itself and applied to this copy ({@link noteServedFileWritten}).
+    */
+   private treeInventoryAtLoad: Map<string, string> | undefined;
+
+   /**
+    * This server wrote `relativePath` (publisher.json, by a metadata PATCH)
+    * and this copy serves what it wrote: the baseline moves for that file
+    * alone, so an edit no load has served anywhere else still reads as one.
+    */
+   public async noteServedFileWritten(relativePath: string): Promise<void> {
+      if (this.treeInventoryAtLoad === undefined) return;
+      const file = path.join(this.packagePath, relativePath);
+      try {
+         this.treeInventoryAtLoad.set(
+            file,
+            await Package.fileStamp(file, this.packagePath),
+         );
+      } catch {
+         this.treeInventoryAtLoad.delete(file);
+      }
+   }
+
+   /**
+    * Whether `relativePath` reads on disk as it did when this copy loaded
+    * (or as {@link noteServedFileWritten} last recorded it): a write that
+    * starts from anything else may carry an edit no load has served, so it
+    * must not move the baseline.
+    */
+   public async servedFileCurrent(relativePath: string): Promise<boolean> {
+      if (this.treeInventoryAtLoad === undefined) return false;
+      const file = path.join(this.packagePath, relativePath);
+      const stamp = await Package.fileStamp(file, this.packagePath).catch(
+         () => undefined,
+      );
+      return stamp === this.treeInventoryAtLoad.get(file);
+   }
+
+   /** `relativePath` no longer reads as served (a rollback that failed). */
+   public forgetServedFile(relativePath: string): void {
+      this.treeInventoryAtLoad?.delete(
+         path.join(this.packagePath, relativePath),
+      );
    }
 
    /**
@@ -7232,6 +6941,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private static async readDatabases(
       packagePath: string,
       malloyConfig: MalloyConfig,
+      /** Stops every probe's query (the load's, or its worker's failure). */
+      signal?: AbortSignal,
    ): Promise<ApiDatabase[]> {
       const databasePaths = await Package.getDatabasePaths(packagePath);
       if (databasePaths.length === 0) {
@@ -7242,7 +6953,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // probe is the package's upkeep, not a query (package_sandbox_use.ts).
       return withPackageSandboxUse(
          { trigger: "read_databases", upkeep: true },
-         () => Package.probeDatabases(packagePath, databasePaths, malloyConfig),
+         () =>
+            Package.probeDatabases(
+               packagePath,
+               databasePaths,
+               malloyConfig,
+               signal,
+            ),
       );
    }
 
@@ -7250,7 +6967,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packagePath: string,
       databasePaths: string[],
       malloyConfig: MalloyConfig,
+      signal?: AbortSignal,
    ): Promise<ApiDatabase[]> {
+      // The load stopped waiting: no sandbox is made for it.
+      if (signal?.aborted) return [];
       const conn = await malloyConfig.connections.lookupConnection("duckdb");
       return await Promise.all(
          databasePaths.map(async (databasePath): Promise<ApiDatabase> => {
@@ -7261,6 +6981,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      packagePath,
                      databasePath,
                      conn,
+                     signal,
                   ),
                   type: "embedded" as const,
                };
@@ -7335,6 +7056,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packagePath: string,
       databasePath: string,
       conn: Connection,
+      signal?: AbortSignal,
    ): Promise<ApiTableDescription> {
       const fullPath = path.join(packagePath, databasePath);
 
@@ -7362,19 +7084,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // That literal sits in a Malloy string, so the module escapes it
       // (quotes, backslashes and any control character a file name holds).
       const malloyString = stringLiteral(tableLiteral);
-      const model = runtime.loadModel(
-         `source: temp is duckdb.table(${malloyString})`,
+      // A load's probe stops with it: a large file's count is interrupted.
+      const { fields, rowCount } = await rawTableFacts(
+         runtime,
+         malloyString,
+         signal,
       );
-      const modelDef = await model.getModel();
-      const fields = (modelDef._modelDef.contents["temp"] as SourceDef).fields;
-      const schema = fields.map((field): ApiColumn => {
+      const schema = (fields as SourceDef["fields"]).map((field): ApiColumn => {
          return { type: field.type, name: field.name };
       });
-      const runner = model.loadQuery(
-         "run: temp->{aggregate: row_count is count()}",
-      );
-      const result = await runner.run();
-      const rowCount = result.data.value[0].row_count?.valueOf() as number;
       return { name: databasePath, rowCount, columns: schema };
    }
 

@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { ModelPolicy } from "./model_policy";
 import { runInternalSQL } from "./duckdb_lockdown";
 import { unrecordedAudit } from "./access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -100,6 +101,90 @@ describe("service/package", () => {
       );
 
       expect(pkg).toBeInstanceOf(Package);
+   });
+
+   describe("a data file's row count beside a gated source (K-1)", () => {
+      const listed = async (model: string) => {
+         await fs.writeFile(join(testPackageDirectory, "m.malloy"), model);
+         const pkg = await Package.create(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            new Map(),
+         );
+         try {
+            return pkg.listDatabases().find((d) => d.path === "database.csv")
+               ?.info;
+         } finally {
+            await pkg.releaseConnections();
+            await fs.rm(join(testPackageDirectory, "m.malloy"));
+         }
+      };
+
+      it(
+         "is withheld when any source carries a gate, which the count is read past",
+         async () => {
+            const info = await listed(
+               [
+                  "##! experimental { givens }",
+                  "given: NAMES :: string[]",
+                  "#(access_filter) Name in $NAMES",
+                  "source: s is duckdb.table('database.csv')",
+               ].join("\n"),
+            );
+            expect(info?.columns?.map((c) => c.name)).toEqual([
+               "Name",
+               "Value",
+            ]);
+            expect(info).not.toHaveProperty("rowCount");
+         },
+         { timeout: 30000 },
+      );
+
+      it("is withheld beside a model that did not compile, whose gates cannot be read", () => {
+         const counted = {
+            path: "database.csv",
+            type: "embedded" as const,
+            info: { name: "database.csv", columns: [], rowCount: 3 },
+         };
+         const placeholder = Model.fromCompilationError(
+            "testPackage",
+            "m.malloy",
+            "model",
+            new Error("does not compile"),
+            { policy: ModelPolicy.standalone() },
+         );
+         const pkg = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [counted],
+            new Map([["m.malloy", placeholder]]),
+         );
+         expect(pkg.listDatabases()[0].info).not.toHaveProperty("rowCount");
+         // The control: a package of no model lists its count.
+         const empty = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [counted],
+            new Map(),
+         );
+         expect(empty.listDatabases()[0].info?.rowCount).toBe(3);
+      });
+
+      it(
+         "is listed when no source carries one",
+         async () => {
+            const info = await listed(
+               "source: s is duckdb.table('database.csv')",
+            );
+            expect(info?.rowCount).toBe(3);
+         },
+         { timeout: 30000 },
+      );
    });
 
    describe("per-package sandbox extension pinning", () => {

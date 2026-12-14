@@ -17,7 +17,12 @@ import {
    type QueryMaterializer,
    type Result,
 } from "@malloydata/malloy";
-import type { GovernedRunnable } from "./governance/governed_runnable";
+import {
+   callerMaterializer,
+   checkedMaterializer,
+   type CallerRunnable,
+   type CheckedRunnable,
+} from "./governance/governed_runnable";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { getDefaultQueryRowLimit } from "../config";
 import {
@@ -25,7 +30,6 @@ import {
    ConnectionError,
    databaseAccessFailure,
    DuckDBQueryCrashedError,
-   ExtractUnavailableError,
    SourceRefusedError,
    ResultShapeError,
    ServiceUnavailableError,
@@ -85,6 +89,8 @@ type PrepareOptions = NonNullable<
 
 export interface PreparedRun {
    result: Result;
+   /** The SQL the run executed: governed, the caller's own. */
+   sql: string;
    rowLimit: number;
    rowLimitSource: QueryRowLimitSource;
    queryMetadata: QueryMetadata | undefined;
@@ -112,7 +118,7 @@ export interface PreparedRun {
  */
 export async function prepareAndRun(
    /** Only a runnable governance returned runs (`./governance/governed_runnable`). */
-   runnable: GovernedRunnable,
+   runnable: CallerRunnable,
    options: PrepareOptions,
    run: {
       abortSignal: AbortSignal | undefined;
@@ -125,7 +131,7 @@ export async function prepareAndRun(
    },
 ): Promise<PreparedRun> {
    return withSpan("publisher.query.execute", {}, () =>
-      prepareAndRunUntraced(runnable, options, run),
+      prepareAndRunUntraced(callerMaterializer(runnable), options, run),
    );
 }
 
@@ -137,16 +143,30 @@ export async function prepareAndRun(
  * recorded the same way.
  */
 export async function preparedSQL(
-   runnable: GovernedRunnable,
+   runnable: CallerRunnable,
    options: PrepareOptions,
 ): Promise<string> {
-   const prepared = await runnable.getPreparedResult({
+   const prepared = await callerMaterializer(runnable).getPreparedResult({
       ...options,
       buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
    });
    return prepared.sql;
 }
 
+/**
+ * The SQL `runnable` compiles to under `options`, exactly as given (no
+ * manifest default: the runtime's own applies, as the query route's
+ * compile sees it): `/compile`'s `sql`, from the {@link CheckedRunnable} its
+ * check-only governance returned. Never run.
+ */
+export function compiledSQL(
+   runnable: CheckedRunnable,
+   options: PrepareOptions,
+): Promise<string> {
+   return checkedMaterializer(runnable).getSQL(options);
+}
+
+/** {@link prepareAndRun}'s body, on the runnable behind the brand. */
 async function prepareAndRunUntraced(
    runnable: QueryMaterializer,
    options: PrepareOptions,
@@ -225,6 +245,7 @@ async function prepareAndRunUntraced(
       const measured = timing;
       return {
          result,
+         sql: result.sql,
          rowLimit,
          rowLimitSource,
          queryMetadata,
@@ -427,12 +448,10 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // A classified database failure (truncated page, misshapen row, exhausted
    // pool, unreachable database) keeps its own status on every run path.
    if (err instanceof ConnectionError) throw err;
-   // An extract that cannot answer keeps its own 409 and reason: it is the
-   // extract's state, never the query, and never answered live.
-   if (err instanceof ExtractUnavailableError) throw err;
    // A source no binding satisfies keeps its 409 SOURCE_REFUSED: an extract
-   // past its freshness bound is refused as its statement is admitted
-   // (docs/inputs.md, §5), and that is its answer, never a 400.
+   // with no table here, refused at load or past its freshness bound is
+   // refused as its statement is admitted (docs/inputs.md, §5), and that is
+   // its answer, never a 400.
    if (err instanceof SourceRefusedError) throw err;
    // A refusal that says "retry" keeps its 503 on every run path.
    if (err instanceof ServiceUnavailableError) throw err;

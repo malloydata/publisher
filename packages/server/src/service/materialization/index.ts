@@ -74,11 +74,10 @@ export {
 // and Malloy's Postgres SQL without its JSON wrapper.
 export { catalogIO } from "./serve/collation/catalog_io";
 export {
-   bqPathSegments,
    canaryPassed,
    DRY_RUN_CANARY_SQL,
    dryRunResult,
 } from "./serve/collation/bigquery";
-export { unfinalizedPostgresSQL } from "./serve/collation/postgres";
+export { unfinalizedPostgresSQL } from "./domain/collation";
 export { typeDeclaration } from "./serve/served_copy";
 export type { ServedColumn } from "./serve/served_copy";

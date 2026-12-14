@@ -36,11 +36,8 @@ import { spelledType } from "../materialization/domain/column_contract";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
 import { redactSecrets } from "../../redaction";
 import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
-import {
-   isConnectionLevelFailure,
-   isPostgresSchemaUnread,
-   isTableNotFound,
-} from "../../relation_errors";
+import { isPostgresSchemaUnread, isTableAbsent } from "../../relation_errors";
+import { assertTestSeam } from "../../test_seam";
 
 /**
  * Whether a failed binding check refuses what it breaks (`enforce`) or is
@@ -70,6 +67,7 @@ export function inputCheckMode(): "observe" | "enforce" {
 export function setInputCheckModeForTests(
    mode: "observe" | "enforce" | undefined,
 ): void {
+   assertTestSeam("setInputCheckModeForTests");
    modeForTests = mode;
 }
 
@@ -351,33 +349,19 @@ function postgresUnreadNote(error: string | undefined): string {
 
 /**
  * The code of a failed read of a bound relation that says something of the
- * relation itself: `load-table-missing` when the database says it is not
- * there, `load-table-unreadable` when it says the read is not permitted.
- * Undefined for any other failure (unreachable, timed out, rate-limited,
- * resuming, or a message this does not know): the read says nothing of the
- * table, so it is incomplete and refuses nothing (decided item 24).
+ * relation itself: `load-table-missing` when the database says that one
+ * table is not there ({@link isTableAbsent}). Undefined for any other
+ * failure: unreachable, timed out, rate-limited, resuming, a permission
+ * denied or "not authorized" at any level, a schema, dataset, database or
+ * catalog missing, a credential, extension or download failure, or a
+ * message this does not know. Such a read says nothing of the table, so it
+ * is incomplete and refuses nothing (decided item 24).
  */
 export function affirmativeUnreadCode(
    error: string | undefined,
-): "load-table-missing" | "load-table-unreadable" | undefined {
+): "load-table-missing" | undefined {
    if (!error) return undefined;
-   // A login refused says nothing of the table: every input would refuse.
-   if (isConnectionLevelFailure(error)) return undefined;
-   if (
-      isTableNotFound(error) ||
-      isPostgresSchemaUnread(error) ||
-      /\b(no files found|no such file|catalog error)\b/i.test(error)
-   ) {
-      return "load-table-missing";
-   }
-   if (
-      /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS/i.test(
-         error,
-      )
-   ) {
-      return "load-table-unreadable";
-   }
-   return undefined;
+   return isTableAbsent(error) ? "load-table-missing" : undefined;
 }
 
 /** A draft per `sources` reading the input, one per code. */

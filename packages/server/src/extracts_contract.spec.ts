@@ -25,6 +25,8 @@ type Schema = {
    pattern?: string;
    readOnly?: boolean;
    minItems?: number;
+   minimum?: number;
+   deprecated?: boolean;
    $ref?: string;
    items?: Schema;
    allOf?: Schema[];
@@ -99,6 +101,27 @@ function inV0Words(schema: Schema, name: string): Schema {
    return JSON.parse(text) as Schema;
 }
 
+/**
+ * A v0 component without its deprecated `extract.generation` alias (D-A),
+ * which v1 never carried: the generation is the instruction's and the
+ * entry's own there.
+ */
+function withoutV0Alias(schema: Schema, name: string): Schema {
+   if (name !== "ExtractInstruction" && name !== "ExtractManifestFields") {
+      return schema;
+   }
+   const copy = structuredClone(schema);
+   if (copy.properties?.generation?.deprecated) {
+      delete copy.properties.generation;
+   }
+   return JSON.parse(
+      JSON.stringify(copy).replaceAll(
+         "whose generation (`generation`, or its deprecated alias `extract.generation`) is not",
+         "whose `generation` is not",
+      ),
+   ) as Schema;
+}
+
 /** A property of `schema`, looking through an `allOf`. */
 function propertyOf(schema: Schema, name: string): Schema | undefined {
    return (
@@ -111,7 +134,9 @@ describe("the extracts contract", () => {
    it("v0 and v1 declare the same extract components, bar each spec's table names", () => {
       for (const name of SHARED) {
          expect(v1[name]).toBeDefined();
-         expect(v0[name]).toEqual(inV0Words(v1[name], name));
+         expect(withoutV0Alias(v0[name], name)).toEqual(
+            inV0Words(v1[name], name),
+         );
       }
       // v1 names the bound table by its tableId where it has one.
       expect(v1.ExtractStatus.properties?.tableId).toBeDefined();
@@ -192,15 +217,15 @@ describe("the extracts contract", () => {
             "one inherited from the model file or the package is ignored",
          );
          // freshness.max sits on the plan entry, beside its window, not in
-         // extract: the declaration owns it, for every kind, and a host's
-         // manifest may only tighten it (decided 2026-12-12).
+         // extract: the declaration alone decides it, for every kind, and no
+         // manifest changes it (decided 2026-12-13).
          const max =
             name === "v0"
                ? plan.properties?.freshnessMaxSeconds
                : schemas.Freshness.properties?.maxSeconds;
          expect(max?.type).toBe("integer");
          expect(flat(max?.description)).toContain(
-            "a host may tighten it, never loosen it",
+            "The declaration alone decides it",
          );
          if (name === "v1") {
             const entryFreshness = propertyOf(
@@ -209,15 +234,22 @@ describe("the extracts contract", () => {
             );
             expect(entryFreshness?.$ref).toBe(ref("Freshness"));
             expect(flat(entryFreshness?.description)).toContain(
-               "only tightens the declaration's `freshness.max=`",
+               "It never carries `maxSeconds`",
             );
          } else {
+            // A host sends no max, and the window and fallback it sent
+            // before 0.25.0 are ignored.
             expect(
-               flat(
-                  propertyOf(schemas.ManifestEntry, "freshnessMaxSeconds")
-                     ?.description,
-               ),
-            ).toContain("never a larger one");
+               propertyOf(schemas.ManifestEntry, "freshnessMaxSeconds"),
+            ).toBeUndefined();
+            for (const field of [
+               "freshnessWindowSeconds",
+               "freshnessFallback",
+            ]) {
+               const prop = propertyOf(schemas.ManifestEntry, field);
+               expect(prop?.deprecated).toBe(true);
+               expect(flat(prop?.description)).toContain("Ignored");
+            }
          }
          expect(plan.required ?? []).not.toContain("freshnessMaxSeconds");
          if (name === "v1") {
@@ -249,8 +281,16 @@ describe("the extracts contract", () => {
          const instruction = schemas.ExtractInstruction;
          // v1 names the choice as a plan entry does, `refresh`.
          const mode = name === "v0" ? "mode" : "refresh";
+         // The generation is the instruction's own (D-A). v0 keeps
+         // `extract.generation` as its deprecated alias for one release; v1
+         // has no alias at all.
          expect(keys(instruction)).toEqual(
-            sorted(["generation", mode, "base", "upstreams"]),
+            sorted([
+               ...(name === "v0" ? ["generation"] : []),
+               mode,
+               "base",
+               "upstreams",
+            ]),
          );
          expect(instruction.properties?.[mode]?.enum).toEqual([
             "full",
@@ -270,7 +310,22 @@ describe("the extracts contract", () => {
          expect(flat(instruction.description)).toContain(
             "a build is refused when generation N is already recorded, as a table or a snapshot",
          );
-         expect(instruction.required).toEqual(["generation"]);
+         expect(instruction.required).toBeUndefined();
+         const top = schemas.BuildInstruction.properties?.generation;
+         expect(top?.type).toBe("integer");
+         expect(top?.minimum).toBe(1);
+         if (name === "v0") {
+            expect(instruction.properties?.generation?.deprecated).toBe(true);
+            expect(flat(top?.description)).toContain(
+               "`extract.generation` is read as an alias of this field for one release",
+            );
+         } else {
+            expect(instruction.properties?.generation).toBeUndefined();
+            expect(flat(top?.description)).toContain(
+               "It is the only place v1 names the generation: `ExtractInstruction` carries none.",
+            );
+            expect(flat(top?.description)).not.toContain("extract.generation");
+         }
          expect(instruction.description).toContain(
             "`<address>__g<generation>`",
          );
@@ -287,7 +342,7 @@ describe("the extracts contract", () => {
             sorted([
                "target",
                "address",
-               "generation",
+               ...(name === "v0" ? ["generation"] : []),
                "snapshot",
                "base",
                "watermark",
@@ -343,10 +398,32 @@ describe("the extracts contract", () => {
          expect(flat(fields.description)).toContain(
             "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          );
-         // Every generation, a full one included, carries its snapshot.
+         // Every generation, a full one included, carries its snapshot. Its
+         // generation is the entry's own (D-A); `extract.generation` is its
+         // deprecated mirror, written for one release.
          expect(sorted(fields.required ?? [])).toEqual(
-            sorted(["target", "address", "generation", "snapshot"]),
+            sorted(["target", "address", "snapshot"]),
          );
+         const entryGeneration = propertyOf(
+            schemas.ManifestEntry,
+            "generation",
+         );
+         expect(entryGeneration?.type).toBe("integer");
+         if (name === "v0") {
+            expect(fields.properties?.generation?.deprecated).toBe(true);
+            expect(flat(entryGeneration?.description)).toContain(
+               "it reads this field first, and an entry whose two values differ is refused",
+            );
+         } else {
+            // v1 has no `extract.generation`: the entry's own is the one.
+            expect(fields.properties?.generation).toBeUndefined();
+            expect(flat(entryGeneration?.description)).toContain(
+               "required on an extract's entry",
+            );
+            expect(flat(entryGeneration?.description)).not.toContain(
+               "extract.generation",
+            );
+         }
          expect(fields.properties?.address?.pattern).toBe(ADDRESS);
          expect(fields.description).toContain("`dataAsOf`");
          expect(fields.description).toContain("no `neverLive`");
@@ -884,11 +961,20 @@ describe("the extracts contract", () => {
          docs.split("\n").find((l) => l.startsWith(`| \`${code}\``)) ?? "";
       // SQL on the bound connection is held to a scope, never refused for being there.
       expect(row("extract-raw-sql")).toBe("");
+      // K-5: model text reads only its own package's extracts.
       expect(flat(docs)).toContain(
-         "A model may read another package's extract, or any table Publisher wrote, by its physical name, as any reader of the database may",
+         "Model text cannot read another package's extracts.",
       );
       expect(flat(docs)).toContain(
-         "Its load warns `physical-table-read-by-name`",
+         "is refused, with the code `extract-read-out-of-scope`",
+      );
+      // The boundary is a managed connection's; any other route to a
+      // destination's catalog is the operator's to keep from packages.
+      expect(flat(docs)).toContain(
+         "This boundary holds on a managed connection and on the connection a package extracts into",
+      );
+      expect(flat(docs)).toContain(
+         "build into a `destinationSchema` of its own, never `main`",
       );
       expect(row("extract-origin-unsupported")).toContain(
          "`<conn>.sql(…), a managed destination catalog`",
@@ -1227,10 +1313,10 @@ describe("the extracts contract", () => {
             "An incremental build always extends the table's head",
             "inside the commit's transaction the build checks that the base table's latest snapshot equals `base.entry.extract.snapshot` (every generation's entry carries one, a full base's the snapshot that created the table)",
             "So the next build after a rollback to an older generation is a full reseed. Two builds of one address never both commit.",
-            "a chained extract's delta likewise reads its upstream's rows at or past that mark, less `lookback=`, and trusts no echoed upstream snapshot for where to start",
+            "A chained extract, or one over a stored table, never extends its base: an incremental instruction for it builds a full generation of the same number instead (`<address>__g<generation>`, its entry with no `base`), and the run logs why (reason `chained`)",
             "starts from the boundary the base generation recorded in its snapshot's tag, the newest watermark its copy held at or below a cap on that build's clock for a date or timestamp",
             "never from the echoed `watermark`, which is informational",
-            "A `400` (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field) answers: `base.entry` whose `extract.generation` is not `base.generation`, whose `extract.address` or `extract.target` is not this version's plan's",
+            `A \`400\` (v0 \`reason\` \`BUILD_INSTRUCTIONS_INVALID\`; v1 \`INVALID_REQUEST\`, its \`InvalidRequestDetails\` naming the field) answers: \`base.entry\` whose ${schemas === v0 ? "generation (`generation`, or its deprecated alias `extract.generation`)" : "`generation`"} is not \`base.generation\`, whose \`extract.address\` or \`extract.target\` is not this version's plan's`,
             "an `upstreams` entry whose `extract.target` is not one this extract reads, whose `extract.address` is not that upstream's plan address in this version",
             "A `failures` entry answers what only the catalog can tell: a `base.entry` snapshot that does not exist on that table, and a head that is not that snapshot.",
          ]) {
@@ -1255,7 +1341,7 @@ describe("the extracts contract", () => {
       expect(d).not.toContain("a URL, by ETag");
       expect(d).not.toContain("only the first commits");
       expect(d).toContain(
-         "the delta reads the upstream's rows at or past it, less `lookback=`. No echoed upstream snapshot decides where it starts",
+         'declared `refresh="incremental"` builds a new full generation every time, never a delta',
       );
       expect(d).toContain(
          "A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field)",

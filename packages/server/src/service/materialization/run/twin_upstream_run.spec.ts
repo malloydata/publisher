@@ -154,12 +154,10 @@ describe("P2-21: twins on one build and the chain over one", () => {
                i.sourceEntityId !== SHARED && i.sourceEntityId !== DOWNSTREAM,
          )!.sourceEntityId;
          if (twinFails) {
-            // Its own failure, under its own address: col_a's entry stands.
+            // Its own failure, under its own address, and no entry: col_a's
+            // entry stands.
             expect(result.failures[twinAddress]).toBeDefined();
-            expect(result.entries[twinAddress]).toMatchObject({
-               sourceName: "twin_a",
-               error: "warehouse unreachable",
-            });
+            expect(result.entries[twinAddress]).toBeUndefined();
          } else {
             expect(result.entries[twinAddress]).toMatchObject({
                sourceName: "twin_a",

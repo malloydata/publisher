@@ -181,6 +181,14 @@ surface, and it withholds a source locked with `#(authorize) false`. With
 `includeHiddenFilesAndSources=true` it returns every `.malloy` file and every source, for a host that
 indexes them; as with `/compile`, admit that flag at the gateway only for that host.
 
+The Console sends `includeHiddenFilesAndSources` on the model routes only for a package its reader can
+edit: one with no published versions, in the environment the server watches (`--watch-env`). There it
+lists the hidden files, shows their text in the Code view, and lets the Model view list a hidden file's
+sources and run its views, so the author can work on a file `index.malloy` does not export. The flag
+lifts curation, never a gate: `#(authorize)` and `#(access_filter)` apply to those queries as to any
+other. The Console's choice is not a server rule. The server honors the flag from any caller, on any
+package, so a deployment still decides at its gateway who may send it.
+
 The boundary checks the source a query **runs**. A query over an exported source that joins a
 hidden source still runs, and returns the joined fields.
 

@@ -168,11 +168,8 @@ describe("F-60: a source dispatched at an address its upstream has since moved",
          code: "definition_changed",
          retryable: false,
       });
-      // No entry under any other address: only the dispatched one's failure mirror.
-      for (const key of Object.keys(manifest?.entries ?? {})) {
-         expect(key).toBe(dispatched);
-         expect(manifest!.entries![key].error).toBeDefined();
-      }
+      // No entry at all: the failure is reported in failures only.
+      expect(Object.keys(manifest?.entries ?? {})).toEqual([]);
       expect(tablesAfter).toEqual([]);
    });
 });

@@ -30,6 +30,7 @@
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
+import { isDuckDBRelationMissing } from "../../../relation_errors";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
 import { isFailedRead } from "../domain/types";
 import {
@@ -87,7 +88,7 @@ export async function readUpstreamSchemas(args: {
    /**
     * False reads a table whose read still fails as failed even when
     * an earlier reading of it is known, for a caller that must tell a table
-    * it read from one it could not (`Package.withdrawChangedUpstreams`).
+    * it read from one it could not (the binding check's read).
     * Default true: the last reading stands in, so no address moves.
     */
    keepLastOnFailure?: boolean;
@@ -430,7 +431,7 @@ async function describeRelation(
    } catch (err) {
       // DuckDB's answer for a relation that does not exist ("Catalog Error:
       // Table with name t does not exist!"): what it holds, not a failure.
-      if (/\bdoes not exist\b/i.test(err instanceof Error ? err.message : "")) {
+      if (isDuckDBRelationMissing(err)) {
          return { reading: { unread: "not_found" } };
       }
       logger.warn("Upstream relation could not be described", {

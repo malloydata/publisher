@@ -1171,6 +1171,18 @@ paths:
           $ref: "#/components/responses/Unavailable"
         "504":
           $ref: "#/components/responses/GatewayTimeout"
+          description: "The database did not answer in time (`GATEWAY_TIMEOUT`), or the publish did not finish within
+            `packageLoad.timeoutMs` from the request's arrival, or its compile ran past twice `packageLoad.jobTimeoutMs`
+            (`PACKAGE_LOAD_TIMEOUT`): it was cancelled (a git clone killed, an S3 request aborted, its worker job and
+            a cancel sent to the database for each of its Postgres statements, an attempt that can fail to arrive; a GCS download is only no longer waited on, and a statement on a database other than Postgres runs to its end) with nothing committed, and
+            the message names the phase it was in. One exception: publishing a version this server already holds with a
+            new `manifestLocation` records the location before the version loads, and a load that then runs out of
+            time leaves it recorded; the message says so. A client that disconnects cancels it the same way until it
+            commits: once such a publish has recorded its `manifestLocation`, its bind runs to the end despite a
+            disconnect, so the location never names a binding the version did not adopt. A bind of a version already
+            loaded that runs out of time is not this 504: as any bind failure, the publish answers 200, the version's
+            status (`GET …/versions/{versionId}/status`) reads `manifestBinding.status` `bind_failed`, and the location
+            stays recorded."
 
 
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}:reload:
@@ -1231,6 +1243,12 @@ paths:
           $ref: "#/components/responses/Unavailable"
         "504":
           $ref: "#/components/responses/GatewayTimeout"
+          description: "The database did not answer in time (`GATEWAY_TIMEOUT`), or the reload did not finish within
+            `packageLoad.timeoutMs` from the request's arrival, or its compile ran past twice `packageLoad.jobTimeoutMs`
+            (`PACKAGE_LOAD_TIMEOUT`): it was cancelled with nothing committed, the version keeps serving the model it
+            served before, and the message names the phase it was in. A reload waiting on the first load of a version
+            not loaded yet only stops waiting: that load is shared, keeps its own deadline from its own start, and
+            serves later requests if it finishes. A client that disconnects cancels it the same way."
       parameters:
         - $ref: "#/components/parameters/requestId"
 
@@ -4630,6 +4648,17 @@ components:
           description: An extract's instruction only, the storage destination over the extract's target catalog that its
             generation is written into (see `ExtractInstruction`). On any other instruction it is refused (400
             `INVALID_REQUEST`, naming `destinationName`); a stored table builds only in its source's own connection.
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The generation this build writes, for a table built in
+            generations (today an extract's): the suffix of its table's name
+            for a full generation, the next number of the address's one
+            sequence for an incremental one. Required on an extract's
+            instruction, and refused (400) on any other. It is the only place
+            v1 names the generation: `ExtractInstruction` carries none.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -6076,7 +6105,11 @@ components:
         database was busy for the whole wait; the message names the connection, and the server's other connections are
         unaffected. DATABASE_BUSY (503, `Retry-After`) means a package load's schema read found one connection's
         database itself out of room or lost its session; another server meets the same database, so wait and retry.
-        ADMISSION_REFUSED is for server-wide causes only. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
+        ADMISSION_REFUSED is for server-wide causes only. PACKAGE_LOAD_TIMEOUT (504, no `Retry-After`) means a package
+        load (a publish, a reload) ran past `packageLoad.timeoutMs`, or its compile past twice
+        `packageLoad.jobTimeoutMs`, and was cancelled with nothing committed (save a same-version publish's new
+        `manifestLocation`, recorded before its load, which the message names); the message names the phase and the
+        setting. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
         route on a managed connection was refused because the version's `#(extract)` declarations could not be read; a
         retry fails the same way until the version reloads (`:reload`) with models that load.
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
@@ -6092,7 +6125,11 @@ components:
         than one results page): the query is refused rather than answered short, and a retry returns the same page.
         RESULT_SHAPE_MISMATCH (502) means the database answered but a row does not fit the schema Malloy declared for
         the result, so the result could not be built; not the caller's to fix, and the server logs the cause.
-        VERSION_ID_INVALID (400) means a version id that is not a version reference (`VersionRef`)."
+        VERSION_ID_INVALID (400) means a version id that is not a version reference (`VersionRef`).
+        CONTRACT_UNREADABLE (400) means a `contractLocation` a placement, a manifest bind or a reload names holds no
+        contract this server can read (nothing there, over the size limit, or not a contract; any other read failure is
+        INTERNAL); a malformed location,
+        or one outside the allowed roots, is INVALID_REQUEST."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -6142,6 +6179,7 @@ components:
         - CONNECTION_NOT_FOUND
         - TABLE_NOT_FOUND
         - GATEWAY_TIMEOUT
+        - PACKAGE_LOAD_TIMEOUT
         - PACKAGE_VERSION_MISSING
         - PACKAGE_VERSION_INVALID
         - VERSION_ID_INVALID
@@ -6156,6 +6194,7 @@ components:
         - RESOURCE_NOT_EMPTY
         - IDEMPOTENCY_KEY_REUSED
         - MANIFEST_UNAVAILABLE
+        - CONTRACT_UNREADABLE
         - VERSION_LOAD_FAILED
         - FILE_EXISTS
         - FILE_NOT_WRITABLE
@@ -6363,10 +6402,13 @@ components:
         `AT (VERSION => <base snapshot>)` at or below the cap on that
         snapshot's commit time), less `lookback=`, and reads
         through the origin's newest value; never from the echoed `watermark`,
-        which is informational; a
-        chained extract's delta likewise reads its upstream's rows at or past
-        that mark, less `lookback=`, and trusts no echoed upstream snapshot
-        for where to start. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
+        which is informational. A
+        chained extract, or one over a stored table, never extends its base:
+        an incremental instruction for it builds a full generation of the
+        same number instead (`<address>__g<generation>`, its entry with no
+        `base`), and the run logs why (reason `chained`), because a delta from
+        its own mark would miss an upstream row restated, deleted or landed
+        late below that mark. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
         a range replace deletes `<wm> IS NULL OR <wm> >= <start>` and inserts
         the same predicate's rows from the origin, and when the base's mark is
         NULL the delta is the whole origin and the entry carries no
@@ -6376,7 +6418,7 @@ components:
         Each echoed entry is checked. A `400` (v0 `reason`
         `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
         `InvalidRequestDetails` naming the field) answers: `base.entry` whose
-        `extract.generation` is not `base.generation`, whose `extract.address`
+        `generation` is not `base.generation`, whose `extract.address`
         or `extract.target` is not this version's plan's, whose table name
         does not follow the name rule for that generation and its `base`, or
         whose destination is not the one over the target's catalog; and an
@@ -6386,16 +6428,7 @@ components:
         `failures` entry answers what only the catalog can tell: a
         `base.entry` snapshot that does not exist on that table, and a head
         that is not that snapshot.
-      required: [generation]
       properties:
-        generation:
-          type: integer
-          format: int64
-          minimum: 1
-          description: >-
-            The generation this build writes: the suffix of its table's name
-            for a full generation, the next number of the address's one
-            sequence for an incremental one.
         refresh:
           type: string
           enum: [full, incremental]
@@ -6405,7 +6438,8 @@ components:
             build, a reseed, a changed address, or in `auto` mode the fallback
             from an incremental build that cannot extend its base. `incremental` commits the
             delta of an extract declared `refresh="incremental"` onto the base
-            generation's table as a new DuckLake snapshot.
+            generation's table as a new DuckLake snapshot; a chained extract, or
+            one over a stored table, is built `full` whichever is asked.
         base:
           type: object
           description: With `refresh` `incremental`, the generation it extends. Refused (400) otherwise.
@@ -6451,14 +6485,12 @@ components:
         which an extract's entry always carries and from which its age is
         measured. A host echoes `dataAsOf` with `extract`, unchanged, on
         every manifest it binds, an external one included: it is required on
-        an extract's entry. A standalone run stamps it by the one freshness
-        rule every kind's entry follows: its declared window, its fallback,
-        `refuse`, fixed, and its declared max (v0
+        an extract's entry. Its freshness is decided by the one rule every
+        kind follows, from its declaration alone: its declared window, its
+        fallback, `refuse`, fixed, and its declared max (v0
         `PersistSourcePlan.freshnessMaxSeconds`, v1
-        `BuildPlanEntry.freshness.maxSeconds`). The declaration owns the
-        bound: a max a host sends only tightens it, and a looser one is
-        clamped to the declaration's. A generation's echo is read without
-        its freshness fields. The entry carries no `neverLive` (Publisher
+        `BuildPlanEntry.freshness.maxSeconds`), aged from the entry's
+        `dataAsOf`. A window, fallback or max an entry carries is ignored. The entry carries no `neverLive` (Publisher
         derives it from the resolved fallback).
 
 
@@ -6521,7 +6553,7 @@ components:
         replica reports it), then drops it through the admin API's catalog
         route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
         which checks nothing.
-      required: [target, address, generation, snapshot]
+      required: [target, address, snapshot]
       properties:
         target:
           type: string
@@ -6530,14 +6562,6 @@ components:
           type: string
           pattern: "^[a-z0-9_]+__x[0-9a-f]{16}$"
           description: The content address this generation was built for, as `ExtractPlan.address`.
-        generation:
-          type: integer
-          format: int64
-          minimum: 1
-          description: >-
-            The generation, as the build instruction chose it. Publisher orders
-            nothing by it: a host may bind an older generation again (a
-            rollback to the last good table) by echoing its entry.
         snapshot:
           type: integer
           format: int64
@@ -7248,10 +7272,16 @@ components:
         or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
-        source), never a physical table. A router may retry a refusal whose
-        `details.legacyReason` is `EXTRACT_AWAITING_BUILD` once on another
-        replica, which may hold a newer generation; one whose legacy reason
-        is `EXTRACT_REFUSED` is the version's own and is not retried, nor are
+        source), never a physical table. A `SOURCE_REFUSED` is not retried on
+        another replica, with one exception: a router may retry once, on
+        another replica, which may hold a newer generation, a refusal whose
+        finding's code is `load-table-unbuilt` and that carries this object
+        (an extract with no generation bound or visible here). Branch on
+        those two, not on `details.legacyReason`, which is kept for one minor
+        only. Nothing else is retried: one past its bound
+        (`load-table-expired`) is not retried, since every replica computes
+        the same instant; one refused when the package loaded (an `extract-*`
+        finding) is the version's own and is not retried, nor are
         `EXTRACT_REFINEMENT_REFUSED`
         and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
         refinement of the target that the stored copy cannot answer, and a
@@ -7365,7 +7395,7 @@ components:
             (`BuildPlanEntry.freshness`), for every kind: a stored source, a rollup, a persisted view or query, and an
             extract. Never inherited from a model file or a package, and never on a refused source. The declaration's
             `freshness.max=`, in seconds: the table's freshness bound, measured from its manifest entry's `dataAsOf`,
-            past which it loses its binding. The declaration owns it: a host may tighten it, never loosen it. Absent: the
+            past which it loses its binding. The declaration alone decides it: no manifest changes it. Absent: the
             bound is twice the freshness window, and with no window the table never expires."
       readOnly: true
 
@@ -7684,18 +7714,11 @@ components:
           description: "The database refused: a transient database error (out of sessions, shutting down, a session
             lost, a connect refused or timed out, a DuckDB instance being replaced, a lost DuckLake catalog), not a fault in the version. Without `stale`, its load failed on every
             attempt for about 5 minutes, and the next read tries again. With `stale`, it still serves: its rebind from
-            the store or its manifest bind failed for that window, or its stored tables (`sources`) serve over an
-            upstream a transient error left unread, until a read succeeds. A wrong host or port reads as transient too,
+            the store or its manifest bind failed for that window. A wrong host or port reads as transient too,
             so a lasting entry is most often a connection's configuration. Absent on every other failure."
         attempts:
           type: integer
           description: How many attempts the transient error stopped, for a load, a rebind or a bind.
-        sources:
-          type: array
-          items:
-            type: string
-          description: The sources serving their stored tables over an upstream a transient error left unread. Only
-            with `transient`.
         lastError:
           type: string
           description: The last attempt's error, as the database or its driver reported it. Only with `transient`.
@@ -7785,6 +7808,17 @@ components:
             - sourceEntityId
             - sourceName
           properties:
+            generation:
+              type: integer
+              format: int64
+              minimum: 1
+              description: >-
+                The generation of a table built in generations (today an
+                extract's), as the build instruction chose it: required on an
+                extract's entry, which `ExtractManifestFields` names no
+                generation in. Publisher orders nothing by it: a host may bind
+                an older generation again (a rollback to the last good table)
+                by echoing its entry.
             extract:
               $ref: "#/components/schemas/ExtractManifestFields"
               description: >-
@@ -7857,8 +7891,8 @@ components:
               $ref: "#/components/schemas/Freshness"
               readOnly: true
               description: "The freshness objective the entry was built under, resolved as on `BuildPlanEntry.freshness`.
-                Its `maxSeconds`, when a host sends one, only tightens the declaration's `freshness.max=`: a larger value
-                is clamped to the declaration's, which owns the bound."
+                It never carries `maxSeconds`, and enforcement never reads it: the declaration alone decides a table's
+                freshness, and one a host sends is ignored."
             incremental:
               $ref: "#/components/schemas/IncrementalBoundary"
               readOnly: true

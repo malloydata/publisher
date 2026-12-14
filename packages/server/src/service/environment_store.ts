@@ -3,7 +3,12 @@
 
 import { observeRefusedHandles } from "./inputs/inputs_metrics";
 import type { VersionContractStore } from "../storage/DatabaseInterface";
-import { codesOfLines } from "./annotation_reader";
+import {
+   enterLoadPhase,
+   packageLoadSignal,
+   throwIfLoadAborted,
+} from "./package_load_deadline";
+import { codesOfLines, joinLoadMessages } from "./annotation_reader";
 import { initFailedLine, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
 import { Mutex } from "async-mutex";
@@ -37,6 +42,7 @@ import {
    PackageNotFoundError,
    PublisherConfigError,
    withFilesystemPath,
+   PackageLoadTimeoutError,
 } from "../errors";
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { errorCodeOf } from "../error_code";
@@ -229,11 +235,9 @@ export function unrecoverableEntries(
  *   carries `transient`, `attempts` and `lastError`.
  * - A package that serves, but not from the current state (`stale: true`):
  *   its latest reload failed to compile, or a recompile kept a file's last
- *   good model; a version's rebind or a manifest bind a transient error
- *   stopped for the whole window (`transient`, `attempts`, `lastError`); or
- *   its stored tables serve over an upstream a transient error left unread
- *   (`transient`, `sources`, `lastError`), until a read succeeds. One entry
- *   per package: its messages joined, `transient` when any part is.
+ *   good model; or a version's rebind or a manifest bind a transient error
+ *   stopped for the whole window (`transient`, `attempts`, `lastError`). One
+ *   entry per package: its messages joined, `transient` when any part is.
  */
 export function packageLoadProblems(
    environmentName: string,
@@ -243,7 +247,6 @@ export function packageLoadProblems(
       | "getFailedExtractFindings"
       | "getStaleCompileErrors"
       | "getExhaustedTransientFailures"
-      | "getKeptUnreadUpstreams"
    >,
 ): LoadError[] {
    const loadErrors: LoadError[] = [];
@@ -277,23 +280,25 @@ export function packageLoadProblems(
             environment: environmentName,
             package: packageName,
             stale: true,
+            // A part's own coded lines, though it is the entry's only part.
+            ...codesField(part.message ?? ""),
             ...part,
          });
          return;
       }
-      entry.message = [entry.message, part.message]
-         .filter((m) => m !== undefined && m !== "")
-         .join(" ");
+      entry.message = joinLoadMessages(
+         [entry.message, part.message].filter(
+            (m): m is string => m !== undefined,
+         ),
+      );
+      // Every part's codes, wherever its coded line landed.
+      const codes = codesField(entry.message).codes;
+      if (codes) entry.codes = codes;
       if (part.transient) {
          entry.transient = true;
          entry.lastError = part.lastError ?? entry.lastError;
          if (part.attempts !== undefined) {
             entry.attempts = Math.max(entry.attempts ?? 0, part.attempts);
-         }
-         if (part.sources !== undefined) {
-            entry.sources = [
-               ...new Set([...(entry.sources ?? []), ...part.sources]),
-            ].sort();
          }
       }
       entry.failedAt ??= part.failedAt;
@@ -314,27 +319,22 @@ export function packageLoadProblems(
    for (const t of transient) {
       if (!t.serving) continue;
       const tried = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
+      // Only the last failure is kept, so only it is described: the attempts
+      // before it may have failed another way. A recompile that ran out of
+      // time is said as such, not as a database's error.
+      const last =
+         t.failure.lastErrorObject instanceof PackageLoadTimeoutError
+            ? "its last attempt's recompile ran out of time"
+            : "its last attempt failed on a transient database error";
+      const expired = `the retry window expired (${tried}) and ${last}`;
       const message =
          t.work === "rebind"
-            ? `Version ${t.versionId} could not be rebound from the store: a transient database error stopped every attempt for the whole retry window (${tried}), so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
-            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: a transient database error stopped every attempt for the whole retry window (${tried}), so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
+            ? `Version ${t.versionId} could not be rebound from the store: ${expired}, so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
+            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: ${expired}, so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
       add(t.packageName, {
          message,
          failedAt: t.failure.failedAt,
          ...transientFields(t.failure),
-      });
-   }
-   for (const kept of environment.getKeptUnreadUpstreams()) {
-      add(kept.packageName, {
-         message:
-            `${kept.versionId !== undefined ? `Version ${kept.versionId}: ` : ""}` +
-            `an upstream table of ${kept.sources.join(", ")} could not be read for a transient reason (upstream_unread), so ` +
-            `${kept.sources.length === 1 ? "it keeps" : "they keep"} serving the stored tables built before, ` +
-            `unchecked against the warehouse, until a read succeeds.`,
-         failedAt: kept.since,
-         transient: true,
-         sources: kept.sources,
-         ...(kept.lastError !== undefined ? { lastError: kept.lastError } : {}),
       });
    }
    loadErrors.push(...serving.values());
@@ -1860,12 +1860,16 @@ export class EnvironmentStore
       packageLocation: string,
       targetPath: string,
    ): Promise<void> {
+      // A package load's fetch, cancelled with the load.
+      enterLoadPhase("fetching the package");
       await this.packageSources.fetchForPublish(
          environmentName,
          packageName,
          packageLocation,
          targetPath,
+         packageLoadSignal(),
       );
+      throwIfLoadAborted();
    }
 
    /**

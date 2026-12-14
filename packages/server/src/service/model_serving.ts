@@ -77,7 +77,6 @@ import {
    ExtractCatalogUnreadableError,
    ExtractRefinementRefusedError,
    ExtractTimezoneRefusedError,
-   ExtractUnavailableError,
    IndexSourceUnbuiltError,
    ModelCompilationError,
    ModelRefusedError,
@@ -106,7 +105,6 @@ import {
    type Answer,
    canDegradeToLive,
    isDestinationCatalogUnavailableError,
-   isStoredSchemaError,
    isStoredDecimalArithmeticError,
    liveFallbackAnswer,
    LIVE_ANSWER,
@@ -170,11 +168,18 @@ import {
 import { responseBytes } from "./statement_usage";
 import { type CallerRegion } from "./caller_joins";
 import type { ModelQueryMetadataInput, QueryMetadata } from "./query_metadata";
-import type { GovernRequest, QueryGovernor } from "./governance/query_governor";
+import {
+   BuildQueryCallerDependentError,
+   type GovernRequest,
+   type QueryGovernor,
+} from "./governance/query_governor";
+import { EXTRACT_GATE_REFUSAL } from "./materialization/domain/gate_refusal";
+import type {
+   BuildRunnable,
+   CallerRunnable,
+} from "./governance/governed_runnable";
+import { buildPrepared } from "./build_statement";
 
-type GovernedRunnable = Awaited<
-   ReturnType<QueryGovernor["govern"]>
->["runnable"];
 import {
    recordAuthorizeGuardRejection,
    recordRowLevelGateDecision,
@@ -471,7 +476,7 @@ interface Prepared {
 
 /** The query as governance left it. */
 interface Governed {
-   readonly runnable: GovernedRunnable;
+   readonly runnable: CallerRunnable;
    readonly request: GovernRequest;
    readonly decision: Awaited<ReturnType<QueryGovernor["govern"]>>["decision"];
    readonly compiledSource: string | undefined;
@@ -1309,25 +1314,28 @@ export class ModelServing {
            columns: string[];
            reads: ReadonlySet<string>;
         }
-      | { notAnswered: string }
+      | {
+           notAnswered: string;
+           /** Set when governance refused it: never retried. */
+           code?: typeof EXTRACT_GATE_REFUSAL;
+        }
    > {
       this.assertCompiled();
       const materializer = this.host.modelMaterializer();
       if (!materializer) return { notAnswered: "its model did not compile" };
       await this.host.ensureSharedQueryModel(materializer);
+      // Author text, as the extract's declaration wrote it.
+      const authorRunnable = materializer.loadQuery(queryString);
       const route = await routeQuery(
          variantsOf(
             legs,
-            {
-               queryString,
-               givens: undefined,
-               // Author text, as the extract's declaration wrote it.
-               authorRunnable: materializer.loadQuery(queryString),
-            },
+            { queryString, givens: undefined, authorRunnable },
             pinned,
             { modelPath: this.host.modelPath },
          ),
-         // The copied query reads no gate (extract-caller-dependent).
+         // No leg is vetoed here: governBuild below refuses a gated query
+         // whichever leg answers (the extract scan refused it first, as
+         // extract-caller-dependent, at load).
          async () => false,
          { recordMetrics: false, timed: false },
       );
@@ -1348,9 +1356,24 @@ export class ModelServing {
          pinned,
          this.host.withoutPreaggregateEntries(pinnedManifest(pinned)),
       );
+      // Policy over data (K-1): a build has no caller, so governance fails
+      // closed on anything caller-dependent, on the leg's own compile and
+      // on live's.
+      let governed: BuildRunnable<QueryMaterializer>;
+      try {
+         governed = await this.host.governor.governBuild({
+            runnable: answer.answer.runnable,
+            live: authorRunnable,
+         });
+      } catch (error) {
+         if (error instanceof BuildQueryCallerDependentError) {
+            return { notAnswered: error.message, code: EXTRACT_GATE_REFUSAL };
+         }
+         throw error;
+      }
       const read = new Set<string>();
       // As the run stage compiles it, with no default row limit.
-      const compiled = await answer.answer.runnable.getPreparedResult({
+      const compiled = await buildPrepared(governed, {
          buildManifest: recordingManifest(routed.effectiveBuildManifest, read),
          ...(answer.answer.virtualMap
             ? { virtualMap: answer.answer.virtualMap }
@@ -1603,7 +1626,7 @@ export class ModelServing {
          // Binds the givens, a grafted gate's among them; no SQL runs. A
          // routed runnable (a simulated table's) reads its tables through
          // the answer's map and the pinned manifest.
-         await governed.runnable.getPreparedResult({
+         await preparedSQL(governed.runnable, {
             givens: prepared.surfaceGivens,
             buildManifest:
                answer.leg === "live"
@@ -1720,7 +1743,7 @@ export class ModelServing {
          );
          // AFTER run(), so it includes the warehouse round trip.
          executionTime = performance.now() - ctx.startTime;
-         if (answer.leg !== "live") tableSql = run.result.sql;
+         if (answer.leg !== "live") tableSql = run.sql;
          answer = answeredWith(answer, readAddresses(routed, runRead));
       } catch (error) {
          // `freshnessFallback=live` marks the tier as an optimisation, not a
@@ -1741,7 +1764,7 @@ export class ModelServing {
          // A stored table that no longer holds what the query reads: fail it
          // closed, and have its package read and bind its tables again
          // (the drift handler's failed-read trigger).
-         if (answer.leg !== "live" && isStoredSchemaError(error)) {
+         if (answer.leg !== "live" && isMissingRelation(error)) {
             this.host.reportIncompatible([
                ...(answer.answer.tablesRead ?? []).map((b) => b.virtualHandle),
                ...answer.databaseRead,
@@ -1957,7 +1980,7 @@ export class ModelServing {
       // check its inputs again, so the source is refused rather than
       // failing query by query (docs/inputs.md, §4, "At query time"). Read
       // from the driver's own error, before it is mapped to a 400.
-      if (!isPublisherError(err) && isMissingRelationError(err)) {
+      if (!isPublisherError(err) && isMissingRelation(err)) {
          this.host.onWarehouseRejection?.();
       }
       const errorEndTime = performance.now();
@@ -2238,7 +2261,7 @@ export class ModelServing {
     */
    private unboundGateGivenDenial(
       err: unknown,
-      runnable: QueryMaterializer,
+      runnable: CallerRunnable,
       givens: Record<string, unknown> | undefined,
       label: string,
    ): AccessDeniedError | undefined {
@@ -2270,8 +2293,12 @@ function pinnedManifest(pinned: Pinned): BuildManifest | undefined {
 function extractRefusalReasonOf(
    error: unknown,
 ): ExtractRefusalReason | undefined {
-   if (error instanceof ExtractUnavailableError) {
-      return EXTRACT_UNAVAILABLE_REASON[error.reason];
+   // An extract with no table here answers `load-table-unbuilt`; one refused
+   // at load, its refusal's own code.
+   if (error instanceof SourceRefusedError && error.extract) {
+      return error.finding.code === "load-table-unbuilt"
+         ? "awaiting_build"
+         : "refused";
    }
    if (error instanceof ExtractRefinementRefusedError) return "refinement";
    if (error instanceof ExtractTimezoneRefusedError) return "timezone";
@@ -2280,14 +2307,6 @@ function extractRefusalReasonOf(
    }
    return undefined;
 }
-
-const EXTRACT_UNAVAILABLE_REASON: Record<
-   ExtractUnavailableError["reason"],
-   ExtractRefusalReason
-> = {
-   EXTRACT_AWAITING_BUILD: "awaiting_build",
-   EXTRACT_REFUSED: "refused",
-};
 
 /**
  * What a routed answer's run reads over `pinned`: the manifest it runs with
@@ -2578,7 +2597,7 @@ async function roundStoredAnswerAsLive(
    result: PreparedRun["result"],
    liveRunnable: QueryMaterializer,
    served: {
-      runnable: QueryMaterializer;
+      runnable: Pick<QueryMaterializer, "getPreparedQuery">;
       bindings: readonly Binding[];
    },
 ): Promise<void> {
@@ -2613,15 +2632,6 @@ async function roundStoredAnswerAsLive(
 }
 
 /**
- * Whether `error` is the warehouse saying something a query read does not
- * exist (a dropped column or table). Read only to start a re-check, never
- * to refuse: the check decides.
- */
-export function isMissingRelationError(error: unknown): boolean {
-   return isMissingRelation(error);
-}
-
-/**
  * Whether `error` is one Publisher raised itself (a refusal, a 404, a bad
  * request, a compile error), not the warehouse's: never a reason to
  * re-check.
@@ -2632,7 +2642,6 @@ function isPublisherError(error: unknown): boolean {
       error instanceof ModelCompilationError ||
       error instanceof BadRequestError ||
       error instanceof AccessDeniedError ||
-      error instanceof ExtractUnavailableError ||
       error instanceof MalloyError
    );
 }
@@ -2648,9 +2657,7 @@ function isPublisherError(error: unknown): boolean {
 async function compiledQueryOf(
    runnable: QueryMaterializer,
 ): Promise<{ query: unknown; modelDef: ModelDef | undefined }> {
-   const compiled = (await runnable.getPreparedQuery()) as {
-      _query?: unknown;
-      _modelDef?: ModelDef;
-   };
-   return { query: compiled._query, modelDef: compiled._modelDef };
+   // The one reader of a prepared query's compiled form (governance/ir).
+   const compiled = await readPreparedQuery(runnable);
+   return { query: compiled.query, modelDef: compiled.modelDef };
 }

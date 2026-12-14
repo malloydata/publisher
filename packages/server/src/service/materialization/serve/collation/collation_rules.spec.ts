@@ -18,7 +18,8 @@ import type { Connection } from "@malloydata/malloy";
 import { catalogIO } from "./catalog_io";
 import { equalityOnlyExpr, gateReads } from "../../reads/gate_reads";
 import { DUCKDB_COLLATION } from "./duckdb";
-import { POSTGRES_COLLATION, unfinalizedPostgresSQL } from "./postgres";
+import { POSTGRES_COLLATION } from "./postgres";
+import { unfinalizedPostgresSQL } from "../../domain/collation";
 
 /** The reads over a connection, through the I/O `collation/catalog_io.ts` builds. */
 const duckdbCollation = (c: Connection, sql: string) =>

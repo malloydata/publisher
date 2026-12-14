@@ -135,8 +135,8 @@ from publisher_rest import (materialization_state, package_version,  # noqa: E40
 # (boxes/measure_replay.py, boxes/score_replay.py); the keep rule's speed test
 # in the Decide box. This script uses them from there, so the two paths cannot drift.
 from boxes.measure_replay import (COLD_FORMS, COLD_NONCE, EXTRACT_REASONS,  # noqa: E402,F401
-                                  EXTRACT_RETRY_ONCE, ROWS_KEPT, ROWS_SHA_DIGITS, SOURCE_RUN, canon,
-                                  cold_query, cold_source, extract_refusal, result_cache, rows_sha,
+                                  ROWS_KEPT, ROWS_SHA_DIGITS, SOURCE_RUN, canon,
+                                  cold_query, cold_source, extract_refusal, retry_once, result_cache, rows_sha,
                                   served_by, shape, skipped, table_time, unauthorized, utc_now)
 from boxes import chain, measure_replay  # noqa: E402
 from boxes.score_replay import (ANSWER_HELD, COMPARED, FLOAT_REL_TOL, NOT_SET_ASIDE, answer,  # noqa: E402,F401

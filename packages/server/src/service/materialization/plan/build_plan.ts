@@ -22,6 +22,7 @@
  * It imports nothing from `service/model.ts`, so the load worker can run it.
  */
 
+import { buildTargetsOf } from "../../build_statement";
 import { parseSourceID } from "../../source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
@@ -756,7 +757,7 @@ async function collectGeneratedMaterialize(
       const keeps = extensionKeepsMovedRowsFinding(plan, args.modelPath);
       if (keeps) addAnnotationFinding(parts, keeps);
    }
-   const targets = await generated.runtime.getBuildTargets(generated.model);
+   const targets = await buildTargetsOf(generated.runtime, generated.model);
    const planByName = new Map(
       generated.plans.map((p) => [p.buildSourceName, p]),
    );
@@ -922,7 +923,7 @@ async function collectGeneratedRollups(
       generated.plans.map((p) => [p.rollupSourceName, p]),
    );
    const targets = withoutGivenReadingTargets(
-      await generated.runtime.getBuildTargets(generated.model),
+      await buildTargetsOf(generated.runtime, generated.model),
       (source) => {
          const plan = planByName.get(source.name);
          if (!plan) return;
@@ -1239,7 +1240,7 @@ async function collectGeneratedPersistedViews(
       generated.queries.map((p) => [p.buildSourceID, p]),
    );
    const targets = withoutGivenReadingTargets(
-      await generated.runtime.getBuildTargets(generated.model),
+      await buildTargetsOf(generated.runtime, generated.model),
       (source) => {
          const plan = planByName.get(source.name);
          const query = queryByID.get(source.sourceID);
@@ -1972,9 +1973,9 @@ function foldServedThroughFreshness(
  * table is stamped with: the narrowest of theirs, and the fallback the
  * stamping rule picks ({@link narrowestFreshness}, the rule a standalone
  * run's `declaredFreshnessIndex` applies). Two sources can share a table
- * (the same SQL in two files, or two names on it), and a host stamps from
- * the plan, so the plan carries the combination rather than each source's
- * own declaration, and the host and a standalone run stamp alike.
+ * (the same SQL in two files, or two names on it), and a host schedules
+ * from the plan, so the plan carries the combination rather than each
+ * source's own declaration, the facts the bind holds the table to.
  */
 function foldSharedAddressFreshness(
    wireSources: Record<string, WirePersistSourcePlan>,
@@ -2484,10 +2485,7 @@ function packageFileOf(id: string, packagePath: string): string | undefined {
    }
 }
 
-/**
- * Project the compiled plan into the trimmed wire BuildPlan; `sourceNames`,
- * when given, keeps only the sources of those names.
- */
+/** Project the compiled plan into the trimmed wire BuildPlan. */
 export function deriveBuildPlan(
    compiled: Pick<
       CompiledBuildPlan,

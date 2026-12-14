@@ -61,6 +61,14 @@ route in brackets, or rename the tag. Holding the name lets the near-miss scan w
 misspelling of it. An **alias** is an older spelling read as its route; the near-miss scan never
 suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 
+**Freshness keys.** The `freshness` group on `#(materialize)`, `#@`, `#(rollup)`, `#(extract)` and
+`#(index)` is described in [freshness.md](freshness.md), with what 0.25.0 does and the planned
+freshness design v1. On `#(index)`, Publisher checks `refresh`, `freshness.window` and
+`freshness.fallback` and reports them as the dimension's `indexPolicy`, and acts on none of them.
+**Planned (freshness design v1), not built:** an index takes only `freshness.window`, and only over
+a live source; `fallback` and `refresh` on it, and any freshness key on a rollup or index whose
+source has a stored table, fail the load.
+
 <!-- annotation-reference:start (generated from PUBLISHER_ROUTES in packages/server/src/service/annotation_reader.ts; run `bun run generate-annotation-reference`) -->
 
 | Route | Attaches to | Payload | Keys |

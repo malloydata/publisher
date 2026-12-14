@@ -11,6 +11,8 @@ import * as path from "path";
 import {
    BadRequestError,
    ConflictError,
+   InputsRefusedError,
+   internalErrorToHttpError,
    PackageAdmissionRefusedError,
 } from "../../errors";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
@@ -23,11 +25,18 @@ import {
    openTempStorage,
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { Environment } from "../environment";
+import {
+   Environment,
+   holdsTableRefusal,
+   refusedRecheckDelay,
+} from "../environment";
 import * as locations from "./contract_location";
 import { parsePackageName, VersionRef } from "../identity";
 import { withSettings } from "../../test_helpers/settings_env";
+import { Package as PackageClass } from "../package";
+import { MISSING_CONFIRM_DELAY_MS } from "../../package_load/check_reads";
 import type { Package } from "../package";
+import type { VersionContract } from "./contract";
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -357,7 +366,7 @@ describe("a version's input contract, standalone", () => {
       ).toBe("content-b");
    });
 
-   it("is kept by a strict capture when its first write was lost, and refused once kept", async () => {
+   it("is kept by a strict capture when its first write was lost, and answered from the store once kept", async () => {
       const env = await newEnvironment();
       const published = await publish(env, source("1.0.0"));
       expect(published.capturedInputContract()).toBe(true);
@@ -371,9 +380,16 @@ describe("a version's input contract, standalone", () => {
             (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))!.contract!,
          ),
       ).toEqual(answer.contract!.schema);
-      await expect(env.captureVersionContract(PKG, row)).rejects.toBeInstanceOf(
-         BadRequestError,
-      );
+      // Kept: a second capture load answers it again, and captures nothing.
+      const writes = spyOn(store, "putCapturedVersionContract");
+      try {
+         expect((await env.captureVersionContract(PKG, row)).contract).toEqual(
+            answer.contract,
+         );
+         expect(writes).not.toHaveBeenCalled();
+      } finally {
+         writes.mockRestore();
+      }
    });
 
    it("goes with its version", async () => {
@@ -550,6 +566,11 @@ describe("a version's input contract, behind a host", () => {
       expect(first.capturedInputContract()).toBe(true);
       const forms = first.inputsAnswer().contract!;
       const hosted = path.join(envPath, "hosted-repeat.json");
+      // Its inputs differ from the copy's: an equal contract is adopted in
+      // place (bind_adopts_contract.spec.ts).
+      const [input, ...inputs] = (forms.schema as unknown as VersionContract)
+         .inputs;
+      const [column, ...columns] = input.columns;
       fs.writeFileSync(
          hosted,
          JSON.stringify({
@@ -557,6 +578,16 @@ describe("a version's input contract, behind a host", () => {
             schema: {
                ...forms.schema,
                capturedAt: "2002-02-02T00:00:00.000Z",
+               inputs: [
+                  {
+                     ...input,
+                     columns: [
+                        { ...column, nativeType: "SMALLINT" },
+                        ...columns,
+                     ],
+                  },
+                  ...inputs,
+               ],
             },
          }),
       );
@@ -832,6 +863,77 @@ describe("a version's input contract, behind a host", () => {
       ).rejects.toBeInstanceOf(BadRequestError);
    });
 
+   describe("a contractLocation that holds no contract answers 400 CONTRACT_UNREADABLE", () => {
+      const answered = (error: unknown) =>
+         internalErrorToHttpError(error as Error, { log: false });
+      const expectUnreadable = (error: unknown, message: RegExp) => {
+         const answer = answered(error);
+         expect(answer.status).toBe(400);
+         expect(answer.json.reason).toBe("CONTRACT_UNREADABLE");
+         expect(answer.json.message).toMatch(message);
+      };
+
+      it("on a placement (publish)", async () => {
+         const absent = path.join(envPath, "absent.json");
+         const error = await publish(
+            await newEnvironment(),
+            source("1.0.0"),
+            absent,
+         ).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expectUnreadable(error, /^No contract at /);
+      });
+
+      it("on a manifest bind", async () => {
+         const env = await newEnvironment();
+         await publish(env, source("1.0.0"));
+         const bad = path.join(envPath, "bind-not-a-contract.json");
+         fs.writeFileSync(bad, JSON.stringify({ hello: "world" }));
+         const error = await env
+            .getVersionService()!
+            .setManifest(PKG, "1.0.0", null, bad)
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+         expectUnreadable(error, /^The contract at .* is unusable: /);
+      });
+
+      it("on a reload", async () => {
+         const env = await newEnvironment();
+         await publish(env, source("1.0.0"));
+         const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+         const error = await env
+            .reloadVersionInputs(PKG, row, {
+               contractLocation: path.join(envPath, "reload-absent.json"),
+            })
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+         expectUnreadable(error, /^No contract at /);
+      });
+
+      it("but not on a location outside where this server reads, which stays a plain 400", async () => {
+         const env = await newEnvironment();
+         await publish(env, source("1.0.0"));
+         const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+         const error = await env
+            .reloadVersionInputs(PKG, row, {
+               contractLocation: path.join(root, "outside.json"),
+            })
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+         const answer = answered(error);
+         expect(answer.status).toBe(400);
+         expect(answer.json.reason).toBeUndefined();
+      });
+   });
+
    it("refuses a contractLocation that holds no contract", async () => {
       const bad = path.join(envPath, "not-a-contract.json");
       fs.writeFileSync(bad, JSON.stringify({ hello: "world" }));
@@ -902,33 +1004,212 @@ describe("a version's input contract, behind a host", () => {
       ).toBeTruthy();
    });
 
-   it("stores a standalone version's capture once, and refuses a second, even two at once", async () => {
+   it("stores a standalone version's capture once, and answers a second from the store, even two at once", async () => {
       // A version published before contracts: no stored contract, and not
       // loaded on this server yet.
       await publish(await newEnvironment(), source("1.0.0"));
       await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
       const env = await newEnvironment();
       const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
-      const outcomes = await Promise.allSettled([
-         env.captureVersionContract(PKG, row),
-         env.captureVersionContract(PKG, row),
-      ]);
-      const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
-      const rejected = outcomes.filter((o) => o.status === "rejected");
-      expect(fulfilled.length).toBe(1);
-      expect(rejected.length).toBe(1);
-      expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+      const writes = spyOn(store, "putCapturedVersionContract");
+      let answers: Awaited<ReturnType<Environment["captureVersionContract"]>>[];
+      try {
+         answers = await Promise.all([
+            env.captureVersionContract(PKG, row),
+            env.captureVersionContract(PKG, row),
+         ]);
+         // Captured once: the second is the stored baseline, never a
+         // capture over it.
+         expect(writes).toHaveBeenCalledTimes(1);
+      } finally {
+         writes.mockRestore();
+      }
+      expect(answers[1].contract).toEqual(answers[0].contract);
+      const row2 = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
+      expect(JSON.parse(row2!.contract!)).toEqual(answers[0].contract!.schema);
+   });
+
+   it("answers a standalone version's own stored capture, in both forms, writing and compiling nothing, until a location is named", async () => {
+      // Published standalone: its first load captured and stored its
+      // contract, and no host named a location.
+      await publish(await newEnvironment(), source("1.0.0"));
+      const stored = (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))!;
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      expect(row.hostOwned).toBe(false);
+      const env = await newEnvironment();
+      // Served from the store, as any load of it is.
+      await version(env, "1.0.0");
+      const writes = spyOn(store, "putCapturedVersionContract");
+      const locate = spyOn(store, "setVersionContractLocation");
+      const compiles = spyOn(PackageClass, "create");
+      try {
+         for (let i = 0; i < 2; i++) {
+            const answer = await env.captureVersionContract(PKG, row);
+            expect(answer.contract?.schema).toEqual(
+               JSON.parse(stored.contract!),
+            );
+            expect(answer.contract?.contractsMalloy).toBe(
+               stored.contractsMalloy!,
+            );
+            expect(answer.inferredContracts?.length).toBe(1);
+            expect(answer.inputs?.map((i) => i.kind)).toEqual(["sql"]);
+         }
+         expect(writes).not.toHaveBeenCalled();
+         expect(locate).not.toHaveBeenCalled();
+         expect(compiles).not.toHaveBeenCalled();
+      } finally {
+         writes.mockRestore();
+         locate.mockRestore();
+         compiles.mockRestore();
+      }
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toEqual(
+         stored,
+      );
+      // Once a location is named and reads, it is refused.
+      const hosted = path.join(envPath, "kept-standalone.json");
+      fs.writeFileSync(
+         hosted,
+         JSON.stringify((await env.captureVersionContract(PKG, row)).contract),
+      );
+      await env.recordVersionContractLocation(PKG, row, hosted);
+      await expect(env.captureVersionContract(PKG, row)).rejects.toBeInstanceOf(
          BadRequestError,
       );
-      // The one capture answered is the stored baseline.
-      const answer = (
-         fulfilled[0] as PromiseFulfilledResult<
-            Awaited<ReturnType<Environment["captureVersionContract"]>>
-         >
-      ).value;
-      expect(answer.contract).toBeDefined();
-      const row2 = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
-      expect(JSON.parse(row2!.contract!)).toEqual(answer.contract!.schema);
+   });
+
+   it("answers a standalone copy's own stored capture once its recorded location cannot be read, never capturing over it", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const env = await newEnvironment();
+      const hosted = path.join(envPath, "hosted-gone.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      await env.recordVersionContractLocation(PKG, row, hosted);
+      // The location keeps the copy's same-content capture beside it.
+      const kept = (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))!;
+      expect(kept.contractLocation).toBe(hosted);
+      expect(kept.contract).toBeTruthy();
+      await expect(env.captureVersionContract(PKG, row)).rejects.toBeInstanceOf(
+         BadRequestError,
+      );
+      // The host's object is gone: the documented recovery is the capture
+      // load. A cold copy answers the baseline it stored, writing nothing.
+      fs.writeFileSync(hosted, "not a contract");
+      const writes = spyOn(store, "putCapturedVersionContract");
+      let answer: Awaited<ReturnType<Environment["captureVersionContract"]>>;
+      try {
+         answer = await (
+            await newEnvironment()
+         ).captureVersionContract(PKG, row);
+         expect(writes).not.toHaveBeenCalled();
+      } finally {
+         writes.mockRestore();
+      }
+      expect(answer.contract?.schema).toEqual(JSON.parse(kept.contract!));
+      expect(await store.getVersionContract(ENV_ID, PKG, "1.0.0")).toEqual(
+         kept,
+      );
+   });
+
+   it("refuses a capture load over a stored contract captured from other content, answering none of it", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      const kept = (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))!;
+      // A row left for other content, as in "is not read for content other
+      // than the one it was captured from".
+      await db.run(
+         `UPDATE version_contracts SET content_hash = 'other-content'
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [ENV_ID, PKG, "1.0.0"],
+      );
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const env = await newEnvironment();
+      const refused = await env.captureVersionContract(PKG, row).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(refused).toBeInstanceOf(BadRequestError);
+      expect((refused as Error).message).toContain("other content");
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contentHash,
+      ).toBe("other-content");
+      // The recovery it names: a load captures this content's contract in
+      // its place, and the capture load then answers that one.
+      const loaded = await version(env, "1.0.0");
+      const answer = await env.captureVersionContract(PKG, row);
+      expect(answer.contract?.schema).toEqual({ ...loaded.getInputContract() });
+      expect(kept.contentHash).toBe(row.contentHash);
+   });
+
+   it("captures once for a copy loaded from a recorded location that then cannot be read, with no stored capture", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const hosted = path.join(envPath, "hosted-resident.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      // Placed with a location: read in place of a capture, none stored.
+      await publish(await newEnvironment(), source("1.1.0"), hosted);
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.1.0"))!;
+      expect(row.hostOwned).toBe(false);
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.1.0"))?.contract ??
+            null,
+      ).toBeNull();
+      // A resident copy, loaded from the location while it read.
+      const env = await newEnvironment();
+      const resident = await version(env, "1.1.0");
+      expect(resident.getInputContract()).toBeDefined();
+      expect(resident.capturedInputContract()).toBe(false);
+      fs.writeFileSync(hosted, "not a contract");
+      const writes = spyOn(store, "putCapturedVersionContract");
+      try {
+         const answer = await env.captureVersionContract(PKG, row);
+         expect(answer.contract?.contractsMalloy).toContain("answer :: number");
+         expect(writes).toHaveBeenCalledTimes(1);
+      } finally {
+         writes.mockRestore();
+      }
+   });
+
+   it("answers a capture its findings refused 424 INPUTS_REFUSED, with those findings, never as a server failure", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      await repo.markVersionHostOwned(ENV_ID, PKG, "1.0.0");
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+      const env = await newEnvironment();
+      // Served live, with no contract.
+      await version(env, "1.0.0");
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const finding = {
+         id: "f-1",
+         scope: "package",
+         cause: "contract",
+         code: "load-input-type-unchecked",
+         severity: "warn",
+         message:
+            "A declared input's type cannot be checked. Input events: payload.",
+         why: "Its columns run with no input checks.",
+      } as unknown as ReturnType<Package["getInputFindings"]>[number];
+      // The capture's own compile captured nothing, for that finding.
+      const compiles = spyOn(PackageClass, "create").mockImplementationOnce(
+         async () =>
+            ({
+               inputsAnswer: () => ({}),
+               getInputFindings: () => [finding],
+               releaseConnections: async () => {},
+            }) as unknown as Package,
+      );
+      let refused: unknown;
+      try {
+         refused = await env.captureVersionContract(PKG, row).catch((e) => e);
+      } finally {
+         compiles.mockRestore();
+      }
+      expect(refused).toBeInstanceOf(InputsRefusedError);
+      const answer = internalErrorToHttpError(refused as Error, { log: false });
+      expect(answer.status).toBe(424);
+      expect(answer.json).toMatchObject({
+         reason: "INPUTS_REFUSED",
+         inputFindings: [{ code: "load-input-type-unchecked" }],
+      });
+      expect(String(answer.json.message)).toContain(
+         "no contract could be captured",
+      );
    });
 });
 
@@ -1130,6 +1411,343 @@ describe("what a version's binding check reports", () => {
       expect(env.degradedForStatus()).toEqual([]);
    });
 
+   it("refuses a table still missing on a second read, a few seconds after the first", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(0);
+      fs.rmSync(path.join(envPath, PKG, "1.0.0", "data", "t.csv"));
+      const started = performance.now();
+      const refused = await env.recheckVersion(PKG, "1.0.0", "route");
+      // The check waited for its confirming read before it refused.
+      expect(performance.now() - started).toBeGreaterThanOrEqual(
+         MISSING_CONFIRM_DELAY_MS,
+      );
+      expect(refused.refusedInputCount()).toBe(1);
+      expect(refused.getInputFindings().map((f) => f.code)).toContain(
+         "load-table-missing",
+      );
+   }, 60_000);
+
+   it("does not refuse a table that is back by the confirming read (a create-or-replace)", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      await version(env, "1.0.0");
+      const data = path.join(envPath, PKG, "1.0.0", "data", "t.csv");
+      const held = `${data}.swap`;
+      fs.renameSync(data, held);
+      // The deploy finishes inside the confirmation window.
+      const swapped = new Promise<void>((resolve) =>
+         setTimeout(() => {
+            fs.renameSync(held, data);
+            resolve();
+         }, MISSING_CONFIRM_DELAY_MS / 3),
+      );
+      const after = await env.recheckVersion(PKG, "1.0.0", "route");
+      await swapped;
+      expect(after.refusedInputCount()).toBe(0);
+      // Checked in full from the confirming read: nothing missing, and
+      // nothing left unread.
+      const codes = after.getInputFindings().map((f) => f.code);
+      expect(codes).not.toContain("load-table-missing");
+      expect(codes).not.toContain("load-check-incomplete");
+      expect(after.inputsAnswer().inputs?.[0]).toMatchObject({
+         verdict: "bound",
+      });
+   }, 60_000);
+
+   /** `env` with its timed re-check of refused tables brought down to `ms`. */
+   function quickRefusedRechecks(env: Environment, ms: number): void {
+      Object.assign(env as unknown as Record<string, number>, {
+         refusedRecheckBaseMs: ms,
+         refusedRecheckMaxMs: ms * 4,
+      });
+   }
+
+   async function until(
+      check: () => boolean,
+      timeoutMs: number,
+   ): Promise<boolean> {
+      const end = performance.now() + timeoutMs;
+      while (performance.now() < end) {
+         if (check()) return true;
+         await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return check();
+   }
+
+   it("heals a missing table's refusal on its own timer once the table is back, with no host action", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const data = path.join(envPath, PKG, "1.0.0", "data", "t.csv");
+      const held = `${data}.gone`;
+      fs.renameSync(data, held);
+      const env = await newEnvironment();
+      quickRefusedRechecks(env, 100);
+      const recheck = spyOn(env, "recheckVersion");
+      const refused = await version(env, "1.0.0");
+      expect(refused.refusedInputCount()).toBe(1);
+      // Still missing: re-checked on the timer, still refused.
+      expect(await until(() => recheck.mock.calls.length >= 1, 20_000)).toBe(
+         true,
+      );
+      expect(recheck.mock.calls[0]?.slice(0, 3)).toEqual([
+         PKG,
+         "1.0.0",
+         "timer",
+      ]);
+      // That re-check finishes with the table still missing, still refused;
+      // only a later timed re-check can heal it.
+      const first = (await recheck.mock.results[0]?.value) as Package;
+      expect(first.refusedInputCount()).toBe(1);
+      const before = recheck.mock.calls.length;
+      fs.renameSync(held, data);
+      const served = () => env.getVersionService()!.cache.peek(PKG, "1.0.0");
+      expect(
+         await until(() => served()?.refusedInputCount() === 0, 30_000),
+      ).toBe(true);
+      expect(recheck.mock.calls.length).toBeGreaterThan(before);
+      expect(served()!.inputsAnswer().inputs?.[0]).toMatchObject({
+         verdict: "bound",
+         reason: "healed",
+      });
+      // Healed: the timer stops.
+      const calls = recheck.mock.calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(recheck.mock.calls.length).toBe(calls);
+   }, 60_000);
+
+   it("loads nothing for a timed re-check whose copy left service while it waited", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      const scheduled = await version(env, "1.0.0");
+      const versions = env.getVersionService()!;
+      versions.cache.evict(PKG, "1.0.0");
+      const failed = await env
+         .recheckVersion(PKG, "1.0.0", "timer", scheduled)
+         .catch((e: unknown) => e);
+      expect(failed).toBeInstanceOf(Error);
+      // Not loaded for the timer: only a request loads it.
+      expect(versions.cache.peek(PKG, "1.0.0")).toBeUndefined();
+   }, 60_000);
+
+   it("keeps a timer for a still-refused copy a timed re-check loaded when reading latest fails", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      fs.rmSync(path.join(envPath, PKG, "1.0.0", "data", "t.csv"));
+      const env = await newEnvironment();
+      quickRefusedRechecks(env, 3_600_000);
+      const refused = await version(env, "1.0.0");
+      expect(refused.refusedInputCount()).toBe(1);
+      const versions = env.getVersionService()!;
+      // The served notice of the copy the re-check loads never comes.
+      const latest = spyOn(
+         versions as unknown as { latestOf(p: string): Promise<string> },
+         "latestOf",
+      ).mockRejectedValue(new Error("registry unavailable"));
+      const recheck = spyOn(env, "recheckVersion");
+      try {
+         quickRefusedRechecks(env, 50);
+         (
+            env as unknown as {
+               scheduleRefusedRecheck(p: string, c: Package, b: boolean): void;
+            }
+         ).scheduleRefusedRecheck(PKG, refused, false);
+         expect(await until(() => recheck.mock.calls.length >= 1, 20_000)).toBe(
+            true,
+         );
+         const now = (await recheck.mock.results[0]?.value) as Package;
+         expect(now).not.toBe(refused);
+         expect(now.refusedInputCount()).toBe(1);
+         const timers = (
+            env as unknown as {
+               refusedRechecks: Map<string, { copy: WeakRef<Package> }>;
+            }
+         ).refusedRechecks;
+         expect(
+            await until(
+               () =>
+                  timers.get(JSON.stringify([PKG, "1.0.0"]))?.copy.deref() ===
+                  now,
+               5_000,
+            ),
+         ).toBe(true);
+      } finally {
+         latest.mockRestore();
+         quickRefusedRechecks(env, 3_600_000);
+      }
+   }, 60_000);
+
+   it.each([
+      ["beside the copy served", undefined],
+      [
+         "in place, with no room for a second copy",
+         {
+            isBackpressured: () => false,
+            getStatus: () => ({ rssBytes: 75, lowWaterBytes: 70 }),
+         },
+      ],
+   ])(
+      "never keeps a re-check's copy once its environment has closed (%s)",
+      async (_how, governor) => {
+         await publish(await newEnvironment(), csvSource("1.0.0"));
+         const env = await newEnvironment();
+         await version(env, "1.0.0");
+         env.setMemoryGovernor(
+            (governor ?? null) as unknown as Parameters<
+               Environment["setMemoryGovernor"]
+            >[0],
+         );
+         const versions = env.getVersionService()!;
+         const internals = versions as unknown as {
+            loadFromRegistry(p: string, v: string): Promise<Package>;
+         };
+         const original = internals.loadFromRegistry.bind(versions);
+         let closed = false;
+         spyOn(internals, "loadFromRegistry").mockImplementation(
+            async (p, v) => {
+               const fresh = await original(p, v);
+               // The environment is deleted while the first copy loads.
+               if (!closed) {
+                  closed = true;
+                  await env.closeAllConnections();
+               }
+               return fresh;
+            },
+         );
+         await env.recheckVersion(PKG, "1.0.0", "route").catch(() => undefined);
+         expect(versions.cache.peek(PKG, "1.0.0")).toBeUndefined();
+      },
+      60_000,
+   );
+
+   it("spreads a timed re-check's delay by a fifth either way, backed off and capped", () => {
+      expect(refusedRecheckDelay(0, 1000, 8000, () => 0)).toBe(800);
+      expect(refusedRecheckDelay(0, 1000, 8000, () => 1)).toBe(1200);
+      expect(refusedRecheckDelay(0, 1000, 8000, () => 0.5)).toBe(1000);
+      expect(refusedRecheckDelay(2, 1000, 8000, () => 0.5)).toBe(4000);
+      expect(refusedRecheckDelay(9, 1000, 8000, () => 1)).toBe(9600);
+   });
+
+   it("runs at most two timed re-checks at once in an environment", async () => {
+      for (const v of ["1.0.0", "2.0.0", "3.0.0"]) {
+         await publish(await newEnvironment(), csvSource(v));
+         fs.rmSync(path.join(envPath, PKG, v, "data", "t.csv"));
+      }
+      const env = await newEnvironment();
+      // Loaded with the timer far off, then all three due at once.
+      quickRefusedRechecks(env, 3_600_000);
+      let inFlight = 0;
+      let most = 0;
+      const recheck = spyOn(env, "recheckVersion").mockImplementation(
+         async () => {
+            most = Math.max(most, ++inFlight);
+            await new Promise((resolve) => setTimeout(resolve, 3_000));
+            inFlight--;
+            return undefined as never;
+         },
+      );
+      const loaded = await Promise.all(
+         ["1.0.0", "2.0.0", "3.0.0"].map((v) => version(env, v)),
+      );
+      expect(loaded.map((p) => p.refusedInputCount())).toEqual([1, 1, 1]);
+      quickRefusedRechecks(env, 50);
+      const schedule = (
+         env as unknown as {
+            scheduleRefusedRecheck(p: string, c: Package, b: boolean): void;
+         }
+      ).scheduleRefusedRecheck.bind(env);
+      for (const copy of loaded) schedule(PKG, copy, false);
+      expect(await until(() => recheck.mock.calls.length >= 3, 20_000)).toBe(
+         true,
+      );
+      expect(most).toBe(2);
+      await Promise.all(recheck.mock.results.map((r) => r.value));
+   }, 60_000);
+
+   it("re-checks on its timer only a refusal a missing table made", () => {
+      const holding = (code: string) => ({
+         getInputVerdicts: () =>
+            new Map([
+               [
+                  "k",
+                  {
+                     connectionName: "duckdb",
+                     handle: "t",
+                     verdict: "refused" as const,
+                     reason: "refused" as const,
+                     findings: [{ code } as never],
+                     at: "",
+                  },
+               ],
+            ]),
+      });
+      expect(holdsTableRefusal(holding("load-table-missing"))).toBe(true);
+      // A reload does not change a declared type's problem or a refused
+      // extract.
+      expect(holdsTableRefusal(holding("load-table-unreadable"))).toBe(false);
+      expect(holdsTableRefusal(holding("load-type-field-missing"))).toBe(false);
+   });
+
+   it("stops re-checking a version on its timer once it unloads", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      fs.rmSync(path.join(envPath, PKG, "1.0.0", "data", "t.csv"));
+      const env = await newEnvironment();
+      quickRefusedRechecks(env, 300);
+      const recheck = spyOn(env, "recheckVersion");
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(1);
+      const scheduled = (
+         env as unknown as { refusedRechecks: Map<string, unknown> }
+      ).refusedRechecks;
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      expect(scheduled.has(key)).toBe(true);
+      env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      // Its timer is cleared as the copy is released, not left to fire.
+      expect(scheduled.has(key)).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(recheck).not.toHaveBeenCalled();
+   }, 60_000);
+
+   it("backs the query-started re-check off while re-checks come back incomplete, and resets it when one completes", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      await version(env, "1.0.0");
+      // The re-check's read says nothing of the table (a warehouse
+      // incident): its copy reports the check incomplete.
+      const findings = spyOn(
+         PackageClass.prototype,
+         "getInputFindings",
+      ).mockImplementation(
+         () =>
+            [{ code: "load-check-incomplete" }] as unknown as ReturnType<
+               Package["getInputFindings"]
+            >,
+      );
+      const incomplete = await env.recheckVersion(PKG, "1.0.0", "route");
+      expect(incomplete.refusedInputCount()).toBe(0);
+      expect(incomplete.getInputFindings().map((f) => f.code)).toContain(
+         "load-check-incomplete",
+      );
+      const recheck = spyOn(env, "recheckVersion");
+      const at = (env as unknown as { queryRecheckAt: Map<string, number> })
+         .queryRecheckAt;
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      // A minute and more since the last query-started re-check: backed off,
+      // it does not start another yet.
+      at.set(key, Date.now() - 61_000);
+      env.recheckAfterQueryRejection(PKG, "1.0.0");
+      expect(recheck).not.toHaveBeenCalled();
+      // The table reads again: a completed re-check resets the backoff.
+      findings.mockRestore();
+      recheck.mockRestore();
+      const complete = await env.recheckVersion(PKG, "1.0.0", "route");
+      expect(complete.getInputFindings().map((f) => f.code)).not.toContain(
+         "load-check-incomplete",
+      );
+      const again = spyOn(env, "recheckVersion");
+      at.set(key, Date.now() - 61_000);
+      env.recheckAfterQueryRejection(PKG, "1.0.0");
+      expect(again).toHaveBeenCalledTimes(1);
+      await again.mock.results[0]?.value;
+   }, 60_000);
+
    it("marks the findings of a re-check a query started with phase query, and a route's with load", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       fs.writeFileSync(
@@ -1181,6 +1799,78 @@ describe("what a version's binding check reports", () => {
       env.setMemoryGovernor(null);
       expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(before);
    });
+
+   it("heals a version on a route re-check with RSS between the low- and high-water marks, reloading in place", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const data = path.join(envPath, PKG, "1.0.0", "data", "t.csv");
+      const held = `${data}.gone`;
+      fs.renameSync(data, held);
+      const env = await newEnvironment();
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(1);
+      fs.renameSync(held, data);
+      // Below back-pressure, above the low-water mark: no room for a second
+      // copy, so the copy served is reloaded in place.
+      env.setMemoryGovernor({
+         isBackpressured: () => false,
+         getStatus: () => ({ rssBytes: 75, lowWaterBytes: 70 }),
+      } as unknown as Parameters<Environment["setMemoryGovernor"]>[0]);
+      const beside = spyOn(env.getVersionService()!, "reloadBeside");
+      try {
+         const healed = await env.recheckVersion(PKG, "1.0.0", "route");
+         expect(healed.refusedInputCount()).toBe(0);
+         expect(beside).not.toHaveBeenCalled();
+         expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(healed);
+      } finally {
+         env.setMemoryGovernor(null);
+      }
+   }, 60_000);
+
+   it("never puts a re-check's copy back after a memory unload overtook it", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      await version(env, "1.0.0");
+      const versions = env.getVersionService()!;
+      const internals = versions as unknown as {
+         loadFromRegistry(p: string, v: string): Promise<Package>;
+      };
+      const original = internals.loadFromRegistry.bind(versions);
+      let fresh: Package | undefined;
+      spyOn(internals, "loadFromRegistry").mockImplementation(async (p, v) => {
+         fresh = await original(p, v);
+         // The memory governor unloads the version while it loads.
+         versions.cache.evict(p, v);
+         return fresh;
+      });
+      const failed = await env
+         .recheckVersion(PKG, "1.0.0", "timer")
+         .catch((e: unknown) => e);
+      expect(failed).toBeInstanceOf(PackageAdmissionRefusedError);
+      expect(fresh).toBeDefined();
+      expect(versions.cache.peek(PKG, "1.0.0")).toBeUndefined();
+   }, 60_000);
+
+   it("keeps the copy serving when a re-check's load fails", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      const before = await version(env, "1.0.0");
+      // The version's files are gone, here and at their location: the
+      // re-check's load fails.
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), {
+         recursive: true,
+         force: true,
+      });
+      fs.rmSync(path.join(root, "sources", "csv-1.0.0"), {
+         recursive: true,
+         force: true,
+      });
+      const failed = await env
+         .recheckVersion(PKG, "1.0.0", "route")
+         .catch((e: unknown) => e);
+      expect(failed).toBeInstanceOf(Error);
+      // The copy loaded before serves on, as it was.
+      expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(before);
+      expect(await version(env, "1.0.0")).toBe(before);
+   }, 60_000);
 
    it("keeps a version's last verdicts for its content only, and forgets them when it is deleted", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));

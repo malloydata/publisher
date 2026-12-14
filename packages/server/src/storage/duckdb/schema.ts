@@ -6,7 +6,7 @@ import { dimensionValueReads } from "../migrations/0017_dimension_value_reads";
 import { entityEmbeddingsFacet } from "../migrations/0011_entity_embeddings_facet";
 import { keyphrasesAndSummaries } from "../migrations/0012_keyphrases_and_summaries";
 import { retrievalCatalog } from "../migrations/0014_retrieval_catalog";
-import { declaredShape, LEDGER_TABLE, migrate } from "../migrations/runner";
+import { declaredShape, migrate } from "../migrations/runner";
 import { DuckDBConnection } from "./DuckDBConnection";
 import { readShape, shapeDifferences, tableShape } from "./schema_shape";
 
@@ -191,6 +191,3 @@ async function dropDriftedRetrievalCaches(db: DuckDBConnection): Promise<void> {
       }
    }
 }
-
-/** The migration ledger's table, which `--init` drops with the rest. */
-export const MIGRATION_LEDGER_TABLE = LEDGER_TABLE;

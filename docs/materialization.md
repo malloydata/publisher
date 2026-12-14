@@ -98,7 +98,7 @@ So a table a container-only change, or a place an earlier release built it in, l
 
 The rule is decided, and the tables dropped, under the lock a run's start takes (the package's lock for an unversioned package; the version's and then the package's table lock for a version), from a fresh read of the runs, and only while the run is the newest the package serves and no run of its serving line is active; otherwise nothing is decided, and the records wait for the next auto-run to commit (a host-instructed run never reclaims). The probe that finds a kept table gone runs before the lock, a few tables at a time; on Snowflake and MySQL a table the session cannot see is not taken as gone. A source renamed again before its old table went (A to B to C) is judged against the table the package serves now, so the oldest table still goes. A table a run built under the source's own bare name before package-owned names is never offered: it is not provably this package's.
 
-So these are reclaimed: a table named before readable names; a persisted named query's table named before its readable name dropped the generated `_query` (`<package>__<file>__<query>_query__p<8 hex>`), which is renamed and rebuilt once; a rollup whose `name=` leaf changed or was removed; a `name=` prefix or container changed under `scope: "version"` (in the version, as well as when the version is archived); and the readable-name table a source had before the author gave it a `name=`. A container change that keeps the table segment keeps the old table.
+So these are reclaimed: a rollup whose `name=` leaf changed or was removed; a `name=` prefix or container changed under `scope: "version"` (in the version, as well as when the version is archived); and the readable-name table a source had before the author gave it a `name=`. A container change that keeps the table segment keeps the old table. A table named before readable names (`<source>__p<8 hex>`, before 0.14), or a persisted named query's table named before its readable name dropped the generated `_query` (`<package>__<file>__<query>_query__p<8 hex>`), is no longer moved since 0.25.0: it keeps its name.
 
 **Kept, and listed.** A table at an author's exact `name=` (outside `scope: "version"`) that changed or was removed is never dropped: the author chose it, and a reader outside Malloy may rely on it. Nor is a table an earlier release's run built in a storage destination that is no longer configured, which Publisher cannot reach. Nor is a table left in another place under the name the source is served under now (`may_be_served`): it may be the very table the package serves, reached under another name for its place. That is the trade-off: a table in a place that is truly apart is kept too, since nothing Publisher can read proves it apart. Each is listed on the run record, `metadata.keptTables` (`{sourceEntityId, sourceName, physicalTableName, connectionName, storageDestinationName?, reason}`, `reason` one of `author_name`, `destination_missing` and `may_be_served`), carried forward by each later run until no committed run names it in its place any more (the runs that built it deleted; a delete is record-only), or its name is used again in its own place, or until a run finds it gone (dropped by hand), and raised as a package warning, `table-kept` (`warn`, `subject` the source or a rollup's base, `reason` the kept table's reason, the message naming the table and where it is). An `author_name` or `destination_missing` table whose table segment the source is later served under in another place or container is listed as `may_be_served` from then on. Drop an `author_name` table yourself once nothing reads it: check that no remaining run, of any version, names a table with that name in any place, then drop it yourself through its connection ([Dropping a run's tables](#dropping-a-runs-tables)). A `destination_missing` table may be one the package still serves, when the destination was renamed rather than removed: check before dropping it. A `may_be_served` table may be the table the package serves now: find out whether its place and the served one are one before doing anything with it. Publisher never advises dropping it, and never drops it.
 
@@ -791,24 +791,15 @@ the broken files on disk, so a rollup keeps answering from its table as the serv
 whether or not it had answered a query since the save.
 
 A reload or publish that refetches the schemas and then fails to compile (a column a source
-reads was dropped, say) keeps the previous model serving, reported `stale`. It still reads the
-upstream tables again, and names each source whose build reads a column that changed or is gone in
-the `model-recompile-failed` warning. Since 0.25.0 those sources keep serving their stored tables
-within their freshness bound ([inputs §5](inputs.md#5-serving-and-refusal)): a rebuild over the
-changed upstream fails, and the table keeps serving until the model compiles and a run rebuilds
-it, or the table passes its bound.
-
-An upstream table whose read fails on a transient database error (most often the database had no
-free session for it) keeps its sources serving their stored tables: the stale message says it could
-not be read (`upstream_unread`) and that they keep serving, and `/status` reports the package with
-`stale: true`, `transient: true`, those `sources` and the read's `lastError` until a read
-succeeds. Withdrawing them would send their queries to the database that just failed a read, and
-keep them there after it recovered. The read is retried in the background, with backoff, up to 10
-times, and also at the package's next manifest bind or rebind: a read that finds the table
-unchanged ends it, and one that finds a column changed stops serving the stored tables as above.
-Freshness windows still apply at serve time. The cost is that a column change made while the
-upstream could not be read is served across until a read sees it. A busy reload that keeps its
-models does the same.
+reads was dropped, say) keeps the previous model serving. A failed reload is reported `stale`, with
+the compile error as its message; a rebind that keeps a file whose recompile failed warns
+`model-recompile-failed`, naming the file, its sources and the error. Since 0.25.0 the stored
+tables of those sources keep serving within their freshness bound, whether their upstream changed,
+was dropped, or could not be read, for a transient reason or a permanent one
+([inputs §5](inputs.md#5-serving-and-refusal)). A rebuild over a broken upstream fails, and the
+table keeps serving until the model compiles and a run rebuilds it, or the table passes its bound.
+Upstream drift on a published version is reported by its
+[binding check](inputs.md#4-the-binding-check), as `inputFindings` on `/status` and refusals.
 
 A manifest bind reads the columns of every table it binds. When that read fails on a transient
 database error for a table at an address the package serves from a stored table now, the bind
@@ -824,14 +815,8 @@ stays `bound`, serving its tables as last read. A table at an address served liv
 yet, a new source, a table unread before), and a read that fails for any other reason, bind as
 before: that table answers live and is read again.
 
-An upstream that cannot be read for a permanent reason (a refused login, a revoked grant), or a
-rebind that kept a file whose recompile failed, no longer withdraws the stored tables built over it
-(before 0.25.0 they answered live, with the serve verdict `upstream_unread`): they keep serving
-within their freshness bound, and the `model-recompile-failed` warning says the upstream could not
-be read. The read is tried again at the package's next manifest bind or rebind.
-
-The same holds when the table did not move but its source did, and the address did not move with
-it (the type was read before the retype, with no reload since, or the source has no `reads`): a
+A bound table is also left out when the table did not move but its source did, and the address
+did not move with it (the type was read before the retype, with no reload since, or the source has no `reads`): a
 warehouse column retyped upstream after the build, so the source now declares a type the table's
 value does not read as (an integer column now declared `string`). The bind finds the table as
 built, but its source now declares another type than the contract records, so the table is
@@ -1287,7 +1272,7 @@ A model query sent with `queryClass: index` (a dimensional-index build's scan of
 value) on a source that declares a stored table of its own (`#(materialize)` on the source, or its
 own `#@ persist`; an extension that only inherits one does not count) is never run live. With a
 table of it bound, it is answered as any query is. With none (not built yet, refused by the plan,
-withdrawn by a failed reload), it answers 409 `INDEX_SOURCE_UNBUILT` with `unbuiltReason`
+left out by the bind), it answers 409 `INDEX_SOURCE_UNBUILT` with `unbuiltReason`
 `awaiting_build` or `refused`, after every surface and gate check has admitted the caller, and the index
 build retries once the table is built. A bound table the served copy declines for that query
 (another time zone, past its freshness window, a column left out) is still answered live, as is a
@@ -1352,6 +1337,14 @@ and the recorded failures stand.
 
 ## Freshness: a window and a fallback
 
+> **Planned (freshness design v1).** This section describes 0.25.0. The approved design changes
+> several of these rules: the model file's `##` layer goes, a table takes only its own declaration
+> or the package default, sources sharing a table must agree rather than fold, a reader with a
+> shorter window than the stored table it reads fails the load, and a rollup over a stored table
+> follows that table. None of it is built. See
+> [freshness §3](freshness.md#3-planned-freshness-design-v1) for the design and
+> [§4](freshness.md#4-0250-as-built-vs-v1) for each difference.
+
 A stored table can say how old its data may be before a query stops reading it:
 
 ```malloy
@@ -1373,10 +1366,8 @@ answer, so past its bound its readers are refused.
 - **`freshness.max`** is the table's bound: past it the table loses its binding. The declaration
   owns it, for every kind, read from the source's own declaration only (never inherited from the
   model file or the package); a table several sources share takes the narrowest bound, counting
-  twice the window of a source that declares no max. A control plane
-  may tighten it with a manifest entry's `freshnessMaxSeconds`, never loosen it: a larger value is
-  clamped to the declaration's. With no `freshness.max`, the bound is twice the declared window, which a host's wider window, or a manifest entry with none, never loosens. One shorter
-  than the window fails the load.
+  twice the window of a source that declares no max. With no `freshness.max`, the bound is twice
+  the declared window. No manifest entry changes it. One shorter than the window fails the load.
 - **Within the bound** the table serves, whatever its fallback: past its window it is marked
   `stale: true` on the path report's `servedBy` and in the access record. A table with no window
   and no `freshness.max` never expires.
@@ -1384,18 +1375,16 @@ answer, so past its bound its readers are refused.
   (none built, or past its bound): `live` (the default) answers from the warehouse, provided its
   upstream input is bound (one refused by its binding check refuses the source too), and the path
   report names the table with `STALE`; `refuse` answers `409 SOURCE_REFUSED` with
-  `load-table-expired`, for a source whose live query costs too much. Like `freshness.max`, a
-  declared `refuse` is tighten-only: a control plane's manifest entry can never loosen it to `live`,
-  and may tighten a declared `live` to `refuse`. A `refuse` table whose `dataAsOf` is missing or
+  `load-table-expired`, for a source whose live query costs too much. Like `freshness.max`, the
+  declared fallback alone decides: no manifest entry changes it. A `refuse` table whose `dataAsOf` is missing or
   unreadable is expired, never fresh. `stale_ok` is retired in
   0.25.0: it is read as `refuse`, with the load warning `freshness-stale-ok-retired` telling the
   author to write `refuse`. `fail` is retired: a package that declares
   `freshness.fallback="fail"` anywhere (a source's `#@ persist`, `#(materialize)` or `#(rollup)`
   line, the model file's `##`, or `publisher.json`) fails to load with
-  "`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"", and a
-  build manifest at a `manifestLocation` whose entry carries `freshnessFallback: "fail"` is refused
-  with 422 `MANIFEST_UNAVAILABLE`. Any other value outside `live` and `refuse` fails the same way
-  (see "One grammar, checked at load" below).
+  "`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"". Any
+  other value outside `live` and `refuse` fails the same way (see "One grammar, checked at load"
+  below). A `freshnessFallback` on a build manifest entry, `fail` included, is ignored.
 - A table whose DuckLake catalog the worker cannot reach (a catalog missing from the worker's
   DuckDB instance) answers live unless its fallback is `refuse` (then the error is returned and
   nothing is read from the warehouse), and the path report names it `READ_FAILED`. The worker logs it at error level with code `ducklake_catalog_unavailable` and
@@ -1449,10 +1438,12 @@ load (`persist-invalid`). So over a base declaring `refuse`, an extension that w
 freshness of its own keeps `refuse`, and its own `#@ freshness.fallback="live"` makes the expired
 table answer live.
 
-**A standalone run stamps the declared window.** Each entry of the manifest it commits carries
-`freshnessWindowSeconds`, `freshnessFallback` and `dataAsOf`, the same three fields a control plane
-stamps on the manifest it distributes, so the serve path ages the table the same way. A table that
-declares no window carries `dataAsOf` alone, as every database entry does.
+**The declaration alone decides a table's freshness.** A run, standalone or a control plane's,
+stamps each entry of the manifest it commits with `dataAsOf` and nothing else about its
+freshness; the bind holds every table to its declarations' window, fallback and bound, whoever
+built it. A window, fallback or max an entry carries (a control plane's manifest written for a
+Publisher before 0.25.0, or this server's own store from then) is ignored, neither obeyed nor
+refused.
 
 **A table is never fresher than what it read.** A table built from another stored table (a chained
 build, or a rollup over its base's table) is anchored at that table's `dataAsOf` when it is older. A
@@ -1472,12 +1463,13 @@ package's `schedule` cron cannot be declared beside a freshness policy
 with a window serves stale once its window passes, and past its bound answers live (or is refused,
 under `refuse`), until a run started on demand or by a scheduler of your own rebuilds it.
 
-**Under a control plane, the control plane's manifest decides.** A run with `buildInstructions`
-stamps nothing, and the manifest the package binds from `manifestLocation` is read as the control
-plane wrote it: its `freshnessWindowSeconds`, `freshnessFallback` and `dataAsOf` apply whatever the
-model declares. A reference the run fills in from this server's own records takes no freshness
-fields from them. The plan reports each source's resolved declaration under `freshness` for the
-control plane to stamp from.
+**Under a control plane, the control plane decides when to build, and the declaration decides
+freshness.** A run with `buildInstructions` stamps each entry's `dataAsOf` only, and the manifest
+the package binds from `manifestLocation` gives each table its `dataAsOf`: the window, fallback and
+bound are the model's declaration, whatever the manifest says. A reference the run fills in from
+this server's own records takes no `dataAsOf` from them. The plan reports each source's resolved
+declaration under `freshness`, and its `freshnessMaxSeconds`, for the control plane to schedule
+builds by.
 
 **One grammar, checked at load.** On every mechanism (`#(materialize)` on a source, a view or a
 named query, `#(rollup)`, and the v1 source annotations), a window that is not a whole
@@ -1492,10 +1484,9 @@ base's table that writes its own `#@ freshness` group fails with `persist-invali
 declaration's fallback fails on its route (`persist-invalid`, `materialize-invalid`) before it is
 rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load,
 and a publish answers 400, as for the same mistake on an annotation (every other unusable
-`publisher.json` key answers 424);
-and a build manifest at a `manifestLocation` whose entry carries any other `freshnessFallback`, or a
-`freshnessWindowSeconds` that is not a whole number greater than zero, is refused with 422
-`MANIFEST_UNAVAILABLE`. An invalid value is never dropped or read as another one.
+`publisher.json` key answers 424). An invalid value is never dropped or read as another one. A
+build manifest entry's `freshnessWindowSeconds` or `freshnessFallback` is not a declaration: it is
+ignored, whatever its value.
 
 ## The persistence policy (the publish gate)
 
@@ -1525,6 +1516,17 @@ Publisher enforces these rules identically at **publish** (strict — rejected),
 2. **A `schedule` cron requires `scope: version`.** A package-scoped lineage is reused across versions, so a single per-version cadence is meaningless.
 3. **`schedule` and `freshness` are mutually exclusive.** Declare either a `schedule` (the power tier) or a `freshness` policy (the objective tier), never both.
 4. **`schedule` must be a valid 5-field UNIX cron** (`minute hour day-of-month month day-of-week`), evaluated in **UTC**. Extensions (`L`, `W`, `#`, `?`) are rejected, so a garbage cron can't pass publish and then silently never fire.
+
+`materialization.freshness` reads `window` and `fallback`. Any other key in it, `max` included, and
+any key in `materialization` other than `scope`, `schedule`, `freshness` and `queryMetadata`, is
+not read and not reported.
+
+> **Planned (freshness design v1).** A schedule no longer requires `scope: version`. A schedule
+> beside any window (the package default, or a window on any source, rollup or index) fails the
+> load, not only the publish. Any key under `materialization` other than `scope`, `schedule`,
+> `freshness` (with `window` and `fallback`) and the deprecated `queryMetadata` fails the load,
+> `freshness.max` with its own message pointing to the table's annotation. Under a schedule, a table built only from the package's stored tables is skipped when
+> none has new data. None of it is built; see [freshness §3](freshness.md#3-planned-freshness-design-v1).
 
 ## Build a materialization
 
@@ -1748,7 +1750,7 @@ An entry you send is validated, and one that does not fit the run is an **error*
 - **At create (a 400, before any work starts):** a `ledger` that is not an array, or an entry that names a table the run's instructions don't build, names one twice, belongs to a source that doesn't declare `refresh="incremental"`, or carries a `sourceEntityId` that is no longer the source's.
 - **The `sourceEntityId` rejection is the one you will meet in normal operation.** It is the publisher's content address for the source (`PersistSourcePlan.sourceEntityId`), so a publish or rollback that changes the source's SQL moves it, and the entry you stored — echoed faithfully — was measured under the old one. The 400 is synchronous and says what to do: delete the entry (the source seeds and reports a fresh one) or set `reseed`.
 - **Mid-run (a failed run, rare):** a mismatch only the compiled model reveals, such as a `watermark=` or `merge_key=` that moved without moving the SQL.
-- **A malformed entry is dropped, not refused:** not an object, a required field missing, empty or not a string, an unknown `strategy`, `mergeKeys` not an array of strings, an empty `storageDestinationName`, an unusable `physicalTableName`. It is dropped before the checks above, so it cannot trip one: the outcome is the same as deleting it. The publisher logs a warning naming the table and the defect, and that source seeds and reports a fresh entry, counted under the reason `ledger_entry_malformed` rather than `no_boundary` so a corrupted entry is told apart from a missing one; every other entry still applies. An entry you courier whole can only be malformed by corruption, and one corrupted entry should not stop every build of the package. A worker older than the release that made this change still answers a 400 for it.
+- **A malformed entry is dropped, not refused:** not an object, a required field missing, empty or not a string, an unknown `strategy`, `mergeKeys` not an array of strings, an unusable `physicalTableName`. It is dropped before the checks above, so it cannot trip one: the outcome is the same as deleting it. The publisher logs a warning naming the table and the defect, and that source seeds and reports a fresh entry, counted under the reason `ledger_entry_malformed` rather than `no_boundary` so a corrupted entry is told apart from a missing one; every other entry still applies. An entry you courier whole can only be malformed by corruption, and one corrupted entry should not stop every build of the package. A worker older than the release that made this change still answers a 400 for it.
 - **`reseed` bypasses all of it.** An entry for a source being reseeded is ignored, unvalidated — it is the documented recovery from the 400 above, so it cannot itself trip one.
 
 Facts about the _table_ are not input errors and still rebuild rather than fail, exactly as they do with a local ledger: an emptied or unreadable table, drifted columns, or an entry that lags where the table actually is (the half-open range is idempotent, so a delta from a stale-but-lagging boundary recomputes rows into themselves). `refresh` is how you watch all of this from outside: after you flip, the rate of `refresh: "full"` for unchanged sources should fall to about zero.
