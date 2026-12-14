@@ -12,6 +12,7 @@
  * a struct whose ID cannot be computed, a walk that reached its depth limit.
  */
 
+import { persistBuildIdOf } from "../../compile_facts";
 import {
    Explore,
    Model as MalloyModel,
@@ -59,7 +60,7 @@ export function buildIdOf(
          new Explore(modelDef, struct as never),
          model,
       );
-      id = persist.makeBuildId(digest, persist._compileSQL({}));
+      id = persistBuildIdOf(persist, digest);
    } catch {
       id = undefined;
    }

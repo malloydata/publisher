@@ -17,8 +17,8 @@ function errMessage(err: unknown): string {
  * Liberal by design: it also matches a missing schema or catalog, and
  * Snowflake's "does not exist or not authorized". A build's swap reads it as
  * "nothing there" only where being wrong makes a later rename fail, never a
- * table be dropped; the binding check reads a schema read's failure with it,
- * where nothing else can fail that way.
+ * table be dropped. The binding check, which refuses on what it reads, uses
+ * the strict {@link isTableAbsent} instead.
  */
 export function isTableNotFound(err: unknown): boolean {
    const code = (err as { code?: unknown } | null)?.code;
@@ -41,6 +41,108 @@ export function isTableNotFound(err: unknown): boolean {
 export function isDuckDBRelationMissing(err: unknown): boolean {
    return /\bdoes not exist\b/i.test(errMessage(err));
 }
+
+/**
+ * Whether a failed read of one table says that table, and only that table,
+ * is not there: the binding check's `load-table-missing` (docs/inputs.md,
+ * §4). Strict by design, since a refusal it starts sticks until a re-check:
+ * an error that names a schema, dataset, database or catalog, a permission
+ * or "not authorized" form (Snowflake's "does not exist or not authorized"
+ * at any level, which a revoked shared role answers too), a credential,
+ * extension, download or HTTP failure, or a failure of the connection as a
+ * whole ({@link isConnectionLevelFailure}) says nothing of the table and is
+ * false. What is left is each dialect's own missing-table form; DuckDB's is
+ * {@link isDuckDBRelationMissing}, which never reads "not found".
+ */
+export function isTableAbsent(message: string): boolean {
+   if (isConnectionLevelFailure(message)) return false;
+   if (NOT_ONE_TABLE.some((re) => re.test(message))) return false;
+   // The words below are read only outside the relation's own name, so a
+   // table named `user_credentials` or `downloads` still refuses.
+   const outside = withoutRelationNames(message);
+   if (NOT_ONE_TABLE_WORDS.some((re) => re.test(outside))) return false;
+   return (
+      isDuckDBRelationMissing(message) ||
+      isPostgresSchemaUnread(message) ||
+      TABLE_ABSENT.some((re) => re.test(message))
+   );
+}
+
+/**
+ * `message` with every relation name it quotes or qualifies taken out:
+ * quoted text ('…', "…", `…`), a qualified name (`a.b`, BigQuery's
+ * `p:d.t`), and the bare name after DuckDB's "with name", BigQuery's
+ * "Table", SQLite's "no such table:" and a schema read's "Error fetching
+ * schema for". A URL is not a name: {@link NOT_ONE_TABLE} reads its scheme
+ * in the whole message first.
+ */
+function withoutRelationNames(message: string): string {
+   return message
+      .replace(/'[^']*'|"[^"]*"|`[^`]*`/g, " ")
+      .replace(/\bwith name\s+\S+/gi, " ")
+      .replace(
+         /\b(Table|no such table:|Error fetching schema for)\s+\S+/gi,
+         " ",
+      )
+      .replace(/[\w$-]+(?:[.:][\w$-]+)+/g, " ");
+}
+
+/** Failures that say nothing of one table, whatever else they say. */
+const NOT_ONE_TABLE: readonly RegExp[] = [
+   // Snowflake answers a missing object and a revoked grant alike, at the
+   // table, schema and database level.
+   /not authori[sz]ed/i,
+   // A permission denied, at any level (a shared role's revoke).
+   /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|does not have (\w+ )?permission/i,
+   // A container of tables gone, not the table: BigQuery's dataset or
+   // project, DuckDB's schema or catalog, Postgres's schema, Trino's schema
+   // or catalog, MySQL's and SQL Server's database, Databricks's schema or
+   // catalog.
+   /Not found: (Dataset|Project)\b/i,
+   /\b(Schema|Catalog) with name\b/i,
+   /\bbecause (schema|catalog) "[^"]*" does not exist/i,
+   /\bschema "[^"]*" does not exist/i,
+   /\b(Schema|Catalog|Database) '[^']*' (does not exist|not found|cannot be found)/i,
+   /\bUnknown database\b/i,
+   /\b(SCHEMA_NOT_FOUND|CATALOG_NOT_FOUND|NO_SUCH_CATALOG_EXCEPTION|NO_SUCH_SCHEMA)\b/,
+   // Not a table at all: a column, or a function a `.sql()` calls.
+   /\bcolumn "[^"]*" does not exist/i,
+   /\bfunction .+ does not exist/i,
+   /\b(Scalar |Table |Aggregate |Pragma )?Function with name\b/i,
+   // A remote file's URL, whose scheme no relation name holds.
+   /\b(s3a?|gs|gcs|az|azure|abfss?|r2|hf|https?):\/\//i,
+];
+
+/**
+ * Words that say the failure is not one table's: a credential, an
+ * extension, a download, an attach (a DuckLake catalog), an HTTP answer, a
+ * refusal. Read outside the relation's name ({@link withoutRelationNames}).
+ */
+const NOT_ONE_TABLE_WORDS: readonly RegExp[] = [
+   /credential/i,
+   /\bextension\b/i,
+   /\bdownload/i,
+   /\b(attach|DuckLake)\b/i,
+   /\bHTTP\b/i,
+   /\b(unauthori[sz]ed|forbidden)\b/i,
+];
+
+/** Each dialect's own form of one table not being there. */
+const TABLE_ABSENT: readonly RegExp[] = [
+   // MySQL ("Table 'db.t' doesn't exist"), SQLite.
+   /\bdoesn't exist\b/i,
+   /\bno such table\b/i,
+   // BigQuery.
+   /\bNot found: Table\b/i,
+   // SQL Server: the server's error 208, and db-sqlserver's rewording of it
+   // ("Table dbo.t not found").
+   /\bInvalid object name\b/i,
+   /^(?:.*:\s*)?Table \S+ not found\.?$/im,
+   // Databricks.
+   /\bTABLE_OR_VIEW_NOT_FOUND\b/,
+   // A local file a DuckDB table path names (a remote one is excluded above).
+   /\bNo files found that match the pattern\b|\bNo such file or directory\b/i,
+];
 
 /**
  * Whether `message` is db-postgres's schema read finding no columns
