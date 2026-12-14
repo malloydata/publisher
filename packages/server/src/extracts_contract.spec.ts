@@ -217,15 +217,15 @@ describe("the extracts contract", () => {
             "one inherited from the model file or the package is ignored",
          );
          // freshness.max sits on the plan entry, beside its window, not in
-         // extract: the declaration owns it, for every kind, and a host's
-         // manifest may only tighten it (decided 2026-12-12).
+         // extract: the declaration alone decides it, for every kind, and no
+         // manifest changes it (decided 2026-12-13).
          const max =
             name === "v0"
                ? plan.properties?.freshnessMaxSeconds
                : schemas.Freshness.properties?.maxSeconds;
          expect(max?.type).toBe("integer");
          expect(flat(max?.description)).toContain(
-            "a host may tighten it, never loosen it",
+            "The declaration alone decides it",
          );
          if (name === "v1") {
             const entryFreshness = propertyOf(
@@ -234,15 +234,22 @@ describe("the extracts contract", () => {
             );
             expect(entryFreshness?.$ref).toBe(ref("Freshness"));
             expect(flat(entryFreshness?.description)).toContain(
-               "only tightens the declaration's `freshness.max=`",
+               "It never carries `maxSeconds`",
             );
          } else {
+            // A host sends no max, and the window and fallback it sent
+            // before 0.25.0 are ignored.
             expect(
-               flat(
-                  propertyOf(schemas.ManifestEntry, "freshnessMaxSeconds")
-                     ?.description,
-               ),
-            ).toContain("never a larger one");
+               propertyOf(schemas.ManifestEntry, "freshnessMaxSeconds"),
+            ).toBeUndefined();
+            for (const field of [
+               "freshnessWindowSeconds",
+               "freshnessFallback",
+            ]) {
+               const prop = propertyOf(schemas.ManifestEntry, field);
+               expect(prop?.deprecated).toBe(true);
+               expect(flat(prop?.description)).toContain("Ignored");
+            }
          }
          expect(plan.required ?? []).not.toContain("freshnessMaxSeconds");
          if (name === "v1") {

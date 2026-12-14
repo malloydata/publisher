@@ -40,12 +40,12 @@ retry on another replica, in 0.25.0. Stale stays separate: past the window and w
 the table serves, marked stale ([inputs §5](inputs.md#5-serving-and-refusal), "Expiry is a contract
 break"; [Appendix A](inputs.md#appendix-a-codes-and-warnings)).
 
-**The declaration owns the bound** (decided 2026-12-12, built in 0.25.0): `freshness.max` on each
-annotation's own declaration, never inherited, for every kind. A host may tighten it, never loosen
-it. With no `freshness.max`, the bound is twice the declared window (Decision 12), which a host's own window, wider or absent, never loosens. The fallback follows the same
-tighten-only rule: a declared `freshness.fallback="refuse"` can never be loosened by a host's
-manifest entry, which may still tighten a declared `live` to `refuse`; an extract resolves to
-`refuse`, fixed (decided 2026-12-12).
+**The declaration alone decides a table's freshness** (decided 2026-12-12, built in 0.25.0; host
+overrides removed 2026-12-13): its window, its fallback and its bound. `freshness.max` sits on each
+annotation's own declaration, never inherited, for every kind. With no `freshness.max`, the bound
+is twice the declared window (Decision 12). A build manifest carries a table's `dataAsOf` and
+nothing else about its freshness: a window, fallback or max a host still sends on an entry is
+ignored, neither obeyed nor refused. An extract resolves to `refuse`, fixed (decided 2026-12-12).
 
 ## 3. Today
 
@@ -67,7 +67,8 @@ Read the cited sections for the rules. In brief:
 - **What refreshes a table** ([materialization](materialization.md#freshness-a-window-and-a-fallback),
   "A standalone run rebuilds a table past its window"; [the standalone scheduler](materialization.md#the-standalone-scheduler)).
   Standalone, nothing rebuilds a table the moment its window passes: a run does, started on demand
-  or by the opt-in cron scheduler. Under a host, the host's manifest decides the freshness fields.
+  or by the opt-in cron scheduler. Under a host, the host decides when to build; the declaration
+  still decides the window, fallback and bound, and the host's manifest gives only `dataAsOf`.
 - **Extracts** ([extracts](extracts.md#the-build-plan)). `freshness.window` is only a signal that a
   refresh is due. `freshness.max` is the bound, read from the tag only (twice the window when it
   declares none); past it readers answer `409 SOURCE_REFUSED` with `load-table-expired` (§2's rule;

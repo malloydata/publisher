@@ -289,9 +289,8 @@ export class ManifestCommitter {
       // package's lock, after the load (see commit).
       finish: (served: Served) => Promise<void> = async () => {},
    ): Promise<void> {
-      // Bound with the freshness facts the run stamped from its tables'
-      // declarations (freshness_stamp.ts), as a host's manifest binds with
-      // the ones it stamps.
+      // Bound with each table's `dataAsOf`, which the run stamped
+      // (freshness_stamp.ts); the bind holds it to its declarations.
       const manifestEntries: FreshnessManifest = {};
       for (const [sourceEntityId, entry] of Object.entries(entries)) {
          // Only database entries: a storage entry here would substitute a
@@ -308,7 +307,12 @@ export class ManifestCommitter {
                // the served copy binds a v1 table with.
                ...boundSchemaOf(entry.schema),
                ...boundNativeSchemaOf(entry.nativeSchema),
-               ...freshnessFactsOf(entry),
+               // The age its declarations' freshness is measured from;
+               // the window, fallback and max are the declarations' alone,
+               // stamped at bind (binding_lifecycle.ts).
+               ...(entry.dataAsOf !== undefined
+                  ? { dataAsOf: entry.dataAsOf }
+                  : {}),
                // An incremental delta's late-row check, which the package
                // warning names (`incremental-late-rows`).
                ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
@@ -449,14 +453,9 @@ export class ManifestCommitter {
          const local = cached[sourceEntityId];
          if (!local) continue;
          // Local entry is the base; caller-supplied (defined) fields override it.
-         // Its freshness facts are left out: a standalone run stamped them,
-         // and on a host's run the host's facts are the only ones that hold.
-         const {
-            dataAsOf: _dataAsOf,
-            freshnessWindowSeconds: _window,
-            freshnessFallback: _fallback,
-            ...unstamped
-         } = local;
+         // Its anchor is left out: the run stamps its own, and the caller's
+         // reference supplies the carried table's.
+         const { dataAsOf: _dataAsOf, ...unstamped } = local;
          const merged: ManifestEntry = withoutForeignBuild(
             { ...unstamped },
             ref,
@@ -759,22 +758,4 @@ function withoutForeignBuild(
       delete out.nativeSchema;
    }
    return out;
-}
-
-/** An entry's freshness facts, each only when set (manifest_loader.ts reads the same). */
-function freshnessFactsOf(
-   entry: ManifestEntry,
-): Pick<
-   FreshnessManifest[string],
-   "dataAsOf" | "freshnessWindowSeconds" | "freshnessFallback"
-> {
-   return {
-      ...(entry.dataAsOf !== undefined ? { dataAsOf: entry.dataAsOf } : {}),
-      ...(entry.freshnessWindowSeconds !== undefined
-         ? { freshnessWindowSeconds: entry.freshnessWindowSeconds }
-         : {}),
-      ...(entry.freshnessFallback !== undefined
-         ? { freshnessFallback: entry.freshnessFallback }
-         : {}),
-   };
 }

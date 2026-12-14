@@ -6,7 +6,6 @@ import { describe, expect, it } from "bun:test";
 import type { FreshnessAwareManifestEntry } from "./types";
 import {
    declaredFreshnessFacts,
-   effectiveFreshnessMax,
    expiresAt,
    FRESHNESS_MAX_PROBLEM,
    freshnessBoundSeconds,
@@ -17,7 +16,7 @@ import {
    isFreshnessFallback,
    maxShorterThanWindow,
    refusesPastBound,
-   stampFreshnessMax,
+   withDeclaredFreshness,
 } from "./freshness";
 
 // A fixed "now" so age math is deterministic.
@@ -120,55 +119,65 @@ describe("freshnessOf", () => {
    });
 });
 
-describe("effectiveFreshnessMax: the declaration owns the bound", () => {
-   it("takes the declaration's max, and a host's only to tighten it", () => {
-      expect(effectiveFreshnessMax(3600, undefined, 600)).toBe(3600);
-      expect(effectiveFreshnessMax(3600, 1800, 600)).toBe(1800);
-      // A looser host value is clamped to the declaration's.
-      expect(effectiveFreshnessMax(3600, 9000, 600)).toBe(3600);
-   });
-
-   it("with no declared max, clamps a host's value to the default bound", () => {
-      expect(effectiveFreshnessMax(undefined, 900, 600)).toBe(900);
-      expect(effectiveFreshnessMax(undefined, 5000, 600)).toBe(1200);
-      expect(effectiveFreshnessMax(undefined, undefined, 600)).toBeUndefined();
-   });
-
-   it("with no declared max, holds the bound to twice the declared window, never a host's wider one", () => {
-      const wide: {
-         freshnessWindowSeconds?: number;
-         freshnessMaxSeconds?: number;
-      } = { freshnessWindowSeconds: 86_400 };
-      expect(stampFreshnessMax(wide, undefined, 3600)).toEqual({
-         freshnessWindowSeconds: 86_400,
-         freshnessMaxSeconds: 7200,
-      });
-      const none: { freshnessMaxSeconds?: number } = {};
-      expect(stampFreshnessMax(none, undefined, 3600)).toEqual({
-         freshnessMaxSeconds: 7200,
-      });
-      // A host's tighter window stands, its own default bound.
-      const tighter = { freshnessWindowSeconds: 600 };
-      expect(stampFreshnessMax(tighter, undefined, 3600)).toBe(tighter);
-      // A host's max is clamped to twice the declared window.
+describe("withDeclaredFreshness: the declaration alone decides", () => {
+   it("replaces every fact an entry carried with the declared ones", () => {
+      // A host's wider window, looser max and live fallback are not read.
       expect(
-         stampFreshnessMax(
-            { freshnessWindowSeconds: 86_400, freshnessMaxSeconds: 86_400 },
-            undefined,
-            3600,
-         ).freshnessMaxSeconds,
-      ).toBe(7200);
-   });
-
-   it("stamps the effective max on an entry, one rule for every kind", () => {
-      expect(
-         stampFreshnessMax(
-            { freshnessWindowSeconds: 600, freshnessMaxSeconds: 9000 },
-            3600,
+         withDeclaredFreshness(
+            {
+               tableName: "t",
+               freshnessWindowSeconds: 86_400,
+               freshnessMaxSeconds: 999_999,
+               freshnessFallback: "live",
+            } as FreshnessAwareManifestEntry,
+            {
+               freshnessWindowSeconds: 3600,
+               freshnessFallback: "refuse",
+            },
          ),
-      ).toEqual({ freshnessWindowSeconds: 600, freshnessMaxSeconds: 3600 });
-      const plain = { freshnessWindowSeconds: 600 };
-      expect(stampFreshnessMax(plain, undefined)).toBe(plain);
+      ).toEqual({
+         tableName: "t",
+         freshnessWindowSeconds: 3600,
+         freshnessFallback: "refuse",
+      });
+      // Nor a tighter one: the bound is twice the declared window.
+      const held = withDeclaredFreshness(
+         {
+            tableName: "t",
+            freshnessWindowSeconds: 60,
+            freshnessMaxSeconds: 60,
+         } as FreshnessAwareManifestEntry,
+         { freshnessWindowSeconds: 3600 },
+      );
+      expect(held).toEqual({ tableName: "t", freshnessWindowSeconds: 3600 });
+      expect(freshnessBoundSeconds(held)).toBe(7200);
+   });
+
+   it("leaves a table whose declarations give nothing un-gated", () => {
+      expect(
+         withDeclaredFreshness(
+            {
+               tableName: "t",
+               freshnessWindowSeconds: 600,
+               freshnessFallback: "refuse",
+            } as FreshnessAwareManifestEntry,
+            undefined,
+         ),
+      ).toEqual({ tableName: "t" });
+   });
+
+   it("keeps a declared max, and the same object when nothing changes", () => {
+      const declared = {
+         freshnessWindowSeconds: 600,
+         freshnessMaxSeconds: 3600,
+      };
+      const plain: FreshnessAwareManifestEntry = { tableName: "t" };
+      expect(withDeclaredFreshness(plain, declared)).toEqual({
+         tableName: "t",
+         ...declared,
+      });
+      const already = { tableName: "t", ...declared };
+      expect(withDeclaredFreshness(already, declared)).toBe(already);
    });
 });
 

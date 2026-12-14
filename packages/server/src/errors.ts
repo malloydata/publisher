@@ -197,6 +197,11 @@ export type ErrorReason =
    // source, a table named twice, a ledger entry that does not fit); the
    // message says which. Retrying unchanged fails the same way.
    | "BUILD_INSTRUCTIONS_INVALID"
+   // 400: a `contractLocation` a request named (a placement, a manifest
+   // bind, a reload) holds no contract, or one that cannot be read: nothing
+   // is there, it is over the size limit, or it is not a contract. A host
+   // starts recovery on it: clear its record, capture again, send again.
+   | "CONTRACT_UNREADABLE"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
    // database's own table of that name is not the extract. Not retried.
@@ -1028,6 +1033,19 @@ export class DuckDBQueryCrashedError extends BadRequestError {
 export class BuildInstructionsInvalidError extends BadRequestError {
    override get kind(): "build_instructions_invalid" {
       return "build_instructions_invalid";
+   }
+}
+
+/**
+ * A `contractLocation` that holds no contract, or one that cannot be read
+ * (docs/inputs.md, §2): nothing is at it, it is over the size limit, or what
+ * is there is not a contract. 400 with `reason: CONTRACT_UNREADABLE`; the
+ * message says which. A malformed location, or one outside the allowed
+ * roots, is a plain 400.
+ */
+export class ContractLocationUnreadableError extends BadRequestError {
+   override get kind(): "contract_unreadable" {
+      return "contract_unreadable";
    }
 }
 
@@ -2745,7 +2763,9 @@ export class SourceRefusedError extends Error {
 /**
  * A strict publish refused because its inputs fail their binding check
  * (docs/inputs.md, §4): 424 `INPUTS_REFUSED`, with every finding. The package
- * text is fine; what it reads is not. Nothing is published.
+ * text is fine; what it reads is not. Nothing is published. A capture load
+ * whose findings refused its capture (`load-input-type-unchecked`) answers
+ * the same, with those findings: nothing is captured.
  */
 export class InputsRefusedError extends Error {
    get kind(): "inputs_refused" {
@@ -2755,12 +2775,15 @@ export class InputsRefusedError extends Error {
    constructor(
       /** Every finding of the load, in the caller's form. */
       readonly findings: readonly LoadFinding[],
+      /** A capture load's own wording: its findings refused the capture. */
+      readonly wording?: { message: string; suggestions: readonly string[] },
    ) {
       const errors = findings.filter((f) => f.severity === "error");
       super(
-         `The version's inputs fail their binding check (${errors.length} ${errors.length === 1 ? "error" : "errors"}): ${errors
-            .map((f) => f.message)
-            .join(" ")} Fix the tables it reads, or publish without strict.`,
+         wording?.message ??
+            `The version's inputs fail their binding check (${errors.length} ${errors.length === 1 ? "error" : "errors"}): ${errors
+               .map((f) => f.message)
+               .join(" ")} Fix the tables it reads, or publish without strict.`,
       );
       this.name = "InputsRefusedError";
    }
@@ -3512,6 +3535,7 @@ type BadRequestKind =
    | "bad_request"
    | "table_ownership"
    | "build_instructions_invalid"
+   | "contract_unreadable"
    | "extract_target_refused"
    | "extract_refinement_refused"
    | "extract_timezone_refused"
@@ -3556,6 +3580,7 @@ interface ErrorByKind {
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
+   contract_unreadable: ContractLocationUnreadableError;
    extract_target_refused: ExtractTargetRefusedError;
    extract_refinement_refused: ExtractRefinementRefusedError;
    extract_timezone_refused: ExtractTimezoneRefusedError;
@@ -3686,6 +3711,7 @@ const ERROR_CLASSES: {
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
+   contract_unreadable: ContractLocationUnreadableError,
    extract_target_refused: ExtractTargetRefusedError,
    extract_refinement_refused: ExtractRefinementRefusedError,
    extract_timezone_refused: ExtractTimezoneRefusedError,
@@ -4013,6 +4039,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is not transient. The request's build instructions or body fail the same way until they change; the message names what is wrong.",
+         ],
+      },
+   },
+   contract_unreadable: {
+      status: 400,
+      reason: "CONTRACT_UNREADABLE",
+      // Raised by a host's route, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
+            "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns.",
          ],
       },
    },
@@ -4563,10 +4602,11 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       inputFindings: (error) => [...error.findings],
       mcp: {
          advice: "fixed",
-         suggestions: [
-            "The package text compiles; the tables it reads do not match what it needs. The findings say which.",
-            "Fix those tables, or publish without strict to accept the version with those sources refused.",
-         ],
+         suggestions: (error) =>
+            error.wording?.suggestions ?? [
+               "The package text compiles; the tables it reads do not match what it needs. The findings say which.",
+               "Fix those tables, or publish without strict to accept the version with those sources refused.",
+            ],
       },
    },
    inputs_generation_stale: {
