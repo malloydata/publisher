@@ -1361,6 +1361,7 @@ export function validateInstructions(
          refresh: string | null;
          reseed: boolean;
          physicalTableName: string;
+         connectionName: string;
       }
    >();
    for (const instruction of instructions) {
@@ -1376,6 +1377,7 @@ export function validateInstructions(
             refresh: planSource.refresh ?? null,
             reseed: runReseed || instruction.reseed === true,
             physicalTableName: instruction.physicalTableName,
+            connectionName: planSource.connectionName,
          },
       );
    }
@@ -1416,6 +1418,7 @@ export function validateInstructions(
                ? {
                     reseeds: {
                        physicalTableName: renamed.physicalTableName,
+                       connectionName: renamed.connectionName,
                        reasonCode: "table_renamed" as const,
                     },
                  }
@@ -1443,6 +1446,7 @@ export function validateInstructions(
                "or rollback that changed the source",
             reseeds: {
                physicalTableName: target.physicalTableName,
+               connectionName: target.connectionName,
                reasonCode: "lineage_changed",
             },
          });
@@ -1465,6 +1469,7 @@ export interface StaleLedgerEntry {
    defect: string;
    reseeds?: {
       physicalTableName: string;
+      connectionName: string;
       reasonCode: "lineage_changed" | "table_renamed";
    };
 }

@@ -1204,6 +1204,7 @@ export class MaterializationService {
                if (reseeds) {
                   malformedLedger.push({
                      physicalTableName: reseeds.physicalTableName,
+                     connectionName: reseeds.connectionName,
                      defect,
                      reasonCode: reseeds.reasonCode,
                   });

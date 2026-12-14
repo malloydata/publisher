@@ -715,6 +715,7 @@ describe("MaterializationService", () => {
             expect(run.malformedLedger).toEqual([
                {
                   physicalTableName: '"orders_v1"',
+                  connectionName: "duckdb",
                   defect: expect.stringContaining("do not build"),
                   reasonCode: "table_renamed",
                },
@@ -736,6 +737,7 @@ describe("MaterializationService", () => {
             expect(run.malformedLedger).toEqual([
                {
                   physicalTableName: '"orders_v1"',
+                  connectionName: "duckdb",
                   defect: expect.stringContaining("different definition"),
                   reasonCode: "lineage_changed",
                },

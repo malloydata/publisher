@@ -65,6 +65,12 @@ export type LedgerEntry = components["schemas"]["LedgerEntry"];
  */
 export interface MalformedLedgerEntry {
    physicalTableName: string;
+   /**
+    * The connection of the table whose source seeds, for a stale entry: a
+    * table of the same name on another connection keeps its own reason.
+    * Absent for a malformed entry, whose connection may be unreadable.
+    */
+   connectionName?: string;
    defect: string;
    /** Set for a stale entry; a malformed one seeds under `ledger_entry_malformed`. */
    reasonCode?: "lineage_changed" | "table_renamed";

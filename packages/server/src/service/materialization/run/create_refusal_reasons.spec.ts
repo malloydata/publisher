@@ -251,6 +251,7 @@ describe("a stale ledger entry is dropped, never a 400", () => {
       );
       expect(moved.stale[0].reseeds).toEqual({
          physicalTableName: "daily_t",
+         connectionName: "duckdb",
          reasonCode: "lineage_changed",
       });
       // The same definition's entry, for the table it built before.
@@ -262,6 +263,7 @@ describe("a stale ledger entry is dropped, never a 400", () => {
       );
       expect(renamed.stale[0].reseeds).toEqual({
          physicalTableName: "daily_t",
+         connectionName: "duckdb",
          reasonCode: "table_renamed",
       });
       expect(renamed.ledger).toEqual([]);

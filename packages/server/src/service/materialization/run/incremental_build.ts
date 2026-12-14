@@ -464,9 +464,19 @@ export async function planSourceRefresh(params: {
       // exists. No entry means the ordinary `no_boundary` seed, unless the
       // caller sent one the controller dropped as malformed.
       ledgerEntry = context.callerLedger.get(recordedTableKey(lineage)) ?? null;
-      const dropped = context.malformedCallerLedger?.get(
-         lineage.physicalTableName,
-      );
+      // A stale entry's reason holds for its own connection's table; a
+      // malformed entry's, whose connection may be unreadable, for the
+      // table on any.
+      const dropped =
+         context.malformedCallerLedger?.get(
+            droppedEntryKey(
+               lineage.connectionName ?? "",
+               lineage.physicalTableName,
+            ),
+         ) ??
+         context.malformedCallerLedger?.get(
+            droppedEntryKey(undefined, lineage.physicalTableName),
+         );
       if (ledgerEntry === null && dropped !== undefined && !forceRefresh) {
          return dropped.reasonCode
             ? {
@@ -1571,17 +1581,7 @@ export function incrementalRunContext(
          ? { callerLedger: indexCallerLedger(ledger) }
          : {}),
       ...(ledger !== undefined && malformedLedger?.length
-         ? {
-              malformedCallerLedger: new Map(
-                 malformedLedger.map((m) => [
-                    m.physicalTableName,
-                    {
-                       defect: m.defect,
-                       ...(m.reasonCode ? { reasonCode: m.reasonCode } : {}),
-                    },
-                 ]),
-              ),
-           }
+         ? { malformedCallerLedger: indexDroppedLedger(malformedLedger) }
          : {}),
    };
 }
@@ -1711,4 +1711,34 @@ export async function refreshOneSourceIncrementally(params: {
       schema,
       ...(nativeSchema?.length ? { nativeSchema } : {}),
    };
+}
+
+/**
+ * The ledger entries a create dropped, as a run reads them
+ * ({@link IncrementalRunContext.malformedCallerLedger}).
+ */
+export function indexDroppedLedger(
+   dropped: readonly MalformedLedgerEntry[],
+): NonNullable<IncrementalRunContext["malformedCallerLedger"]> {
+   return new Map(
+      dropped.map((m) => [
+         droppedEntryKey(m.connectionName, m.physicalTableName),
+         {
+            defect: m.defect,
+            ...(m.reasonCode ? { reasonCode: m.reasonCode } : {}),
+         },
+      ]),
+   );
+}
+
+/**
+ * A dropped ledger entry's key: its connection and table, or the table
+ * alone (`connectionName` undefined) for an entry whose connection is not
+ * known.
+ */
+function droppedEntryKey(
+   connectionName: string | undefined,
+   physicalTableName: string,
+): string {
+   return JSON.stringify([connectionName ?? null, physicalTableName]);
 }
