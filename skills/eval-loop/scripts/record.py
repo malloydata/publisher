@@ -519,6 +519,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # ledger.dataset_sha) or a latency replay's workload file, hashed.
         ("set_sha", "varchar", V), ("workload_sha", "varchar", V), ("retrieval_mode", "varchar", V),
         ("started_at", "timestamp", V), ("status", "varchar", V),
+        # The workload file a latency replay ran (R measure --workload, else
+        # the set's own), as R was given it: a confirm after a resume replays
+        # the workload its base replayed. A path on the machine that measured.
+        ("workload_path", "varchar", V),
         # Which questions it answered (SELECTIONS; empty on an old row: all),
         # and how they were chosen, as JSON: the selection asked for
         # (`requested`), why it fell back (`reason`, FALLBACK_LABEL), the
@@ -3394,6 +3398,14 @@ def resume(a) -> int:
         or set_target(a.set_dir)
     if not target:
         raise Refused(f"cannot tell the target of {wf}.", "pass --target <target>")
+    # Every decision is written by one function now (boxes/store.Store.write_decision), and a resume reads
+    # what that writer stores: the rule that decided, its version, the round, an undecided confirm check.
+    # convert_record.py is the only reader of the older shape.
+    old = [d for d in R.get("decision") or [] if not d.get("decision_id") or not d.get("lost_json")]
+    if old:
+        raise Refused(f"{len(old)} decision row(s) of {wf} in {rows_dir} were written before every decision had "
+                      f"one writer: they hold no decision id, or no rule version, words and lost items of their own.",
+                      f"convert the folder once, then resume again: python3 {HERE / 'convert_record.py'} {rows_dir}")
     wfrow = (R["workflow"] or [{}])[-1]
     st = State()
     st.path = a.out / "state.json"
@@ -3780,7 +3792,8 @@ def rebuild_replays(st: State, R: dict[str, list[dict]], events: dict[str, dict[
     run keeps (measure_latency: each complete baseline replay, and a kept candidate's confirm replay
     starts the list again), in the order R numbered them; for each candidate, the replays that measure
     its noise (the ones before its base, base_pair); its confirm replay; and what its events say of its
-    dry run and pull request. A baseline replayed beside a confirm is no base."""
+    dry run and pull request; and the workload file each replay ran (`workload_path`), so a confirm
+    replays the workload its base replayed. A baseline replayed beside a confirm is no base."""
     beside = {r["run_id"] for r in R["candidate_run"] if r.get("role") == "beside_confirm"}
     number = lambda run: int(run.rsplit("-", 1)[1]) if run.rsplit("-", 1)[-1].isdigit() else 0  # noqa: E731
     by_id = {c["id"]: c for c in st.cands().values()}
@@ -3807,6 +3820,10 @@ def rebuild_replays(st: State, R: dict[str, list[dict]], events: dict[str, dict[
                     stood[run] = list(base)
     if base:
         st.update(base_replays=base, baseline_replay=base[-1], base_n=base_n)
+    # The workload file each replay ran: a confirm replays the one its base replayed (measure_latency).
+    ran = {r["run_id"]: r["workload_path"] for r in lat if r.get("workload_path")}
+    if ran:
+        st["replay_workloads"] = {**(st.get("replay_workloads") or {}), **ran}
     if confirm_n:
         st["confirm_n"] = confirm_n
     if R.get("option"):
@@ -3817,6 +3834,8 @@ def rebuild_replays(st: State, R: dict[str, list[dict]], events: dict[str, dict[
             continue
         if c.get("baseline") in stood:
             c["noise_runs"] = stood[c["baseline"]][:-1]
+        if ran.get(c.get("baseline") or ""):
+            c["workload"] = ran[c["baseline"]]
         ev = events.get(c["id"], {})
         if (ev.get("predicted") or {}).get("dry_run"):
             c["dry_run"] = ev["predicted"]["dry_run"]
@@ -5115,7 +5134,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
                        cand: int | None, cid: str, check_n: int | None = None, side: str = "",
                        slice_: str | None = None, rerun: int | None = None, selection: str = "",
                        params: dict | None = None, link_role: str | None = None,
-                       base: str | None = None) -> dict:
+                       base: str | None = None, workload: str | None = None) -> dict:
     """The measurement's rows. `link_role` is the role its candidate_run row
     takes when it differs from the measurement's: `confirm` for the confirm
     check of the kept edits, a draft measured as the newest kept candidate.
@@ -5133,6 +5152,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "draft": role == "candidate", "content_hash": pv.get("contentHash") or meta.get("packageSha"),
         "set_sha": meta.get("datasetSha") if kind == "quality" else None,
         "workload_sha": meta.get("workloadSha") if kind == "latency" else None,
+        "workload_path": workload if kind == "latency" else None,
         "retrieval_mode": meta.get("retrievalMode"),
         "started_at": meta.get("started"), "status": meta.get("status"), "rerun": rerun,
         "selection": selection if kind == "quality" else "",
@@ -7661,12 +7681,16 @@ def proxy_guard(a, role: str) -> None:
 
 def stored_pin(a, cid: str) -> dict:
     """What the record holds of a candidate this state does not know (one an earlier workflow run opened,
-    confirmed after a resume): its baseline replay, from its `candidate_run` rows. The replays that
-    measured its noise and the workload its base replayed were kept in the state alone: the confirm is
-    compared with the baseline and the set's own workload, and its noise is measured from that base."""
+    confirmed after a resume): its baseline replay, from its `candidate_run` rows, and the workload file
+    that replay ran, from its measurement row. The replays that measured its noise were kept in the state
+    alone: its noise is measured from that base."""
     base = [r["run_id"] for r in stored_rows(a, "candidate_run")
             if r.get("candidate_id") == cid and r.get("role") == "baseline"]
-    return {"baseline": base[0]} if base else {}
+    if not base:
+        return {}
+    ran = next((r.get("workload_path") for r in stored_rows(a, "measurement")
+                if r.get("run_id") == base[0] and r.get("workload_path")), None)
+    return {"baseline": base[0], **({"workload": ran} if ran else {})}
 
 
 def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
@@ -7682,8 +7706,14 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                       "R measure --confirm <candidate> --candidate-package <test package>")
     mine = st.cands().get(str(cand)) if role == "confirm" and cid.startswith(st.wf + "_c") else None
     pinned = (mine or st.get("known", {}).get(cid) or stored_pin(a, cid)) if role == "confirm" else {}
-    # A confirm replays the workload its base replayed, unless one is named.
-    workload = a.workload or pinned.get("workload") or a.set_dir / "workload.jsonl"
+    # A confirm replays the workload its base replayed, unless one is named. The record holds that file's
+    # path on the machine that measured the base: when it is not here, R says so and names the fix.
+    was = pinned.get("workload")
+    if not a.workload and was and not pathlib.Path(was).is_file():
+        raise Refused(f"{cid}'s base replayed the workload {was}, which is not on this machine, so its confirm "
+                      f"would replay other queries than its base.",
+                      f"R measure --confirm {cid} --workload <that file here>")
+    workload = a.workload or was or a.set_dir / "workload.jsonl"
     if not pathlib.Path(workload).is_file():
         raise Refused(f"there is no workload at {workload}, so a latency replay has no query to time.",
                       'write it from the logs (workload_from_logs.py, workflows/measure-latency.md "The workload"), '
@@ -7751,7 +7781,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         st.save()
         return rc or 1
     base_name = pathlib.Path(base).name if base else None
-    sc = record_measurement(a, st, run, seq, "latency", role, cand, cid, base=base_name)["scorecard"]
+    sc = record_measurement(a, st, run, seq, "latency", role, cand, cid, base=base_name,
+                            workload=str(workload))["scorecard"]
     # The confirm's Comparison is stored whatever the run's status: the app
     # shows each query before and with the candidate.
     beside_pkg = bool(getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None))

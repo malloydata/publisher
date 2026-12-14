@@ -376,9 +376,12 @@ def remade_decision(r: dict, ctx: dict) -> dict | None:
                                       extra=keep_answer.extra_rules(got))
             rule = {**rule, "version": int(got.get("ruleVersion") or rule["version"])}
             d = decide.decide(c, rule, aims, r.get("candidate_id") or "", at=r.get("at") or "", keep=got)
-            if (d.result, decide.reason_code(d)) == (r.get("result"), r.get("reason")) \
-                    and c.id == (r.get("comparison_id") or c.id):
-                return {"decision_id": d.id, "comparison_id": c.id, "rule_json": json.dumps(d.rule, sort_keys=True),
+            # An older kept row stored no reason code: it agrees on its result, and takes the Decision's.
+            agrees = (d.result, decide.reason_code(d)) == (r.get("result"), r.get("reason")) or (
+                not r.get("reason") and d.result == r.get("result") == "kept")
+            if agrees and c.id == (r.get("comparison_id") or c.id):
+                return {"reason": decide.reason_code(d),
+                        "decision_id": d.id, "comparison_id": c.id, "rule_json": json.dumps(d.rule, sort_keys=True),
                         "conditions_json": json.dumps(d.conditions, sort_keys=True),
                         "aims_json": json.dumps(d.aims, sort_keys=True), "lost_json": json.dumps(d.lost),
                         "rule_version": rule["version"], "detail": d.reason}

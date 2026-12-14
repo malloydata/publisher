@@ -251,6 +251,77 @@ class Convert(unittest.TestCase):
         self.assertEqual([r["harness_dirty"] for r in rows(store, "workflow")], ["true"])
 
 
+class OneWriterShape(unittest.TestCase):
+    """A decision row written before every decision had one writer gets that writer's shape, and nothing
+    the row did not hold is guessed."""
+
+    def test_a_row_the_boxes_wrote_moves_the_rule_s_words_to_detail(self):
+        old = {"candidate_id": "w_c1", "round": "1", "rule": "search_check_keep", "instrument": "search",
+               "result": "dropped", "reason": "no_question_moved_down", "regressions": "q1,q2",
+               "explanation": "dropped: 2 question(s) moved down the ladder", "decision_id": "dc-1",
+               "comparison_id": "cp-1", "conditions_json": "[]", "aims_json": "[]",
+               "rule_json": json.dumps({"name": "search_check_keep", "version": 2, "conditions": []})}
+        got = convert_record.one_writer_shape(dict(old), {})
+        self.assertEqual((got["detail"], got["explanation"], got["rule_version"], json.loads(got["lost_json"])),
+                         ("dropped: 2 question(s) moved down the ladder", "", 2, ["q1", "q2"]))
+        self.assertEqual((got["decision_id"], got["rule"]), ("dc-1", "search_check_keep"))
+        # Already in the writer's shape: left as it is, so a second run changes nothing.
+        self.assertEqual(convert_record.one_writer_shape(dict(got), {}), got)
+
+    def test_an_r_decide_row_with_no_reading_beside_it_gets_an_id_and_says_what_is_not_known(self):
+        old = {"workflow_run_id": "w", "candidate_id": "w_c1", "round": "0", "at": "2026-12-01T00:00:00Z",
+               "rule": "dev_pass_rate_rises", "instrument": "answer", "result": "kept", "reason": "keep_rule_held",
+               "explanation": "the conductor's own reason", "decision_id": "", "comparison_id": "cp-1"}
+        with tempfile.TemporaryDirectory() as d:
+            got = convert_record.one_writer_shape(dict(old), {"accept_dir": pathlib.Path(d)})
+            again = convert_record.one_writer_shape(dict(old), {"accept_dir": pathlib.Path(d)})
+        self.assertEqual(got["rule"], "answer_run_keep")
+        self.assertTrue(got["decision_id"].startswith("dc-"))
+        self.assertEqual(got["decision_id"], again["decision_id"])
+        self.assertEqual((got["conditions_json"], got["aims_json"], got["lost_json"], got["rule_version"]),
+                         ("[]", "[]", "[]", ""))
+        self.assertEqual(got["detail"], convert_record.CONVERTED_DETAIL)
+        self.assertTrue(json.loads(got["rule_json"])["converted"])
+        # What the row held is kept as it was: the result, the reason, the written reason, the Comparison.
+        self.assertEqual({k: got[k] for k in ("result", "reason", "explanation", "comparison_id")},
+                         {k: old[k] for k in ("result", "reason", "explanation", "comparison_id")})
+
+    def test_an_r_decide_row_is_made_again_from_the_reading_r_kept_beside_it(self):
+        # R kept accept's result for each decision (<out>/accept/<candidate>_<round>.json), with the
+        # Comparison it read. Where it gives the result and reason the row stored, the row is the Decision.
+        import accept
+        import config
+        from boxes import answer_fixtures as F, decide, keep_answer, values
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        set_dir = F.write_set(root)
+        base = {"fix": "no_match", "fix2": "no_match", "keep": "match", "held": "match"}
+        runs = {k: [F.finish(F.make_run(root / "w" / "runs" / f"{k}{i}", v), set_dir, f"m-{k}") for i in range(5)]
+                for k, v in (("b", base), ("c", {q: "match" for q in base}))}
+        with contextlib.redirect_stdout(io.StringIO()):
+            r = accept.check(config.load(set_dir), runs["b"], runs["c"], ["fix", "fix2"], None)
+        (root / "accept").mkdir()
+        (root / "accept" / "w_c1_0.json").write_text(json.dumps(r))
+        c = values.Comparison(**r["comparison"])
+        old = {"workflow_run_id": "w", "candidate_id": "w_c1", "round": "0", "at": "2026-12-01T00:00:00Z",
+               "rule": "dev_pass_rate_rises", "instrument": "answer", "result": "kept", "reason": "keep_rule_held",
+               "explanation": "", "decision_id": "", "comparison_id": c.id}
+        got = convert_record.one_writer_shape(dict(old), {"accept_dir": root / "accept"})
+        want = decide.decide(c, decide.answer_rule(), ["fix", "fix2"], "w_c1", at=old["at"], keep=r)
+        self.assertEqual((got["decision_id"], got["rule_version"], got["detail"]),
+                         (want.id, keep_answer.KEEP_RULE_VERSION, want.reason))
+        self.assertEqual([x["name"] for x in json.loads(got["conditions_json"])], [x["name"] for x in want.conditions])
+        self.assertEqual(json.loads(got["aims_json"]), ["fix", "fix2"])
+        # An older kept row stored no reason code: it agrees on its result, and takes the Decision's reason.
+        bare = convert_record.one_writer_shape({**old, "reason": ""}, {"accept_dir": root / "accept"})
+        self.assertEqual((bare["decision_id"], bare["reason"]), (want.id, "keep_rule_held"))
+        # A row that says something the reading does not (it had an earlier edit's flip, or edits kept at
+        # search beneath it): not made again, and it says its conditions are not known.
+        other = convert_record.one_writer_shape({**old, "result": "dropped", "reason": "lost_with_search_edits"},
+                                                {"accept_dir": root / "accept"})
+        self.assertEqual((other["conditions_json"], other["detail"]), ("[]", convert_record.CONVERTED_DETAIL))
+
+
 class ConvertPins(unittest.TestCase):
     def test_an_old_run_gets_no_pin_made_for_it(self):
         """What a run pinned when it began was never stored by an old record, and is not made up here."""

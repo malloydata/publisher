@@ -4526,13 +4526,25 @@ class SelectionTest(SelectionBase):
         self.fake.accept_extra = {"heldOutShort": {"s07": 1}}
         self.serving()
         before = len(self.runs())
+        decided_at = record.utcnow() + datetime.timedelta(hours=2)  # R decide runs after the check's runs started
+        record.utcnow = lambda: decided_at
         self.R("decide")
         labels = [f"q-{wf}-k3r1b1", f"q-{wf}-k3r2b1"]
         cf = self.state()["confirm"]
         self.assertEqual((cf["decided"], cf["rounds"], cf["reruns"]), (None, 2, labels))
+        left = cf["undecided"]
+        said = self.R("show")[1]
+        self.assertIn("are not confirmed: confirm check 3 is undecided", said)
         self.resume()
         cf = self.state()["confirm"]
         self.assertEqual((cf["check"], cf["decided"], cf["rounds"], cf["reruns"]), (3, None, 2, labels))
+        # The undecided check is a stored decision (one for each kept edit), so the resume reads it and
+        # R show says "not confirmed" at once, before R decide runs again.
+        self.assertEqual(cf.get("undecided"), left)
+        self.assertEqual(self.R("show")[1], said)
+        stored = [d for d in self.rows("opt_decision__") if d["rule"] == "confirm_check"]
+        self.assertEqual({(d["candidate_id"], d["result"], d["reason"]) for d in stored},
+                         {(f"{wf}_c1", "undecided", "held_out_short")})
         # Deciding again reads both reruns beside the baseline check, and runs nothing more.
         self.R("decide")
         self.assertEqual(len(self.runs()), before + 2)
@@ -5510,6 +5522,32 @@ class LatencyTest(Base):
         (self.set / "workload.jsonl").unlink()
         _, call = self.noisy_confirm({0: {"served_by": {"kind": "materialized"}}}, workload=team)
         self.assertEqual(call[call.index("--queries") + 1], str(team))
+
+    def test_a_confirm_after_a_resume_replays_the_workload_its_base_replayed(self):
+        # Round 2's "not kept": the workload file a base replayed was in the state alone. The record held
+        # its hash, so a confirm after a resume replayed the set's own workload, or found none.
+        team = self.tmp / "team.jsonl"
+        team.write_text((self.set / "workload.jsonl").read_text())
+        (self.set / "workload.jsonl").unlink()
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.R("measure", "--workload", str(team)), self.R("measure", "--workload", str(team))
+        self.options("o1")
+        self.R("candidate", "--option", "o1", "--title", "t")
+        self.assertEqual({m["workload_path"] for m in self.rows("opt_measurement__") if m["kind"] == "latency"},
+                         {str(team)})
+        before = self.resume()
+        after = self.state()
+        self.assertEqual(after["candidates"]["1"]["workload"], before["candidates"]["1"]["workload"])
+        self.assertEqual(after["replay_workloads"], before["replay_workloads"])
+        self.fake.replay_extra = {0: {"served_by": {"kind": "materialized"}, "served_from": ["storage"],
+                                      "median_ms": 4.0}}
+        self.R("measure", "--confirm", f"{wf}_c1")
+        call = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-1]
+        self.assertEqual(call[call.index("--queries") + 1], str(team))
+        # The file is a path on the machine that measured: when it is not here, R says so and names the fix.
+        team.unlink()
+        self.assertIn("--workload <that file here>", self.refused("measure", "--confirm", f"{wf}_c1"))
 
     def test_a_kept_candidate_is_the_next_base_and_needs_one_more_replay(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -11106,6 +11144,29 @@ class OneDecisionWriterTest(Base):
         back = st.decision(d["decision_id"])
         self.assertEqual((back.id, back.result, decide_box.reason_code(back)),
                          (d["decision_id"], "kept", "keep_rule_held"))
+
+    def test_a_resume_refuses_a_record_written_before_the_one_writer_and_says_to_convert_it(self):
+        # convert_record.py is the only reader of the older shape: a resume reads what the writer stores.
+        wf, d = self.kept()
+        f = next(x for x in self.out.glob("opt_decision__*.csv") if d["decision_id"] in x.read_text())
+        rows = list(csv.DictReader(f.open()))
+        with f.open("w", newline="") as h:
+            w = csv.DictWriter(h, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows({**r, "decision_id": "", "lost_json": "", "rule_json": ""} for r in rows)
+        (self.out / "state.json").unlink()
+        with self.assertRaises(SystemExit) as e:
+            self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        self.assertIn("written before every decision had one writer", str(e.exception))
+        self.assertIn("convert_record.py", str(e.exception))
+
+    def test_a_resume_reads_the_rule_version_from_the_decision(self):
+        # Round 2's "not kept": after a resume the keep rule's version read as 1, so R candidate --reopen
+        # could say "the keep rule changed" when it did not.
+        wf, d = self.kept()
+        self.assertEqual(self.state()["candidates"]["1"]["rule_version"], accept_py.KEEP_RULE_VERSION)
+        self.resume()
+        self.assertEqual(self.state()["candidates"]["1"]["rule_version"], accept_py.KEEP_RULE_VERSION)
 
     def test_the_lineage_of_a_candidate_reaches_its_decisions(self):
         from boxes.store import Store
