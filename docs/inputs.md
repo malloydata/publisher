@@ -188,6 +188,9 @@ return the contracts as `inferredContracts` (handle, columns, types, kinds), nev
   unloads the old copy before its load, so a placement whose load fails leaves the version unloaded
   until a request that needs it.
 - **Standalone,** with no host, Publisher keeps the contract in its own `publisher.db`, per version.
+  The contract a publish captures is written in the same transaction as the version's row, so a
+  published version never serves without it (0.25.2; before, a failed write or a crash after the
+  commit let the next load capture the warehouse as it was then).
 
 **A contract changes only on republish, and per draft checkpoint.** Refreshing a contract is a
 republish of the same files, which makes a new version.
@@ -343,7 +346,11 @@ or refused.
   reads, the refusal walk and the binding check ([Appendix B](#appendix-b-where-bindings-and-contracts-must-reach)).
 - **A local refuse or heal is reported with the applied generation.** A later load or re-check
   reads each input fresh: it decides each handle it can read, and a handle it cannot fully read
-  keeps the verdict the record set. `GET …/inputs` and `POST …/checks` answer `appliedGeneration`
+  keeps the verdict the record set. **A refusal the record set stands** over that check, on every
+  later load (an eviction's reload among them) and re-check, until a newer record heals it
+  (0.25.2; before, a load whose check passed healed it while the replica still reported the
+  generation that refused it). A heal the record set is not applied again: a handle the load's own
+  check refuses stays refused. `GET …/inputs` and `POST …/checks` answer `appliedGeneration`
   beside the rows, and `/status` carries it on each version's entry and each `degraded` entry,
   so the host records the replica's report and routes to a replica once it reports the generation
   it sent ([§9](#9-decided-and-open), item 30).
@@ -1048,7 +1055,10 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     the store) reports the warning `load-contract-unreadable` (cause `contract`) and the version
     compiles live, unchecked. It is captured again only by a reload with `strict=true`, which is
     allowed for it. A readable stored contract this server captured itself is never captured over: the
-    capture load answers it as it is.
+    capture load answers it as it is. When the store itself could not be read (a transient error,
+    not a stored contract that does not decode), the version is re-checked on Publisher's own timer,
+    with its backoff, until a load reads the store (0.25.2; before, it served unchecked until its
+    next load).
 27. **`MODEL_REFUSED` applies only where there is no previous model.** A reload whose file fails to
     compile keeps serving the model it compiled before, stale, as today.
 28. **I8's breaking changes ship in 0.25.0:** `stale_ok` retired, `EXTRACT_EXPIRED` replaced by

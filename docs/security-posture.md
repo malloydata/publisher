@@ -72,6 +72,10 @@ stands in front of Publisher and does all of the following:
      the stats route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
+   - the `includeHiddenFilesAndSources` query parameter on the model, query and entities routes,
+     which lifts a package's curation for one request: strip it, or allow it only for trusted
+     callers (the Console's editor sends it). The gates on the source a query enters through still
+     apply;
    - the operator write routes: creating, updating or deleting an environment or package, writing a
      model (`PUT …/models/{path}`), and managing connections. A caller who can write a package can
      publish an ungated source over the same connection. Block them at the gateway, or set
@@ -122,6 +126,9 @@ rotation, of `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS`), it skips
 request at the gateway, so only an internal service behind the gateway (an indexer) can set it. The
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
 so no generated client offers it.
+
+`includeHiddenFilesAndSources` is not a header but belongs beside it: it decides what a request may
+reach, past the package's curation. Strip it at the gateway, or allow it only for trusted callers.
 
 Without that tier the controls are advisory. Anyone who can reach the port can set their own givens
 and pass any gate. The rest of this page is the detail behind that rule.
