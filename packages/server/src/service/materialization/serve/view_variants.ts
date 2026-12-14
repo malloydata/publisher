@@ -38,9 +38,9 @@
  *
  * Route, then govern: the source's row-level gates are written on the
  * variant's source, so `govern()` grafts and proves them on the variant as on
- * live. Only a view whose gate fields it groups by is ever built
- * (`persisted_view_compile.ts`), and a gated entry point is tried
- * only with gated sources on, which they are not until a security review.
+ * live. No view over a gated source is built
+ * (`materialization_eligibility.ts`), and the view leg is never tried past
+ * an entry-point gate.
  */
 
 import { compileFacts, type CompileFacts } from "../../compile_facts";

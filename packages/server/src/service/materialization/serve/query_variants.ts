@@ -9,7 +9,7 @@
  * `run: q` (in every spelling a caller sends it: REST or MCP `queryName`, a
  * report naming it, a bare tile) and `run: q -> { … }`, whose later stages
  * read the stored result. A refinement (`run: q + { … }`) changes the
- * query's own last stage and is declined (`MISSING_FIELD`); any use of `q`
+ * query's own last stage and is declined (`SHAPE_MISMATCH`); any use of `q`
  * inside another definition never reads as a call, so the leg does not apply.
  *
  * The caller's text compiles unchanged, in a variant of the declaring file in
