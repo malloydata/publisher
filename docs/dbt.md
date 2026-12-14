@@ -422,8 +422,8 @@ stale a dependent's answer may be.
   publish time of each package's first version, not of its latest.
 - **What the second package gets.** It loads and serves, but its dbt runs do not start, and it
   carries a warning naming the owner (code name pending: Kyle). The load is never refused, since
-  dbt, not Publisher, decides where a project writes; the ingest design's rule for one sync
-  refuses it.
+  dbt, not Publisher, decides where a project writes. An [ingest](ingest-design.md) has no such overlap: its
+  generations are per package, so a second package ingesting one stream pulls its own.
 - **Checking at run time** (decided). Publish does not parse, so
   at publish the names compared are those in each committed manifest. The child contract has no
   reply channel once stdin closes, so the check is its own step: Publisher first starts a

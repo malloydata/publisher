@@ -665,9 +665,8 @@ type: OrdersT is {
 source: orders is lake.virtual('shop.orders')::OrdersT
 ```
 
-`freshness.window` is the author's cadence as the [ingest design](ingest-design.md) has it today; its
-spelling and meaning are pending the annotation pass across freshness and schedules, so this sketch
-does not settle it. Each package that ingests a stream pulls its own copy; a second package pulling
+`freshness.window` is both the stream's tolerance and its cadence ([freshness](freshness.md#5-open-decisions),
+Decision 3). Each package that ingests a stream pulls its own copy; a second package pulling
 the same stream is allowed, with a warning ([inputs](inputs.md#ownership)). The ingest checks the
 staged rows against `OrdersT` before it commits, so a stream that drifts from the type fails that
 run and never lands in the table readers see.
