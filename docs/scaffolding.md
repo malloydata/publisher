@@ -33,7 +33,9 @@ written. It still runs small, bounded reads on the package's connection on each 
 minutes per package), which matters once the package points at a warehouse. While it is on, every
 materialization write, such as `malloy-pub materialize`, answers 409 `SIMULATION_ACTIVE`. To start
 without it, for instance to build a real local table, run `npm start -- --no-materialize-simulate`;
-the last flag wins. The `reset` script carries the same flag.
+the last flag wins. The `reset` script carries the same flag. Both also pass
+`--rest-include-hidden-files-and-sources`, so the Console shows the files the package's `index.malloy`
+hides and opens them in its Code view; a server without it refuses that read with a 400.
 
 ## Inside a repository that already sets up agents
 

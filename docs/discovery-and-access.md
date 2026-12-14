@@ -185,8 +185,8 @@ The server accepts `includeHiddenFilesAndSources=true` only when it runs with
 `rest.includeHiddenFilesAndSources` on (`PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true`, or
 `--rest-include-hidden-files-and-sources`). It is off by default, and then `true` answers 400 naming the
 setting on the models list, the model GET, the entities GET and the query route, rather than being
-dropped. Turn it on for an authoring server, or behind a gateway that passes the flag only for a
-package's editors. MCP's `execute_query` has its own switch, `mcp.includeHiddenFilesAndSources`.
+dropped. Turn it on for an authoring server (a scaffolded workspace's `npm start` does), or behind a
+gateway that passes the flag only for a package's editors. MCP's `execute_query` has its own switch, `mcp.includeHiddenFilesAndSources`.
 
 The Console sends `includeHiddenFilesAndSources` on the model routes only when `/status` reports the
 setting on, and only for a package its reader can

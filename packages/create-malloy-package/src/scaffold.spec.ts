@@ -288,6 +288,21 @@ describe("scaffold: default package", () => {
       expect(result.startCommand).toContain("--materialize-simulate");
    });
 
+   test("start and reset let the author's Console read the files the package hides", () => {
+      const result = run();
+      const pkg = readJson("package.json") as {
+         scripts: { start: string; reset: string };
+      };
+      for (const script of [pkg.scripts.start, pkg.scripts.reset]) {
+         expect(script.split(/\s+/)).toContain(
+            "--rest-include-hidden-files-and-sources",
+         );
+      }
+      expect(result.startCommand).toContain(
+         "--rest-include-hidden-files-and-sources",
+      );
+   });
+
    test("a start script written before simulation is still adopted", () => {
       writePackageJson({ start: OUR_START });
       const result = run();
@@ -1360,6 +1375,20 @@ describe("--materialize-simulate against packages/server", () => {
       expect(flags).toContain("--materialize-simulate");
       expect(flags).toContain("--no-materialize-simulate");
       expect(flagsTakingAValue()).not.toContain("--materialize-simulate");
+   });
+});
+
+describe("--rest-include-hidden-files-and-sources against packages/server", () => {
+   test("is a switch the server's settings registry reads", () => {
+      const entry = REGISTRY.find(
+         (e) => e.key === "rest.includeHiddenFilesAndSources",
+      );
+      expect(entry).toBeDefined();
+      const flags = namesOf(entry!).flags.map((flag) => flag.name);
+      expect(flags).toContain("--rest-include-hidden-files-and-sources");
+      expect(flagsTakingAValue()).not.toContain(
+         "--rest-include-hidden-files-and-sources",
+      );
    });
 });
 
