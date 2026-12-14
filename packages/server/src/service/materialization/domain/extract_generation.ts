@@ -365,22 +365,40 @@ export function autoGeneration(
    );
 }
 
-/** A generation an earlier build wrote, as its manifest entry recorded it. */
+/**
+ * Whether `planned` reads an upstream the package builds: another extract
+ * (a chained extract) or a stored table. Such an extract always builds a
+ * full generation, `refresh="incremental"` or not: a delta from its own mark
+ * would never see an upstream row restated, deleted or landed late below
+ * that mark, nor an upstream reseeded, so it would serve wrong answers
+ * until rebuilt.
+ */
+export const readsUpstream = (
+   planned: Pick<PlannedExtract, "upstreams" | "storedUpstreams">,
+): boolean =>
+   planned.upstreams.length > 0 || (planned.storedUpstreams?.length ?? 0) > 0;
+
 /**
  * How an auto-mode build of `planned` builds its next generation: an
  * incremental extract with a prior generation of its address (`prior`, its
  * newest recorded entry) whose table the destination still holds commits a
  * delta onto that table, extending that generation; anything else (the
- * first build, a reseed, an extract that is not incremental) writes a full
- * generation. Whether the prior is still the table's head is the build's
- * check, inside its transaction.
+ * first build, a reseed, an extract that is not incremental, one that reads
+ * an upstream, {@link readsUpstream}) writes a full generation. Whether the
+ * prior is still the table's head is the build's check, inside its
+ * transaction.
  */
 export function autoMode(
    planned: PlannedExtract,
    prior: EchoedGeneration | undefined,
    options: { reseed: boolean; tableHeld: (table: string) => boolean },
 ): { mode: "full" } | { mode: "incremental"; base: number } {
-   if (!planned.incremental || options.reseed || !prior) {
+   if (
+      !planned.incremental ||
+      options.reseed ||
+      !prior ||
+      readsUpstream(planned)
+   ) {
       return { mode: "full" };
    }
    if (!options.tableHeld(prior.table)) return { mode: "full" };

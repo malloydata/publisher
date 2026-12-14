@@ -8,6 +8,7 @@ import { managedReadSchemas } from "./connection_type";
 import {
    destinationOverlaps,
    extractSchemasCurrent,
+   destinationsInManagedMain,
    refuseListedDestinationSchema,
    withExtractSchemas,
 } from "./destination_overlap";
@@ -336,6 +337,46 @@ describe("refuseListedDestinationSchema", () => {
             destinationOverlaps([view], [builds("materialized")]),
          ).not.toThrow();
       }
+   });
+
+   it("lets a destination that builds into main on a managed connection's catalog through, and names it for the warning (0.25.1)", () => {
+      const managedView = { ...lake("view", catalog), managed: true };
+      for (const schema of [undefined, "", "main", "MAIN"]) {
+         refuseListedDestinationSchema([managedView], [builds(schema)]);
+         expect([
+            schema,
+            destinationsInManagedMain([managedView], [builds(schema)]),
+         ]).toEqual([schema, [{ connection: "view", destination: "dest" }]]);
+         // main is never a Publisher schema, so the package's own main
+         // reads keep loading.
+         expect([
+            schema,
+            (
+               withExtractSchemas([managedView], [builds(schema)])[0] as {
+                  extractSchemas?: string[];
+               }
+            ).extractSchemas,
+         ]).toEqual([schema, undefined]);
+      }
+      // Its own schema, an unmanaged connection, or a managed one on another
+      // catalog, is not named.
+      expect(
+         destinationsInManagedMain([managedView], [builds("materialized")]),
+      ).toEqual([]);
+      expect(
+         destinationsInManagedMain([lake("view", catalog)], [builds()]),
+      ).toEqual([]);
+      expect(
+         destinationsInManagedMain(
+            [
+               {
+                  ...lake("apart", { host: "pg", databaseName: "x" }),
+                  managed: true,
+               },
+            ],
+            [builds()],
+         ),
+      ).toEqual([]);
    });
 
    it("lets through a list that omits the schema, a connection on another catalog, and main", () => {

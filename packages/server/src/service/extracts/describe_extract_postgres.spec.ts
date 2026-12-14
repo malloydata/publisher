@@ -23,8 +23,8 @@ import { Client } from "pg";
 import {
    describeExtractColumns,
    type ExtractDescription,
-   extractQueryOf,
 } from "./describe_extract";
+import { extractQueryOf } from "../../test_helpers/extract_query";
 import { unfinalizedPostgresSQL } from "../materialization";
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;

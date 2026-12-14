@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { compileFacts } from "./compile_facts";
 import type { InputVerdict } from "./inputs/refusal";
 import { parseSourceID } from "./source_identity";
 import {
@@ -922,14 +923,14 @@ export class Model {
    /** See {@link QueryGovernor.assertAuthorizedForAllSources}. */
    public assertAuthorizedForAllSources(
       ...args: Parameters<QueryGovernor["assertAuthorizedForAllSources"]>
-   ): Promise<void> {
+   ): ReturnType<QueryGovernor["assertAuthorizedForAllSources"]> {
       return this.governor.assertAuthorizedForAllSources(...args);
    }
 
    /** See {@link QueryGovernor.assertAuthorizedFromCompiledRunnable}. */
    public assertAuthorizedFromCompiledRunnable(
       ...args: Parameters<QueryGovernor["assertAuthorizedFromCompiledRunnable"]>
-   ): Promise<void> {
+   ): ReturnType<QueryGovernor["assertAuthorizedFromCompiledRunnable"]> {
       return this.governor.assertAuthorizedFromCompiledRunnable(...args);
    }
 
@@ -960,7 +961,7 @@ export class Model {
    /** See {@link QueryGovernor.assertAuthorizedForRunnable}. */
    public assertAuthorizedForRunnable(
       ...args: Parameters<QueryGovernor["assertAuthorizedForRunnable"]>
-   ): Promise<void> {
+   ): ReturnType<QueryGovernor["assertAuthorizedForRunnable"]> {
       return this.governor.assertAuthorizedForRunnable(...args);
    }
 
@@ -2934,12 +2935,11 @@ export class Model {
       for (const target of targets) {
          await yielder.maybeYield();
          try {
-            const result = await mm
-               .loadQuery(target.queryString)
-               .getPreparedResult();
+            // Without its SQL, as the worker's: the tag check never reads it.
+            const facts = await compileFacts(mm.loadQuery(target.queryString));
             prepared.push({
                label: target.label,
-               result: result.toStableResult(),
+               result: facts.stableResult() as Malloy.Result,
             });
          } catch {
             continue;
@@ -3190,12 +3190,13 @@ export class Model {
             const materializer = this.modelMaterializer;
             if (!materializer) return undefined;
             return resultShapeOf(
-               await materializer
-                  .loadRestrictedQuery(queryString)
-                  .getPreparedResult({
+               await compileFacts(
+                  materializer.loadRestrictedQuery(queryString),
+                  {
                      buildManifest: EMPTY_BUILD_MANIFEST,
                      givens: givens as never,
-                  }),
+                  },
+               ),
             );
          },
          // The author's compile of a query: which source it runs against,

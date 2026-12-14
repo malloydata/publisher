@@ -74,3 +74,44 @@ describe("GitPackageSource", () => {
       expect(calls).toHaveLength(1);
    });
 });
+
+describe("GitPackageSource cancellation", () => {
+   it("kills the clone's git process when the load is cancelled, and fails with why", async () => {
+      // simple-git kills the child and fails the clone when its `abort`
+      // signal fires; this stand-in does the same.
+      let given: AbortSignal | undefined;
+      let cloning!: () => void;
+      const cloneStarted = new Promise<void>((r) => (cloning = r));
+      const factory = (options: { abort?: AbortSignal }) => ({
+         clone(
+            _url: string,
+            _dir: string,
+            _options: unknown,
+            callback: (err: Error | null) => void,
+         ) {
+            given = options.abort;
+            options.abort?.addEventListener("abort", () =>
+               callback(new Error("GitPluginError: Abort signal received")),
+            );
+            cloning();
+         },
+      });
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "git-source-"));
+      const controller = new AbortController();
+      const why = new Error("the load's deadline passed");
+      try {
+         const fetching = new GitPackageSource(
+            factory as unknown as typeof simpleGit,
+         ).fetch("https://github.com/owner/repo", path.join(dir, "pkg"), {
+            signal: controller.signal,
+         });
+         // The clone is running, however long the directory setup took.
+         await cloneStarted;
+         expect(given).toBe(controller.signal);
+         controller.abort(why);
+         await expect(fetching).rejects.toBe(why);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});

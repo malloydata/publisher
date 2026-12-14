@@ -87,6 +87,7 @@
  * the first that answers is used.
  */
 
+import { compileFacts } from "../../compile_facts";
 import { mkSourceID, parseSourceID } from "../../source_identity";
 import type { RollupQuery } from "./rollup_gates";
 import type {
@@ -1093,7 +1094,7 @@ export class RollupVariantServe {
       }
       let result;
       try {
-         result = await runnable.getPreparedResult({
+         result = await compileFacts(runnable, {
             ...(q.args.givens ? { givens: q.args.givens as never } : {}),
             buildManifest: manifestUnderCompilerKey(
                q.args.pinned.store.file(q.args.pinned.compilerManifest),
@@ -1106,7 +1107,7 @@ export class RollupVariantServe {
             notCompiledDetail(variant),
          );
       }
-      if (!result.sql.includes(databaseTable)) {
+      if (!result.sqlIncludes(databaseTable)) {
          throw new LegDecline(
             "rollup_not_built",
             "the rollup has no fresh table",
@@ -1290,7 +1291,7 @@ export class RollupVariantServe {
       }
       let result;
       try {
-         result = await runnable.getPreparedResult({
+         result = await compileFacts(runnable, {
             ...(table.virtualMap ? { virtualMap: table.virtualMap } : {}),
             ...(args.givens ? { givens: args.givens as never } : {}),
             // Explicit even beside a virtualMap: an undefined manifest reads
@@ -1318,7 +1319,7 @@ export class RollupVariantServe {
       if (query.gates) proveGates(plan, query, routed, variant.modelDef);
       proveGivenTerms(query, routed, variant.modelDef);
       // The compiled SQL must read the table, never recompute the rollup.
-      const readsTable = result.sql.includes(
+      const readsTable = result.sqlIncludes(
          (table.virtualMap ? table.quotedPath : databaseTable) ?? "\u0000",
       );
       if (!readsTable) {
