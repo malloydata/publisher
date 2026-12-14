@@ -229,7 +229,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import record  # noqa: E402
 import set_store  # noqa: E402
-from boxes import decide_rules, diagnose_rules, loop_rules, measure_search, score_rules, search_loop  # noqa: E402
+from boxes import (decide_rules, diagnose_rules, golden_rules, loop_rules, measure_search, score_rules,  # noqa: E402
+                   search_loop)
 
 csv.field_size_limit(sys.maxsize)
 
@@ -648,6 +649,47 @@ def fill_decision_items(out: dict[pathlib.Path, tuple[str, list[dict]]],
                                                                 "comparison_id")})
             if made:
                 new_files.setdefault(sibling(f, "decision_item"), ("decision_item", []))[1].extend(made)
+
+
+def fill_route_origins(out: dict[pathlib.Path, tuple[str, list[dict]]]) -> None:
+    """A route row stored before a route said where it came from: it was the
+    golden agent's (`origin`). The copies it kept as JSON (`copies_json`:
+    each published source built on its source, with what its query gave
+    there) become route rows of their own, after the question's other routes,
+    as a copy is a route now (golden_rules, "a route on a copy of its
+    source"). A copy that reads what another route of the question already
+    reads is not kept twice."""
+    for f, (t, rows) in out.items():
+        if t != "route":
+            continue
+        last: dict[tuple, int] = {}
+        keys: dict[tuple, set] = {}
+        for r in rows:
+            q = (r.get("routes_id"), r.get("qid"))
+            last[q] = max(last.get(q, 0), int(r.get("seq") or 0))
+            if r.get("query"):
+                r["origin"] = r.get("origin") or golden_rules.DEFAULT_ORIGIN
+                keys.setdefault(q, set()).add((r.get("source"), tuple(sorted(json.loads(r.get("fields_json") or "[]")))))
+        made = []
+        for r in list(rows):
+            copies = json.loads(r.get("copies_json") or "[]") if r.get("copies_json") else []
+            q = (r.get("routes_id"), r.get("qid"))
+            for c in copies:
+                fields = json.loads(r.get("fields_json") or "[]")
+                key = (c.get("source"), tuple(sorted(fields)))
+                if not r.get("query") or key in keys.setdefault(q, set()):
+                    continue
+                keys[q].add(key)
+                last[q] += 1
+                needs = [":".join([n.split(":")[0], c.get("source") or "", *n.split(":")[2:]])
+                         for n in json.loads(r.get("needs_json") or "[]")]
+                made.append({**{k: v for k, v in r.items() if k not in ("copies_json", "key")}, "seq": last[q],
+                             "query": c.get("query") or "", "source": c.get("source") or "",
+                             "needs_json": json.dumps(needs, sort_keys=True, ensure_ascii=False),
+                             "state": c.get("state") or "unchecked", "why_state": c.get("note") or "",
+                             "origin": "copy", "origin_from": r.get("source") or "",
+                             "sent_to": c.get("model_path") or "", "built": c.get("built") or "extend"})
+        rows.extend(made)
 
 
 def first_answer_scorecards(meas: list[dict], cards: list[dict]) -> dict[str, str]:
@@ -1273,6 +1315,7 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
                 for n, q in enumerate([q for q in (r.get("qids") or "").split(",") if q.strip()], 1)]
         if made:
             new_files.setdefault(sibling(f, "finding_item"), ("finding_item", []))[1].extend(made)
+    fill_route_origins(out)
     fill_check_values(out, new_files)
     fill_answer_values(out, new_files)
     fill_replay_values(out, new_files)

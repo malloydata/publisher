@@ -1321,12 +1321,15 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("question_state", "varchar", (*golden_rules.ROUTE_STATES, "nothing_to_find", "none", "")),
         ("query", "varchar", V), ("reading", "integer", V), ("source", "varchar", V), ("view", "varchar", V),
         ("joins", "varchar", V), ("fields_json", "varchar", V), ("needs_json", "varchar", V),
-        ("state", "varchar", (*golden_rules.ROUTE_STATES, "")), ("why_state", "varchar", V),
+        ("state", "varchar", (*golden_rules.COPY_STATES, "")), ("why_state", "varchar", V),
         # The definitions the model lacks, as `term: why` lines, on every row of the question.
         ("missing_json", "varchar", V), ("at", "timestamp", V),
-        # The route's copies (golden_rules, "a route's copies"): each published source built on the route's
-        # source, with what the route's query gives there. Empty when nobody checked; `[]` when it has none.
-        ("copies_json", "varchar", V)]),
+        # Where the route came from (golden_rules.ROUTE_ORIGINS: the golden agent, a copy of another
+        # route's source, or a right answer's final query), that in words (the source a copy is built on, the
+        # run an answer came from), and for a copy the file its query was sent to and how it is built.
+        # `content_hash` is the model version the route's `state` holds for.
+        ("origin", "varchar", (*golden_rules.ROUTE_ORIGINS, "")), ("origin_from", "varchar", V),
+        ("sent_to", "varchar", V), ("built", "varchar", V)]),
 }
 
 # The package that holds every target's history in an environment (the history
@@ -5028,6 +5031,9 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         bst = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
         if role == "candidate":
             routes_on_answer_path(a, st, bst, meta, cand)
+        # A right answer's source and fields become a route of its question before the run is scored,
+        # so the run's own search reading counts them (routes_from_right_answers).
+        routes_from_right_answers(a, st, bst, run, meta)
         chain.answer_run(bst, a.set_dir, run, bookkeeping=row, batch=measurement_batch(rid, role, cand))
         out.update({k: v for k, v in stored_summary(stored_answers(a.out, rid)).items() if k != "rows"})
     else:
@@ -7146,6 +7152,56 @@ def routes_on_answer_path(a, st: State, store, meta: dict, cand: int | None) -> 
         keep_edit_routes(a, st, store, base, s, fields, oc)
         return
     golden_routes_after_edit(a, st, store, base, s, fields, oc)
+
+
+def routes_from_right_answers(a, st: State, store, run: pathlib.Path, meta: dict) -> None:
+    """Before a finished answer run is scored: each RIGHT answer whose final query read a source and
+    fields that are not a route of its question yet gets that pair kept as a route, when a script finds
+    the golden's value in the query's rows on the model the run measured (golden_routes.add_answer_routes).
+    Free: one query per new pair, no agent. So the search measure reads every way a right answer was
+    reached, not only the one the golden agent wrote (score_rules, "the search ladder"). Which answers
+    are right is Score's: the run is scored once here, storing nothing, to read it. Best effort: when the
+    model server no longer serves the version the run measured, or cannot be read, nothing is added and
+    the line says so. A held-out question is counted, never named."""
+    from boxes import chain, golden_rules, measure_rules, pin, score_answer
+    import golden_routes
+    try:
+        s = pin.subject_of_run(meta)
+        server = golden_routes.Server(a.set_dir, s.publisher or None)
+        if server.content_hash() != s.content_hash:
+            print(f"# no route was read from {run.name}'s right answers: the model server no longer serves "
+                  f"the version it measured ({s.content_hash[:12]}).", file=sys.stderr)
+            return
+        w = pin.workload(a.set_dir)
+        m, sc, _ = chain.run_scorecard(a.set_dir, run, w, score_answer.goldens(a.set_dir, w.id), s, store)
+        have = store.routes_of(None, s.id) or pin.routes(a.set_dir, w, s)
+    except (Refused, SystemExit, OSError, ValueError, KeyError, IndexError, pin.PinRefused) as exc:
+        print(f"# no route was read from {run.name}'s right answers: {str(exc).splitlines()[0]}", file=sys.stderr)
+        return
+    lines = {it["qid"]: it for it in have.items}
+    items = {it["qid"]: it for it in m.items}
+    answers = []
+    for v in sc.items:
+        if v.get("try_outcome") not in score_rules.RIGHT_OUTCOMES:
+            continue
+        final = measure_rules.final_record(((items.get(v["qid"]) or {}).get("event") or {}).get("query_records") or [])
+        if not final or not final.get("source") or not final.get("query") or not final.get("fields"):
+            continue
+        known = {golden_rules.route_key(r) for _, r in score_rules.usable_routes(lines.get(v["qid"]))}
+        if golden_rules.route_key(final) not in known:
+            answers.append({"qid": v["qid"], "query": final["query"], "from": run.name})
+    if not answers:
+        return
+    try:
+        res = golden_routes.add_answer_routes(a.set_dir, server, answers)
+    except (SystemExit, OSError, ValueError, KeyError) as exc:
+        print(f"# no route was read from {run.name}'s right answers: {str(exc).splitlines()[0]}", file=sys.stderr)
+        return
+    if res["added"]:
+        keep_routes(a, store, s)
+    working = {q for q, sp in case_splits(a.set_dir).items() if sp in WORKING_SPLITS}
+    for line in golden_routes.answers_words(res, working):
+        print(f"# routes from {run.name}'s right answers (free): {line}", file=sys.stderr)
 
 
 def golden_routes_routes_for(set_dir: pathlib.Path, content_hash: str) -> dict:

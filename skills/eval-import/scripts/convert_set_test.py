@@ -72,7 +72,8 @@ class Convert(unittest.TestCase):
         (self.set / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in old))
         (self.set / "held-out").mkdir(exist_ok=True)
         (self.set / "held-out" / "routes.jsonl").write_text(json.dumps({**old[0], "qid": "c"}) + "\n")
-        self.assertEqual(convert_set.convert(self.set)["routes"], ["a", "c"])
+        # `b` holds a route that says of itself nowhere where it came from: it was the golden agent's.
+        self.assertEqual(convert_set.convert(self.set)["routes"], ["a", "b", "c"])
         self.assertEqual(ledger.read_jsonl(self.set / "routes.jsonl"), old)        # nothing written yet
         convert_set.convert(self.set, write=True)
         a, b, d = ledger.read_jsonl(self.set / "routes.jsonl")
@@ -80,10 +81,30 @@ class Convert(unittest.TestCase):
                          ([], "nothing_to_find", ["summer"]))
         self.assertEqual(a["derivation"], [{"query": route["query"], "reading": 0, "why": "w",
                                             "state": "reproduces", "note": ""}])
-        self.assertEqual((b, d), (old[1], old[2]))
+        self.assertEqual((b, d), ({**old[1], "routes": [{**route, "origin": "golden_agent"}]}, old[2]))
         [c] = ledger.read_jsonl(self.set / "held-out" / "routes.jsonl")
         self.assertEqual((c["routes"], len(c["derivation"])), ([], 1))
         # Converted once, it is left as it is.
+        self.assertEqual(convert_set.convert(self.set, write=True)["routes"], [])
+
+    def test_a_route_s_copies_become_routes_and_every_route_says_where_it_came_from(self):
+        route = {"query": "run: o -> { aggregate: s is total }", "reading": 0, "why": "w", "source": "o", "view": "",
+                 "joins": [], "fields": ["total"], "needs": ["measure:o:total"], "state": "reproduces", "note": "",
+                 "copies": [{"source": "ov", "model_path": "index.malloy", "query": "run: ov -> { aggregate: s is total }",
+                             "state": "reproduces", "note": "", "built": "extend"},
+                            {"source": "app", "model_path": "index.malloy", "query": "run: app -> { aggregate: s is total }",
+                             "state": "differs", "note": "s differ", "built": "query"}]}
+        (self.set / "routes.jsonl").write_text(json.dumps({"qid": "a", "model": "m1", "state": "reproduces",
+                                                           "routes": [route], "missing": []}) + "\n")
+        self.assertEqual(convert_set.convert(self.set, write=True)["routes"], ["a"])
+        [a] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual([(r["source"], r["origin"], r.get("from"), r["state"], r["needs"]) for r in a["routes"]],
+                         [("o", "golden_agent", None, "reproduces", ["measure:o:total"]),
+                          ("ov", "copy", "o", "reproduces", ["measure:ov:total"]),
+                          ("app", "copy", "o", "differs", ["measure:app:total"])])
+        self.assertNotIn("copies", a["routes"][0])
+        self.assertEqual((a["routes"][2]["built"], a["routes"][2]["model_path"], a["routes"][2]["note"]),
+                         ("query", "index.malloy", "s differ"))
         self.assertEqual(convert_set.convert(self.set, write=True)["routes"], [])
 
     def test_a_converted_set_is_left_as_it_is(self):

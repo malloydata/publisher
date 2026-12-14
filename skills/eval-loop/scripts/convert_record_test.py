@@ -345,6 +345,32 @@ class ConvertReplies(unittest.TestCase):
                                ("gone", "fix"): [], ("gone", "keep"): []})
 
 
+class RouteOrigins(unittest.TestCase):
+    def test_a_stored_route_s_copies_become_route_rows_of_their_own(self):
+        base = {"routes_id": "rt-1", "qid": "q", "content_hash": "h", "workload_id": "w", "subject_id": "s"}
+        old = [{**base, "seq": "1", "query": "run: o -> { aggregate: total }", "source": "o",
+                "fields_json": '["total"]', "needs_json": '["measure:o:total"]', "state": "reproduces",
+                "copies_json": json.dumps([{"source": "ov", "model_path": "index.malloy", "state": "reproduces",
+                                            "query": "run: ov -> { aggregate: total }", "built": "extend"},
+                                           {"source": "o2", "model_path": "index.malloy", "state": "differs",
+                                            "query": "run: o2 -> { aggregate: total }", "note": "total differ"}])},
+               # A second route the golden agent wrote on the copy itself: its copy is not kept twice.
+               {**base, "seq": "2", "query": "run: ov -> { aggregate: total }", "source": "ov",
+                "fields_json": '["total"]', "needs_json": '["measure:ov:total"]', "state": "reproduces",
+                "copies_json": "[]"},
+               {**base, "qid": "none", "seq": "0", "query": "", "source": "", "fields_json": "[]",
+                "needs_json": "[]", "state": "", "copies_json": ""}]
+        out = {pathlib.Path("route/x.csv"): ("route", old)}
+        convert_record.fill_route_origins(out)
+        rows = out[pathlib.Path("route/x.csv")][1]
+        self.assertEqual([(r["qid"], int(r["seq"]), r["source"], r.get("origin") or "", r.get("origin_from") or "",
+                           r["state"]) for r in rows],
+                         [("q", 1, "o", "golden_agent", "", "reproduces"), ("q", 2, "ov", "golden_agent", "", "reproduces"),
+                          ("none", 0, "", "", "", ""), ("q", 3, "o2", "copy", "o", "differs")])
+        self.assertEqual((rows[3]["needs_json"], rows[3]["sent_to"], rows[3]["why_state"], rows[3]["built"]),
+                         ('["measure:o2:total"]', "index.malloy", "total differ", "extend"))
+
+
 class ConvertSet(unittest.TestCase):
     def test_only_a_stamp_that_changed_is_written_again(self):
         d = pathlib.Path(tempfile.mkdtemp())

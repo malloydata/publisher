@@ -22,6 +22,9 @@ It changes only what it can change without a judgement:
   keeps no route: with a definition missing from the model there is none, so
   its queries become the value's `derivation` (golden_rules.DERIVATION),
   which nothing reads as a route. `golden_routes.py check` runs them again.
+- a route's `copies` become routes of their own, and every route says where
+  it came from (golden_rules.ROUTE_ORIGINS): an old route was the golden
+  agent's. `golden_routes.py verify` runs every route again, for free.
 
 Everything that needs a judgement it marks instead of guessing: a golden
 with no authority or no definitions gets `toSupply`, and so does a rubric whose
@@ -115,16 +118,45 @@ def convert_golden(g: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
 DERIVATION_KEYS = ("query", "reading", "why", "state", "note", "rows")
 
 
+def copy_route(route: dict[str, Any], copy: dict[str, Any]) -> dict[str, Any]:
+    """An old route's copy as a route of its own (golden_rules, "a route on a copy of its source"): the
+    same fields on the copy, with what the route's query gave there."""
+    return {"query": copy.get("query") or "", "reading": route.get("reading") or 0, "why": "",
+            "source": copy.get("source") or "", "view": route.get("view") or "",
+            "joins": list(route.get("joins") or []), "fields": list(route.get("fields") or []),
+            "needs": [":".join([n.split(":")[0], copy.get("source") or "", *n.split(":")[2:]])
+                      for n in route.get("needs") or []],
+            "state": copy.get("state") or "unchecked", "note": copy.get("note") or "", "origin": "copy",
+            "from": route.get("source") or "", "model_path": copy.get("model_path") or "",
+            "built": copy.get("built") or "extend"}
+
+
 def convert_routes_line(line: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """(the routes line in the new shape, whether it changed). The old shape
-    kept a hand-built route beside a `missing` entry; a question the model
-    lacks a definition for has no route, so those routes become its
-    derivation and the line reads nothing to find."""
-    if not line.get("missing") or not line.get("routes"):
+    """(the routes line in the new shape, whether it changed). Two old shapes.
+    One kept a hand-built route beside a `missing` entry; a question the
+    model lacks a definition for has no route, so those routes become its
+    derivation and the line reads nothing to find. The other kept each
+    route's copies under the route (`copies`) and said of no route where it
+    came from: a copy is a route of its own now, after the routes the golden
+    agent wrote, and every route names its origin (golden_rules.ROUTE_ORIGINS).
+    An old route was the golden agent's."""
+    routes = [r for r in line.get("routes") or [] if isinstance(r, dict)]
+    if line.get("missing") and routes:
+        derived = [{k: r[k] for k in DERIVATION_KEYS if k in r} for r in routes]
+        return {**line, "routes": [], "state": "nothing_to_find",
+                golden_rules.DERIVATION: [*(line.get(golden_rules.DERIVATION) or []), *derived]}, True
+    if not any("copies" in r or not r.get("origin") for r in routes):
         return line, False
-    derived = [{k: r[k] for k in DERIVATION_KEYS if k in r} for r in line["routes"] if isinstance(r, dict)]
-    return {**line, "routes": [], "state": "nothing_to_find",
-            golden_rules.DERIVATION: [*(line.get(golden_rules.DERIVATION) or []), *derived]}, True
+    own = [{**{k: v for k, v in r.items() if k != "copies"}, "origin": golden_rules.origin_of(r)} for r in routes]
+    keys = {golden_rules.route_key(r) for r in own}
+    made = []
+    for r in routes:
+        for c in r.get("copies") or []:
+            new = copy_route(r, c)
+            if golden_rules.route_key(new) not in keys:
+                keys.add(golden_rules.route_key(new))
+                made.append(new)
+    return {**line, "routes": [*own, *made]}, True
 
 
 def convert_routes(set_dir: pathlib.Path, write: bool) -> list[str]:
@@ -201,8 +233,9 @@ def main(argv: list[str] | None = None) -> int:
     if res["policy"]:
         print(res["policy"])
     if res["routes"]:
-        print(f"routes: {len(res['routes'])} line(s) held a route beside a missing definition. Each keeps no "
-              f"route and its queries as the value's derivation: {', '.join(sorted(set(res['routes'])))}")
+        print(f"routes: {len(res['routes'])} line(s) were of an old shape (a route beside a missing "
+              f"definition, which keeps no route and its queries as the value's derivation; or a route's "
+              f"copies, which are routes of their own now): {', '.join(sorted(set(res['routes'])))}")
     print("routes: none are written here. Fix: golden_routes.py ask (or request, then check) on the served "
           "model")
     if not a.write:

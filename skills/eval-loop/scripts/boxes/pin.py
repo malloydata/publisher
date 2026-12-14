@@ -70,9 +70,9 @@ def shas_of(items: list[dict[str, Any]], keys: list[dict[str, Any]]) -> list[dic
 
 # A route as a Routes value keeps it (values.Routes).
 ROUTE_KEYS = ("query", "reading", "source", "view", "joins", "fields", "needs", "state", "note")
-# Kept only when the route's line has it: its copies (golden_rules, "a route's copies"). A route nobody
-# checked for copies has no such key, so a Routes value made before copies existed keeps its id.
-ROUTE_OPTIONAL = ("copies",)
+# Where the route came from (golden_rules.ROUTE_ORIGINS), in a word and in words, and for a copy the file
+# its query went to and how the copy is built on its source.
+ROUTE_ORIGIN_KEYS = golden_rules.ORIGIN_KEYS
 
 
 def routes(set_dir: pathlib.Path, w: values.Workload, s: values.Subject) -> values.Routes:
@@ -88,7 +88,8 @@ def routes(set_dir: pathlib.Path, w: values.Workload, s: values.Subject) -> valu
              if x.get("action") != golden_rules.AWAITING_REWRITE}
     shas = {x["qid"]: x.get("golden_sha") or "" for x in w.shas}
     items = [{"qid": q, "golden_sha": shas.get(q, ""), "state": lines[q].get("state") or "",
-              "routes": [{**{k: r.get(k) for k in ROUTE_KEYS}, **{k: r[k] for k in ROUTE_OPTIONAL if k in r}}
+              "routes": [{**{k: r.get(k) for k in ROUTE_KEYS}, "origin": golden_rules.origin_of(r),
+                          **{k: r[k] for k in ROUTE_ORIGIN_KEYS if k != "origin" and r.get(k)}}
                          for r in lines[q].get("routes") or []],
               "missing": lines[q].get("missing") or []}
              for q in sorted(lines) if q in shas]

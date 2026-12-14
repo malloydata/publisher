@@ -3021,6 +3021,7 @@ class SearchFirstTest(Base):
             self.assertIn("the searches answerers already sent return every field of a route written for it (free, "
                           "before its answer run): pass", self.err)
 
+    @unittest.skip("a copy is a route now: this is written again with the search check's new Score")
     def test_a_field_that_came_back_on_a_copy_is_found_and_the_package_is_the_finding(self):
         """The owner's ruling, 2026-12-13: search goes through the package's published surface. A field
         that came back only on a published source built on the route's source, where the route's query

@@ -6,6 +6,8 @@
   python3 golden_routes.py check   --set <set> --reply <reply.json>         # run each route, keep the result
   python3 golden_routes.py rerun   --set <set> [--aim Q ...] [--by loop|person]   # after a model change
   python3 golden_routes.py copies  --set <set> [--working]                  # each stored route on its copies (free)
+  python3 golden_routes.py answers --set <set> --run <run> [--run <run>]    # a right answer's source and fields as a route (free)
+  python3 golden_routes.py verify  --set <set>                              # run every stored route again (free)
   python3 golden_routes.py rewrite --set <set> --qid Q [--qid Q ...]        # ask again and keep what reproduces
   python3 golden_routes.py resolve --set <set> --qid Q --side raw|model --by <who> --why "<sentence>"
 
@@ -37,15 +39,22 @@ raw data disagree: the golden is set to needs_review (disagreed) with both
 values kept, and is not scored until someone says which is right and why
 (`resolve`).
 
-A route that reproduces also keeps its COPIES (golden_rules, "a route's
-copies"): each published source built on the route's source, with what the
-route's own query gives when it is run there (golden_rules.COPY_STATES). The
+A question has SEVERAL routes, and each says where it came from
+(golden_rules.ROUTE_ORIGINS). The golden agent writes the first. A COPY is
+just another route (golden_rules, "a route on a copy of its source"): for
+each published source built on a route's source, the route's own query is run
+there and kept as a route with what it gave (golden_rules.COPY_STATES). The
 query goes through the file the package publishes: its `index.malloy` when
 it has one, else the file that declares the copy. A query the server could
 not run is `unchecked`, never "gives another value". `check` and `rerun`
-fill them in; `copies` does it for the routes already stored for the model
+make them; `copies` does it for the lines already stored for the model
 version now served, runs again any that could not be checked or went to a
-file the package does not answer through, and asks no agent.
+file the package does not answer through, and asks no agent. And when a
+RIGHT answer's final query read a source and fields that are not a route yet,
+`answers` runs that query and keeps the pair as a route when its rows hold
+the golden's value (add_answer_routes). Only the golden agent's routes say
+how the question is meant to be answered: the route check, a stale route and
+what happens after a model change read those alone (golden_rules.own_routes).
 
 `rerun` is the check after a model change (GO7): it runs every route stored
 for the model version the set last checked on the version now served. A
@@ -69,6 +78,7 @@ import argparse
 import datetime
 import json
 import pathlib
+import re
 import shutil
 import sys
 from typing import Any, Callable
@@ -291,7 +301,9 @@ def run_route(route: dict[str, Any], golden: dict[str, Any], server: Server,
     full (golden_rules.DATA_HOLDS): its route has no value to reproduce."""
     q = str(route.get("query") or "").strip()
     reading = route.get("reading") if isinstance(route.get("reading"), int) else 0
-    out = {"query": q, "reading": reading, "why": str(route.get("why") or "")}
+    origin = golden_rules.origin_of(route)
+    out = {"query": q, "reading": reading, "why": str(route.get("why") or ""), "origin": origin,
+           **{k: route[k] for k in golden_rules.ORIGIN_KEYS if k != "origin" and route.get(k)}}
     if not q:
         return {**out, "state": "fails", "note": "no query"}
     bad = [x.strip() for x in REFUSED_IN_ROUTE if x in f" {q} "]
@@ -300,8 +312,9 @@ def run_route(route: dict[str, Any], golden: dict[str, Any], server: Server,
                                                  f"model publishes"}
     got = SEND(server.publisher, server.environment, server.package, route_path(server), q)
     shape = measure_rules.query_shape(got.get("path"))
-    state, note = golden_rules.route_state(golden_rules.reading_value(golden, reading),
-                                           got.get("rows"), got.get("error"), data_holds)
+    # A route taken from an answer names its columns its own way: its rows must hold the value.
+    judge = golden_rules.answer_route_state if origin == "answer" else golden_rules.route_state
+    state, note = judge(golden_rules.reading_value(golden, reading), got.get("rows"), got.get("error"), data_holds)
     if BUILT_IN_QUERY in f" {q} ":
         note = (note + "; " if note else "") + ("it builds a join or a field inside the query, which the model "
                                                 "does not publish")
@@ -348,54 +361,85 @@ def copy_path(server: Server, defs: dict[str, dict[str, Any]], copy: str) -> str
     return surface or defs[copy].get("file") or route_path(server)
 
 
-def run_copies(ran: dict[str, Any], golden: dict[str, Any], server: Server, entities: dict[str, set[str]],
-               defs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """A route's copies (golden_rules.COPY_KEYS): for each published source
-    built on the route's source, the route's own query run on it, through
-    the file the package publishes (copy_path), and what that gave
-    (golden_rules.COPY_STATES). An error is never "gives another value": a
-    query the server refused is `fails`, and any other error is `unchecked`.
-    Sent with no givens, as an answerer's first query is: a copy filtered by
-    a given reads its default."""
+def copy_routes(ran: list[dict[str, Any]], golden: dict[str, Any], server: Server, entities: dict[str, set[str]],
+                defs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The routes on a copy (golden_rules, "a route on a copy of its source"):
+    for each golden agent's route that reproduces and each published source
+    built on its source, the route's own query run there, through the file
+    the package publishes (copy_path), kept as a route with the origin `copy`
+    and what the query gave (golden_rules.COPY_STATES). An error is never
+    "gives another value": a query the server refused is `fails`, and any
+    other error is `unchecked`. Sent with no givens, as an answerer's first
+    query is: a copy filtered by a given reads its default."""
     out = []
-    for copy in copy_sources(ran.get("source") or "", defs, entities):
-        q = golden_rules.copy_query(ran.get("query"), ran["source"], copy)
-        path = copy_path(server, defs, copy)
-        built = defs[copy].get("by") or "extend"
-        if q is None:
-            out.append({"source": copy, "model_path": path, "query": "", "state": "unchecked", "built": built,
-                        "note": "the route does not start `run: <source> ->`, so it was not run on the copy"})
+    for r in golden_rules.own_routes(ran):
+        if r.get("state") != "reproduces":
             continue
-        got = SEND(server.publisher, server.environment, server.package, path, q)
-        state, note = golden_rules.copy_state(golden_rules.reading_value(golden, ran.get("reading")),
-                                              got.get("rows"), got.get("error"), got.get("httpStatus"))
-        out.append({"source": copy, "model_path": path, "query": q, "state": state, "note": note, "built": built})
+        for copy in copy_sources(r.get("source") or "", defs, entities):
+            q = golden_rules.copy_query(r.get("query"), r["source"], copy)
+            base = {"reading": r.get("reading") or 0, "why": "", "source": copy, "view": r.get("view") or "",
+                    "joins": list(r.get("joins") or []), "fields": list(r.get("fields") or []),
+                    # The same fields, on the copy: a need is a field on the source its query enters.
+                    "needs": [":".join([n.split(":")[0], copy, *n.split(":")[2:]]) for n in r.get("needs") or []],
+                    "origin": "copy", "from": r["source"], "model_path": copy_path(server, defs, copy),
+                    "built": defs[copy].get("by") or "extend"}
+            if q is None:
+                out.append({**base, "query": "", "state": "unchecked",
+                            "note": "the route does not start `run: <source> ->`, so it was not run on the copy"})
+                continue
+            got = SEND(server.publisher, server.environment, server.package, base["model_path"], q)
+            state, note = golden_rules.copy_state(golden_rules.reading_value(golden, r.get("reading")),
+                                                  got.get("rows"), got.get("error"), got.get("httpStatus"))
+            out.append({**base, "query": q, "state": state, "note": note})
     return out
 
 
-def copies_stale(route: dict[str, Any], server: Server, defs: dict[str, dict[str, Any]],
+def assemble(agent: list[dict[str, Any]], copies: list[dict[str, Any]],
+             answers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A question's routes in the order they are kept: the golden agent's,
+    then the copies of them, then the ones taken from right answers. A copy
+    or an answer's route that reads the same source and fields as a route
+    already kept is not kept twice."""
+    out = list(agent)
+    for r in [*copies, *answers]:
+        if golden_rules.route_key(r) not in {golden_rules.route_key(x) for x in out}:
+            out.append(r)
+    return out
+
+
+def with_copies(ran: list[dict[str, Any]], golden: dict[str, Any], server: Server,
+                entities: dict[str, set[str]], defs: dict[str, dict[str, Any]],
+                answers: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """The golden agent's routes as run, with the copies of the ones that
+    reproduce (copy_routes) and the routes kept from right answers."""
+    return assemble(ran, copy_routes(ran, golden, server, entities, defs), answers or [])
+
+
+def copies_of(routes: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The routes of a line that are copies (the origin `copy`)."""
+    return [r for r in routes or [] if golden_rules.origin_of(r) == "copy"]
+
+
+def copies_stale(routes: list[dict[str, Any]], server: Server, defs: dict[str, dict[str, Any]],
                  entities: dict[str, set[str]]) -> bool:
-    """Whether a reproducing route's copies must be run (again): it has none stored; one could not be
-    checked; or one was sent to a file the package does not answer through (what the 404 notes of paid
-    run 9 look like), or the published sources built on its source changed."""
-    now = copy_sources(route.get("source") or "", defs, entities)
-    if "copies" not in route:
-        return bool(now)
-    stored = route.get("copies") or []
-    return (sorted(c.get("source") for c in stored) != sorted(now)
+    """Whether a line's copies must be run (again): a published source built
+    on a reproducing route's source has no copy route, or one too many is
+    stored; one could not be checked; or one was sent to a file the package
+    does not answer through (what the 404 notes of paid run 9 look like)."""
+    now = sorted((r["source"], c) for r in golden_rules.own_routes(routes) if r.get("state") == "reproduces"
+                 for c in copy_sources(r.get("source") or "", defs, entities))
+    stored = copies_of(routes)
+    # A copy that reads what another route already reads is not kept (assemble), so it is not missing.
+    keys = {golden_rules.route_key(r) for r in routes if golden_rules.origin_of(r) != "copy"}
+    own = {r["source"]: r for r in golden_rules.own_routes(routes)}
+    now = [(src, c) for src, c in now if (c, golden_rules.route_key(own[src])[1]) not in keys]
+    return (sorted((c.get("from"), c.get("source")) for c in stored) != now
             or any(c.get("state") == "unchecked" or c.get("state") not in golden_rules.COPY_STATES
                    or c.get("model_path") != copy_path(server, defs, c["source"]) for c in stored))
 
 
-def with_copies(ran: list[dict[str, Any]], golden: dict[str, Any], server: Server,
-                entities: dict[str, set[str]], defs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Each route that reproduces, with its copies filled in (run_copies)."""
-    return [{**r, "copies": run_copies(r, golden, server, entities, defs)} if r.get("state") == "reproduces" else r
-            for r in ran]
-
-
 def fill_copies(set_dir: pathlib.Path, server: Server, working_only: bool = False) -> dict[str, Any]:
-    """The copies of every route stored for the model version now served that
+    """The copies of every line stored for the model version now served that
     has none yet, or whose stored ones are stale (copies_stale). Free: it runs
     queries and asks no agent. A line is written again only when one of its
     routes has a published source built on its source, so a package with none
@@ -419,19 +463,18 @@ def fill_copies(set_dir: pathlib.Path, server: Server, working_only: bool = Fals
         routes = line.get("routes") or []
         if case is None or (working_only and ledger.is_held_out(case)):
             continue
-        todo = [r for r in routes if r.get("state") == "reproduces" and copies_stale(r, server, defs, entities)]
-        if not todo:
+        if not copies_stale(routes, server, defs, entities):
             continue
         g = case.get("golden") or {}
-        new = [{**r, "copies": run_copies(r, g, server, entities, defs)} if r in todo else r for r in routes]
+        new = with_copies(golden_rules.own_routes(routes), g, server, entities, defs,
+                          [r for r in routes if golden_rules.origin_of(r) == "answer"])
         write_line(set_dir, case, {**line, "routes": new})
         out["checked"].append(qid)
-        for r in new:
-            for c in r.get("copies") or []:
-                if c["source"] not in out["sources"].setdefault(r.get("source") or "", []):
-                    out["sources"][r.get("source") or ""].append(c["source"])
-                out["built"][c["source"]] = c.get("built") or "extend"
-                out[c["state"]].append(f"{qid}: on {c['source']}" + (f" ({c['note']})" if c.get("note") else ""))
+        for c in copies_of(new):
+            if c["source"] not in out["sources"].setdefault(c.get("from") or "", []):
+                out["sources"][c.get("from") or ""].append(c["source"])
+            out["built"][c["source"]] = c.get("built") or "extend"
+            out[c["state"]].append(f"{qid}: on {c['source']}" + (f" ({c['note']})" if c.get("note") else ""))
     return out
 
 
@@ -451,14 +494,121 @@ def copies_words(res: dict[str, Any], named: set[str] | None = None) -> list[str
     n = {k: len(res[k]) for k in golden_rules.COPY_STATES}
     if res["checked"]:
         out.append(f"the routes of {len(res['checked'])} question(s) were run on those sources: {n['reproduces']} "
-                   f"give the golden's value there (a field found only there is found on a copy), {n['differs']} "
-                   f"give another value (a hazard), {n['fails']} do not run there (the source does not hold "
-                   f"every field the route reads: no copy of that route), {n['unchecked']} could not be checked")
+                   f"give the golden's value there (that source is another route for the question), "
+                   f"{n['differs']} give another value (a hazard), {n['fails']} do not run there (the source "
+                   f"does not hold every field the route reads: no route), {n['unchecked']} could not be checked")
     for k, lead in (("differs", "gives another value"), ("unchecked", "could not be checked")):
         may = [x for x in res[k] if named is None or x.split(":", 1)[0] in named]
         out += [f"{lead}: {x}" for x in may[:3]]
         if len(res[k]) > len(may[:3]):
             out.append(f"{lead}: and {len(res[k]) - len(may[:3])} more")
+    return out
+
+
+# ---------------------------------------------------------------- a route from a right answer
+
+# An answer that builds its own join inside the query reads two sources, so no one source holds its fields.
+BUILDS_A_JOIN = re.compile(r"\bjoin_(one|many|cross)\s*:")
+
+
+def add_answer_routes(set_dir: pathlib.Path, server: Server, answers: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep the source and fields a RIGHT answer's final query read as a route
+    of its question, when a script finds the golden's value in that query's
+    rows on the model version now served. Free: it runs queries and asks no
+    agent. `answers` are [{"qid", "query", "from": the run it came from}], and
+    whether an answer was right is the caller's (Score's verdict), never this
+    script's.
+
+    A pair is added only when it is new (golden_rules.route_key) and its
+    query gives the golden's value there (golden_rules.answer_route_state,
+    tried against the golden's own value and then each reading of its
+    rubric). Its fields are kept as the query read them: a field the value
+    does not depend on is not trimmed, because that takes running the query
+    without it, and the route says so (ROUTE_ORIGINS). Nothing is added to a
+    question whose line names a definition the model lacks: it has no route
+    (score_rules.lacks), and the answer is reported for a person. Nor to a
+    question with no line on this model version, or one that waits for the
+    golden agent: the golden agent writes the first routes.
+
+    Returns {"model", "added": {qid: [source]}, "known": the answers whose
+    pair was a route already, "not_proven": [qid: why], "no_route": [qid],
+    "no_line": [qid]}."""
+    model = server.content_hash()
+    out: dict[str, Any] = {"model": model, "added": {}, "known": 0, "not_proven": [], "no_route": [], "no_line": []}
+    if not model or not answers:
+        return out
+    cases = cases_by_qid(set_dir)
+    lines = routes_for(set_dir, model)
+    entities = None
+    for a in answers:
+        qid, q = a.get("qid"), str(a.get("query") or "").strip()
+        case, line = cases.get(qid), lines.get(qid)
+        if case is None or not q:
+            continue
+        if line is None or line.get("action") == golden_rules.AWAITING_REWRITE:
+            out["no_line"].append(qid)
+            continue
+        if line.get("missing"):
+            out["no_route"].append(qid)
+            continue
+        if BUILDS_A_JOIN.search(q):
+            out["not_proven"].append(f"{qid}: it builds its own join, so no one source holds what it reads")
+            continue
+        entities = compiled(server) if entities is None else entities
+        g = case.get("golden") or {}
+        readings = ((g.get("rubric") or {}) if isinstance(g.get("rubric"), dict) else {}).get("readings") or []
+        ran = None
+        for reading in range(max(1, len(readings))):
+            ran = run_route({"query": q, "reading": reading, "origin": "answer", "from": str(a.get("from") or "")},
+                            g, server, entities, line.get(golden_rules.DATA_HOLDS))
+            if ran["state"] == "reproduces":
+                break
+        if ran is None or ran["state"] != "reproduces" or not ran.get("source") or not ran.get("needs"):
+            out["not_proven"].append(f"{qid}: " + ((ran or {}).get("note") or "its query does not give the golden's "
+                                                   "value, or the server sent no report of what it reads"))
+            continue
+        routes = line.get("routes") or []
+        if golden_rules.route_key(ran) in {golden_rules.route_key(r) for r in routes if r.get("state") == "reproduces"}:
+            out["known"] += 1
+            continue
+        line = {**line, "routes": assemble(routes, [], [ran])}
+        lines[qid] = line
+        write_line(set_dir, case, line)
+        out["added"].setdefault(qid, []).append(ran["source"])
+    return out
+
+
+def right_answers(run_dir: pathlib.Path) -> list[dict[str, Any]]:
+    """The answers of a finished answer run its judge called right, as
+    `add_answer_routes` takes them: each question's final query and the run's
+    name. Read from the run's own events (the attempt and its score)."""
+    from boxes import score_rules
+    events = ledger.read_jsonl(run_dir / "events.jsonl") if (run_dir / "events.jsonl").is_file() else []
+    final = {e["qid"]: e.get("final_query") for e in events if e.get("kind") == "attempt"}
+    return [{"qid": e["qid"], "query": final.get(e["qid"]), "from": run_dir.name}
+            for e in events if e.get("kind") == "score" and score_rules.row_outcome(e) == "pass"
+            and final.get(e["qid"])]
+
+
+def answers_words(res: dict[str, Any], named: set[str] | None = None) -> list[str]:
+    """What add_answer_routes did, in lines a person reads. `named`: the questions a line may name (the
+    working ones); a held-out question is counted, never named."""
+    def said(qids: list[str]) -> str:
+        may = sorted(q for q in qids if named is None or q in named)
+        held = len(qids) - len(may)
+        return ", ".join(may) + (f"{' and ' if may else ''}{held} held out" if held else "")
+    out = []
+    if res["added"]:
+        out.append(f"{len(res['added'])} question(s) gained a route from a right answer, each a source and the "
+                   f"fields its final query read, kept because that query gives the golden's value (no field "
+                   f"was trimmed): {said(list(res['added']))}")
+    if res["no_route"]:
+        out.append(f"{len(res['no_route'])} right answer(s) were for a question whose routes say the model lacks "
+                   f"a definition it rests on, so no route was added. A person or the golden agent may want to "
+                   f"look: {said(res['no_route'])}")
+    if res["not_proven"]:
+        out.append(f"{len(res['not_proven'])} right answer(s) read a new source and fields, and no route was "
+                   f"added: a script could not find the golden's value in the query's rows")
     return out
 
 
@@ -540,10 +690,17 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
                                      "missing": [m["term"] for m in missing], "notes": [refused], "kept": False})
             out["flagged"].append(f"{qid}: {refused}")
             continue
-        ran = with_copies([run_route(r, g, server, entities, holds) for r in said], g, server, entities, defs)
+        # The golden agent's routes, each tagged as its own whatever the reply says of where it came from.
+        agent = [run_route({**r, "origin": golden_rules.DEFAULT_ORIGIN}, g, server, entities, holds) for r in said]
+        # A route a right answer gave this question on this model version stays: it was run here already.
+        answered = [] if missing else [
+            r for r in (routes_for(set_dir, model).get(qid) or {}).get("routes") or []
+            if golden_rules.origin_of(r) == "answer" and r.get("state") == "reproduces"]
+        ran = with_copies(agent, g, server, entities, defs, answered)
         derived = [derivation_run(r, g, server, entities)
                    for r in q.get(golden_rules.DERIVATION) or [] if isinstance(r, dict)] if missing else []
-        best = golden_rules.best_route_state([r["state"] for r in ran])
+        # The question's state is the golden agent's routes': a copy or an answer's route says nothing of them.
+        best = golden_rules.best_route_state([r["state"] for r in agent])
         line = {"qid": qid, "model": model, "goldenSha": golden_sha(case), "checkedAt": now(), "by": by,
                 "routes": ran, "missing": missing, "state": best or ("nothing_to_find" if missing else "none"),
                 **({golden_rules.DATA_HOLDS: holds} if holds else {}),
@@ -561,15 +718,15 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
         if best is None and not missing:
             notes.append("no route and no missing definition: the golden agent must say one or the other")
         if best == "fails":
-            notes.append("no route runs on this model: " + "; ".join(r.get("note") or "" for r in ran)[:300])
+            notes.append("no route runs on this model: " + "; ".join(r.get("note") or "" for r in agent)[:300])
         if best == "differs" and only_reproducing:
-            notes.append("no route gives the golden's value: " + "; ".join(r.get("note") or "" for r in ran)[:300])
+            notes.append("no route gives the golden's value: " + "; ".join(r.get("note") or "" for r in agent)[:300])
         if not kept:
             notes.append("its routes were not kept, so its route check reads \"not checked\" on this model "
                          "version until the golden agent writes them again")
         if best == "differs" and mark and golden_rules.status_of(g) in golden_rules.SCORED:
-            disagreed[qid] = next(r for r in ran if r["state"] == "differs")
-        out["questions"].append({"qid": qid, "state": line["state"], "routes": len(ran),
+            disagreed[qid] = next(r for r in agent if r["state"] == "differs")
+        out["questions"].append({"qid": qid, "state": line["state"], "routes": len(agent),
                                  "missing": [m["term"] for m in missing], "notes": notes, "kept": kept,
                                  golden_rules.DERIVATION: [d["state"] for d in derived]})
         out["flagged"] += [f"{qid}: {n}" for n in notes]
@@ -649,17 +806,23 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
         missing = old.get("missing") or []
         # With a definition missing the question has no route: its derivation is what is run again.
         holds = old.get(golden_rules.DATA_HOLDS)
-        ran = [] if missing else with_copies([run_route(r, g, server, entities, holds)
-                                              for r in old.get("routes") or []], g, server, entities, defs)
+        was = old.get("routes") or []
+        agent = [] if missing else [run_route(r, g, server, entities, holds) for r in golden_rules.own_routes(was)]
+        # A route taken from a right answer carries over only while its query still gives the value here.
+        answered = [] if missing else [x for x in (run_route(r, g, server, entities, holds) for r in was
+                                                   if golden_rules.origin_of(r) == "answer")
+                                       if x["state"] == "reproduces"]
+        # The copies are made again from the golden agent's routes as they stand on this version.
+        ran = with_copies(agent, g, server, entities, defs, answered)
         derived = [derivation_run(r, g, server, entities)
                    for r in old.get(golden_rules.DERIVATION) or []] if missing else []
-        states = [r["state"] for r in (derived if missing else ran)]
+        states = [r["state"] for r in (derived if missing else agent)]
         aimed = qid in (aims or [])
         action = golden_rules.after_change(golden_rules.authority_of(g), states, changed_by, aimed=aimed,
                                            missing=bool(missing))
-        if not ran and not missing:
+        if not agent and not missing:
             action = waits
-        best = golden_rules.best_route_state([r["state"] for r in ran])
+        best = golden_rules.best_route_state([r["state"] for r in agent])
         line = {"qid": qid, "model": model, "goldenSha": golden_sha(case), "checkedAt": now(),
                 "by": f"rerun from {old.get('model')}", "routes": ran, "missing": missing,
                 "state": best or ("nothing_to_find" if missing else "none"), "action": action,
@@ -670,7 +833,7 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
         if action == "carry":
             out["carried"].append(qid)
         elif action == waits:
-            if ran or aimed:
+            if agent or aimed:
                 out["ask"].append(qid)
         else:
             out["flagged"].append(f"{qid}: " + ("its derivation over the model's fields gives another value on "
@@ -703,6 +866,40 @@ def rewrite(set_dir: pathlib.Path, server: Server, qids: list[str], work: pathli
     return {"asked": list(qids), "written": written, "not_written": [q for q in qids if q not in written],
             "flagged": res["flagged"], "cost_usd": got["cost_usd"], "transcript": got["transcript"],
             "error": got["error"]}
+
+
+def verify(set_dir: pathlib.Path, server: Server) -> dict[str, Any]:
+    """Run every route stored for the model version now served and say which
+    no longer give what the line says (free; it writes nothing). Returns
+    {"model", "routes": how many were run, "changed": ["qid: route n on
+    <source> (<origin>) was <state>, is <state>"], "lines": how many}."""
+    model = server.content_hash()
+    out: dict[str, Any] = {"model": model, "routes": 0, "changed": [], "lines": 0}
+    if not model:
+        return out
+    cases = cases_by_qid(set_dir)
+    entities = compiled(server)
+    for qid, line in sorted(routes_for(set_dir, model).items()):
+        case = cases.get(qid)
+        if case is None:
+            continue
+        out["lines"] += 1
+        g = case.get("golden") or {}
+        for n, r in enumerate(line.get("routes") or [], 1):
+            if golden_rules.origin_of(r) == "copy":
+                # A copy's query goes through the file the package publishes, and an error is not "differs".
+                got = SEND(server.publisher, server.environment, server.package, r.get("model_path") or
+                           route_path(server), r.get("query") or "") if r.get("query") else {"error": "no query"}
+                state = golden_rules.copy_state(golden_rules.reading_value(g, r.get("reading")), got.get("rows"),
+                                                got.get("error"), got.get("httpStatus"))[0] if r.get("query") \
+                    else "unchecked"
+            else:
+                state = run_route(r, g, server, entities, line.get(golden_rules.DATA_HOLDS))["state"]
+            out["routes"] += 1
+            if state != r.get("state"):
+                out["changed"].append(f"{qid}: route {n} on {r.get('source')} ({golden_rules.origin_of(r)}) was "
+                                      f"{r.get('state')}, is {state}")
+    return out
 
 
 # ---------------------------------------------------------------- the request
@@ -816,7 +1013,7 @@ def print_result(res: dict[str, Any]) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("request", "ask", "check", "rerun", "rewrite", "resolve", "copies"):
+    for name in ("request", "ask", "check", "rerun", "rewrite", "resolve", "copies", "answers", "verify"):
         p = sub.add_parser(name)
         p.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
         p.add_argument("--publisher", default=None, help="the model server (default: eval.toml's [model])")
@@ -828,6 +1025,9 @@ def main(argv: list[str] | None = None) -> int:
         if name == "copies":
             p.add_argument("--working", action="store_true",
                            help="only the working questions' routes: the held-out questions' file is not written")
+        if name == "answers":
+            p.add_argument("--run", action="append", required=True, type=pathlib.Path,
+                           help="a finished answer run's folder: its right answers' final queries are read")
         if name == "check":
             p.add_argument("--reply", required=True, type=pathlib.Path)
             p.add_argument("--no-mark", action="store_true",
@@ -862,6 +1062,20 @@ def main(argv: list[str] | None = None) -> int:
         return print_result(rewrite(a.set_dir, server, a.qid, work, model=a.model))
     if a.cmd == "rerun":
         return print_result(rerun(a.set_dir, server, aims=a.aim, changed_by=a.by, from_model=a.from_model))
+    if a.cmd == "answers":
+        res = add_answer_routes(a.set_dir, server, [x for run in a.run for x in right_answers(run)])
+        working = {q for q, c in cases_by_qid(a.set_dir).items() if not ledger.is_held_out(c)}
+        for line in answers_words(res, working) or ["no right answer read a source and fields that were not "
+                                                     "a route already"]:
+            print(f"  {line}")
+        return 0
+    if a.cmd == "verify":
+        res = verify(a.set_dir, server)
+        print(f"  {res['routes']} route(s) of {res['lines']} question(s) run on {str(res['model'])[:12]}: "
+              f"{len(res['changed'])} no longer give what the routes file says")
+        for line in res["changed"][:20]:
+            print(f"! {line}")
+        return 1 if res["changed"] else 0
     if a.cmd == "copies":
         res = fill_copies(a.set_dir, server, working_only=a.working)
         for line in copies_words(res):

@@ -109,12 +109,20 @@ One JSON object per line:
 A golden's routes and needs, outside its fixed part (eval-loop `scripts/golden_routes.py`): one line per
 question and model version. `qid`; `model`, the served package's content hash; `goldenSha`, the hash of
 the fixed part they were checked against; `routes`, each with its `query`, `reading`, `source`, `view`,
-`joins`, `fields` and `needs` (as the served model reported the query reads them) and `state`
-(`reproduces`, `runs`, `differs`, `fails`); `missing`, what the question lacks (`term`, `why`, and `lacks`:
-`definition` for one the model could have, `data` for a thing no table holds); `dataHolds`, a sentence, on
-a question the data does not cover in full, whose route `runs` with no value to reproduce; and
-`state`, the question's best route state, `nothing_to_find` or `none`. A held-out question's lines are in
-`held-out/routes.jsonl`. They are not part of the set's version (`dataset_sha`).
+`joins`, `fields` and `needs` (as the served model reported the query reads them), `state`
+(`reproduces`, `runs`, `differs`, `fails`; a copy may also be `unchecked`) and `origin`; `missing`, what
+the question lacks (`term`, `why`, and `lacks`: `definition` for one the model could have, `data` for a
+thing no table holds); `dataHolds`, a sentence, on a question the data does not cover in full, whose
+route `runs` with no value to reproduce; and `state`, the best state of the routes the golden agent wrote,
+`nothing_to_find` or `none`. A held-out question's lines are in `held-out/routes.jsonl`. They are not part
+of the set's version (`dataset_sha`).
+
+A question has several routes. Each is a source and the fields read on it, and `origin` says where it
+came from: `golden_agent` (the golden agent wrote it), `copy` (the same query on a published source
+built on a route's source: `from` names that source, `model_path` the file the query went to, `built` how
+the copy is built) or `answer` (a right answer's final query read it, and `golden_routes.py answers` found
+the golden's value in that query's rows: `from` names the run). Search is judged against every route that
+`reproduces` or `runs`. The route check of an answer reads the golden agent's routes alone.
 
 ## Term files (`eval-retrieval` only)
 

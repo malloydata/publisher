@@ -887,17 +887,99 @@ def route_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None,
     return "differs", "the golden holds no value a route can reproduce"
 
 
-# ---------------------------------------------------------------- a route's copies
+# ---------------------------------------------------------------- where a route came from
+# A question has as many routes as there are ways to read its answer off one
+# source. Each route is a source and the fields read on it, and each is kept
+# only with what its query gave on this model version. A route says where it
+# came from (`origin`), and `from` says it in words (the source a copy is
+# built on, or the run whose answer read it).
+ROUTE_ORIGINS = {
+    "golden_agent": "The golden agent wrote it: the highest level the model publishes for the question",
+    "copy": "A published source built on a route's source (`overview is order_items extend {...}`), where "
+            "the route's own query was run",
+    "answer": "A right answer's final query read it, and a script ran that query and found the golden's value "
+              "in its rows. Its fields are kept as the query read them: none was trimmed",
+}
+DEFAULT_ORIGIN = "golden_agent"
+# A route's keys beyond the query and what it reads: where it came from, and for a copy the file its
+# query was sent to and how the copy is built on the source (COPY_BUILT).
+ORIGIN_KEYS = ("origin", "from", "model_path", "built")
+
+
+def origin_of(route: dict[str, Any] | None) -> str:
+    """A route's origin (ROUTE_ORIGINS); one that names none is the golden agent's."""
+    got = (route or {}).get("origin")
+    return got if got in ROUTE_ORIGINS else DEFAULT_ORIGIN
+
+
+def own_routes(routes: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The routes the golden agent wrote. Only these say how the question is
+    meant to be answered: the route check (score_rules.route_check), a stale
+    route and what happens after a model change read them, and never a copy
+    or a route taken from an answer."""
+    return [r for r in routes or [] if origin_of(r) == DEFAULT_ORIGIN]
+
+
+def route_key(route: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
+    """What makes two routes the same route: the source and the fields read on it, in any order."""
+    return str(route.get("source") or ""), tuple(sorted(str(f) for f in route.get("fields") or []))
+
+
+def value_held(want: Any, rows: list[dict[str, Any]] | None) -> bool:
+    """Whether a query's rows hold the golden's value, whatever the query
+    named its columns. An answerer names its columns its own way, so a right
+    answer's query is not held to the golden's names (`route_state` is, for a
+    route the golden agent wrote). A value of one row is held when one row
+    holds each of its values in some cell. A value of several rows is held
+    when each of its rows is held by a row of its own. A number is compared
+    to the places the golden states (`close_enough`); anything else as text."""
+    got = [r for r in rows or [] if isinstance(r, dict)]
+
+    def cell(v: Any, x: Any) -> bool:
+        if as_number(v) is not None and not isinstance(v, str):
+            return as_number(x) is not None and close_enough(v, x)
+        return x is not None and str(v).strip() == str(x).strip()
+
+    def holds(wanted: dict[str, Any], row: dict[str, Any]) -> bool:
+        vals = [v for k, v in wanted.items() if v is not None and k not in ("currency", "round")]
+        return bool(vals) and all(any(cell(v, x) for x in row.values()) for v in vals)
+    if isinstance(want, dict):
+        return any(holds(want, r) for r in got)
+    if isinstance(want, list) and want and all(isinstance(w, dict) for w in want):
+        left = list(got)
+        for w in want:
+            hit = next((r for r in left if holds(w, r)), None)
+            if hit is None:
+                return False
+            left.remove(hit)
+        return True
+    return False
+
+
+def answer_route_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None,
+                       data_holds: str | None = None) -> tuple[str, str]:
+    """(a state, why) for a query taken from a right answer, run again on this
+    model version: `reproduces` when its rows give the golden's value under
+    the golden's names (`route_state`) or hold it under its own (`value_held`).
+    On a question whose golden holds no value to compare with (`data_holds`),
+    it only `runs`: nothing proves the pair, so it is not kept as a route."""
+    state, note = route_state(want, rows, error, data_holds)
+    if state == "differs" and value_held(want, rows):
+        return "reproduces", ""
+    return state, note
+
+
+# ---------------------------------------------------------------- a route on a copy of its source
 # A source built on a route's source (`source: overview is order_items extend
 # {...}`) carries every field of it. When the package publishes both, search
 # returns the copy's field in place of the route's own, and an answer that
-# queries the copy can still be right. So a route that reproduces keeps its
-# COPIES: each published source built on its source, with what the route's
-# own query gives when it is run on that source instead (a route's states,
-# ROUTE_STATES). Score reads them: a field that came back only on a copy that
-# reproduces is found on a copy; on a copy that differs it is a miss, and a
-# hazard, because the same field gives another answer there (a source-level
-# `where:`). A route with no `copies` was never checked for them.
+# queries the copy can still be right. So a copy is just another route: for
+# each published source built on a golden agent's route's source, the route's
+# own query is run there, and the result is kept as a route of its own with
+# the origin `copy` and what the query gave (COPY_STATES). One that gives the
+# golden's value is a way to answer the question like any other. One that
+# gives another value is a hazard: the same fields give another answer there
+# (a source-level `where:`). Diagnose says so.
 #
 # `model_path` is the file the copy's query was sent to: the file the package
 # publishes when it has one (`index.malloy`: only that file is queryable), else
