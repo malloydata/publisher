@@ -620,7 +620,8 @@ class Copies(Base):
         self.sent.clear()
         res = gr.fill_copies(self.set, self.server)
         self.assertEqual((res["checked"], res["sources"]), (["rev"], {"order_items": ["overview", "scoped"]}))
-        self.assertEqual(res["differs"], ["rev: on scoped the route differs (revenue differ)"])
+        self.assertEqual(res["differs"], ["rev: on scoped (revenue differ)"])
+        self.assertEqual((res["reproduces"], res["unchecked"], res["fails"]), (["rev: on overview"], [], []))
         line = gr.routes_for(self.set, "hash-1")["rev"]
         self.assertEqual([c["state"] for c in line["routes"][0]["copies"]], ["reproduces", "differs"])
         self.assertEqual(len(self.sent), 2)
@@ -628,6 +629,90 @@ class Copies(Base):
         self.sent.clear()
         self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], [])
         self.assertEqual(self.sent, [])
+
+    # ---- paid run 9: on a package with an index.malloy the copy's query went to the file that declares
+    # the copy, which answers 404, and the 404 was kept as "the route fails" and read as another answer.
+
+    def curated(self):
+        """The package publishes through index.malloy: order_items and, a query over it, overview."""
+        defs = {"order_items": self.DEFS["order_items"],
+                "overview": {"parent": "order_items", "file": "m.malloy", "where": False, "by": "query"}}
+        for patch in (mock.patch.object(gr, "MODEL_PATHS", lambda *a: ["index.malloy"]),
+                      mock.patch.object(gr, "SOURCES", lambda repo: defs)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return gr.Server(self.set, "http://model")
+
+    def test_on_a_package_with_an_index_file_a_copy_s_query_goes_through_that_file(self):
+        server = self.curated()
+        gr.check(self.set, self.reply(rev=[self.Q]), server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        [c] = line["routes"][0]["copies"]
+        self.assertEqual((c["source"], c["model_path"], c["state"], c["built"]),
+                         ("overview", "index.malloy", "reproduces", "query"))
+        # The route and its copy were both sent to the file the package publishes, never to m.malloy.
+        self.assertEqual([a[3] for a in self.sent], ["index.malloy", "index.malloy"])
+
+    def test_an_http_error_is_could_not_be_checked_never_another_answer(self):
+        server = self.curated()
+        self.answers[self.Q.replace("order_items", "overview")] = {
+            "rows": [], "error": 'HTTP 404: {"code":404,"message":"No queryable model"}', "httpStatus": 404}
+        gr.check(self.set, self.reply(rev=[self.Q]), server)
+        [c] = ledger.read_jsonl(self.set / "routes.jsonl")[0]["routes"][0]["copies"]
+        self.assertEqual(c["state"], "unchecked")
+        self.assertIn("HTTP 404", c["note"])
+        for err in ({"error": "timed out"}, {"error": "HTTP 503: down", "httpStatus": 503}):
+            self.assertEqual(gr.golden_rules.copy_state({"revenue": 10.0}, [], err["error"], err.get("httpStatus"))[0],
+                             "unchecked")
+
+    def test_a_query_the_server_refused_is_a_source_the_route_does_not_run_on(self):
+        server = self.curated()
+        self.answers[self.Q.replace("order_items", "overview")] = {
+            "rows": [], "error": "HTTP 400: 'total_sales' is not defined", "httpStatus": 400}
+        gr.check(self.set, self.reply(rev=[self.Q]), server)
+        [c] = ledger.read_jsonl(self.set / "routes.jsonl")[0]["routes"][0]["copies"]
+        self.assertEqual(c["state"], "fails")
+
+    def test_copies_the_404_bug_wrote_are_run_again_and_one_not_checked_is_asked_again(self):
+        server = self.curated()
+        gr.check(self.set, self.reply(rev=[self.Q]), server)
+        lines = ledger.read_jsonl(self.set / "routes.jsonl")
+        good = dict(lines[0]["routes"][0]["copies"][0])
+        # As the bug wrote it: sent to the declaring file, the 404 kept as "fails".
+        lines[0]["routes"][0]["copies"] = [{"source": "overview", "model_path": "m.malloy", "query": good["query"],
+                                           "state": "fails", "note": "HTTP 404: No queryable model"}]
+        (self.set / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+        self.sent.clear()
+        res = gr.fill_copies(self.set, server)
+        self.assertEqual((res["checked"], res["surface"], res["built"]), (["rev"], "index.malloy", {"overview": "query"}))
+        self.assertEqual(ledger.read_jsonl(self.set / "routes.jsonl")[0]["routes"][0]["copies"], [good])
+        self.assertEqual([a[3] for a in self.sent], ["index.malloy"])
+        said = " ".join(gr.copies_words(res))
+        self.assertIn("overview is built on it (it is a query over the source", said)
+        self.assertIn("The package publishes both through index.malloy", said)
+        self.assertIn("1 give the golden's value there", said)
+        self.assertIn("0 could not be checked", said)
+        # Checked and current: nothing runs again. One not checked is asked again next time.
+        self.sent.clear()
+        self.assertEqual(gr.fill_copies(self.set, server)["checked"], [])
+        lines = ledger.read_jsonl(self.set / "routes.jsonl")
+        lines[0]["routes"][0]["copies"][0].update(state="unchecked", note="timed out")
+        (self.set / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+        self.assertEqual(gr.fill_copies(self.set, server)["checked"], ["rev"])
+
+    def test_working_only_leaves_the_held_out_routes_file_alone(self):
+        q = "run: order_items -> { aggregate: orders is order_count }"
+        self.answers[q] = answer([{"orders": 5}], measures=["order_count"])
+        with mock.patch.object(gr, "SOURCES", lambda repo: {}):
+            gr.check(self.set, self.reply(rev=[self.Q], held=[q]), self.server)
+        sealed = self.set / "held-out" / "routes.jsonl"
+        before = sealed.read_bytes()
+        self.answers[q.replace("order_items", "overview")] = answer([{"orders": 5}], source="overview")
+        self.answers[q.replace("order_items", "scoped")] = answer([{"orders": 5}], source="scoped")
+        res = gr.fill_copies(self.set, self.server, working_only=True)
+        self.assertEqual(res["checked"], ["rev"])
+        self.assertEqual(sealed.read_bytes(), before)
+        self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], ["held"])
 
     def test_pin_and_the_record_keep_a_route_s_copies(self):
         gr.check(self.set, self.reply(rev=[self.Q]), self.server)

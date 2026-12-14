@@ -5,7 +5,7 @@
   python3 golden_routes.py ask     --set <set> [--qid Q ...]                # spawn it (one paid call)
   python3 golden_routes.py check   --set <set> --reply <reply.json>         # run each route, keep the result
   python3 golden_routes.py rerun   --set <set> [--aim Q ...] [--by loop|person]   # after a model change
-  python3 golden_routes.py copies  --set <set>                              # each stored route on its copies (free)
+  python3 golden_routes.py copies  --set <set> [--working]                  # each stored route on its copies (free)
   python3 golden_routes.py rewrite --set <set> --qid Q [--qid Q ...]        # ask again and keep what reproduces
   python3 golden_routes.py resolve --set <set> --qid Q --side raw|model --by <who> --why "<sentence>"
 
@@ -35,9 +35,13 @@ values kept, and is not scored until someone says which is right and why
 
 A route that reproduces also keeps its COPIES (golden_rules, "a route's
 copies"): each published source built on the route's source, with what the
-route's own query gives when it is run there. `check` and `rerun` fill them
-in; `copies` does it for the routes already stored for the model version now
-served, and asks no agent.
+route's own query gives when it is run there (golden_rules.COPY_STATES). The
+query goes through the file the package publishes: its `index.malloy` when
+it has one, else the file that declares the copy. A query the server could
+not run is `unchecked`, never "gives another value". `check` and `rerun`
+fill them in; `copies` does it for the routes already stored for the model
+version now served, runs again any that could not be checked or went to a
+file the package does not answer through, and asks no agent.
 
 `rerun` is the check after a model change (GO7): it runs every route stored
 for the model version the set last checked on the version now served. A
@@ -151,18 +155,29 @@ class Server:
         publishes. Read from the server's own list of models, once. A list
         that cannot be read leaves the set's path."""
         if getattr(self, "_query_path", None) is None:
-            self._query_path = self.model_path
-            try:
-                listed = (MODEL_PATHS or publisher_rest.model_paths)(self.publisher, self.environment, self.package)
-            except Exception:  # noqa: BLE001 -- a server that cannot list its models: the set's path stands
-                listed = []
-            if listed and self.model_path not in listed and SURFACE_FILE in listed:
-                self._query_path = SURFACE_FILE
+            listed = self.listed()
+            self._query_path = (SURFACE_FILE if listed and self.model_path not in listed and SURFACE_FILE in listed
+                                else self.model_path)
         return self._query_path
 
+    def listed(self) -> list[str]:
+        """The model files the server lists for the package, read once; empty when it cannot be read."""
+        if getattr(self, "_listed", None) is None:
+            try:
+                self._listed = list((MODEL_PATHS or publisher_rest.model_paths)(
+                    self.publisher, self.environment, self.package))
+            except Exception:  # noqa: BLE001 -- a server that cannot list its models
+                self._listed = []
+        return self._listed
 
-# The file that is a package's published surface when the package has one (docs/discovery-and-access.md).
-SURFACE_FILE = "index.malloy"
+    def surface(self) -> str:
+        """The file the package publishes through, when it has one (SURFACE_FILE among the files the server
+        lists); "" otherwise. With one, no other model file answers a query."""
+        return SURFACE_FILE if SURFACE_FILE in self.listed() else ""
+
+
+# The file that is a package's published surface when the package has one (golden_rules.SURFACE_FILE).
+SURFACE_FILE = golden_rules.SURFACE_FILE
 # How a package's served model files are listed: publisher_rest.model_paths, replaced in tests.
 MODEL_PATHS: Callable[..., list[str]] | None = None
 # How a query is sent: publisher_rest.timed_query, replaced in tests.
@@ -310,26 +325,52 @@ def copy_sources(source: str, defs: dict[str, dict[str, Any]], entities: dict[st
             if s in entities]
 
 
+def copy_path(server: Server, defs: dict[str, dict[str, Any]], copy: str) -> str:
+    """The model file a copy's query is sent to. A package with a published surface (`index.malloy`)
+    answers only through that file, so the copy's query goes there, as a route does. Without one, the
+    file that declares the copy: a report's own source is not in the set's model file. (Paid run 9: the
+    declaring file was used on a curated package too, which answers 404 for it.)"""
+    surface = server.surface() if hasattr(server, "surface") else ""
+    return surface or defs[copy].get("file") or route_path(server)
+
+
 def run_copies(ran: dict[str, Any], golden: dict[str, Any], server: Server, entities: dict[str, set[str]],
                defs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     """A route's copies (golden_rules.COPY_KEYS): for each published source
-    built on the route's source, the route's own query run on it, in the
-    file that declares it, and whether that gives the reading's value. Sent
-    with no givens, as an answerer's first query is: a copy filtered by a
-    given reads its default."""
+    built on the route's source, the route's own query run on it, through
+    the file the package publishes (copy_path), and what that gave
+    (golden_rules.COPY_STATES). An error is never "gives another value": a
+    query the server refused is `fails`, and any other error is `unchecked`.
+    Sent with no givens, as an answerer's first query is: a copy filtered by
+    a given reads its default."""
     out = []
     for copy in copy_sources(ran.get("source") or "", defs, entities):
         q = golden_rules.copy_query(ran.get("query"), ran["source"], copy)
-        path = defs[copy].get("file") or route_path(server)
+        path = copy_path(server, defs, copy)
+        built = defs[copy].get("by") or "extend"
         if q is None:
-            out.append({"source": copy, "model_path": path, "query": "", "state": "fails",
+            out.append({"source": copy, "model_path": path, "query": "", "state": "unchecked", "built": built,
                         "note": "the route does not start `run: <source> ->`, so it was not run on the copy"})
             continue
         got = SEND(server.publisher, server.environment, server.package, path, q)
-        state, note = golden_rules.route_state(golden_rules.reading_value(golden, ran.get("reading")),
-                                               got.get("rows"), got.get("error"))
-        out.append({"source": copy, "model_path": path, "query": q, "state": state, "note": note})
+        state, note = golden_rules.copy_state(golden_rules.reading_value(golden, ran.get("reading")),
+                                              got.get("rows"), got.get("error"), got.get("httpStatus"))
+        out.append({"source": copy, "model_path": path, "query": q, "state": state, "note": note, "built": built})
     return out
+
+
+def copies_stale(route: dict[str, Any], server: Server, defs: dict[str, dict[str, Any]],
+                 entities: dict[str, set[str]]) -> bool:
+    """Whether a reproducing route's copies must be run (again): it has none stored; one could not be
+    checked; or one was sent to a file the package does not answer through (what the 404 notes of paid
+    run 9 look like), or the published sources built on its source changed."""
+    now = copy_sources(route.get("source") or "", defs, entities)
+    if "copies" not in route:
+        return bool(now)
+    stored = route.get("copies") or []
+    return (sorted(c.get("source") for c in stored) != sorted(now)
+            or any(c.get("state") == "unchecked" or c.get("state") not in golden_rules.COPY_STATES
+                   or c.get("model_path") != copy_path(server, defs, c["source"]) for c in stored))
 
 
 def with_copies(ran: list[dict[str, Any]], golden: dict[str, Any], server: Server,
@@ -339,14 +380,19 @@ def with_copies(ran: list[dict[str, Any]], golden: dict[str, Any], server: Serve
             for r in ran]
 
 
-def fill_copies(set_dir: pathlib.Path, server: Server) -> dict[str, Any]:
+def fill_copies(set_dir: pathlib.Path, server: Server, working_only: bool = False) -> dict[str, Any]:
     """The copies of every route stored for the model version now served that
-    has none yet. Free: it runs queries and asks no agent. A line is written
-    again only when one of its routes has a published source built on its
-    source, so a package with none is left as it is. Returns {"model",
-    "sources": {source: [its copies]}, "checked": [qids], "differs": [...]}."""
+    has none yet, or whose stored ones are stale (copies_stale). Free: it runs
+    queries and asks no agent. A line is written again only when one of its
+    routes has a published source built on its source, so a package with none
+    is left as it is. `working_only` leaves the held-out questions' file
+    alone. Returns {"model", "surface": the file the package publishes
+    through or "", "sources": {source: [its copies]}, "built": {copy: how},
+    "checked": [qids], "reproduces", "differs", "fails", "unchecked": one line
+    per copy in that state}."""
     model = server.content_hash()
-    out: dict[str, Any] = {"model": model, "sources": {}, "checked": [], "differs": []}
+    out: dict[str, Any] = {"model": model, "surface": server.surface(), "sources": {}, "built": {}, "checked": [],
+                           **{k: [] for k in golden_rules.COPY_STATES}}
     if not model:
         return out
     defs = declared_sources(server)
@@ -357,9 +403,10 @@ def fill_copies(set_dir: pathlib.Path, server: Server) -> dict[str, Any]:
     for qid, line in sorted(routes_for(set_dir, model).items()):
         case = cases.get(qid)
         routes = line.get("routes") or []
-        todo = [r for r in routes if r.get("state") == "reproduces" and "copies" not in r
-                and copy_sources(r.get("source") or "", defs, entities)]
-        if case is None or not todo:
+        if case is None or (working_only and ledger.is_held_out(case)):
+            continue
+        todo = [r for r in routes if r.get("state") == "reproduces" and copies_stale(r, server, defs, entities)]
+        if not todo:
             continue
         g = case.get("golden") or {}
         new = [{**r, "copies": run_copies(r, g, server, entities, defs)} if r in todo else r for r in routes]
@@ -369,9 +416,35 @@ def fill_copies(set_dir: pathlib.Path, server: Server) -> dict[str, Any]:
             for c in r.get("copies") or []:
                 if c["source"] not in out["sources"].setdefault(r.get("source") or "", []):
                     out["sources"][r.get("source") or ""].append(c["source"])
-                if c["state"] != "reproduces":
-                    out["differs"].append(f"{qid}: on {c['source']} the route {c['state']}"
-                                          + (f" ({c['note']})" if c.get("note") else ""))
+                out["built"][c["source"]] = c.get("built") or "extend"
+                out[c["state"]].append(f"{qid}: on {c['source']}" + (f" ({c['note']})" if c.get("note") else ""))
+    return out
+
+
+def copies_words(res: dict[str, Any], named: set[str] | None = None) -> list[str]:
+    """What fill_copies found, in lines a person reads: how each published source is built on the route's
+    source, through which file it is published, and what the routes' own queries gave there. A copy that
+    could not be checked is said as that, never as one that gives another answer. `named`: the questions
+    a line may name (R passes the working ones: a held-out question is counted, never named with how its
+    route did); None names any."""
+    out = []
+    for src, copies in sorted(res["sources"].items()):
+        out.append(f"{src}: " + "; ".join(
+            f"{c} is built on it ({golden_rules.COPY_BUILT.get(res['built'].get(c) or 'extend', '')})"
+            for c in copies) + (f". The package publishes both through {res['surface']}" if res["surface"] else
+                                ". The package has no index.malloy, so every source its model files declare is "
+                                "published"))
+    n = {k: len(res[k]) for k in golden_rules.COPY_STATES}
+    if res["checked"]:
+        out.append(f"the routes of {len(res['checked'])} question(s) were run on those sources: {n['reproduces']} "
+                   f"give the golden's value there (a field found only there is found on a copy), {n['differs']} "
+                   f"give another value (a hazard), {n['fails']} do not run there (the source does not hold "
+                   f"every field the route reads: no copy of that route), {n['unchecked']} could not be checked")
+    for k, lead in (("differs", "gives another value"), ("unchecked", "could not be checked")):
+        may = [x for x in res[k] if named is None or x.split(":", 1)[0] in named]
+        out += [f"{lead}: {x}" for x in may[:3]]
+        if len(res[k]) > len(may[:3]):
+            out.append(f"{lead}: and {len(res[k]) - len(may[:3])} more")
     return out
 
 
@@ -724,6 +797,9 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--out", type=pathlib.Path, required=name == "request")
         if name in ("ask", "rewrite"):
             p.add_argument("--model", default="opus")
+        if name == "copies":
+            p.add_argument("--working", action="store_true",
+                           help="only the working questions' routes: the held-out questions' file is not written")
         if name == "check":
             p.add_argument("--reply", required=True, type=pathlib.Path)
             p.add_argument("--no-mark", action="store_true",
@@ -756,15 +832,13 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "rerun":
         return print_result(rerun(a.set_dir, server, aims=a.aim, changed_by=a.by, from_model=a.from_model))
     if a.cmd == "copies":
-        res = fill_copies(a.set_dir, server)
-        for src, copies in sorted(res["sources"].items()):
-            print(f"  {src}: published sources built on it: {', '.join(copies)}")
-        print(f"  routes checked on their copies: {len(res['checked'])} question(s)"
-              + ("" if res["sources"] else " (no published source is built on a route's source, or every "
-                                           "route already has its copies)"))
-        for f in res["differs"]:
-            print(f"! {f}")
-        return 1 if res["differs"] else 0
+        res = fill_copies(a.set_dir, server, working_only=a.working)
+        for line in copies_words(res):
+            print(f"  {line}")
+        if not res["checked"]:
+            print("  no route was run on a copy: no published source is built on a route's source, or every "
+                  "route already has its copies")
+        return 1 if res["differs"] or res["unchecked"] else 0
     g = resolve(a.set_dir, a.qid, a.side, a.by, a.why)
     print(f"{a.qid}: {g['verifiedBy']}")
     return 0

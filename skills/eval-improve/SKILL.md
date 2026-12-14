@@ -193,6 +193,13 @@ import "feederwatch.malloy"
 export { observations, checklists, species, sites }
 ```
 
+A package that already has an `index.malloy` gets no such finding, and none
+asks you to add the file. It may still export a source built on another one
+it exports, as this one does: `checklists` is a query over `observations`,
+published on purpose for questions about whole checklists. `R show` says so
+in one line. Leave it, unless people should not query that source: then the
+edit takes it out of the `export`.
+
 What it can break is in Publisher's `docs/discovery-and-access.md`. A
 report's own source built on a published one still works. A plain model
 file's source that is not exported answers 404, so a data app that queries

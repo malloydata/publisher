@@ -120,12 +120,17 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       every finding how many questions it still covers, what moves it and
       which is next: one a description can move comes before one it cannot.
       One finding is about the package, not a question, and comes before
-      every other: "copies of a published source". The package publishes a
-      source built on another published source, and search returned its
-      copies. A field that came back only on a copy that gives the golden's
-      value is "found on a copy", which counts as found; on a copy that
-      gives another value it is a miss. The fix is one `curate` edit
-      (`eval-improve`, "The curate edit"). A joined
+      every other: "copies of a published source". The package has no
+      `index.malloy`, publishes a source built on another published source,
+      and search returned its copies. The fix is one `curate` edit
+      (`eval-improve`, "The curate edit"). A package that already publishes
+      through an `index.malloy` gets no such finding: `R show` says in one
+      line which source is built on which, and how. Either way, a field
+      that came back only on such a source is read by what the route's own
+      query gives there: the golden's value is "found on a copy", which
+      counts as found; another value is a miss and a hazard; a query that
+      does not run there is a plain miss; and a query the server could not
+      be asked is "not judged", never a miss. A joined
       field that search returns only under its own source (`customers`, not
       the source people query) is not moved by a description: declare a
       dimension for it on the source people query. A column the model reads

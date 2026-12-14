@@ -109,9 +109,10 @@ class Copies(unittest.TestCase):
     for the question; one Finding about the package."""
     SALES, DATE = "measure:order_items:total_sales", "dimension:order_items:created_at"
 
-    def check(self, returned, copies):
+    def check(self, returned, copies, path="overview.malloy", built="extend"):
         """Three questions that each need total_sales and created_at on order_items; search returned
-        `returned[qid]` for each. The route's copies are `copies` (source -> state)."""
+        `returned[qid]` for each. The route's copies are `copies` (source -> state), each asked through
+        `path` and built on order_items by `built`."""
         from boxes import values
         cases = [{"qid": q, "question": q, "split": "dev",
                   "searchTargets": [{"target_type": "measure", "search_text": "sales"}]} for q in returned]
@@ -127,7 +128,9 @@ class Copies(unittest.TestCase):
                 "query": "run: order_items -> { aggregate: total_sales }", "reading": 0, "source": "order_items",
                 "view": "", "joins": [], "fields": ["total_sales", "created_at"], "needs": [self.SALES, self.DATE],
                 "state": "reproduces", "note": "",
-                "copies": [{"source": s, "state": state} for s, state in copies.items()]}]} for q in returned]
+                "copies": [{"source": s, "state": state, "model_path": path, "built": built,
+                            "note": "HTTP 404: no queryable model" if state == "unchecked" else ""}
+                           for s, state in copies.items()]}]} for q in returned]
             routes = values.Routes(workload_id=w.id, subject_id=fixtures.SUBJECT.id,
                                    content_hash=fixtures.SUBJECT.content_hash, items=items)
             sc = score_search.score(m, score_search.goldens(d, w.id), w, routes=routes)
@@ -158,8 +161,8 @@ class Copies(unittest.TestCase):
         m, sc = self.check({"a": ["measure:scoped_orders:total_sales", self.DATE]}, {"scoped_orders": "differs"})
         [v] = sc.items
         self.assertEqual(v["status"], "miss")
-        self.assertIn("returned on a copy that does not give the golden's value: measure:order_items:total_sales as "
-                      "measure:scoped_orders:total_sales (differs)", v["why"])
+        self.assertIn("returned on a copy where the route's query gives another value: "
+                      "measure:order_items:total_sales as measure:scoped_orders:total_sales", v["why"])
         package, hazard = diagnose_search.diagnose(sc, m)
         self.assertEqual((package.cause, package.model["give_another_answer"]),
                          ("copies of a published source", "scoped_orders"))
@@ -174,6 +177,60 @@ class Copies(unittest.TestCase):
         self.assertEqual([(f.cause, [i["qid"] for i in f.items]) for f in found],
                          [("copies of a published source", ["a", "b"]), ("never asked", ["c"])])
         self.assertIn("2 questions' fields came back only as copies", found[0].model["said"])
+
+
+    # ---- paid run 9: every copy query went to a file a curated package does not serve, answered 404, and
+    # 59 questions read "only on a copy that gives another answer"; the first finding asked for an
+    # index.malloy the package already had.
+
+    def test_a_copy_that_could_not_be_checked_is_not_a_miss_and_not_a_hazard(self):
+        m, sc = self.check({"a": ["measure:checklists:total_sales", self.DATE]}, {"checklists": "unchecked"})
+        [v] = sc.items
+        self.assertEqual((v["status"], v["score"], v["hazards"]), ("undecided", None, {}))
+        self.assertEqual(v["why"], "came back only on a source built on the route's source, where the route's "
+                                   "query could not be checked: measure:order_items:total_sales as "
+                                   "measure:checklists:total_sales (HTTP 404: no queryable model)")
+        self.assertEqual((sc.totals["miss"], sc.totals["undecided"]), (0, 1))
+        self.assertEqual(diagnose_search.diagnose(sc, m), [])
+
+    def test_a_copy_stored_with_no_state_is_not_judged_either(self):
+        m, sc = self.check({"a": ["measure:checklists:total_sales", self.DATE]}, {"checklists": ""})
+        self.assertEqual(sc.items[0]["status"], "undecided")
+
+    def test_a_source_the_route_does_not_run_on_is_a_plain_miss_with_no_hazard(self):
+        # The server refused the route's query there: that source does not hold every field the route reads.
+        m, sc = self.check({"a": ["measure:checklists:total_sales", self.DATE]}, {"checklists": "fails"},
+                           path="index.malloy", built="query")
+        [v] = sc.items
+        self.assertEqual((v["status"], v["hazards"]), ("miss", {}))
+        self.assertEqual(v["why"], "not returned on its source: measure:order_items:total_sales")
+        [f] = diagnose_search.diagnose(sc, m)
+        self.assertEqual((f.cause, f.code), ("only under a sibling source", "SCOPE"))
+        self.assertEqual(diagnose_search.surface_copies(sc), [])
+
+    def test_a_package_that_publishes_through_an_index_file_gets_no_finding_that_asks_for_one(self):
+        on_copy = ["measure:checklists:total_sales", self.DATE]
+        m, sc = self.check({"a": on_copy, "b": on_copy, "c": [self.SALES, self.DATE]}, {"checklists": "reproduces"},
+                           path="index.malloy", built="query")
+        self.assertEqual([v["status"] for v in sc.items], ["copy", "copy", "ready"])
+        self.assertEqual(diagnose_search.diagnose(sc, m), [])
+        # What is true of it is still said, once.
+        [g] = diagnose_search.surface_copies(sc)
+        self.assertEqual((g["built_on"], g["source"], g["built"], g["found"], g["hazard"]),
+                         ("order_items", "checklists", "query", ["a", "b"], []))
+        said = diagnose_search.surface_copy_words(g, 2, 0)
+        self.assertIn("index.malloy publishes checklists and the source it is built on, order_items (it is a query "
+                      "over the source", said)
+        self.assertIn("on 2 the same query gives the golden's value there, which counts as found on a copy", said)
+        self.assertIn("No finding asks for an index.malloy: the package has one.", said)
+
+    def test_a_real_other_answer_on_a_curated_package_keeps_its_own_finding(self):
+        m, sc = self.check({"a": ["measure:scoped_orders:total_sales", self.DATE]}, {"scoped_orders": "differs"},
+                           path="index.malloy")
+        [hazard] = diagnose_search.diagnose(sc, m)
+        self.assertEqual(hazard.cause, "only on a copy that gives another answer")
+        [g] = diagnose_search.surface_copies(sc)
+        self.assertEqual((g["found"], g["hazard"]), ([], ["a"]))
 
 
 class WhatMovesACopy(unittest.TestCase):

@@ -802,7 +802,48 @@ def route_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None)
 # reproduces is found on a copy; on a copy that differs it is a miss, and a
 # hazard, because the same field gives another answer there (a source-level
 # `where:`). A route with no `copies` was never checked for them.
-COPY_KEYS = ("source", "model_path", "query", "state", "note")
+#
+# `model_path` is the file the copy's query was sent to: the file the package
+# publishes when it has one (`index.malloy`: only that file is queryable), else
+# the file that declares the copy. `built` is how the copy is built on the
+# source (COPY_BUILT).
+COPY_KEYS = ("source", "model_path", "query", "state", "note", "built")
+# The file that is a package's published surface when the package has one
+# (docs/discovery-and-access.md): only what it exports is listed and queryable,
+# and only through it.
+SURFACE_FILE = "index.malloy"
+# What a route's own query gave on a copy. Not ROUTE_STATES: a copy has a
+# fourth state, because a query the server could not be asked is no answer.
+# Only `differs` says the copy gives another answer (paid run 9: every copy
+# query was sent to a file a curated package does not serve, answered 404,
+# and 59 questions read "gives another answer").
+COPY_STATES = {
+    "reproduces": "The route's query runs on the copy and gives the golden's value",
+    "differs": "The route's query runs on the copy and gives another value",
+    "fails": "The route's query does not run on the copy: the server refused it, so the copy does not hold "
+             "every field the route reads",
+    "unchecked": "It could not be checked: the server did not run the query (a file it does not serve, an "
+                 "error of its own, no reply), or the route does not start with its source",
+}
+# The HTTP status a server gives a query it compiled and refused. Any other failure is `unchecked`.
+QUERY_REFUSED_STATUS = 400
+# How a source is built on another, read from the model's files.
+COPY_BUILT = {
+    "extend": "it extends the source, so it holds every field of it",
+    "query": "it is a query over the source, so it holds the rows and fields that query returns, at the "
+             "grain that query groups by",
+}
+
+
+def copy_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None,
+               http_status: int | None = None) -> tuple[str, str]:
+    """(a copy's state, why) for what the route's own query returned on it (COPY_STATES). An error is
+    never `differs`: the server refusing the query (QUERY_REFUSED_STATUS) is `fails`, and every other
+    error is `unchecked`."""
+    if error or rows is None:
+        refused = http_status == QUERY_REFUSED_STATUS
+        return ("fails" if refused else "unchecked"), (error or "no rows")[:300]
+    return route_state(want, rows, None)
 
 
 def built_on(parents: dict[str, str | None], source: str) -> list[str]:

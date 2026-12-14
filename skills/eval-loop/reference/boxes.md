@@ -132,8 +132,11 @@ see below), `nothing_to_find` (the routes say the model lacks a definition the q
 no routes: the golden agent writes them). The same name on another source, or a name only in a
 description, is not found. One exception: a published source built on the route's source (`overview is
 order_items extend {...}`). Golden runs each route's query on each such source and keeps what it gives (a
-route's `copies`, `golden_routes.py copies`). A need that came back only on a copy that gives the golden's
-value is found on a copy; on a copy that gives another value it is a miss. An undecided item still
+route's `copies`, `golden_routes.py copies`; the states are `golden_rules.COPY_STATES`). The query goes
+through the file the package publishes: its `index.malloy` when it has one. A need that came back only on a
+copy that gives the golden's value is found on a copy; on a copy that gives another value it is a miss and
+a hazard; on a source the route's query does not run on it is a plain miss; on a copy the server could not
+be asked about, the question is undecided, never a miss. An undecided item still
 counts in `items`. `recall_exact` is the share of the closest route's needs returned.
 
 The keep rule is `decide.SEARCH_RULE`, written as data: every item is judged on
@@ -181,7 +184,7 @@ field and a cause into one Finding:
 | never asked (the workload sends no search of its kind) | NEVER-ASKED | agent-skill when the searches are an answer run's; dataset when the set's |
 | only under a sibling source | SCOPE | model |
 | only on a copy that gives another answer | SCOPE | model |
-| copies of a published source (one Finding for the package, listed first: its fix is one curate edit) | REACHABLE-WRONG-ROUTE | model |
+| copies of a published source (one Finding for the package, listed first: its fix is one curate edit that adds an `index.malloy`, so a package that has one gets none, and `R show` says what is true of it in a line) | REACHABLE-WRONG-ROUTE | model |
 | first hit not needed (the field came back, with no other cause) | LOW-RANK | model |
 
 Per item it gives the searches that could return the field, the first three

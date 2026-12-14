@@ -483,18 +483,26 @@ def delivered(need: str, returned: Iterable[str]) -> str:
 # with some only on a copy (below), missed one of every route, had nothing to
 # find (the routes say the model lacks a definition the question rests on),
 # or there are no routes to read.
-ROUTE_SEARCH = ("found", "copy", "miss", "nothing_to_find", "no_routes")
+ROUTE_SEARCH = ("found", "copy", "miss", "unchecked", "nothing_to_find", "no_routes")
 # A need that came back only on a COPY: the same field on a published source
 # built on the route's source (`overview is order_items extend {...}`), where
 # Golden ran the route's own query and kept what it gave (a route's `copies`,
-# golden_rules "a route's copies"). On a copy that reproduces the golden's
+# golden_rules.COPY_STATES). On a copy that reproduces the golden's
 # value the need is found on a copy: an answer that queries the copy is
 # right, so calling it a miss is too strict (the owner's ruling, 2026-12-13).
-# On a copy that gives another value, or that was not checked, it is a miss,
-# and the copy is a hazard: the same field gives another answer there. A
-# sibling source that is not built on the route's source is never a copy:
-# the same name on another source is still not delivered (`delivered`).
+# On a copy that gives another value it is a miss, and the copy is a hazard:
+# the same field gives another answer there. On a copy the route's query does
+# not run on (`fails`: the copy does not hold every field the route reads) it
+# is a plain miss with no hazard: that source is no copy of this route. On a
+# copy that could not be checked (`unchecked`, or a state nobody stored) it is
+# neither: nothing says which it is, so the question is not judged, and says
+# so (paid run 9: an HTTP 404 read as "gives another answer" for 59
+# questions). A sibling source that is not built on the route's source is
+# never a copy: the same name on another source is still not delivered
+# (`delivered`).
 COPY_FOUND_STATE = "reproduces"
+COPY_HAZARD_STATE = "differs"
+COPY_NOT_A_COPY_STATE = "fails"
 
 
 def on_copy(need: str, returned: Iterable[str], copies: Iterable[dict[str, Any]] | None) -> dict[str, Any] | None:
@@ -504,10 +512,13 @@ def on_copy(need: str, returned: Iterable[str], copies: Iterable[dict[str, Any]]
     before one that does not."""
     kind, _, name = split_id(need)
     got = list(returned)
-    hits = [{"id": r, "source": c.get("source"), "state": c.get("state") or ""}
+    hits = [{"id": r, "source": c.get("source"), "state": c.get("state") or "", "note": c.get("note") or ""}
             for c in copies or [] for r in got
             if same_field(f"{kind}:{c.get('source')}:{name}", r)]
-    return next((h for h in hits if h["state"] == COPY_FOUND_STATE), hits[0] if hits else None)
+    # The best a copy says first: it reproduces; then that it gives another value; then one not checked.
+    order = (COPY_FOUND_STATE, COPY_HAZARD_STATE)
+    return min(hits, key=lambda h: order.index(h["state"]) if h["state"] in order else
+               len(order) + (h["state"] == COPY_NOT_A_COPY_STATE), default=None)
 
 
 def route_search(routes: dict[str, Any] | None, returned: Iterable[str]) -> dict[str, Any]:
@@ -520,12 +531,17 @@ def route_search(routes: dict[str, Any] | None, returned: Iterable[str]) -> dict
     with the fewest needs missed; `needs` and `missing` are that route's.
     `on_copy` maps each need found only on a copy that reproduces to the
     copy's entity id; `hazards` each missing need that came back on a copy
-    that does not, to that copy and its state; `copies` names every published
-    source built on that route's source. Only a route that reproduces
+    that gives another value, to that copy and its state; `unchecked` each
+    need that came back only on a copy nobody could check, to that copy and
+    why; `copies` names every published source built on that route's source,
+    and `copy_facts` says of each how it is built and through which file it
+    was asked. A route with no need missed and one unchecked is `unchecked`:
+    not a miss. Only a route that reproduces
     the golden's value is read. A question the model lacks a definition for
     (`lacks`) has no route, so no needs: search has nothing to find."""
     got = list(returned)
-    empty = {"route": None, "needs": [], "missing": [], "on_copy": {}, "hazards": {}, "copies": []}
+    empty = {"route": None, "needs": [], "missing": [], "on_copy": {}, "hazards": {}, "unchecked": {},
+             "copies": [], "copy_facts": []}
     if routes is None:
         return {**empty, "status": "no_routes", "note": NO_ROUTES}
     terms = lacks(routes)
@@ -536,26 +552,36 @@ def route_search(routes: dict[str, Any] | None, returned: Iterable[str]) -> dict
     best = None
     for i, r in usable:
         needs = list(r.get("needs") or [])
-        miss, via, hazards = [], {}, {}
+        miss, via, hazards, unchecked = [], {}, {}, {}
         for n in needs:
             if delivered(n, got) == "exact":
                 continue
             c = on_copy(n, got, r.get("copies"))
             if c and c["state"] == COPY_FOUND_STATE:
                 via[n] = c["id"]
+            elif c and c["state"] not in (COPY_HAZARD_STATE, COPY_NOT_A_COPY_STATE):
+                unchecked[n] = {"copy": c["id"], "source": c["source"], "note": c["note"]}
             else:
                 miss.append(n)
-                if c:
+                if c and c["state"] == COPY_HAZARD_STATE:
                     hazards[n] = {"copy": c["id"], "source": c["source"], "state": c["state"]}
-        if best is None or (len(miss), len(via)) < (len(best[2]), len(best[3])):
-            best = (i, needs, miss, via, hazards)
+        if best is None or (len(miss), len(unchecked), len(via)) < (len(best[2]), len(best[5]), len(best[3])):
+            best = (i, needs, miss, via, hazards, unchecked)
     if best is None:
         return {**empty, "status": "no_routes", "note": "no route reproduces on this model version: " + NO_ROUTES}
-    i, needs, miss, via, hazards = best
-    return {"status": "miss" if miss else "copy" if via else "found", "route": i, "needs": needs,
-            "missing": miss, "on_copy": via, "hazards": hazards, "note": "",
-            # Every published source built on this route's source, as Golden listed them.
-            "copies": [c.get("source") for c in routes["routes"][i].get("copies") or [] if c.get("source")]}
+    i, needs, miss, via, hazards, unchecked = best
+    stored = [c for c in routes["routes"][i].get("copies") or [] if c.get("source")]
+    return {"status": "miss" if miss else "unchecked" if unchecked else "copy" if via else "found", "route": i,
+            "needs": needs, "missing": miss, "on_copy": via, "hazards": hazards, "unchecked": unchecked,
+            "note": ("came back only on a source built on the route's source, where the route's query could "
+                     "not be checked: " + "; ".join(f"{n} as {u['copy']}" + (f" ({u['note']})" if u["note"] else "")
+                                                    for n, u in sorted(unchecked.items()))
+                     if unchecked and not miss else ""),
+            # Every published source built on this route's source, as Golden listed them, and what Golden
+            # kept of each: how it is built and the file its query was sent to.
+            "copies": [c["source"] for c in stored],
+            "copy_facts": [{"source": c["source"], "built": c.get("built") or "",
+                            "model_path": c.get("model_path") or ""} for c in stored]}
 
 
 # A stored route is stale when it no longer gives the golden's value on the
@@ -624,13 +650,16 @@ SEARCH_STATUS_WORDS = {
                                                    "the copy on a source built on that way's source, and the same "
                                                    "query on that source gives the golden's value. It counts as "
                                                    "found. The package publishes a source built on another "
-                                                   "published source, which is a finding about the package"},
+                                                   "published source: a finding about the package when it has "
+                                                   "no index.malloy, and its own choice when it has one"},
     "nothing_to_find": {"label": "nothing to find", "words": "the model does not define a term the question rests "
                                                             "on, so there is no field for search to return"},
     "miss": {"label": "missed", "words": "for every way to answer it, a field it needs did not come back on its "
                                         "source, nor on a copy of that source that gives the same answer"},
-    "undecided": {"label": "not judged", "words": "the search failed, or nobody has written how to answer the "
-                                                  "question on this model, so search could not be judged"},
+    "undecided": {"label": "not judged", "words": "the search failed, nobody has written how to answer the "
+                                                  "question on this model, or a field came back only on a source "
+                                                  "where the way to answer it could not be run, so search could "
+                                                  "not be judged"},
 }
 # What search did for one answer, as its page says it (AP1): the verdict's
 # `retrieval` (complete, short, nothing_to_find, not_checkable). Nothing to

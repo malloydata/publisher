@@ -2019,6 +2019,15 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     out.append(f"search status of each working question on {acc['current_scorecard_id']}: "
                + "; ".join(f"{label(k)} ({len(by[k])}): {', '.join(sorted(by[k]))}" for k in order)
                + (f"; and {held} held out" if held else ""))
+    # A package that publishes through an index.malloy and exports a source built on another one it
+    # exports: no finding asks for that file, and what is true of the pair is said here, once
+    # (diagnose_search.surface_copies). Counts are of working questions.
+    from boxes import diagnose_search
+    working = lambda qs: sum(1 for q in qs if splits.get(q, "") in WORKING_SPLITS)  # noqa: E731
+    for g in diagnose_search.surface_copies(store.scorecard(acc["current_scorecard_id"])):
+        if working(g["found"]) or working(g["hazard"]):
+            out.append("published sources, no finding: "
+                       + diagnose_search.surface_copy_words(g, working(g["found"]), working(g["hazard"])))
     found = store.findings(acc["current_scorecard_id"])
     still = [f.id for f in open_search_findings(a, st, acc)]
     facts = need_facts(a, store, acc["current_scorecard_id"])
@@ -2814,7 +2823,9 @@ def take_over(a) -> int:
 
     What an agent of the stopped session chose is not kept, because there is none: no candidate. Its
     audit marks are set aside, so the audit reads this session's transcript alone, from the run's start:
-    a hit in the stopped session voided that session, and the checks are the scripts' work, not its."""
+    a hit in the stopped session voided that session, and the checks are the scripts' work, not its.
+    The paid checks, the judge check and the model reading stand. The free search check of the base is
+    measured again (R measure --search), so it is read by the scripts as they are now."""
     import ledger
     from boxes import pin
     st = State.load(a.out)
@@ -2867,15 +2878,21 @@ def take_over(a) -> int:
     st["audit_marks"] = []
     st["step"] = {"seq": seq, "task": task}
     st["after_end"] = []
+    st.pop("ended", None)
+    # The free search check is measured again: it costs nothing, and it is read by today's scripts.
+    again = bool((st.get("search") or {}).get("base"))
+    if again:
+        st["search"], st["search_again"] = None, "taken over"
     st.save()
     said = (f"taken over by a fresh session; {len(labels)} run(s) of its VALID checks stand: the model served is "
             f"the one they measured ({served[:12]}) and the set is the one they were scored on ({set_now[:12]})")
     write_step(a, st, seq, "started", task, why=said)
     take_lock(a, wf)
-    print(f"# workflow {wf}: step {seq} {task} started, {said}. Nothing is measured again: R show says what "
-          f"comes next." + (f" The session before stopped because {before['found']}; its transcript is not this "
-                            f"session's, and the audit reads this one's from the run's start."
-                            if before else ""), file=sys.stderr)
+    print(f"# workflow {wf}: step {seq} {task} started, {said}. No answer is paid for again"
+          + (", and the free search check of the base is measured again (R measure --search)" if again else "")
+          + ": R show says what comes next."
+          + (f" The session before stopped because {before['found']}; its transcript is not this session's, and "
+             f"the audit reads this one's from the run's start." if before else ""), file=sys.stderr)
     audit_at_begin(a, st)
     issue_mark(st)
     return 0
@@ -5267,7 +5284,8 @@ def loop_phase(a, st: State) -> dict:
     reopened after a check dropped them with others."""
     from boxes import loop_rules
     sr = st.get("search") or {}
-    if not sr.get("base") and not st.get("search_n"):
+    # No search check yet, or one to be measured again (a run taken over: take_over).
+    if not sr.get("base") and (not st.get("search_n") or st.get("search_again")):
         return {"phase": "", "why": "", "open": [], "waiting": [], "reconfirm": [], "account": None}
     acc = search_account(a, st) if sr.get("base") else None
     found = open_search_findings(a, st, acc) if acc else []
@@ -5942,6 +5960,7 @@ def measure_search(a, st: State) -> int:
     if not oc:
         st["search"] = {"base": sc.id, "workload": w.id, "subject": s.id, "runs": runs, "from": where,
                         "decisions": []}
+        st.pop("search_again", None)
         st.save()
         ph = loop_phase(a, st)
         print(f"# phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + f". Next: {phase_next(a, st, ph)}",
@@ -6390,7 +6409,8 @@ def route_copies(a, store, s) -> None:
     publishes a source built on a route's source and the route's line has none yet
     (golden_routes.fill_copies). Free: it runs each such route once on each copy and asks no agent. The
     record then keeps the Routes value again (keep_routes), so Score reads the copies. Best effort: a
-    check that cannot run says so, and the copies are then not read (a field on a copy is a miss)."""
+    check that cannot run says so, and the copies are then not read (a field on a copy is a miss). A copy
+    the server could not be asked about is stored `unchecked` and asked again the next time."""
     import golden_routes
     try:
         server = golden_routes.Server(a.set_dir, s.publisher)
@@ -6411,13 +6431,15 @@ def route_copies(a, store, s) -> None:
     if not res["checked"]:
         return
     keep_routes(a, store, s)
-    built = "; ".join(f"{src}: {', '.join(c)}" for src, c in sorted(res["sources"].items()))
-    print(f"# the package publishes sources built on a route's source ({built}): the routes of "
-          f"{len(res['checked'])} question(s) were run on each (free), so a field search returns only on such "
-          f"a copy is read by what the route gives there"
-          + (f". {len(res['differs'])} do not give the golden's value there: {'; '.join(res['differs'][:3])}"
-             + (f"; and {len(res['differs']) - 3} more" if len(res["differs"]) > 3 else "")
-             if res["differs"] else ""), file=sys.stderr)
+    # What is true of the package, and what the routes gave on those sources (golden_routes.copies_words).
+    # Only a working question is named with how its route did there.
+    splits = case_splits(a.set_dir)
+    working = {q for q, sp in splits.items() if sp in WORKING_SPLITS}
+    print("# the package publishes a source built on a route's source, so each such route was run there "
+          "(free): a field search returns only on that source is read by what the route gives there.",
+          file=sys.stderr)
+    for line in golden_routes.copies_words(res, working):
+        print(f"#   {line}", file=sys.stderr)
 
 
 def keep_routes(a, store, s):

@@ -203,7 +203,8 @@ SEARCH_EDIT_COPY = ("a description does not move it: search returned the same fi
 # the package, and the first to aim an edit at while the search phase is open: one curate edit moves
 # every question on it (the owner's ruling, 2026-12-13: searching and answering go through the package's
 # published surface, its `index.malloy` when it has one). It is the failure group "a wrong route is
-# reachable", whose owner is the model and whose fix is a curate edit.
+# reachable", whose owner is the model and whose fix is a curate edit. Its fix adds an `index.malloy`, so
+# Diagnose raises it only for a package that has none (diagnose_search.through_surface).
 SEARCH_PACKAGE_CAUSE = "copies of a published source"
 SEARCH_EDIT_PACKAGE = ("a description does not move it, and no per-question edit does: one curate edit moves "
                        "every question on this line. Publish only the sources people should query, with an "
@@ -216,11 +217,11 @@ SEARCH_EDIT_PACKAGE = ("a description does not move it, and no per-question edit
 # there. A miss, and a hazard to the model's owner whether or not this question is fixed.
 SEARCH_HAZARD_CAUSE = "only on a copy that gives another answer"
 SEARCH_EDIT_HAZARD = ("a description does not move it: the field came back only on a source built on this one, "
-                      "where the same query gives another answer (that source filters or redefines it). That "
-                      "is a hazard to the model's owner: an answerer who queries the copy gets another number, "
-                      "and nothing in the field's name says why. What would: taking that source out of what the "
-                      "package publishes (`index.malloy`, --edit-kind curate), or saying on it which rows it "
-                      "holds")
+                      "where the same query ran and gave another answer (that source filters or redefines it). "
+                      "That is a hazard to the model's owner: an answerer who queries the copy gets another "
+                      "number, and nothing in the field's name says why. What would: taking that source out of "
+                      "what the package publishes (the export of its `index.malloy`, --edit-kind curate), or "
+                      "saying on it which rows it holds")
 
 
 def search_edit_words(cause: str | None, described: bool | None = None, declared: bool | None = None,

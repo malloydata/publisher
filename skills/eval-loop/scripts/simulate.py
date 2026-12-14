@@ -718,8 +718,8 @@ IMPORT = re.compile(r"""^\s*import\s+(?:\{[^}]*\}\s+from\s+)?["']([^"']+)["']"""
 
 
 def source_filters(repo: pathlib.Path | None) -> dict[str, dict[str, Any]]:
-    """Each source the package declares: the source it derives from (by
-    `extend` or a query, `p -> {...}`), the file that declares it (relative
+    """Each source the package declares: the source it derives from and how
+    (`by`: `extend`, or `query` for `p -> {...}`), the file that declares it (relative
     to the package) and whether its own definition declares a `where:` at
     its top level (in its `extend {...}`, or in the query that defines it;
     a filtered measure's or a view's `where:` is nested deeper and does not
@@ -741,8 +741,11 @@ def source_filters(repo: pathlib.Path | None) -> dict[str, dict[str, Any]]:
                 elif depth == 1:
                     where = True
             parent = h.group(2) if h.group(2) != h.group(1) and not h.group(3) else None
+            # `by`: a query over the parent (`p -> {...}`) holds what that query returns; `extend` holds
+            # every field of the parent.
+            by = ("query" if re.match(r"\s*->", seg) else "extend") if parent else None
             out.setdefault(h.group(1), {"parent": parent, "file": f.relative_to(repo).as_posix(),
-                                        "where": where})
+                                        "where": where, "by": by})
     return out
 
 

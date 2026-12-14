@@ -24,9 +24,12 @@ STATUS of an item, best first (STATUSES):
                    rests on (`missing`), so there is no field to return.
   miss             for every route, a need did not come back.
   undecided        Score cannot judge it: the request failed, the item has
-                   no search targets, or there are no routes for this model
+                   no search targets, there are no routes for this model
                    version (the golden agent writes them; Score never
-                   guesses). Never a pass, and never left out of a total.
+                   guesses), or a field came back only on a copy where the
+                   route's query could not be checked (the server did not
+                   run it). Never a pass, never a miss, and never left out
+                   of a total.
 
 THE SCORER (`scorer`) names the status rule and that the needs are the
 routes'. There is nothing to choose: the old `--credits` choice (whether a
@@ -97,7 +100,8 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
     event = item["event"]
     got, _, _, asked = score_retrieval.retrieved([event], (qid, None, rr.PHASE))
     rs = score_rules.route_search(routes, got)
-    if rs["status"] == "no_routes":
+    if rs["status"] in ("no_routes", "unchecked"):
+        # No routes to read, or a field that came back only on a copy nobody could check: not judged.
         return {**undecided(qid, rs["note"]), "route": rs}
     needs, missing = rs["needs"], rs["missing"]
     sent = (item.get("request") or {}).get("search_targets") or []
@@ -110,8 +114,8 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
         status, why = "nothing_to_find", rs["note"]
     elif rs["status"] == "miss":
         status, why = "miss", "not returned on its source: " + ", ".join(missing) + (
-            "; returned on a copy that does not give the golden's value: "
-            + ", ".join(f"{n} as {h['copy']} ({h['state'] or 'not checked'})" for n, h in sorted(hazards.items()))
+            "; returned on a copy where the route's query gives another value: "
+            + ", ".join(f"{n} as {h['copy']}" for n, h in sorted(hazards.items()))
             if hazards else "")
     elif rs["status"] == "copy":
         status, why = "copy", ("every need of one route returned, " + str(len(via)) + " only on a copy that gives "

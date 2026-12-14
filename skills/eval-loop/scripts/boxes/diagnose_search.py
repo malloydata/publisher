@@ -31,6 +31,15 @@ the package, and is said once: the sources built on a published source are
 published too. One curate edit (an `index.malloy` that publishes only the
 sources people query) moves every question on that Finding.
 
+That Finding asks for an `index.malloy`, so it is raised only for a package
+that has none. A package that already publishes through one chose what it
+exports: a source it exports beside the source it is built on is no Finding.
+What is true of it is still said, once, as a note (`surface_copies`): how the
+one is built on the other, and how many questions found their fields there.
+A copy that gives another value keeps its own per-question Finding either
+way. A copy nobody could check is in no Finding: its question is not judged
+(Score).
+
 `never asked` is owned by whoever chose the searches
 (diagnose_rules.never_asked_owner): `agent-skill` when they are what an
 answerer sent in a run, so the agent did not ask; `dataset` when they were
@@ -60,6 +69,7 @@ from typing import Any
 
 from boxes import values
 from boxes.diagnose_rules import SEARCH_HAZARD_CAUSE, SEARCH_PACKAGE_CAUSE, finding_group, never_asked_owner
+from boxes.golden_rules import COPY_BUILT, SURFACE_FILE
 
 from score_retrieval import KINDS_BY_TARGET, split_entity, target_hits  # noqa: E402
 
@@ -221,14 +231,57 @@ def package_words(source: str, copies: list[str], questions: int) -> str:
             f"came back only as copies")
 
 
+def through_surface(verdict: dict[str, Any]) -> bool:
+    """Whether the copies Score read for one item were asked through the package's published surface
+    (golden_rules.SURFACE_FILE): the package has an `index.malloy`, so what it publishes is its choice."""
+    return any(f.get("model_path") == SURFACE_FILE for f in (verdict.get("route") or {}).get("copy_facts") or [])
+
+
+def surface_copies(sc: values.Scorecard) -> list[dict[str, Any]]:
+    """What is true of a package that publishes, through its `index.malloy`, a source built on another
+    source it publishes: one entry per pair, with how the one is built on the other and the questions
+    whose fields came back only there (`found`: the same query gives the golden's value; `hazard`: it
+    gives another). No Finding: the file is there, so nothing asks for one."""
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for v in sc.items:
+        if not through_surface(v):
+            continue
+        facts = {f["source"]: f for f in (v.get("route") or {}).get("copy_facts") or []}
+        pairs = [(n, c, "found") for n, c in (v.get("on_copy") or {}).items()] \
+            + [(n, h["copy"], "hazard") for n, h in (v.get("hazards") or {}).items()]
+        for need, copy, kind in pairs:
+            src, on = split_entity(need)[1], split_entity(copy)[1]
+            g = out.setdefault((src, on), {"built_on": src, "source": on, "built": (facts.get(on) or {}).get("built") or "",
+                                           "surface": SURFACE_FILE, "found": [], "hazard": []})
+            if v["qid"] not in g[kind]:
+                g[kind].append(v["qid"])
+    return [out[k] for k in sorted(out)]
+
+
+def surface_copy_words(g: dict[str, Any], found: int, hazard: int) -> str:
+    """One surface_copies entry in a sentence, with the counts the caller chose to show (R show counts
+    working questions only)."""
+    return (f"{g['surface']} publishes {g['source']} and the source it is built on, {g['built_on']}"
+            + (f" ({COPY_BUILT[g['built']]})" if g["built"] in COPY_BUILT else "")
+            + f". Search returned a needed field only on {g['source']} for {found + hazard} question(s): on "
+              f"{found} the same query gives the golden's value there, which counts as found on a copy; on "
+              f"{hazard} it gives another value"
+            + (", and each of those has its own finding" if hazard else "")
+            + f". No finding asks for an index.malloy: the package has one. If people should not query "
+              f"{g['source']}, a curate edit takes it out of that file's export")
+
+
 def package_findings(sc: values.Scorecard, m: values.Measurement, at: str = "") -> list[values.Finding]:
     """One Finding per source the package publishes copies of (PACKAGE_CAUSE): the questions a need of
     which came back only on a copy of it, whether the copy gives the golden's value (found on a copy)
     or another (a hazard). Read from the verdicts Score wrote (`on_copy`, `hazards`, and the copies of
-    the route it read). None when no question's fields came back on a copy."""
+    the route it read). None when no question's fields came back on a copy, and none for a package
+    that publishes through an `index.malloy` (through_surface): the Finding's fix is to add that file."""
     by_source: dict[str, dict[str, Any]] = {}
     by_qid = {it["qid"]: it for it in m.items}
     for v in sc.items:
+        if through_surface(v):
+            continue
         via, hazards = v.get("on_copy") or {}, v.get("hazards") or {}
         for need, copy in [*via.items(), *((n, h["copy"]) for n, h in hazards.items())]:
             src = split_entity(need)[1]
