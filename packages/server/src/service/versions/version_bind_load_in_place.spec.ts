@@ -5,19 +5,27 @@
  * A manifest bind that loads a copy in place of the one served
  * (docs/inputs.md, §2): the swap reports the new copy served once; a delete
  * that overtakes the load keeps the copy out of the cache; a memory unload
- * that overtakes it does not stop it serving; and a bind that adopts a
- * location never binds a copy a memory unload released.
+ * that overtakes it does not stop it serving; a bind that adopts a
+ * location never binds a copy a memory unload released; and a bind whose
+ * load runs out of time answers 504 with the copy before it serving.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
+import {
+   internalErrorToHttpError,
+   ManifestBindFailedError,
+   PackageLoadTimeoutError,
+} from "../../errors";
+import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import {
    disposeTempStorage,
    openTempStorage,
 } from "../../test_helpers/temp_storage";
+import { packageLoadSignal } from "../package_load_deadline";
 import { type VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
 
@@ -59,6 +67,10 @@ function armServed(): void {
 }
 /** Runs inside the next load, before it returns. */
 let duringNextLoad: (() => Promise<void>) | undefined;
+/** The next manifest bind throws this. */
+let failNextBind: Error | undefined;
+/** Every copy the service said will never serve. */
+let discarded: Loaded[];
 
 function host(): VersionHost<Loaded> {
    return {
@@ -83,8 +95,14 @@ function host(): VersionHost<Loaded> {
       releaseVersion: (_packageName, _versionId, loaded) => {
          loaded.released = true;
       },
+      discardUnservedCopy: (_packageName, _versionId, loaded) => {
+         discarded.push(loaded);
+      },
       bindVersionManifest: async (loaded, manifestPath) => {
          if (loaded.released) throw new Error("bound a released copy");
+         const fail = failNextBind;
+         failNextBind = undefined;
+         if (fail) throw fail;
          loaded.manifest = manifestPath;
       },
       boundManifestOf: (loaded) => loaded.manifest,
@@ -162,6 +180,8 @@ beforeEach(async () => {
    servedReports = [];
    duringNextLoad = undefined;
    failNextLoad = false;
+   failNextBind = undefined;
+   discarded = [];
    armServed();
 });
 
@@ -258,5 +278,123 @@ describe("a bind that adopts the location", () => {
       } finally {
          unload.mockRestore();
       }
+   });
+});
+
+describe("a bind or a re-check whose load runs out of time", () => {
+   /** A load that takes `ms`, stopping early when its package load is cancelled. */
+   const slowLoad = (ms: number) => async () => {
+      const signal = packageLoadSignal();
+      await new Promise<void>((resolve, reject) => {
+         const timer = setTimeout(resolve, ms);
+         signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(signal.reason);
+         });
+      });
+   };
+   let restoreSettings: () => void;
+   beforeEach(() => {
+      ({ restore: restoreSettings } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "100" },
+      }));
+   });
+   afterEach(() => restoreSettings());
+
+   async function expectTimedOutBind(
+      svc: VersionService<Loaded>,
+      first: Loaded,
+      bind: Promise<Loaded>,
+   ): Promise<void> {
+      const failure = await bind.catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(internalErrorToHttpError(failure as Error).json).toMatchObject({
+         code: 504,
+         reason: "PACKAGE_LOAD_TIMEOUT",
+      });
+      // The copy loaded before serves on, and the version's row and contract
+      // location are what they were.
+      expect(svc.cache.peek(PKG, V)).toBe(first);
+      expect(first.released).toBe(false);
+      expect(first.manifest).toBeNull();
+      expect(recorded).toBeUndefined();
+      expect((await svc.getVersion(PKG, V)).manifestPath).toBeNull();
+   }
+
+   it("stops the copy it loads at its deadline, keeping the copy served", async () => {
+      const { svc, first } = await published();
+      duringNextLoad = slowLoad(2_000);
+      await expectTimedOutBind(
+         svc,
+         first,
+         svc.setManifest(PKG, V, "gs://m/1.json", "gs://host/other.json"),
+      );
+      expect(copies).toHaveLength(2);
+   });
+
+   it("releases a copy whose load returned past its deadline", async () => {
+      const { svc, first } = await published();
+      // A load that does not stop when cancelled, returning late.
+      duringNextLoad = () => new Promise((r) => setTimeout(r, 300));
+      await expectTimedOutBind(
+         svc,
+         first,
+         svc.setManifest(PKG, V, "gs://m/1.json", "gs://host/other.json"),
+      );
+      expect(copies).toHaveLength(2);
+      expect(copies[1].released).toBe(true);
+      // No longer the version's pending copy: a binding record pushed next
+      // is checked against the copy served.
+      expect(discarded).toContain(copies[1]);
+   });
+
+   it("a re-check's load beside the copy served: stopped at its deadline, the copy served serves on", async () => {
+      const { svc, first } = await published();
+      duringNextLoad = slowLoad(2_000);
+      const failure = await svc
+         .reloadBeside(PKG, V, () => {
+            throw new Error("retired the copy served");
+         })
+         .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(svc.cache.peek(PKG, V)).toBe(first);
+      expect(first.released).toBe(false);
+      expect(copies).toHaveLength(2);
+   });
+
+   it("a re-check's load beside the copy served: a copy returned past its deadline is released", async () => {
+      const { svc, first } = await published();
+      // A load that does not stop when cancelled, returning late.
+      duringNextLoad = () => new Promise((r) => setTimeout(r, 300));
+      const failure = await svc
+         .reloadBeside(PKG, V, () => {
+            throw new Error("retired the copy served");
+         })
+         .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(svc.cache.peek(PKG, V)).toBe(first);
+      expect(first.released).toBe(false);
+      expect(copies).toHaveLength(2);
+      expect(copies[1].released).toBe(true);
+      expect(discarded).toContain(copies[1]);
+   });
+
+   it("answers 504 when the manifest's recompile of the copy served ran out of time", async () => {
+      const { svc, first } = await published();
+      failNextBind = new ManifestBindFailedError(
+         "gs://m/1.json",
+         new PackageLoadTimeoutError(
+            PKG,
+            "compiling",
+            "packageLoad.timeoutMs",
+            100,
+         ),
+         false,
+      );
+      await expectTimedOutBind(
+         svc,
+         first,
+         svc.setManifest(PKG, V, "gs://m/1.json"),
+      );
    });
 });

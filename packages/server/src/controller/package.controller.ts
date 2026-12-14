@@ -11,6 +11,13 @@ import {
    parseBindingRecord,
    recordVerdicts,
 } from "../service/inputs/binding_record";
+import {
+   loadCancelledByClient,
+   outsideAnyLoad,
+   throwIfLoadAborted,
+   waitUnlessAborted,
+   withPackageLoadDeadline,
+} from "../service/package_load_deadline";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
@@ -550,10 +557,18 @@ export class PackageController {
             packageName,
             versionId,
          );
+         // A reload whose deadline passed after its work, uncommitted (a
+         // published version's, answered as it is), is answered as timed
+         // out by its wrapper: counted as failed, not as a success.
+         throwIfLoadAborted();
          recordPackageReload(trigger, "success");
          return reloaded;
       } catch (error) {
-         recordPackageReload(trigger, "failed");
+         // A reload its client went away from did not fail.
+         recordPackageReload(
+            trigger,
+            loadCancelledByClient() ? "cancelled" : "failed",
+         );
          throw error;
       }
    }
@@ -597,13 +612,32 @@ export class PackageController {
       // otherwise reload the on-disk tree in place.
       let resident: ApiPackage | undefined;
       try {
-         const cached = await environment.getPackage(
-            parsePackageName(packageName),
-            false,
-         );
+         // A package not loaded yet is loaded first, as a load of its own
+         // with its own deadline: it commits that load, never the reload's,
+         // so the reload that follows stays under the request's deadline
+         // and its disconnect. The request stops waiting if it is cancelled.
+         const cached =
+            environment.peekPackage(packageName) ??
+            (await waitUnlessAborted(
+               undefined,
+               outsideAnyLoad(() =>
+                  withPackageLoadDeadline(
+                     packageName,
+                     () =>
+                        environment.getPackage(
+                           parsePackageName(packageName),
+                           false,
+                        ),
+                     { startedAt: performance.now() },
+                  ),
+               ),
+               () => undefined,
+            ));
          resident = cached.getPackageMetadata();
       } catch {
-         // Not previously loaded, so there is nothing to reinstall from.
+         // A cancelled request stops here; otherwise the package was not
+         // loaded before, so there is nothing to reinstall from.
+         throwIfLoadAborted();
       }
       const location = resident?.location;
       if (resident && location) {
@@ -875,9 +909,12 @@ export class PackageController {
          const answered = internalErrorToHttpError(error as Error, {
             log: false,
          });
+         // Nor is a publish its client left: nothing failed, and recorded it
+         // would hold strict readiness at 503 until the package next loads.
          if (
             answered.status >= 500 &&
-            !(error instanceof PackageAdmissionRefusedError)
+            !(error instanceof PackageAdmissionRefusedError) &&
+            !loadCancelledByClient()
          ) {
             environment.recordPackageAddFailure(
                packageName,
