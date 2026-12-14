@@ -34,7 +34,7 @@ the full note for each change.
 Every change below shipped in 0.25.0 unless marked (0.25.1). Each row cites the pull request that
 made it. In 0.25.0: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479,
 #2480, #2482, #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504,
-#2505, #2506, #2507, #2528 and #2534. In the 0.25.1 patch: #2517, #2535, #2537 and #2559. Two rows
+#2505, #2506, #2507, #2528 and #2534. In the 0.25.1 patch: #2517, #2518, #2535, #2537 and #2559. Two rows
 were released before 0.25.0 and matter only when upgrading from an older release: #2428 (0.24.0,
 for an upgrade from 0.23.x) and #2472 (0.24.1, for an upgrade from 0.24.0). Until the release, the
 [Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
@@ -307,6 +307,7 @@ a connection away from packages.
 | A `PATCH` of a versioned package that echoes a non-empty `storageServeBindings` (a client generated before 0.19) | Ignored | `400`, as for any other field the `PATCH` would change; an empty list is still ignored | Regenerate the client, or leave the field out | #2528 |
 | A `BuildInstructions.ledger` entry whose `storageDestinationName` is empty or not a string | Dropped as malformed; its source seeded | `400 BUILD_INSTRUCTIONS_INVALID`, as for any value of the retired field | Leave the field out | #2528 |
 | A query or `/compile` (append scope) from a caller an `#(authorize)` lock refuses, whose text names the locked source only in a string literal or a comment (`where: name = 'species'`, `// species`), or only as the head of a path through a join its run target declares (`species.species_name`) | 0.23.x: `403` (`404` when the package does not export the source), from the name scan run before the compile. 0.24.0 and later: as in the next column | `200`: the scan reads the text with literals and comments blanked, and skips a declared join's name at the head of a path. The compiled gate still decides the rows; a bare mention of the name in code, a join the caller writes, or the source as the run target is still refused | Nothing | #2428 (already in 0.24.0) |
+| `/compile` with `includeSql` in a package that serves no model yet | 0.25.0 and earlier: returned the `sql`, with no model's gates decided for it | **(0.25.1)** No `sql`, and a `warn` problem with code `compile-sql-withheld`: the SQL is made only from what governance admitted, and there is no model to govern with. A package that serves a model is unchanged | Publish or reload a model in the package, then compile again | #2518 (0.25.1) |
 
 ### A placement is not strict under `strictPublish` (0.25.1)
 
@@ -396,6 +397,7 @@ alone decides the window, the fallback and the bound, and a manifest entry gives
 | **[breaking]** `ManifestEntry.error` | A failed or refused source was also written into `entries`, carrying `error` and naming a table its build never created | Removed from the API: a source that failed or was refused has no entry, and is reported only in `BuildManifest.failures`. An entry with `error` that a run before 0.25.0 stored in `publisher.db` is dropped when the run is read back, so it is never served. A standalone `manifestLocation` file hand-exported from a run before 0.25.0 that still carries `error` entries is no longer filtered when it is bound: export it again from a 0.25.0 run | Read a source's failure from `failures` | #2528 |
 | **[breaking]** `storageDestinationName` on an extract's `ManifestEntry` | Read as `destination` (renamed in 0.19.0) | Not read: an extract's entry that names its place only there is not bound, and its readers answer `409 SOURCE_REFUSED` with `load-table-unbuilt` | Send `destination` | #2528 |
 | `serveVerdicts` and `materializationSummary` for an extract past its bound when it declares a window and no `freshness.max=`, or when its host tightened the max (0.25.0 only) | `serves` and `bound`, while its readers answered `409 SOURCE_REFUSED` (`load-table-expired`) | `awaiting_build`, as its readers are answered | Nothing | #2528 |
+| **[breaking]** `rowCount` on a package's data file (`GET …/packages/{packageName}/databases`, and a package's `databases`) | 0.25.0 and earlier: always present for a file that could be read | **(0.25.1)** Omitted, for every file of the package, when any model of the package carries an `#(access_filter)` or `#(authorize)` gate, or did not compile: the count is read from the raw file with no model, so no gate. The columns are still listed. The field was always optional | Read `rowCount` as optional; show nothing when it is absent | #2518 (0.25.1) |
 
 ### Run outcomes (#2506)
 
@@ -707,3 +709,7 @@ file); with it unset or `0` nothing here changes.
     worker places the version degraded where it answered `424 INPUTS_REFUSED`. Send `strict=true`
     on a publish that must be refused
     ([section 2](#a-placement-is-not-strict-under-strictpublish-0251)).
+26. **(0.25.1) Find clients that show a package data file's `rowCount`**, and read it as optional:
+    it is absent in a package with a gated model or one that did not compile. Find callers of
+    `/compile` with `includeSql` in a package that serves no model yet: they get a
+    `compile-sql-withheld` warning and no `sql` ([section 2](#http-statuses-and-request-shapes)).
