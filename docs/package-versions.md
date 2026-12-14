@@ -71,11 +71,11 @@ The package resource says which version answered: `versionId` is the version des
 | --- | --- | --- |
 | `not_requested` | Nothing has asked for it since the server started | Yes |
 | `memory_unloaded` | The memory governor unloaded it | Yes, once loads are admitted |
-| `load_failed` | Its last load failed: its files are missing, a model does not compile, `VERSION_LOAD_REFUSED`, the load ran out of time; the message carries the error | It tries again, and fails again until the cause is fixed |
-| `bind_failed` | A rebind of its serve bindings from the store failed and took it out of service | It tries again |
+| `load_failed` | Its last load failed for a reason in the version: its files are missing and its location no longer holds them, a model does not compile, `VERSION_LOAD_REFUSED`; the message carries the error | A request, sent with backoff, tries again; the reason clears when one succeeds |
+| `bind_failed` | A rebind of its serve bindings from the store failed for such a reason and took it out of service | As for `load_failed` |
 | `archived` | It is archived | No |
 
-A host treats `not_requested` and `memory_unloaded` as loadable and anything else, including a value it does not know, as not. A load refused under memory back-pressure records nothing (the server reports `throttled`), and a restart starts every version at `not_requested`.
+A failure that may pass on its own records nothing, so the version reads as it did: memory back-pressure (the server reports `throttled`), a transient database error, a load that timed out, or files whose fetch failed and is backed off. A host treats a value it does not know as `load_failed`. A restart starts every version at `not_requested`.
 
 A version's `status.loading` reports only a load of that version (its first load, a reload, a bind or rebind, or its publish once the publish's tree has named it) or of the whole package, so publishing or loading one version never marks its siblings `loading`. `GET /api/v0/status?includeLoading=true` lists a version new to the package as its own `loading` entry once its tree has named it. Where the server could not read its own version rows (a database hiccup at boot, or after a write), `versionsUnread` names the environment or package, and a version missing from the list there is unknown, not deleted. It also reports `versionPromotion`.
 

@@ -7622,21 +7622,22 @@ components:
         Set only on a published version that is not loaded (`loaded: false`),
         except one still being published: why. `not_requested`, nothing has
         asked for it since the server started (or since a change that unloads
-        a copy to load it afresh), and it loads when a request next names it.
-        `memory_unloaded`, memory pressure unloaded it, and it loads again
-        when a request next names it. `load_failed`, its last load failed
-        (its files are missing, a model does not compile, its inputs refused
-        the load with `VERSION_LOAD_REFUSED`, the load ran out of time, or
-        another error), and `notLoadedMessage` carries the error; a request
-        that names it tries the load again. `bind_failed`, a rebind of its
-        serve bindings from the store failed and took it out of service; a
-        request that names it loads it again. `archived`, it is archived and
-        never loads. A load refused under memory back-pressure (503
-        `ADMISSION_REFUSED`) records nothing: the server reports `throttled`
-        instead. Held in memory, so a restart starts every version at
-        `not_requested`. A host reads `not_requested` and `memory_unloaded`
-        as loadable on demand, and treats any other value, or one it does not
-        know, as not loadable.
+        a copy to load it afresh), and it loads on its next request.
+        `memory_unloaded`, memory pressure unloaded it, and it loads on its
+        next request. `load_failed`, its last load failed for a reason in the
+        version (its files are missing and its location no longer holds them,
+        a model does not compile, its inputs refused the load with
+        `VERSION_LOAD_REFUSED`); `notLoadedMessage` carries the error.
+        `bind_failed`, a rebind of its serve bindings from the store failed
+        for such a reason and took it out of service, with the error. For
+        either, a request (sent with backoff) tries the load again, and the
+        reason clears when one succeeds. `archived`, it is archived and does
+        not load. A failure that may pass on its own records nothing, so the
+        version reads as before: memory back-pressure (503
+        `ADMISSION_REFUSED`, with `throttled`), a transient database error,
+        a load that timed out, or files whose fetch failed and is backed off.
+        Held in memory, so a restart starts every version at
+        `not_requested`. A value a host does not know reads as `load_failed`.
 
     PackageStatusEntry:
       description: |
@@ -7718,11 +7719,13 @@ components:
         describeError:
           type: string
           description: >-
-            Present only when this entry could not be built: why. The entry
-            then carries only its name, `resource`, its version's fields and
-            `status`, so a host reads the package or version as present, its
-            serving state unknown, rather than as gone. The server log has
-            the detail.
+            Present only when building this entry threw: the error. The entry
+            then carries its name, `resource` and `status`, and, for a
+            version, what its row gives (`versionId`, `latestVersion`,
+            `archived`, `loaded`, `notLoadedReason`), but none of its
+            binding fields, so a host reads the package or version as
+            present, with its binding unknown, rather than as gone. The
+            server log has the detail.
         status:
           deprecated: false
           $ref: "#/components/schemas/PackageStatus"

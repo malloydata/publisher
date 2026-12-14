@@ -2018,7 +2018,16 @@ export class VersionFilesMissingError extends Error {
       return "version_files_missing";
    }
 
-   constructor(message: string) {
+   /**
+    * `retryable`: the files could not be fetched again from where the
+    * version was published (or a recent fetch failed and is backed off), so
+    * a later request may restore them; false when the location no longer
+    * holds what was published.
+    */
+   constructor(
+      message: string,
+      readonly retryable = false,
+   ) {
       super(message);
       this.name = "VersionFilesMissingError";
    }

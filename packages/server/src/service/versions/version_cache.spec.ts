@@ -285,4 +285,19 @@ describe("VersionCache.notLoadedCause", () => {
       await expect(overtaken).rejects.toThrow("files gone");
       expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
    });
+
+   it("forgets the cause when a copy replaces it, as a load does", async () => {
+      const { cache, fail } = harness();
+      const failing = cache.get("p", "1.0.0");
+      await fail("p@1.0.0", new Error("model does not compile"));
+      await expect(failing).rejects.toThrow();
+      cache.replaceIfGeneration(
+         "p",
+         "1.0.0",
+         { id: "fresh" },
+         cache.generationOf("p", "1.0.0"),
+      );
+      cache.evict("p", "1.0.0");
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+   });
 });

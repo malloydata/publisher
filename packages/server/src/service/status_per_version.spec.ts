@@ -10,6 +10,7 @@ import { PackageAdmissionRefusedError } from "../errors";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
 import { writePackageFiles } from "../test_helpers/temp_package";
+import { testFileURL } from "../test_helpers/test_file_url";
 import type { Environment } from "./environment";
 import { EnvironmentStore } from "./environment_store";
 import { parseEnvironmentName, VersionRef } from "./identity";
@@ -385,5 +386,131 @@ describe("/status: where the version list may be incomplete", () => {
          loaded: true,
          describeError: "binding unreadable",
       });
+   });
+});
+
+describe("/status: a failure that may pass is not a failed version", () => {
+   it("records nothing for a load that timed out or a transient database error", async () => {
+      await boot();
+      await publish(await org(), "1.0.0");
+      await publish(await org(), "2.0.0");
+      await restart();
+      const versions = versionsOf(await org());
+      for (const error of [
+         new Error(
+            "Package-load worker timed out after 240000ms (package=sales)",
+         ),
+         Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), {
+            code: "ECONNREFUSED",
+         }),
+      ]) {
+         const create = sinon.stub(Package, "create").rejects(error);
+         await expect(versions.getLoaded("sales", "1.0.0")).rejects.toThrow();
+         create.restore();
+         expect(await entryOf("1.0.0")).toMatchObject({
+            loaded: false,
+            notLoadedReason: "not_requested",
+         });
+      }
+   });
+
+   it("does not report a rebind a transient error stopped as bind_failed", async () => {
+      const environment = await boot();
+      await publish(environment, "1.0.0");
+      await publish(environment, "2.0.0");
+      expect(
+         await environment.rebindVersionFromStore("sales", "1.0.0", () =>
+            Promise.reject(
+               Object.assign(new Error("connect ECONNREFUSED"), {
+                  code: "ECONNREFUSED",
+               }),
+            ),
+         ),
+      ).toBe(true);
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: false,
+         notLoadedReason: "not_requested",
+      });
+   });
+
+   it("puts back why a version is not loaded when a bind that loaded it against a proposed contract rolls back", async () => {
+      await boot();
+      await publish(await org(), "1.0.0");
+      await publish(await org(), "2.0.0");
+      await restart();
+      const versions = versionsOf(await org());
+      const host = (
+         versions as unknown as {
+            host: { recordContractLocation?: (...args: unknown[]) => unknown };
+         }
+      ).host;
+      sinon.stub(host, "recordContractLocation").resolves({
+         restore: async () => {},
+         sameContract: () => false,
+      });
+      sinon
+         .stub(Package, "create")
+         .rejects(new Error("compiled against the proposed contract"));
+      await expect(
+         versions.setManifest(
+            "sales",
+            "1.0.0",
+            null,
+            testFileURL("proposed", "contract.json"),
+         ),
+      ).rejects.toThrow();
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: false,
+         notLoadedReason: "not_requested",
+      });
+   });
+});
+
+describe("/status: a version's loadErrors entry ends only with a copy served", () => {
+   const failRebind = (environment: Environment) =>
+      (
+         environment as unknown as {
+            transientRetries: {
+               failed(key: string, error: unknown, retry: () => void): void;
+            };
+         }
+      ).transientRetries.failed(
+         JSON.stringify(["rebind", "sales", "1.0.0"]),
+         new Error("too many clients already"),
+         () => {},
+      );
+   const errorsOf = async () =>
+      ((await store!.getStatus()).loadErrors ?? []).filter(
+         (e) => e.package === "sales",
+      );
+
+   it("keeps it while a copy loaded off the cache never serves", async () => {
+      const environment = await boot();
+      await publish(environment, "1.0.0");
+      await publish(environment, "2.0.0");
+      setTransientRetryPolicyForTesting({ windowMs: 0 });
+      failRebind(environment);
+      environment.unloadVersionForMemory("sales", "1.0.0");
+      const versions = versionsOf(environment) as unknown as {
+         loadFromRegistry(p: string, v: string): Promise<Package>;
+      };
+      // Loaded beside the cache, as a re-check or a bind's reload does, and
+      // never swapped in.
+      const copy = await versions.loadFromRegistry("sales", "1.0.0");
+      expect(await errorsOf()).toEqual([
+         expect.objectContaining({ versionId: "1.0.0" }),
+      ]);
+      await copy.releaseConnections();
+   });
+
+   it("drops it when the version is archived", async () => {
+      const environment = await boot();
+      await publish(environment, "1.0.0");
+      await publish(environment, "2.0.0");
+      setTransientRetryPolicyForTesting({ windowMs: 0 });
+      failRebind(environment);
+      expect(await errorsOf()).toHaveLength(1);
+      await versionsOf(environment).setArchived("sales", "1.0.0", true);
+      expect(await errorsOf()).toEqual([]);
    });
 });

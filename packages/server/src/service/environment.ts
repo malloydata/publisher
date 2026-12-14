@@ -209,6 +209,7 @@ import {
 } from "./configured_publish_retry";
 import { VersionRegistry, VersionService } from "./versions/version_service";
 import type { UnloadCause } from "./versions/version_cache";
+import { isVersionFault } from "./versions/load_fault";
 import { StatusSnapshot } from "./status_snapshot";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
@@ -3757,7 +3758,9 @@ export class Environment {
                      ),
                   { versionId: version.versionId },
                );
-               this.forgetVersionTransientFailures(earlier);
+               // Forgotten only once this copy is cached (onVersionCached):
+               // a copy that never serves leaves them standing.
+               this.failuresBeforeLoad.set(loaded, earlier);
                return loaded;
             },
             // The version a publish names reports loading from the publish
@@ -3802,9 +3805,17 @@ export class Environment {
             hostMarked: (loaded) => loaded.materialization().isHostOwned(),
             isVersionBuilding: (packageName, versionId) =>
                this.isVersionBuilding(packageName, versionId),
-            onVersionArchived: (packageName, versionId) =>
-               this.versionArchivedHook?.(packageName, versionId),
+            onVersionArchived: (packageName, versionId) => {
+               // Archived reports itself; its rebind and bind failures end.
+               this.forgetVersionTransientFailures(
+                  this.versionTransientFailures(packageName, versionId),
+               );
+               this.versionArchivedHook?.(packageName, versionId);
+            },
             onVersionDeleted: (packageName, versionId) => {
+               this.forgetVersionTransientFailures(
+                  this.versionTransientFailures(packageName, versionId),
+               );
                // A version published again under this id starts unmarked,
                // with no binding record applied.
                this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
@@ -3928,6 +3939,11 @@ export class Environment {
             },
             recordsChanged: (packageName) =>
                this.refreshStatusVersions(packageName),
+            onVersionCached: (_packageName, _versionId, loaded) => {
+               const earlier = this.failuresBeforeLoad.get(loaded);
+               this.failuresBeforeLoad.delete(loaded);
+               if (earlier) this.forgetVersionTransientFailures(earlier);
+            },
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.transition(packageName, { type: "versionServing" });
                this.reconcileRefusedRecheck(packageName, loaded);
@@ -5663,10 +5679,14 @@ export class Environment {
                            keptServing = true;
                            throw error;
                         }
+                        // A failure that may pass reports the version as
+                        // one the next request loads, not as failed.
                         unloaded = this.takeOutOfService(
                            packageName,
                            versionId,
-                           { kind: "bind_failed", error },
+                           isVersionFault(error)
+                              ? { kind: "bind_failed", error }
+                              : undefined,
                         );
                         throw error;
                      }
@@ -8788,6 +8808,15 @@ export class Environment {
       );
    }
 
+   /**
+    * Per copy loaded, the version's rebind and bind failures recorded before
+    * its load began, forgotten once the copy is cached.
+    */
+   private readonly failuresBeforeLoad = new WeakMap<
+      Package,
+      Map<string, TransientFailure>
+   >();
+
    /** The version's rebind and bind failures recorded now, by key. */
    private versionTransientFailures(
       packageName: string,
@@ -8803,8 +8832,8 @@ export class Environment {
    }
 
    /**
-    * The version loaded again: the failures {@link versionTransientFailures}
-    * found before its load are over. One recorded since (a new attempt, or
+    * A copy of the version was cached: the failures
+    * {@link versionTransientFailures} found before its load are over. One recorded since (a new attempt, or
     * the load's own bind) is a different record, and stays.
     */
    private forgetVersionTransientFailures(

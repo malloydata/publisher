@@ -216,6 +216,7 @@ export class VersionCache<T> {
       this.loading.delete(k);
       const previous = this.loaded.get(k);
       this.loaded.set(k, value);
+      this.notLoaded.delete(k);
       this.lastUsed.set(k, this.now());
       return { previous };
    }
@@ -245,6 +246,24 @@ export class VersionCache<T> {
    /** Forget why a version is not loaded: it was deleted. */
    forgetNotLoaded(packageName: string, versionId: string): void {
       this.notLoaded.delete(key(packageName, versionId));
+   }
+
+   /**
+    * Put back why a version not held is not loaded, as read before a change
+    * that was rolled back (undefined: nothing explains it). A version held
+    * now keeps none.
+    */
+   restoreNotLoaded(
+      packageName: string,
+      versionId: string,
+      cause: NotLoadedCause | undefined,
+   ): void {
+      const k = key(packageName, versionId);
+      if (this.loaded.has(k) || cause === undefined) {
+         this.notLoaded.delete(k);
+      } else {
+         this.notLoaded.set(k, cause);
+      }
    }
 
    /** Evict every version of a package, loaded or loading. */
