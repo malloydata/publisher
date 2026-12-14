@@ -1337,6 +1337,14 @@ and the recorded failures stand.
 
 ## Freshness: a window and a fallback
 
+> **Planned (freshness design v1).** This section describes 0.25.0. The approved design changes
+> several of these rules: the model file's `##` layer goes, a table takes only its own declaration
+> or the package default, sources sharing a table must agree rather than fold, a reader with a
+> shorter window than the stored table it reads fails the load, and a rollup over a stored table
+> follows that table. None of it is built. See
+> [freshness §3](freshness.md#3-planned-freshness-design-v1) for the design and
+> [§4](freshness.md#4-0250-as-built-vs-v1) for each difference.
+
 A stored table can say how old its data may be before a query stops reading it:
 
 ```malloy
@@ -1508,6 +1516,17 @@ Publisher enforces these rules identically at **publish** (strict — rejected),
 2. **A `schedule` cron requires `scope: version`.** A package-scoped lineage is reused across versions, so a single per-version cadence is meaningless.
 3. **`schedule` and `freshness` are mutually exclusive.** Declare either a `schedule` (the power tier) or a `freshness` policy (the objective tier), never both.
 4. **`schedule` must be a valid 5-field UNIX cron** (`minute hour day-of-month month day-of-week`), evaluated in **UTC**. Extensions (`L`, `W`, `#`, `?`) are rejected, so a garbage cron can't pass publish and then silently never fire.
+
+`materialization.freshness` reads `window` and `fallback`. Any other key in it, `max` included, and
+any key in `materialization` other than `scope`, `schedule`, `freshness` and `queryMetadata`, is
+not read and not reported.
+
+> **Planned (freshness design v1).** A schedule no longer requires `scope: version`. A schedule
+> beside any window (the package default, or a window on any source, rollup or index) fails the
+> load, not only the publish. Any key under `materialization` other than `scope`, `schedule`,
+> `freshness` (with `window` and `fallback`) and the deprecated `queryMetadata` fails the load,
+> `freshness.max` with its own message pointing to the table's annotation. Under a schedule, a table built only from the package's stored tables is skipped when
+> none has new data. None of it is built; see [freshness §3](freshness.md#3-planned-freshness-design-v1).
 
 ## Build a materialization
 
