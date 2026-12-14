@@ -288,8 +288,8 @@ today. Until it can, a package reads its own extracts as it does now, through th
 
 Each provider keeps its own ownership rule, defined on its own page; this page summarizes them.
 
-- **Ingest:** one package per sync, decided by the ownership marks on its tables. A second
-  package's ingest of the same sync is refused alone at load.
+- **Ingest:** one package per sync, named by the sync record (`syncs[].package`,
+  [ingest](ingest-design.md#3-the-streams-table)). A second package's ingest of the same sync is refused alone at load.
 - **Extract:** none across packages, because the address is per package. Within a package, one
   declaration per target.
 - **dbt:** a relation shared by several packages has one owning package, the one whose

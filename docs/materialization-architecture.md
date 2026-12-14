@@ -275,7 +275,8 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   auto run's generations take this path: one a host instructed is the host's to drop, archived
   version or not ([extracts](extracts.md#manifest-entries))
   (`materialization/domain/table_ledger.ts`, `materialization/run/reclaimer.ts`). Stored tables
-  take this rule when they move onto generations, and an ingest shares it.
+  take this rule when they move onto generations. An ingest's table holds data that cannot be rebuilt, so no reclaim
+  drops it; only its snapshots no bound version reads expire ([ingest](ingest-design.md#5-stopping-cadence-serving-retention)).
 - **Divergence 9. Index: `#(index)` has no plan entry, instruction or manifest entry**, because it is not a
   built table (see the principle). The plan lists indexes in `indexes[]`, and re-embedding after a
   run is a step the host follows
