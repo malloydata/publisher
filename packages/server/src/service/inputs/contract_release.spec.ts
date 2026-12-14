@@ -304,7 +304,10 @@ describe("a difference only a release's reading makes", () => {
             },
          },
          {
-            schema: { fields: [{ name: "x", type: "boolean" }] },
+            schema: {
+               dialect: "standardsql",
+               fields: [{ name: "x", type: "boolean" }],
+            },
             nativeTypes: new Map([["x", "BOOLEAN"]]),
          },
          ["s"],
@@ -407,7 +410,6 @@ describe("the native synonym table", () => {
       for (const [dialect, a, b] of [
          ["postgres", "timestamp(3) with time zone", "TIMESTAMPTZ(3)"],
          ["postgres", "timestamp", "timestamp(6) without time zone"],
-         ["standardsql", "BIGNUMERIC", "BIGNUMERIC(76,38)"],
          ["standardsql", "STRUCT<a INTEGER>", "STRUCT<a INT64>"],
          ["snowflake", "TEXT", "VARCHAR(16777216)"],
          ["snowflake", "TIMESTAMP", "TIMESTAMP_NTZ(9)"],
@@ -427,6 +429,8 @@ describe("the native synonym table", () => {
    it("never folds two types that hold different values", () => {
       for (const [dialect, a, b] of [
          ["postgres", "numeric", "numeric(38,9)"],
+         // A bare BIGNUMERIC holds about 5.79e38; (76,38) about 1e38.
+         ["standardsql", "BIGNUMERIC", "BIGNUMERIC(76,38)"],
          ["postgres", "varchar", "varchar(255)"],
          ["mysql", "int unsigned", "int"],
          ["mysql", "tinyint(2)", "boolean"],
@@ -497,5 +501,134 @@ describe("the capturing release", () => {
             inputs: [],
          }).capturedBy,
       ).toEqual({ publisher: "0.26.0" });
+   });
+});
+
+describe("a nested or remapped reading the native read cannot vouch for", () => {
+   /** One column `x`, captured as `before` and read as `after`. */
+   const codes = (
+      before: { dialect: string; field: object; native?: string },
+      after: { dialect: string; field: object; native?: string },
+   ) =>
+      checkInferred(
+         {
+            connectionName: "c",
+            handle: "t",
+            kind: "table",
+            origin: "inferred",
+            columns: [
+               {
+                  name: "x",
+                  ...(before.field as { type: string }),
+                  ...(before.native ? { nativeType: before.native } : {}),
+               } as ContractColumn,
+            ],
+            schema: {
+               type: "table",
+               dialect: before.dialect,
+               fields: [{ name: "x", ...before.field }],
+            },
+         } as InputContract,
+         {
+            schema: {
+               type: "table",
+               dialect: after.dialect,
+               fields: [{ name: "x", ...after.field }],
+            },
+            ...(after.native
+               ? { nativeTypes: new Map([["x", after.native]]) }
+               : {}),
+         },
+         ["s"],
+      ).map((f) => f.code);
+   const record = (...members: object[]) => ({
+      type: "record",
+      join: "one",
+      fields: members,
+   });
+   const sf = (field: object, native: string) => ({
+      dialect: "snowflake",
+      field,
+      native,
+   });
+
+   it("refuses a Snowflake OBJECT that lost a member or retyped one", () => {
+      const a = { name: "a", type: "number", numberType: "float" };
+      const b = { name: "b", type: "string" };
+      expect(
+         codes(sf(record(a, b), "OBJECT"), sf(record(a), "OBJECT")),
+      ).toEqual(["load-type-field-mismatch"]);
+      expect(
+         codes(
+            sf(record(a, b), "OBJECT"),
+            sf(record({ ...a, type: "string" }, b), "OBJECT"),
+         ),
+      ).toEqual(["load-type-field-mismatch"]);
+   });
+
+   it("refuses a Databricks ARRAY whose element type changed", () => {
+      const array = (element: string) => ({
+         type: "array",
+         join: "many",
+         elementTypeDef: { type: element },
+      });
+      expect(
+         codes(
+            { dialect: "databricks", field: array("number"), native: "ARRAY" },
+            { dialect: "databricks", field: array("string"), native: "ARRAY" },
+         ),
+      ).toEqual(["load-type-field-mismatch"]);
+   });
+
+   it("refuses a Snowflake VARIANT record read as sql native", () => {
+      expect(
+         codes(
+            sf(record({ name: "a", type: "string" }), "VARIANT"),
+            sf({ type: "sql native", rawType: "VARIANT" }, "VARIANT"),
+         ),
+      ).toEqual(["load-type-field-mismatch"]);
+   });
+
+   it("refuses another number kind on a dialect whose native read is not exact", () => {
+      expect(
+         codes(
+            sf({ type: "number", numberType: "bigint" }, "NUMBER(38,0)"),
+            sf({ type: "number", numberType: "integer" }, "NUMBER(38,0)"),
+         ),
+      ).toEqual(["load-type-field-mismatch"]);
+   });
+
+   it("remaps a DuckDB record read as sql native over a STRUCT that spells its members", () => {
+      const duck = (field: object, native: string) => ({
+         dialect: "duckdb",
+         field,
+         native,
+      });
+      expect(
+         codes(
+            duck(record({ name: "a", type: "number" }), "STRUCT(a HUGEINT)"),
+            duck(
+               { type: "sql native", rawType: "STRUCT(a HUGEINT)" },
+               "STRUCT(a hugeint)",
+            ),
+         ),
+      ).toEqual(["load-type-field-remapped"]);
+   });
+
+   it("folds no synonym across a change of dialect: BigQuery INT64 is not Postgres int4", () => {
+      expect(
+         codes(
+            {
+               dialect: "standardsql",
+               field: { type: "number", numberType: "bigint" },
+               native: "INT64",
+            },
+            {
+               dialect: "postgres",
+               field: { type: "number", numberType: "bigint" },
+               native: "INTEGER",
+            },
+         ),
+      ).toEqual(["load-type-field-mismatch"]);
    });
 });

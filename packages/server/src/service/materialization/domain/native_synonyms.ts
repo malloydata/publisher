@@ -128,7 +128,10 @@ const STANDARDSQL: DialectSynonyms = {
       BIGDECIMAL: "BIGNUMERIC",
       RECORD: "STRUCT",
    },
-   defaults: { NUMERIC: "(38,9)", BIGNUMERIC: "(76,38)" },
+   // BigQuery's bare NUMERIC is exactly NUMERIC(38,9). A bare BIGNUMERIC is
+   // not BIGNUMERIC(76,38): it holds about 5.79e38, the parameterized one
+   // about 1e38, so it has no default here.
+   defaults: { NUMERIC: "(38,9)" },
 };
 
 const SNOWFLAKE: DialectSynonyms = {
@@ -155,6 +158,9 @@ const SNOWFLAKE: DialectSynonyms = {
       STRING: "VARCHAR",
       NVARCHAR: "VARCHAR",
       NVARCHAR2: "VARCHAR",
+      // A bare TIMESTAMP is whatever the account's TIMESTAMP_TYPE_MAPPING
+      // says, TIMESTAMP_NTZ by default; the catalog reports the mapped type,
+      // so a bare spelling is read as the default.
       TIMESTAMP: "TIMESTAMP_NTZ",
       TIMESTAMPNTZ: "TIMESTAMP_NTZ",
       DATETIME: "TIMESTAMP_NTZ",
@@ -210,6 +216,7 @@ const MYSQL: DialectSynonyms = {
       DEC: "DECIMAL",
       NUMERIC: "DECIMAL",
       FIXED: "DECIMAL",
+      // REAL is DOUBLE unless the server's sql_mode has REAL_AS_FLOAT.
       REAL: "DOUBLE",
    },
    defaults: { DECIMAL: "(10,0)" },
@@ -255,6 +262,8 @@ const SYNONYMS: Readonly<Record<string, DialectSynonyms>> = {
    standardsql: STANDARDSQL,
    snowflake: SNOWFLAKE,
    trino: TRINO,
+   // Presto shares Trino's table; its defaults are Trino's, not verified
+   // against Presto itself.
    presto: TRINO,
    mysql: MYSQL,
    databricks: DATABRICKS,

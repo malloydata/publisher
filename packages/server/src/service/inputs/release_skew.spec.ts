@@ -2,18 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 // The cross-release gate (docs/inputs.md, "A contract captured by another
-// release"): contracts captured by earlier releases, held to this release's
-// reading of the same data. Any input that would refuse fails the gate, so a
+// release"): contracts from earlier releases, held to this release's reading
+// of the same data. Any input that would refuse fails the gate, so a later
 // Malloy, driver or catalog-reader change that reads an unchanged table
-// differently is caught here rather than on every upgraded worker.
+// differently is caught here rather than on every upgraded worker. The
+// v0.25.0 contracts pass on 0.25.0's own code too: they are a forward
+// regression gate, not a test of this fix; the hand-written spellings are.
 //
 // testdata/release_skew holds:
 // - duckdb/: a package and the SQL of its data, with the contract v0.25.0
-//   captured from it (contract.v0.25.0.json, by v0.25.0's own load);
-// - catalog.json: one table per dialect, its columns as the catalog spells
-//   them, with the contracts v0.25.0's capture built from it
-//   (contracts.v0.25.0.json, v0.25.0's buildContract over v0.25.0's
-//   dialect type mapping);
+//   captured from it (contract.v0.25.0.json, by a real v0.25.0 load);
+// - catalog.json: a hand-written table per dialect, its columns as that
+//   catalog spells them, and contracts.v0.25.0.json, MODELLED rather than
+//   captured: v0.25.0's buildContract over v0.25.0's Malloy type mapping of
+//   that catalog, with no warehouse behind it;
 // - earlier_spellings.json: hand-written columns as one reader spelled them
 //   against another reader's spelling of the same type.
 //
@@ -52,7 +54,7 @@ const refusals = (findings: readonly FindingDraft[]): string[] =>
             `${f.detail?.virtualName}: ${f.code} ${JSON.stringify(f.detail?.tableColumns ?? [])}`,
       );
 
-describe("contracts captured by v0.25.0, checked by this release", () => {
+describe("contracts from v0.25.0, checked by this release", () => {
    const loaded: Package[] = [];
    const temp = writeTempPackage(
       {
@@ -128,7 +130,7 @@ describe("contracts captured by v0.25.0, checked by this release", () => {
    >;
    const contracts = json("contracts.v0.25.0.json") as Record<string, unknown>;
 
-   it("has a captured contract for each dialect in the catalog", () => {
+   it("has a modelled contract for each dialect in the catalog", () => {
       expect(Object.keys(contracts).sort()).toEqual(
          Object.keys(catalog).sort(),
       );

@@ -329,6 +329,50 @@ function dialectOf(schema: unknown): string | undefined {
 }
 
 /**
+ * The dialects whose catalog read gives a column's whole native type, its
+ * parameters and a nested type's members included: there one native type on
+ * both sides shows the table did not change, so another number kind, or
+ * `sql native` on one side and a type of its own on the other, is the
+ * release's. Snowflake's and Databricks's `information_schema` give a
+ * nested column only `OBJECT`, `ARRAY`, `VARIANT` or `STRUCT` (Snowflake's
+ * members are sampled), and SQL Server's read is not verified, so there any
+ * such difference is a change.
+ */
+const EXACT_NATIVE_DIALECTS: ReadonlySet<string> = new Set([
+   "duckdb",
+   "postgres",
+   "standardsql",
+   "mysql",
+   "trino",
+   "presto",
+]);
+
+/**
+ * The dialect both schemas were read on, when they name the same one:
+ * synonyms are folded only within a dialect, so across a change of
+ * dialect only case and spacing are.
+ */
+function sharedDialect(a: unknown, b: unknown): string | undefined {
+   const x = dialectOf(a);
+   return x !== undefined && x === dialectOf(b) ? x : undefined;
+}
+
+/**
+ * Whether a native type spells its members (`STRUCT(a INT)`,
+ * `STRUCT<a INT64>`, `ROW(a integer)`, `OBJECT(a NUMBER)`, `ARRAY<INT64>`,
+ * `INTEGER[]`, `MAP(VARCHAR, INTEGER)`), so one such type on both sides
+ * holds its members' native types. A bare `OBJECT`, `ARRAY`, `VARIANT` or
+ * `STRUCT` says nothing of them.
+ */
+export function spellsMembers(nativeType: string): boolean {
+   const t = nativeType.trim();
+   return (
+      /^(?:STRUCT|ROW|OBJECT|MAP|LIST|ARRAY|UNION)\s*[(<]\s*[^)>\s]/i.test(t) ||
+      /\[\d*\]\s*$/.test(t)
+   );
+}
+
+/**
  * How a live column's native type relates to a contract's, as this release
  * reads both: `same` spelled alike, `remapped` when they are two spellings
  * of one type on `dialect` (a release's reading, never the warehouse's),
@@ -353,7 +397,10 @@ function nativeRelation(
  * field's own name is left out: the column was matched by name already (a
  * case-only rename matches), and only its members' names are its shape.
  */
-function nestedShape(field: unknown, asRead?: { dialect?: string }): string {
+function nestedShape(
+   field: unknown,
+   asRead?: { dialect?: string; exact: boolean },
+): string {
    const shape = (f: unknown, top = false): unknown => {
       const x = f as {
          name?: unknown;
@@ -379,6 +426,11 @@ function nestedShape(field: unknown, asRead?: { dialect?: string }): string {
       if (asRead && raw !== undefined) {
          return {
             ...(top ? {} : { name: x?.name }),
+            // Malloy's reading is left to the raw type only where the
+            // dialect's native read is exact; elsewhere only its spelling.
+            ...(asRead.exact
+               ? {}
+               : { type: typeFamily(x?.type), numberType: x?.numberType }),
             rawType: releaseSpelling(withNullAsInteger(raw), asRead.dialect),
             ...(x?.type === "array"
                ? { element: shape(x.elementTypeDef) }
@@ -556,7 +608,8 @@ export function checkInferred(
    // Columns that differ only as a release reads them: checked as this
    // release reads both sides, and reported, never refused.
    const remapped: string[] = [];
-   const dialect = dialectOf(input.schema) ?? dialectOf(live.schema);
+   const dialect = sharedDialect(input.schema, live.schema);
+   const exact = dialect !== undefined && EXACT_NATIVE_DIALECTS.has(dialect);
    for (const captured of input.columns) {
       const want = withNullColumnAsInteger(captured);
       // A live column another contract column names exactly is that
@@ -583,17 +636,28 @@ export function checkInferred(
             ? nativeRelation(want.nativeType, gotNative, dialect)
             : undefined;
       const oneNativeType = native === "same" || native === "remapped";
+      // One native type on both sides that shows everything Malloy reads of
+      // it: on a dialect whose read is exact, and, for a nested type, one
+      // that spells its members.
+      const nested = (t: string) => t === "record" || t === "array";
+      const wholeNative =
+         oneNativeType &&
+         exact &&
+         (!(nested(want.type) || nested(got.type)) ||
+            (spellsMembers(want.nativeType!) && spellsMembers(gotNative!)));
       let release = native === "remapped";
       if (got.type !== want.type) {
          // Another Malloy type over one native type: within its family, or
          // `sql native` on one side and a type of its own on the other (a
          // Malloy release that came to understand the native type, or a
-         // rollback across one).
+         // rollback across one), where the native type shows it all.
+         const sqlNative =
+            want.type === "sql native" || got.type === "sql native";
          if (
             oneNativeType &&
-            (typeFamily(got.type) === typeFamily(want.type) ||
-               want.type === "sql native" ||
-               got.type === "sql native")
+            (sqlNative
+               ? wholeNative
+               : typeFamily(got.type) === typeFamily(want.type))
          ) {
             remapped.push(want.name);
          } else {
@@ -606,13 +670,14 @@ export function checkInferred(
          const before = capturedField(input, want.name);
          const now = liveField(live, want.name);
          if (nestedShape(before) !== nestedShape(now)) {
-            // The column's own native type, one type on both sides, holds
-            // its members' native types: any other reading of them is the
-            // release's. Without it, each member's raw type must show it.
+            // The column's own native type, one type on both sides that
+            // spells its members, holds their native types: any other
+            // reading of them is the release's. Without it, each member's
+            // raw type must show it.
             if (
-               !oneNativeType &&
-               nestedShape(before, { dialect }) !==
-                  nestedShape(now, { dialect })
+               !wholeNative &&
+               nestedShape(before, { dialect, exact }) !==
+                  nestedShape(now, { dialect, exact })
             ) {
                mismatched.push(want.name);
                continue;
@@ -622,7 +687,7 @@ export function checkInferred(
       }
       let change: "same" | "widened" | "changed" = "same";
       if (want.numberKind !== got.numberKind) {
-         if (oneNativeType) {
+         if (wholeNative) {
             // One native type read as another number kind: the release's.
             release = true;
          } else {

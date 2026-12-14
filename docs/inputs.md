@@ -706,14 +706,16 @@ version whose connections read the schema. `formatVersion` stays 1. A contract c
 0.26.0 has no `capturedBy` and is read, checked and honoured exactly as one that has it; the field
 is informational and never a reason to refuse a contract.
 
-A later release, or a rollback to an earlier one, can read an unchanged table with another
-spelling: a catalog reader that reports `TIMESTAMP WITH TIME ZONE` where another reported
+A later release, or a rollback to an earlier 0.26.0 or later one, can read an unchanged table
+with another spelling (a rollback to 0.25.x has none of what follows, and refuses as 0.25.x did): a catalog reader that reports `TIMESTAMP WITH TIME ZONE` where another reported
 `TIMESTAMPTZ`, BigQuery's `INT64` or its legacy `INTEGER`, Snowflake's `TEXT` or
 `VARCHAR(16777216)`, `int4` or `integer`, a Malloy release that reads a `BIGINT` as an `integer`
 number where another read it as `bigint`, or a nested raw type in another case. The binding check
 compares such a column as this release reads both sides, and reports it, never refuses it:
 
-- **A native-type synonym, spelling or case** on the column's dialect: one table per dialect says
+- **A native-type synonym, spelling or case** on the column's dialect, when the contract and the
+  read name the same dialect (across a change of dialect, only case and spacing fold): one table
+  per dialect says
   which spellings name the same type (case and spacing, a synonym, a parameter list the dialect
   defaults to such as BigQuery's `NUMERIC(38,9)`, a MySQL display width, a struct member's
   quotes). A synonym is listed only where both spellings hold exactly the same values on that
@@ -722,12 +724,19 @@ compares such a column as this release reads both sides, and reports it, never r
   `timestamptz`, or `sql native` on one side and a type of its own on the other, in either
   direction: a Malloy release that came to understand the native type (a `HUGEINT` captured as
   `sql native` and now read as a number), or a rollback across one (the number read back as
-  `sql native`). It holds when the native type on both sides is the same type. With no native type on
-  either side to show the table did not change, it is a change, as before.
+  `sql native`). It holds when the native type on both sides is the same type, read on a dialect
+  whose catalog gives the whole type: DuckDB, Postgres, BigQuery, MySQL, Trino and Presto. On
+  Snowflake, Databricks and SQL Server, another number kind or `sql native` against a type of its
+  own is a change, as before; so is any of these with no native type on either side to show the
+  table did not change.
 - **A record's or an array's members** read differently in the same ways, a member's
   `sql native` and a type of its own included, in either direction. The column's own native type
-  (`STRUCT(h HUGEINT)` on both sides) holds its members' native types and shows it; without it,
-  each such member's raw type on both sides must.
+  shows it only when it spells its members (`STRUCT(h HUGEINT)`, `STRUCT<h INT64>`, `ROW(h
+  integer)`, `INTEGER[]`) on both sides, on a dialect above. A bare `OBJECT`, `ARRAY`, `VARIANT` or
+  `STRUCT`, which is all Snowflake's and Databricks's catalogs report for a nested column (and
+  Snowflake's members are sampled), says nothing of the members: there a lost or retyped member
+  refuses. Without a native type that spells them, each such member's raw type on both sides must
+  show one native type.
 
 Each is the warning `load-type-field-remapped`, naming the columns in
 `detail.tableColumns`, the capturing release in `detail.capturedBy` when the contract recorded one,
@@ -741,10 +750,13 @@ a `string`, a `timestamp` as a `date`), a narrowing, or a native type that is no
 the dialect, or a reading in another type with no native type read on one side to show the table
 did not change (a member's included). A widening across a synonym (`int4` to `int8`) is still `load-type-field-widened`.
 
-A test in the repository holds this release's reader to contracts captured by earlier releases
-(`packages/server/src/service/inputs/testdata/release_skew`): DuckDB's from a real load of
-v0.25.0, and one per other dialect from v0.25.0's capture over its type mapping. A release that
-would refuse any of their inputs fails it. If a release's reading still refuses on upgrade,
+A test in the repository holds this release's reader to contracts from earlier releases
+(`packages/server/src/service/inputs/testdata/release_skew`). DuckDB's contract was captured by a
+real load of v0.25.0 over the fixture's data. Each other dialect's is modelled, not captured: built
+by v0.25.0's capture code over v0.25.0's Malloy type mapping of a hand-written catalog, with no
+warehouse behind it. Both are a forward gate: a later Malloy, driver or reader change that would
+refuse any of their inputs fails it. Hand-written columns spelled by one reader against another's
+spelling of the same type cover the folds above. If a release's reading still refuses on upgrade,
 observe mode (`refuseOnDrift` off) reports the findings without refusing while the version is
 republished.
 
