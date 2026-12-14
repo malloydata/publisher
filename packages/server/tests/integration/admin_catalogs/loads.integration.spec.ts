@@ -1228,6 +1228,99 @@ describe.skipIf(!SUPERUSER)("loads", () => {
       });
    });
 
+   describe("the table read's rowCount", () => {
+      const countOf = async (table: string) =>
+         (await admin.getTable(CATALOG, "s", table)).rowCount;
+
+      it("counts the rows a keyed merge left, not the rows it wrote", async () => {
+         await merge("rc_merge", [
+            await parquet(
+               "SELECT i AS id, 'v' || i AS v FROM range(1, 6) t(i)",
+            ),
+         ]);
+         expect(await countOf("rc_merge")).toBe(5);
+         // Two rows rewritten, two inserted.
+         const merged = await merge("rc_merge", [
+            await parquet(
+               "SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (6, 'c'), (7, 'd')) t(id, v)",
+            ),
+         ]);
+         expect(await rowsOf("rc_merge")).toHaveLength(7);
+         expect(merged.rowCount).toBe(7);
+         expect(await countOf("rc_merge")).toBe(7);
+      });
+
+      it("counts the rows a replace left after it deleted some", async () => {
+         await merge("rc_replace", [
+            await parquet(
+               "SELECT i AS id, 'v' || i AS v FROM range(1, 6) t(i)",
+            ),
+         ]);
+         const replaced = await load("rc_replace", {
+            mode: "replace",
+            key: ["id"],
+            maxDeletedRows: 3,
+            objects: [
+               await parquet(
+                  "SELECT * FROM (VALUES (2, 'v2'), (3, 'v3'), (6, 'v6')) t(id, v)",
+               ),
+            ],
+         });
+         expect(await rowsOf("rc_replace")).toHaveLength(3);
+         expect(replaced.rowCount).toBe(3);
+         expect(await countOf("rc_replace")).toBe(3);
+      });
+
+      it("counts the rows in the table a PUT answers with", async () => {
+         await merge("rc_put", [
+            await parquet(
+               "SELECT i AS id, 'v' || i AS v FROM range(1, 6) t(i)",
+            ),
+         ]);
+         await merge("rc_put", [
+            await parquet("SELECT 1 AS id, 'changed' AS v"),
+         ]);
+         const put = await admin.putTable(
+            CATALOG,
+            "s",
+            "rc_put",
+            {
+               source: {
+                  uri: await parquet(
+                     "SELECT i AS id, 'w' || i AS v FROM range(1, 5) t(i)",
+                  ),
+                  format: "parquet",
+               },
+            },
+            false,
+         );
+         expect(await rowsOf("rc_put")).toHaveLength(4);
+         expect(put.table.rowCount).toBe(4);
+         expect(await countOf("rc_put")).toBe(4);
+      });
+
+      it("counts the live rows of inlined data after a delete", async () => {
+         await sql(
+            writer,
+            `CREATE TABLE ${CATALOG}.s.rc_inlined (id INTEGER, v VARCHAR)`,
+         );
+         await sql(
+            writer,
+            `INSERT INTO ${CATALOG}.s.rc_inlined VALUES (1, 'a'), (2, 'b'), (3, 'c')`,
+         );
+         await sql(writer, `DELETE FROM ${CATALOG}.s.rc_inlined WHERE id = 2`);
+         expect(await countOf("rc_inlined")).toBe(2);
+      });
+
+      it("reports 0 for an empty table", async () => {
+         await sql(
+            writer,
+            `CREATE TABLE ${CATALOG}.s.rc_empty (id INTEGER, v VARCHAR)`,
+         );
+         expect(await countOf("rc_empty")).toBe(0);
+      });
+   });
+
    describe("the schema contract", () => {
       async function seed(table: string, select: string): Promise<void> {
          await merge(table, [await parquet(select)]);

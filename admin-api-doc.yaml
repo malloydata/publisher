@@ -1401,7 +1401,7 @@ components:
         rowCount:
           type: integer
           format: int64
-          description: When the catalog records one
+          description: The number of rows the table holds now
         partitionedBy:
           type: array
           description: The table's partition spec in key order; empty when it is not partitioned

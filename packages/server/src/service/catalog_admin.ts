@@ -99,7 +99,10 @@ import {
    tableFileMissing,
 } from "./materialization/run/storage_table_load";
 import { runSQLBounded } from "./bounded_sql";
-import { parseOwnedTableComment } from "./materialization";
+import {
+   parseOwnedTableComment,
+   readDuckLakeTableStats,
+} from "./materialization";
 
 type ApiConnection = components["schemas"]["Connection"];
 type DucklakeStorage = NonNullable<
@@ -797,9 +800,9 @@ export class CatalogAdmin {
       return this.withAttached(name, "read", async (s) => {
          const found = (await rows(
             s,
-            `SELECT estimated_size FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' ` +
+            `SELECT 1 FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' ` +
                `AND schema_name = '${escapeSQL(schema)}' AND table_name = '${escapeSQL(table)}'`,
-         )) as { estimated_size: unknown }[];
+         )) as unknown[];
          if (found.length === 0) throw noSuchTable(name, schema, table);
          const columns = (
             (await rows(s, `DESCRIBE ${q(name)}.${q(schema)}.${q(table)}`)) as {
@@ -807,7 +810,7 @@ export class CatalogAdmin {
                column_type: string;
             }[]
          ).map((c) => ({ name: c.column_name, type: c.column_type }));
-         const estimate = found[0].estimated_size;
+         const rowCount = await tableRowCount(s, name, schema, table);
          // Every catalog this API manages keeps its metadata in the schema
          // named after it (see `ducklake`).
          const partitionedBy = await tablePartitionKeys(
@@ -821,7 +824,7 @@ export class CatalogAdmin {
             schema,
             name: table,
             columns,
-            ...(estimate == null ? {} : { rowCount: Number(estimate) }),
+            rowCount,
             partitionedBy,
          };
       });
@@ -2333,6 +2336,38 @@ async function rows(
 }
 
 const q = (name: string) => quoteIdentifier(name, "duckdb");
+
+/**
+ * The table's live row count. The catalog's metadata gives it exactly with no
+ * scan (the stats route's read); where that leaves deletes unaccounted or does
+ * not answer, the rows are counted.
+ */
+async function tableRowCount(
+   session: DuckDBConnection,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<number> {
+   const stats = await readDuckLakeTableStats(
+      (sql) => rows(session, sql),
+      [catalog, schema, table],
+      catalog,
+      "duckdb",
+   );
+   if (
+      stats &&
+      "rowCount" in stats &&
+      stats.rowCount !== null &&
+      !stats.rowCountBand
+   ) {
+      return stats.rowCount;
+   }
+   const [counted] = await rows(
+      session,
+      `SELECT count(*) AS n FROM ${q(catalog)}.${q(schema)}.${q(table)}`,
+   );
+   return Number(counted?.n ?? 0);
+}
 
 /** A table write's source, validated: one object under the catalog's data path. */
 interface TableSource {
