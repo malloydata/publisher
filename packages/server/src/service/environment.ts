@@ -620,8 +620,11 @@ function servesTablesFromItsSandbox(pkg: Package): boolean {
    return connections === null || connections.has(PACKAGE_SANDBOX_CONNECTION);
 }
 
-/** A version's key in the build registry (registerVersionBuild). */
-function versionBuildKey(packageName: string, versionId: string): string {
+/**
+ * A version's key in this environment's per-version maps: the build
+ * registry (registerVersionBuild) and the last-bound manifests.
+ */
+function versionKey(packageName: string, versionId: string): string {
    return `${packageName}@${versionId}`;
 }
 
@@ -3802,7 +3805,7 @@ export class Environment {
             onVersionArchived: (packageName, versionId) => {
                // An archived version never loads: nothing falls back.
                this.lastBoundVersionManifests.delete(
-                  `${packageName}@${versionId}`,
+                  versionKey(packageName, versionId),
                );
                this.versionArchivedHook?.(packageName, versionId);
             },
@@ -3923,13 +3926,14 @@ export class Environment {
                }
             },
             packageRemoved: (packageName, purgeAttempted) => {
+               const prefix = `${packageName}@`;
                for (const key of this.hostOwnedVersionKeys) {
-                  if (key.startsWith(`${packageName}@`)) {
+                  if (key.startsWith(prefix)) {
                      this.hostOwnedVersionKeys.delete(key);
                   }
                }
                for (const key of this.lastBoundVersionManifests.keys()) {
-                  if (key.startsWith(`${packageName}@`)) {
+                  if (key.startsWith(prefix)) {
                      this.lastBoundVersionManifests.delete(key);
                   }
                }
@@ -5702,7 +5706,7 @@ export class Environment {
 
    /** Whether a materialization of the version is registered and not yet settled (registerVersionBuild). */
    private isVersionBuilding(packageName: string, versionId: string): boolean {
-      return this.versionBuilds.has(versionBuildKey(packageName, versionId));
+      return this.versionBuilds.has(versionKey(packageName, versionId));
    }
 
    /**
@@ -5719,7 +5723,7 @@ export class Environment {
          this.releaseVersionCopy(packageName, versionId, copy);
          return;
       }
-      const k = versionBuildKey(packageName, versionId);
+      const k = versionKey(packageName, versionId);
       const held = this.pendingVersionReleases.get(k) ?? [];
       held.push(copy);
       this.pendingVersionReleases.set(k, held);
@@ -5753,7 +5757,7 @@ export class Environment {
          versions.cache.evict(packageName, versionId);
          return "now";
       }
-      const k = versionBuildKey(packageName, versionId);
+      const k = versionKey(packageName, versionId);
       const detached = versions.cache.detach(packageName, versionId);
       if (detached) {
          const held = this.pendingVersionReleases.get(k) ?? [];
@@ -5885,7 +5889,7 @@ export class Environment {
       this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
       // Only a host-owned version falls back: with its mark goes the
       // manifest it would fall back to.
-      this.lastBoundVersionManifests.delete(`${packageName}@${versionId}`);
+      this.lastBoundVersionManifests.delete(versionKey(packageName, versionId));
    }
 
    /**
@@ -6060,7 +6064,7 @@ export class Environment {
             const versionId = loaded.getVersionId();
             if (versionId !== undefined) {
                this.lastBoundVersionManifests.delete(
-                  `${packageName}@${versionId}`,
+                  versionKey(packageName, versionId),
                );
             }
             await this.trackPackageLoad(packageName, () =>
@@ -7893,7 +7897,7 @@ export class Environment {
       this.boundFromLastBound.delete(pkg);
       const versionId = pkg.getVersionId();
       if (versionId !== undefined) {
-         const key = `${pkg.getPackageName()}@${versionId}`;
+         const key = versionKey(pkg.getPackageName(), versionId);
          // Re-inserted, so the map's order is least recently bound first.
          this.lastBoundVersionManifests.delete(key);
          this.lastBoundVersionManifests.set(key, bound);
@@ -7932,7 +7936,7 @@ export class Environment {
       }
       return fetching.catch((error: unknown) => {
          const last = this.lastBoundVersionManifests.get(
-            `${packageName}@${version.versionId}`,
+            versionKey(packageName, version.versionId),
          );
          if (
             !last ||

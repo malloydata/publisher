@@ -146,6 +146,7 @@ import {
    deriveSelfInstructions,
    type RenamedTable,
    refuseRetiredLedgerPlaces,
+   type StaleLedgerEntry,
    validateInstructions,
    writeTargetsFor,
 } from "./run_instructions";
@@ -1188,28 +1189,8 @@ export class MaterializationService {
                options.reseed ?? false,
             );
             ledger = validated.ledger;
-            for (const { entry, defect, reseeds } of validated.stale) {
-               logger.warn(
-                  reseeds
-                     ? "Dropped a stale buildInstructions.ledger entry; its source seeds"
-                     : "Dropped a stale buildInstructions.ledger entry",
-                  {
-                     environmentName,
-                     packageName,
-                     table: entry.physicalTableName,
-                     connectionName: entry.connectionName,
-                     defect,
-                  },
-               );
-               if (reseeds) {
-                  malformedLedger.push({
-                     physicalTableName: reseeds.physicalTableName,
-                     connectionName: reseeds.connectionName,
-                     defect,
-                     reasonCode: reseeds.reasonCode,
-                  });
-               }
-            }
+            const log = { environmentName, packageName };
+            malformedLedger.push(...droppedStaleEntries(validated.stale, log));
          }
          // A stored table lives only in its source's own connection: a
          // reference into a storage destination names no table a run reads.
@@ -3121,4 +3102,30 @@ function withBoundTables(
       incremental.boundEntries,
    );
    if (standalone) incremental.boundParentReads = bound?.boundParentReads();
+}
+
+/**
+ * Log each ledger entry validateInstructions dropped as stale, and return
+ * those whose source then seeds, as the run reads a dropped entry.
+ */
+function droppedStaleEntries(
+   stale: readonly StaleLedgerEntry[],
+   context: { environmentName: string; packageName: string },
+): MalformedLedgerEntry[] {
+   const reseeding: MalformedLedgerEntry[] = [];
+   for (const { entry, defect, reseeds } of stale) {
+      logger.warn(
+         reseeds
+            ? "Dropped a stale buildInstructions.ledger entry; its source seeds"
+            : "Dropped a stale buildInstructions.ledger entry",
+         {
+            ...context,
+            table: entry.physicalTableName,
+            connectionName: entry.connectionName,
+            defect,
+         },
+      );
+      if (reseeds) reseeding.push({ ...reseeds, defect });
+   }
+   return reseeding;
 }
