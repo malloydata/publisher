@@ -23,6 +23,10 @@
         "baseSourceID": "orders@<hammer>/pf/pf.malloy",
         "baseSourceName": "orders",
         "fanOutDimensions": [],
+        "freshness": {
+          "fallback": "live",
+          "window": "1h"
+        },
         "grainDimensions": [
           "category"
         ],
@@ -118,7 +122,10 @@
         ],
         "connectionName": "orders_pg",
         "dialect": "duckdb",
-        "freshness": null,
+        "freshness": {
+          "fallback": "live",
+          "window": "1h"
+        },
         "modelPath": "pf.malloy",
         "name": "orders__rollup__category__912a97c4",
         "origin": "rollup",
