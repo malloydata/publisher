@@ -85,14 +85,10 @@ def never_asked_owner(searches_from: str | None) -> str:
 
 # The search check's causes an edit can be checked against by search
 # (boxes/diagnose_search.CAUSES): the field was asked for and did not come
-# back, came back ranked low, came back only under a sibling source, only on
-# a copy of its source (one that gives another answer; or, said once for the
-# package, on copies at all), or only in a description. The others need an
-# answer run: "never asked" (the agent
-# or the set sent no such search) and "a not-found target returned
-# something" (the model lacks the field, so the edit defines it).
-SEARCH_TESTABLE_CAUSES = ("not returned", "first hit not needed", "only under a sibling source",
-                          "only on a copy that gives another answer", "copies of a published source")
+# back, came back only under a sibling source, or only on a copy of its
+# source that gives another answer. "Never asked" needs an answer run: the
+# agent or the set sent no such search.
+SEARCH_TESTABLE_CAUSES = ("not returned", "only under a sibling source", "only on a copy that gives another answer")
 
 
 def search_testable(cause: str | None) -> bool:
@@ -107,36 +103,12 @@ def search_testable(cause: str | None) -> bool:
 # was "only named in a description", and no answerer sent a dimension search.
 # What would fix it is an answer-phase edit (a doc or guide that leads the
 # agent to ask for the field), checked by an answer run.
-#
-# A field ranked below another is no finding to fix when every search that
-# did so named the other field word for word and got it first
-# (first_hit_fits): "order count" returning `order_count` ahead of
-# `orders_per_customer` is search working. Putting the needed field first
-# there would mean misdescribing it (paid run 8, item 7).
 SEARCH_UNFIXABLE_WORDS = {
     "cause": "{cause} is a cause only an answer run tests; what would: an answer-phase edit",
     "unsearched": ("no answerer searched for it as its kind of field, so no search edit changes what search "
                    "returns for it; what would: an answer-phase edit (a doc or guide that leads the agent to "
                    "ask for it), checked by an answer run"),
-    "first_hit_fits": ("not a finding to fix: each search that ranked it low named another field word for word "
-                       "and got that field first, which is right. Putting this one first there would mean "
-                       "misdescribing it; what would bring it is a search for it, which an answer run tests"),
 }
-
-
-def _name_words(text: Any) -> list[str]:
-    """A search text or a field name as its words, in order: lowercased, split on anything that is no
-    letter or digit, a plural's final s dropped."""
-    return [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in re.split(r"[^a-z0-9]+", str(text or "").lower()) if w]
-
-
-def first_hit_fits(search: dict[str, Any]) -> bool:
-    """Is the first hit of one search the field its words name: the search's text and the hit's name are
-    the same words in the same order ("order count" and `order_count`). A joined field is named by its
-    last part."""
-    hits = search.get("first_hits") or []
-    words = _name_words(search.get("search_text"))
-    return bool(hits) and bool(words) and words == _name_words(str(hits[0]).rsplit(":", 1)[-1].rsplit(".", 1)[-1])
 
 
 # What moves an open search finding, by its cause, in the order the next finding to aim an edit at is
@@ -148,8 +120,6 @@ def first_hit_fits(search: dict[str, Any]) -> bool:
 SEARCH_EDIT_WORDS = {
     "not returned": "a description can move it: the words people search with in the field's #(doc), or "
                     "#(index) when a value names it",
-    "first hit not needed": "a description can move it: the field's #(doc) in the words people search with, "
-                            "so it comes first",
     "only under a sibling source": "a description does not move it: search returns the field only under "
                                    "another source. What would: a dimension declared for it on the source "
                                    "people query (--edit-kind structure)",
@@ -198,20 +168,6 @@ SEARCH_EDIT_COPY = ("a description does not move it: search returned the same fi
                     "package's search guide naming the source to query, which an answer run tests")
 
 
-# The package's finding (diagnose_search.PACKAGE_CAUSE): the package publishes sources built on another
-# published source, so search returns the copy of a field in place of the field. It is one finding for
-# the package, and the first to aim an edit at while the search phase is open: one curate edit moves
-# every question on it (the owner's ruling, 2026-12-13: searching and answering go through the package's
-# published surface, its `index.malloy` when it has one). It is the failure group "a wrong route is
-# reachable", whose owner is the model and whose fix is a curate edit. Its fix adds an `index.malloy`, so
-# Diagnose raises it only for a package that has none (diagnose_search.through_surface).
-SEARCH_PACKAGE_CAUSE = "copies of a published source"
-SEARCH_EDIT_PACKAGE = ("a description does not move it, and no per-question edit does: one curate edit moves "
-                       "every question on this line. Publish only the sources people should query, with an "
-                       "`index.malloy` at the package root that imports the model files and exports those "
-                       "sources (--edit-kind curate). A report's own source built on a published one still "
-                       "works; a plain model file's source that is not exported answers 404, so a data app "
-                       "that queries one needs it exported, or its query moved to a published source")
 # A field that came back only on a copy where the route's own query gives another value
 # (diagnose_search.HAZARD_CAUSE): the copy filters or redefines, so the same field gives another answer
 # there. A miss, and a hazard to the model's owner whether or not this question is fixed.
@@ -228,10 +184,8 @@ def search_edit_words(cause: str | None, described: bool | None = None, declared
                       joined: bool = True) -> str:
     """What moves an open search finding: SEARCH_EDIT_WORDS by its cause; for a field search could
     return here that has no #(doc) of its own, SEARCH_EDIT_UNDESCRIBED; for a field returned only under
-    another source that is not reached through a join (`joined` False), SEARCH_EDIT_COPY; for the
-    package's finding SEARCH_EDIT_PACKAGE, and for a copy that gives another answer SEARCH_EDIT_HAZARD."""
-    if cause == SEARCH_PACKAGE_CAUSE:
-        return SEARCH_EDIT_PACKAGE
+    another source that is not reached through a join (`joined` False), SEARCH_EDIT_COPY; and for a
+    copy that gives another answer SEARCH_EDIT_HAZARD."""
     if cause == SEARCH_HAZARD_CAUSE:
         return SEARCH_EDIT_HAZARD
     if cause == "only under a sibling source":
@@ -244,17 +198,14 @@ def description_moves(cause: str | None, described: bool | None = None, declared
                       joined: bool = True) -> bool:
     """Can a description edit move a finding with this cause, on a field with these facts: its cause is
     one a description moves, and the field has a #(doc), is declared, or nothing says it is not."""
-    return cause in ("not returned", "first hit not needed") and undescribed(described, declared) != "column"
+    return cause == "not returned" and undescribed(described, declared) != "column"
 
 
 def search_edit_order(cause: str | None, described: bool | None = None, declared: bool | None = None,
                       joined: bool = True) -> int:
-    """Where a search finding stands in the order to aim an edit at: the package's finding before
-    every other, because one edit moves all its questions; then those a description can move, by cause
-    (SEARCH_EDIT_WORDS); then one whose field may or may not be declared; then those a description
+    """Where a search finding stands in the order to aim an edit at: those a description can move, by
+    cause (SEARCH_EDIT_WORDS); then one whose field may or may not be declared; then those a description
     does not move."""
-    if cause == SEARCH_PACKAGE_CAUSE:
-        return -1
     order = list(SEARCH_EDIT_WORDS)
     at = order.index(cause) if cause in order else len(order)
     if not description_moves(cause, described, declared):
@@ -269,12 +220,8 @@ def search_fixable(cause: str | None, items: Iterable[dict[str, Any]]) -> str:
     items = list(items)
     if not search_testable(cause):
         return SEARCH_UNFIXABLE_WORDS["cause"].format(cause=cause or "no cause")
-    if cause == SEARCH_PACKAGE_CAUSE:
-        return ""    # the copies came back in search, and the search check reads the package without them
     if not any(it.get("searches") for it in items):
         return SEARCH_UNFIXABLE_WORDS["unsearched"]
-    if cause == "first hit not needed" and all(first_hit_fits(s) for it in items for s in it.get("searches") or []):
-        return SEARCH_UNFIXABLE_WORDS["first_hit_fits"]
     return ""
 
 

@@ -93,8 +93,12 @@ class Codes(unittest.TestCase):
         self.assertIn("never asked", dr.search_fixable("never asked", searched))
         # Paid run 7, item 9: the finding named as next is one a description can move. A field search returns
         # only under another source is not, and the words say what would move it.
-        order = sorted(["only under a sibling source", "first hit not needed", "not returned"], key=dr.search_edit_order)
-        self.assertEqual(order, ["not returned", "first hit not needed", "only under a sibling source"])
+        order = sorted(["only under a sibling source", "not returned"], key=dr.search_edit_order)
+        self.assertEqual(order, ["not returned", "only under a sibling source"])
+        # Low rank and the package's copies are no longer causes: the ladder reads a field that came back at
+        # any rank as returned, and a copy that gives the golden's value is just another route.
+        self.assertEqual(dr.SEARCH_TESTABLE_CAUSES, ("not returned", "only under a sibling source",
+                                                     "only on a copy that gives another answer"))
         self.assertIn("a description does not move it", dr.SEARCH_EDIT_WORDS["only under a sibling source"])
         self.assertIn("--edit-kind structure", dr.SEARCH_EDIT_WORDS["only under a sibling source"])
         self.assertTrue(set(dr.SEARCH_EDIT_WORDS) <= set(dr.SEARCH_TESTABLE_CAUSES))
@@ -111,11 +115,10 @@ class Codes(unittest.TestCase):
         self.assertIn("a dimension declared for it", column)
         self.assertIn("--edit-kind structure", column)
         self.assertFalse(dr.description_moves("not returned", False, False))
-        self.assertFalse(dr.description_moves("first hit not needed", False, False))
         # Declared with no #(doc) yet: it takes one.
         self.assertIn("a description can move it: the model declares it", dr.search_edit_words(
-            "first hit not needed", described=False, declared=True))
-        self.assertTrue(dr.description_moves("first hit not needed", False, True))
+            "not returned", described=False, declared=True))
+        self.assertTrue(dr.description_moves("not returned", False, True))
         # The model's files were not read: both cases are said, and nothing is claimed.
         unknown = dr.search_edit_words("not returned", described=False, declared=None)
         self.assertIn("the record does not say whether the model declares it", unknown)
@@ -130,36 +133,12 @@ class Codes(unittest.TestCase):
         self.assertNotIn("a dimension declared for it", copy)
         self.assertFalse(dr.description_moves("only under a sibling source", True, True, False))
         # The next to aim at: one a description can move, then one that may or may not take one, then the rest.
-        order = sorted([("not returned", False, False), ("first hit not needed", True, True),
+        order = sorted([("not returned", False, False),
                         ("not returned", False, None), ("only under a sibling source", False, None),
                         ("not returned", True, True)], key=lambda x: dr.search_edit_order(*x))
-        self.assertEqual(order, [("not returned", True, True), ("first hit not needed", True, True),
+        self.assertEqual(order, [("not returned", True, True),
                                  ("not returned", False, None), ("not returned", False, False),
                                  ("only under a sibling source", False, None)])
-
-    def test_a_first_hit_that_is_the_field_the_words_name_is_no_finding_to_fix(self):
-        """Paid run 8, item 7: "order count" returned `order_count` ahead of `orders_per_customer`, which
-        is search working. R show said a description could move it."""
-        fits = {"target_type": "measure", "search_text": "order count",
-                "first_hits": ["measure:order_items:order_count", "measure:order_items:avg_order_value"]}
-        joined = {"target_type": "measure", "search_text": "Customer counts",
-                  "first_hits": ["measure:order_items:customers.customer_count"]}
-        low = {"target_type": "measure", "search_text": "orders per customer",
-               "first_hits": ["measure:customers:customer_count", "measure:order_items:orders_per_customer"]}
-        self.assertTrue(dr.first_hit_fits(fits))
-        self.assertTrue(dr.first_hit_fits(joined))
-        self.assertFalse(dr.first_hit_fits(low))
-        self.assertFalse(dr.first_hit_fits({"search_text": "total revenue", "first_hits": ["measure:s:total_margin"]}))
-        self.assertFalse(dr.first_hit_fits({"search_text": "order count", "first_hits": []}))
-        why = dr.search_fixable("first hit not needed", [{"qid": "q", "searches": [fits]},
-                                                         {"qid": "q", "searches": [joined]}])
-        self.assertIn("not a finding to fix", why)
-        self.assertIn("named another field word for word", why)
-        # One search that named the needed field and got another first is a rank finding still.
-        self.assertEqual(dr.search_fixable("first hit not needed", [{"qid": "q", "searches": [fits]},
-                                                                    {"qid": "q", "searches": [low]}]), "")
-        # The rule is about rank only: a field that never came back is not excused by it.
-        self.assertEqual(dr.search_fixable("not returned", [{"qid": "q", "searches": [fits]}]), "")
 
 
 class Groups(unittest.TestCase):
