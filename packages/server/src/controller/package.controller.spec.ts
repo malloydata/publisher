@@ -8,6 +8,7 @@ import type { components } from "../api";
 import {
    BadRequestError,
    FrozenConfigError,
+   InputsRefusedError,
    PackageAdmissionRefusedError,
    PackageVersionError,
    BuildPlanRefreshingError,
@@ -1007,6 +1008,7 @@ describe("PackageController.addPackage manifestLocation", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      getInputFindings: () => [],
    };
 
    function addPackageController(environment: object) {
@@ -1185,6 +1187,7 @@ describe("PackageController.addPackage from a location", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      getInputFindings: () => [],
    };
 
    afterEach(() => {
@@ -1553,6 +1556,83 @@ describe("PackageController.dryRunPackage", () => {
       expect(seen[0].readVersion).toBe(true);
    });
 
+   it("applies a binding record to the staged copy before the publish's checks, refusing what the publish refuses", async () => {
+      const contract = {
+         inputs: [{ connectionName: "lake", handle: "orders", kind: "table" }],
+      };
+      /** A staged copy whose findings the record's verdicts decide. */
+      const staged = () => {
+         let findings: { severity: string; code: string }[] = [];
+         return {
+            ...loadedPackage,
+            getInputContract: () => contract,
+            formatInvalidExplores: () => "",
+            formatInvalidPersistencePolicy: () => "",
+            formatLoadGateText: () => "",
+            getInputFindings: () => findings,
+            // Refusing the one source it serves: nothing servable.
+            applyRecordedVerdicts: (
+               verdicts: Map<string, { verdict: string }>,
+            ) => {
+               if (
+                  [...verdicts.values()].some((v) => v.verdict === "refused")
+               ) {
+                  findings = [
+                     { severity: "error", code: "load-nothing-servable" },
+                  ];
+               }
+               return true;
+            },
+         };
+      };
+      const { controller } = controllerWith(async (options) => {
+         const pkg = staged();
+         options.validate?.(pkg);
+         return options.describe(pkg, undefined);
+      });
+      const withRecord = (handle: string, verdict = "bound") => ({
+         ...body,
+         bindingRecord: {
+            generation: 1,
+            handles: [
+               {
+                  connectionName: "lake",
+                  handle,
+                  verdict,
+                  reason: verdict === "bound" ? "healed" : "refused",
+                  ...(verdict === "refused"
+                     ? {
+                          findings: [
+                             {
+                                id: "0123456789abcdef",
+                                scope: "source",
+                                cause: "origin",
+                                code: "load-table-missing",
+                                severity: "error",
+                                message: "gone",
+                                why: "",
+                                phase: "load",
+                                detectedAt: "2026-12-12T00:00:00.000Z",
+                             },
+                          ],
+                       }
+                     : {}),
+               },
+            ],
+         },
+      });
+      await expect(
+         controller.dryRunPackage("env", withRecord("absent") as never),
+      ).rejects.toThrow(/reads no handle absent/);
+      await expect(
+         controller.dryRunPackage(
+            "env",
+            withRecord("orders", "refused") as never,
+         ),
+      ).rejects.toBeInstanceOf(InputsRefusedError);
+      await controller.dryRunPackage("env", withRecord("orders") as never);
+   });
+
    it("forwards the input contract a dry run's load captured", async () => {
       const inputs = {
          inferredContracts: [{ connectionName: "lake", table: "orders" }],
@@ -1688,6 +1768,123 @@ describe("PackageController.dryRunPackage", () => {
       await expect(controller.dryRunPackage("env", body)).rejects.toBe(
          refreshing,
       );
+   });
+
+   it("refuses inputs that fail their binding check 424, as a strict publish does, unless strict=false", async () => {
+      versioningOn();
+      const { controller, seen } = controllerWith(
+         async (options) => options.describe(loadedPackage, "1.2.0"),
+         { versioned: true },
+      );
+      const drifted = {
+         formatInvalidExplores: () => "",
+         formatInvalidPersistencePolicy: () => "",
+         formatLoadGateText: () => "",
+         getInputFindings: () => [
+            {
+               id: "f",
+               scope: "source",
+               cause: "origin",
+               code: "load-type-field-missing",
+               severity: "error",
+               message: "m",
+               why: "w",
+               phase: "load",
+               detectedAt: "t",
+            },
+         ],
+      };
+      await controller.dryRunPackage("env", body);
+      expect(() => seen[0].validate!(drifted)).toThrow(InputsRefusedError);
+      await controller.dryRunPackage("env", body, false);
+      expect(seen[1].validate!(drifted)).toBeUndefined();
+   });
+
+   it("places a version whose request carries a contractLocation without strictPublish, unless strict=true", async () => {
+      versioningOn();
+      const drifted = {
+         formatInvalidExplores: () => "",
+         formatInvalidPersistencePolicy: () => "",
+         formatLoadGateText: () => "",
+         getInputFindings: () => [
+            {
+               id: "f",
+               scope: "source",
+               cause: "origin",
+               code: "load-type-field-missing",
+               severity: "error",
+               message: "m",
+               why: "w",
+               phase: "load",
+               detectedAt: "t",
+            },
+         ],
+      };
+      const versions = versionsPublishing(drifted);
+      const environmentStore = fakeOf<PackageAdmin>({
+         publisherConfigIsFrozen: false,
+         getEnvironment: sinon.stub().resolves({
+            getVersionService: () => versions,
+         }),
+         addPackageToDatabase: sinon.stub().resolves(undefined),
+      });
+      const controller = new PackageController(
+         environmentStore,
+         testRetrieval(environmentStore),
+      );
+      const publish = { name: "pkg", location: "gs://bucket/pkg.zip" };
+      const placement = {
+         ...publish,
+         contractLocation: "gs://bucket/pkg/1.0.0/contract.json",
+      };
+      // A publish stays strict under strictPublish (on by default).
+      await expect(
+         controller.addPackage("env", publish as never),
+      ).rejects.toBeInstanceOf(InputsRefusedError);
+      // A placement of an accepted version degrades instead.
+      await controller.addPackage("env", placement as never);
+      // Unless the host asks for a strict load.
+      await expect(
+         controller.addPackage("env", placement as never, true),
+      ).rejects.toBeInstanceOf(InputsRefusedError);
+   });
+
+   it("dry-runs a request that carries a contractLocation as the placement it previews: not strict, unless strict=true", async () => {
+      versioningOn();
+      const { controller, seen, getEnvironment } = controllerWith(
+         async (options) => options.describe(loadedPackage, "1.2.0"),
+         { versioned: true },
+      );
+      // The host's contract, read before the dry run loads with it.
+      Object.assign(await getEnvironment(), {
+         readContractLocationFor: async () => ({}),
+      });
+      const drifted = {
+         formatInvalidExplores: () => "",
+         formatInvalidPersistencePolicy: () => "",
+         formatLoadGateText: () => "",
+         getInputFindings: () => [
+            {
+               id: "f",
+               scope: "source",
+               cause: "origin",
+               code: "load-type-field-missing",
+               severity: "error",
+               message: "m",
+               why: "w",
+               phase: "load",
+               detectedAt: "t",
+            },
+         ],
+      };
+      const placement = {
+         ...body,
+         contractLocation: "gs://bucket/pkg/1.0.0/contract.json",
+      };
+      await controller.dryRunPackage("env", placement as never);
+      expect(seen[0].validate!(drifted)).toBeUndefined();
+      await controller.dryRunPackage("env", placement as never, true);
+      expect(() => seen[1].validate!(drifted)).toThrow(InputsRefusedError);
    });
 
    it("with versioning on, reads the tree's version and names it in the answer", async () => {

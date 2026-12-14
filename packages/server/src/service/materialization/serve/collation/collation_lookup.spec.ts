@@ -17,7 +17,8 @@ import {
 import { captureDatabaseContract } from "../../run/column_contract_capture";
 import { type Binding, makeSnapshot } from "../../domain/binding";
 import { DUCKDB_COLLATION } from "./duckdb";
-import { POSTGRES_COLLATION, unfinalizedPostgresSQL } from "./postgres";
+import { POSTGRES_COLLATION } from "./postgres";
+import { unfinalizedPostgresSQL } from "../../domain/collation";
 
 /** The reads over a connection, through the I/O `collation/catalog_io.ts` builds. */
 const duckdbCollation = (c: Connection, sql: string) =>
@@ -490,13 +491,7 @@ source: c_nested is comp extend {
             ],
             authorRunnable: q as never,
             reads,
-            bind: makeSnapshot(
-               [],
-               {},
-               undefined,
-               undefined,
-               new Map([["t", contract]]),
-            ),
+            bind: makeSnapshot([], {}, undefined, new Map([["t", contract]])),
          });
       };
 
@@ -686,7 +681,6 @@ source: s_join is pg.table('public.dsc_base') extend {
             bind: makeSnapshot(
                [],
                {},
-               undefined,
                undefined,
                contracts.size > 0 ? contracts : undefined,
             ),
@@ -916,7 +910,6 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
                   },
                   u: { tableName: "ew_up" },
                },
-               undefined,
                undefined,
                contracts,
             ),

@@ -642,6 +642,28 @@ class Rest(unittest.TestCase):
         self.assertEqual((r["httpStatus"], r["errorReason"]), (409, "EXTRACT_AWAITING_BUILD"))
         self.assertTrue(r["error"].startswith("HTTP 409: "))
 
+    def test_a_source_refused_extract_keeps_its_legacy_reason(self):
+        srv = http.server.HTTPServer(("127.0.0.1", 0), StubPublisher)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        StubPublisher.fail = 409
+        StubPublisher.fail_body = json.dumps({
+            "code": 409, "reason": "SOURCE_REFUSED",
+            "finding": {"code": "load-table-expired"},
+            "extract": {"target": "lake.orders", "modelPath": "o.malloy"},
+            "detail": {"legacyReason": "EXTRACT_EXPIRED"},
+            "message": "refused"}).encode()
+        try:
+            r = publisher_rest.timed_query(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
+                                           "run: orders -> v")
+        finally:
+            StubPublisher.fail, StubPublisher.fail_body = False, b'{"message": "down"}'
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual((r["errorReason"], r["errorFindingCode"], r["errorExtract"], r["errorLegacyReason"]),
+                         ("SOURCE_REFUSED", "load-table-expired", True, "EXTRACT_EXPIRED"))
+        self.assertEqual(qr.extract_refusal(r), "EXTRACT_EXPIRED")
+        self.assertFalse(qr.retry_once(r))
+
 
 # A path report for a query an extract answered (docs/extracts.md, "The path
 # report"): servedBy.kind extract, with each extract it read.
@@ -690,15 +712,41 @@ class Extracts(unittest.TestCase):
         self.assertEqual((s["answered_by"], s["served_from_storage"]), ({"extract": 1}, 1))
         self.assertEqual(s["extract_data_as_of"], "2026-12-06T06:00:00Z")
 
-    def test_awaiting_build_and_expired_get_one_retry(self):
-        # The first attempt of each call is refused; its retry answers.
-        one, sent = self.answers("EXTRACT_AWAITING_BUILD", None, "EXTRACT_EXPIRED", None, None)
+    def test_a_source_refused_extract_is_read_by_its_finding_and_extract(self):
+        # Publisher 0.25.0: SOURCE_REFUSED, the finding's code and an extract object.
+        got = {"errorReason": "SOURCE_REFUSED", "errorFindingCode": "load-table-unbuilt",
+               "errorExtract": True, "errorLegacyReason": "EXTRACT_AWAITING_BUILD"}
+        self.assertEqual(qr.extract_refusal(got), "EXTRACT_AWAITING_BUILD")
+        self.assertTrue(qr.retry_once(got))
+        # The legacy reason alone decides nothing once the finding is there.
+        self.assertFalse(qr.retry_once({"errorReason": "SOURCE_REFUSED",
+                                        "errorLegacyReason": "EXTRACT_AWAITING_BUILD"}))
+        # A stored refuse table's unbuilt carries no extract object: no retry, no extract reason.
+        stored = {"errorReason": "SOURCE_REFUSED", "errorFindingCode": "load-table-unbuilt"}
+        self.assertIsNone(qr.extract_refusal(stored))
+        self.assertFalse(qr.retry_once(stored))
+        # Expiry is never retried.
+        expired = {"errorReason": "SOURCE_REFUSED", "errorFindingCode": "load-table-expired", "errorExtract": True}
+        self.assertEqual(qr.extract_refusal(expired), "EXTRACT_EXPIRED")
+        self.assertFalse(qr.retry_once(expired))
+        refused = {"errorReason": "SOURCE_REFUSED", "errorFindingCode": "extract-origin-unreachable",
+                   "errorExtract": True}
+        self.assertEqual(qr.extract_refusal(refused), "EXTRACT_REFUSED")
+        self.assertFalse(qr.retry_once(refused))
+        self.assertIsNone(qr.extract_refusal({"errorReason": "SOURCE_REFUSED"}))
+        self.assertEqual(qr.extract_refusal({"errorReason": "EXTRACT_REFUSED"}), "EXTRACT_REFUSED")
+
+    def test_awaiting_build_gets_one_retry_and_expired_none(self):
+        # The first attempt is refused awaiting a build; its retry answers.
+        one, sent = self.answers("EXTRACT_AWAITING_BUILD", None, None, None)
         with unittest.mock.patch.object(qr, "timed_query", side_effect=one):
             row = qr.time_one({"qid": "q", "query": "run: orders -> v", "modelPath": "m"}, self.a(), None)
         self.assertIsNone(row["error"])
-        self.assertEqual(len(sent), 5)
-        self.assertEqual([c["role"] for c in row["call_log"]], ["other", "warmup", "other", "timed", "timed"])
+        self.assertEqual(len(sent), 4)
+        self.assertEqual([c["role"] for c in row["call_log"]], ["other", "warmup", "timed", "timed"])
         self.assertEqual(row["call_log"][0]["error_reason"], "EXTRACT_AWAITING_BUILD")
+        # An expired copy is not retried: every replica computes the same instant.
+        self.assertFalse(qr.retry_once({"errorReason": "EXTRACT_EXPIRED"}))
 
     def test_a_refusal_that_outlasts_its_retry_is_a_failed_query_never_slow_or_live(self):
         one, sent = self.answers(*["EXTRACT_AWAITING_BUILD"] * 6)

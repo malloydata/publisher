@@ -12,6 +12,7 @@
  * Bundled separately by `build.ts` as `dist/package_load_worker.mjs` so
  * `new Worker(...)` does not load the whole server module graph.
  */
+import { compileFacts } from "../service/compile_facts";
 import {
    type CacheManager,
    contextOverlay,
@@ -175,10 +176,12 @@ import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
 import {
    ColumnReads,
    inputKey,
+   readKey,
    type ColumnReadOptions,
 } from "../service/governance/ir/column_reads";
 import {
    buildContract,
+   ContractTypeUncheckedError,
    decodeContract,
    nativeTypeOf,
 } from "../service/inputs/contract";
@@ -189,10 +192,11 @@ import { ContractSchemas } from "../service/inputs/contract_schemas";
 /** The `contractLargeColumns` default, for a job that names none. */
 const DEFAULT_CONTRACT_LARGE_COLUMNS = 5000;
 import {
-   checkDeclaredPrecision,
-   checkInferred,
+   checkIncomplete,
+   checkReadInput,
+   inputTypeUnchecked,
+   virtualTypeConflict,
    contractLarge,
-   declaredDrafts,
    type FindingDraft,
    type LiveRelation,
 } from "../service/inputs/binding_check";
@@ -200,8 +204,15 @@ import type {
    InputContract,
    VersionContract,
 } from "../service/inputs/contract";
-import type { UpstreamSchemaReadings } from "../service/materialization/domain/upstream_schemas";
 import { upstreamTableKey } from "../service/materialization/domain/upstream_schemas";
+import {
+   applyNativeReadings,
+   beforeDeadline,
+   declaredFindings,
+   LATE,
+   thrownCheckProblems,
+   unreadForNow,
+} from "./check_reads";
 // Not the barrel, which would load package_materialization and with it
 // db-duckdb, which a worker thread must never open
 // (duckdb_instance_sharing.spec.ts).
@@ -386,6 +397,15 @@ class JobInputs {
     */
    readonly live = new Map<string, LiveRelation>();
 
+   /**
+    * The table paths a connection answered for another path than the one
+    * asked for (an extract's target, answered at its address): the
+    * extract binder's reads, whose state it owns. Their schema is kept, so a
+    * version's contract holds what its readers compiled against (F-58), but
+    * the binding check does not read them.
+    */
+   private readonly answeredElsewhere = new Set<string>();
+
    recordTables(
       connectionName: string,
       requested: Record<string, string>,
@@ -401,6 +421,39 @@ class JobInputs {
             );
          }
       }
+      this.noteAnsweredElsewhere(connectionName, requested, schemas);
+   }
+
+   /** Note each table `schemas` answers at another path than `requested` asked. */
+   noteAnsweredElsewhere(
+      connectionName: string,
+      requested: Record<string, string>,
+      schemas: Record<string, TableSourceDef>,
+   ): void {
+      for (const [key, schema] of Object.entries(schemas)) {
+         const asked = requested[key];
+         const answered = schema?.tablePath;
+         // An extract's target is answered at its address under the name
+         // its reader wrote (`<connection>:<path>`); a table a managed
+         // connection moves to its destination is named for where it is
+         // read, and is not an extract's.
+         if (
+            asked !== undefined &&
+            typeof answered === "string" &&
+            answered !== asked &&
+            schema?.name === `${connectionName}:${asked}`
+         ) {
+            const k = inputKey(connectionName, answered);
+            this.answeredElsewhere.add(k);
+            if (!this.tables.has(k))
+               this.tables.set(k, structuredClone(schema));
+         }
+      }
+   }
+
+   /** Whether `tablePath` on `connectionName` was answered for another path asked. */
+   isAnsweredElsewhere(connectionName: string, tablePath: string): boolean {
+      return this.answeredElsewhere.has(inputKey(connectionName, tablePath));
    }
 
    recordSql(connectionName: string, structDef: SQLSourceDef): void {
@@ -488,6 +541,7 @@ class ProxyConnection {
       );
       if (contract.mode === "observe") {
          const answer = await this.fetchTables(tables, options);
+         this.inputs?.noteAnsweredElsewhere(this.name, tables, answer.schemas);
          for (const [key, path] of held) {
             const live = answer.schemas[key];
             this.inputs?.live.set(inputKey(this.name, path), {
@@ -505,6 +559,7 @@ class ProxyConnection {
          Object.keys(toFetch).length > 0
             ? await this.fetchTables(toFetch, options)
             : { schemas: {}, errors: {} };
+      this.inputs?.noteAnsweredElsewhere(this.name, toFetch, answer.schemas);
       const schemas: Record<string, TableSourceDef> = { ...answer.schemas };
       const errors: Record<string, string> = { ...answer.errors };
       for (const [key, path] of held) {
@@ -556,6 +611,17 @@ class ProxyConnection {
       schemas: Record<string, TableSourceDef>;
       errors: Record<string, string>;
    }> {
+      // The binding check's reads (the check file's compile of a declared
+      // input) are live: never answered from this worker's schema cache,
+      // which a compile before the warehouse changed filled, and never
+      // written to it (docs/inputs.md, §4).
+      if (this.diagnostic) {
+         return this.fetchSchemaForTablesFromMain(
+            tables,
+            { ...options, refreshTimestamp: Date.now() },
+            true,
+         );
+      }
       // A refresh is the main thread's to decide, since only its cache knows
       // when each schema was fetched. Its answer replaces the entries.
       if (options.refreshTimestamp !== undefined) {
@@ -1675,12 +1741,11 @@ async function prepareForMainThread(
    for (const target of targets) {
       if (load.failed || pastDeadline()) break;
       try {
-         const prepared = await materializer
-            .loadQuery(target.queryString)
-            .getPreparedResult();
          // Without its SQL: the tag check never reads it, and it is about
          // half of each result's size.
-         const { sql: _sql, ...result } = prepared.toStableResult();
+         const result = (
+            await compileFacts(materializer.loadQuery(target.queryString))
+         ).stableResult();
          renderTagResults.push({
             label: target.label,
             result: result as Malloy.Result,
@@ -2145,7 +2210,7 @@ async function loadPackage(
    };
 }
 
-/** What the binding check read of a contract's inputs, by the input's {@link inputKey}. */
+/** What the binding check read of a contract's inputs, by the input's {@link readKey}. */
 type LiveInputs = Map<string, LiveRelation>;
 
 /**
@@ -2175,7 +2240,7 @@ async function readLiveInputs(
    /** The tables to read, by connection: input key -> compiled bound path. */
    const tables = new Map<string, Map<string, string>>();
    for (const input of contract.inputs) {
-      const key = inputKey(input.connectionName, input.handle);
+      const key = readKey(input.connectionName, input.kind, input.handle);
       const read = jobInputs.reads.inputs.get(key);
       if (!read || read.kind !== input.kind) continue;
       if (read.kind === "sql") {
@@ -2189,15 +2254,21 @@ async function readLiveInputs(
          }
          try {
             const proxy = await proxyOf(read.connectionName);
-            const answer = await proxy.fetchLiveSql({
-               connection: read.connectionName,
-               selectStr: read.selectStr,
-            } as SQLSourceRequest);
+            const answer = await beforeDeadline(
+               () =>
+                  proxy.fetchLiveSql({
+                     connection: read.connectionName,
+                     selectStr: read.selectStr,
+                  } as SQLSourceRequest),
+               softDeadline,
+            );
             live.set(
                key,
-               answer.structDef
-                  ? { schema: answer.structDef }
-                  : { error: answer.error ?? "no schema" },
+               answer === LATE
+                  ? { incomplete: ["structure"] }
+                  : answer.structDef
+                    ? { schema: answer.structDef }
+                    : { error: answer.error ?? "no schema" },
             );
          } catch (error) {
             live.set(key, { error: errMessage(error) });
@@ -2222,6 +2293,10 @@ async function readLiveInputs(
          }
          path = bound;
       }
+      // An extract's target, answered at its address: the extract binder
+      // holds it to its own state (EXTRACT_REFUSED, awaiting build), not
+      // this check.
+      if (jobInputs.isAnsweredElsewhere(read.connectionName, path)) continue;
       const byPath = tables.get(read.connectionName) ?? new Map();
       byPath.set(key, path);
       tables.set(read.connectionName, byPath);
@@ -2240,11 +2315,26 @@ async function readLiveInputs(
          // the connection's schema cache without writing it, or, on a
          // connection that overrides the cached fetch, from that cache with
          // no refresh, so it never changes what a later compile reads.
-         const read = await proxy.fetchLiveTables(
-            Object.fromEntries(
-               unread.map(([, path]) => [`${connectionName}:${path}`, path]),
-            ),
+         const read = await beforeDeadline(
+            () =>
+               proxy.fetchLiveTables(
+                  Object.fromEntries(
+                     unread.map(([, path]) => [
+                        `${connectionName}:${path}`,
+                        path,
+                     ]),
+                  ),
+               ),
+            softDeadline,
          );
+         // Not read by the load's deadline: what the table holds is unknown,
+         // never taken as unchanged (inputs.md, decided 2026-12-12).
+         if (read === LATE) {
+            for (const [key] of unread) {
+               live.set(key, { incomplete: ["structure"] });
+            }
+            continue;
+         }
          for (const [key, path] of unread) {
             const k = `${connectionName}:${path}`;
             live.set(key, {
@@ -2258,41 +2348,59 @@ async function readLiveInputs(
          }
       }
    }
+   for (const [key, relation] of live) live.set(key, unreadForNow(relation));
    // Native types, read fresh: a failed read is unknown, never the last one.
    const reads = [...tables].flatMap(([connectionName, byKey]) =>
       [...byKey].map(([key, path]) => ({ key, connectionName, table: path })),
    );
    // Past the load's soft deadline the check stands on Malloy's types: the
-   // native-type read is skipped, as a capture's is.
-   if (reads.length > 0 && performance.now() < softDeadline) {
-      const readings = await callMain<UpstreamSchemasResponse>((requestId) => {
-         const req: UpstreamSchemasRequest = {
-            type: "upstream-schemas",
-            requestId,
-            jobId: job.requestId,
-            tables: reads.map(({ connectionName, table }) => ({
-               connectionName,
-               table,
-            })),
-            fresh: true,
-         };
-         port.postMessage(req);
-      })
-         .then((r) => r.readings)
-         .catch(() => ({}) as UpstreamSchemaReadings);
-      for (const { key, connectionName, table } of reads) {
+   // native-type read is skipped, as a capture's is, and each table it would
+   // have read is marked incomplete.
+   const markNativeUnread = (keys: Iterable<string>) => {
+      for (const key of keys) {
          const relation = live.get(key);
-         const reading = (
-            readings as Record<string, { columns?: unknown } | undefined>
-         )[upstreamTableKey({ connectionName, table })];
-         if (relation && reading && Array.isArray(reading.columns)) {
-            relation.nativeTypes = new Map(
-               (reading.columns as { name: string; nativeType: string }[]).map(
-                  (c) => [c.name, c.nativeType],
-               ),
-            );
+         if (relation?.schema !== undefined && !relation.nativeTypes) {
+            relation.incomplete = [...(relation.incomplete ?? []), "native"];
          }
       }
+   };
+   if (reads.length > 0 && performance.now() >= softDeadline) {
+      markNativeUnread(reads.map((r) => r.key));
+   } else if (reads.length > 0) {
+      const readings = await beforeDeadline(
+         () =>
+            callMain<UpstreamSchemasResponse>((requestId) => {
+               const req: UpstreamSchemasRequest = {
+                  type: "upstream-schemas",
+                  requestId,
+                  jobId: job.requestId,
+                  tables: reads.map(({ connectionName, table }) => ({
+                     connectionName,
+                     table,
+                  })),
+                  fresh: true,
+               };
+               port.postMessage(req);
+            })
+               .then((r) => r.readings)
+               .catch(() => undefined),
+         softDeadline,
+      );
+      // Not read by the deadline, or the read failed: the native types are
+      // unknown, never taken as unchanged.
+      if (readings === LATE || readings === undefined) {
+         markNativeUnread(reads.map((r) => r.key));
+         return live;
+      }
+      // A table whose own catalog read failed is unknown too.
+      applyNativeReadings(
+         live,
+         reads.map(({ key, connectionName, table }) => ({
+            key,
+            readingKey: upstreamTableKey({ connectionName, table }),
+         })),
+         readings,
+      );
    }
    return live;
 }
@@ -2324,7 +2432,7 @@ async function checkInputs(
       );
       const sourcesOf = (input: InputContract): string[] => {
          const read = jobInputs.reads.inputs.get(
-            inputKey(input.connectionName, input.handle),
+            readKey(input.connectionName, input.kind, input.handle),
          );
          return read ? [...read.sources].sort() : [];
       };
@@ -2333,42 +2441,63 @@ async function checkInputs(
       // type, `table('t')::T`. A `.sql()` read is always plain.
       const untypedSourcesOf = (input: InputContract): string[] => {
          const read = jobInputs.reads.inputs.get(
-            inputKey(input.connectionName, input.handle),
+            readKey(input.connectionName, input.kind, input.handle),
          );
          if (read?.kind !== "table") return sourcesOf(input);
          return sourcesOf(input).filter((s) => read.plainSources?.has(s));
       };
       const findings: FindingDraft[] = [];
       const declared: InputContract[] = [];
+      const checkedInputs: { connectionName: string; handle: string }[] = [];
       for (const input of contract.inputs) {
-         const key = inputKey(input.connectionName, input.handle);
+         const key = readKey(input.connectionName, input.kind, input.handle);
          // Only what a compiled model reads is checked.
          if (!live.has(key)) continue;
+         checkedInputs.push({
+            connectionName: input.connectionName,
+            handle: input.handle,
+         });
          const sources = sourcesOf(input);
-         const relation = live.get(key) ?? {};
-         if (input.origin === "declared") {
-            declared.push(input);
-            findings.push(...checkDeclaredPrecision(input, relation, sources));
-            continue;
-         }
-         findings.push(
-            ...checkInferred(input, relation, sources, untypedSourcesOf(input)),
+         const checked = checkReadInput(
+            input,
+            live.get(key) ?? {},
+            sources,
+            untypedSourcesOf(input),
          );
+         findings.push(...checked.findings);
+         if (checked.declared) declared.push(input);
       }
-      findings.push(...(await checkDeclared(job, declared, sourcesOf)));
+      findings.push(
+         ...(await checkDeclared(job, declared, sourcesOf, softDeadline)),
+      );
       const large = contractLarge(
          contract,
          job.inputs?.contractLargeColumns ?? DEFAULT_CONTRACT_LARGE_COLUMNS,
       );
       if (large) findings.push(large);
-      return { findings };
+      findings.push(
+         ...[...jobInputs.reads.inputs.values()].flatMap(virtualTypeConflict),
+      );
+      return { findings, checked: checkedInputs };
    } catch (error) {
       logger.warn("The binding check did not run", {
          packageName: job.packageName,
          code: errorCodeOf(error),
          models: models.length,
       });
-      return {};
+      // Nothing was checked: every input it reads is incomplete, so each
+      // keeps the verdict it had, never healed by a check that did not run.
+      return {
+         checked: [],
+         findings: contract.inputs.flatMap((input) => {
+            const read = jobInputs.reads.inputs.get(
+               readKey(input.connectionName, input.kind, input.handle),
+            );
+            return read
+               ? checkIncomplete(input, ["structure"], [...read.sources].sort())
+               : [];
+         }),
+      };
    }
 }
 
@@ -2392,6 +2521,7 @@ async function checkDeclared(
    job: LoadPackageRequest,
    declared: readonly InputContract[],
    sourcesOf: (input: InputContract) => string[],
+   softDeadline: number,
 ): Promise<FindingDraft[]> {
    const checkFile = job.inputs?.checkFile;
    if (declared.length === 0 || !checkFile) return [];
@@ -2439,7 +2569,17 @@ async function checkDeclared(
    });
    let problems: { code?: string; message: string; line?: number }[] = [];
    try {
-      const model = await runtime.loadModel(url).getModel();
+      const model = await beforeDeadline(
+         () => runtime.loadModel(url).getModel(),
+         softDeadline,
+      );
+      // Not compiled by the load's deadline: each declared input it would
+      // have checked is incomplete, never taken as unchanged.
+      if (model === LATE) {
+         return [...sourceLine.values()].flatMap((input) =>
+            checkIncomplete(input, ["structure"], sourcesOf(input)),
+         );
+      }
       problems = model.problems
          .filter((p) => p.severity === "error")
          .map((p) => ({
@@ -2448,22 +2588,16 @@ async function checkDeclared(
             line: p.at?.range.start.line,
          }));
    } catch (error) {
-      problems = (
-         (error as { problems?: unknown[] }).problems as
-            | {
-                 code?: string;
-                 message: string;
-                 at?: { range: { start: { line: number } } };
-                 severity?: string;
-              }[]
-            | undefined
-      )
-         ?.filter((p) => p.severity !== "warn")
-         .map((p) => ({
-            code: p.code,
-            message: p.message,
-            line: p.at?.range.start.line,
-         })) ?? [{ message: errMessage(error) }];
+      const thrown = thrownCheckProblems(error);
+      // A compile that threw with no problem of its own says nothing of any
+      // table: every declared input it would have checked is incomplete, as
+      // when the whole check fails.
+      if (!thrown) {
+         return [...sourceLine.values()].flatMap((input) =>
+            checkIncomplete(input, ["structure"], sourcesOf(input)),
+         );
+      }
+      problems = thrown;
    }
    const byInput = new Map<
       InputContract,
@@ -2479,7 +2613,7 @@ async function checkDeclared(
       }
    }
    return [...byInput].flatMap(([input, list]) =>
-      declaredDrafts(input, list, sourcesOf(input)),
+      declaredFindings(input, list, sourcesOf(input)),
    );
 }
 
@@ -2587,8 +2721,20 @@ async function captureContract(
          contract,
          job.inputs?.contractLargeColumns ?? DEFAULT_CONTRACT_LARGE_COLUMNS,
       );
-      return { contract, ...(large ? { findings: [large] } : {}) };
+      const findings = [
+         ...(large ? [large] : []),
+         ...reads.flatMap(virtualTypeConflict),
+      ];
+      return { contract, ...(findings.length > 0 ? { findings } : {}) };
    } catch (error) {
+      // A declared type the check cannot declare: no capture, and the load
+      // says which input and columns run unchecked.
+      if (error instanceof ContractTypeUncheckedError) {
+         return {
+            captureError: errMessage(error),
+            findings: [inputTypeUnchecked(error.unchecked)],
+         };
+      }
       return { captureError: errMessage(error) };
    }
 }

@@ -30,6 +30,7 @@
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
+import { isDuckDBRelationMissing } from "../../../relation_errors";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
 import { isFailedRead } from "../domain/types";
 import {
@@ -87,7 +88,7 @@ export async function readUpstreamSchemas(args: {
    /**
     * False reads a table whose read still fails as failed even when
     * an earlier reading of it is known, for a caller that must tell a table
-    * it read from one it could not (`Package.withdrawChangedUpstreams`).
+    * it read from one it could not (the binding check's read).
     * Default true: the last reading stands in, so no address moves.
     */
    keepLastOnFailure?: boolean;
@@ -106,6 +107,17 @@ export async function readUpstreamSchemas(args: {
     */
    remember?: Readonly<Record<string, UpstreamSchemaReading>>;
    /**
+    * The digest of the connection each {@link remember} reading was made
+    * on, by key. A reading made on a connection since replaced (its digest
+    * differs) is not kept: the table is read as if nothing were remembered.
+    */
+   rememberDigests?: Readonly<Record<string, string>>;
+   /**
+    * Filled with the digest of each connection this call read through, by
+    * connection name, for a caller that remembers a reading later.
+    */
+   digestsRead?: Map<string, string>;
+   /**
     * Filled with each table whose read failed, by key: whether the
     * failure was a transient database error, and the driver's message
     * (redacted), for a caller that treats the two apart.
@@ -122,6 +134,7 @@ export async function readUpstreamSchemas(args: {
          const connection = await args.connection(name);
          connections.set(name, connection);
          digests.set(name, String((await connection.getDigest?.()) ?? ""));
+         args.digestsRead?.set(name, digests.get(name)!);
       } catch (err) {
          connections.set(name, undefined);
          connectionFailures.set(name, {
@@ -151,17 +164,34 @@ export async function readUpstreamSchemas(args: {
          cached,
       );
       const remembered = args.remember?.[key];
-      if (remembered) {
-         // As the read it stands for would: kept when the table has no last
-         // reading, or under a refresh, which replaces it.
-         const keep = (!last || args.refresh) && "columns" in remembered;
-         if (keep) {
-            readingsOf(connections.get(table.connectionName)!).set(
-               cached,
-               remembered,
-            );
+      const rememberedOn = args.rememberDigests?.[key];
+      // A reading made on a connection since replaced is not this
+      // connection's: the table is read as if nothing were remembered.
+      if (
+         remembered &&
+         (rememberedOn === undefined ||
+            rememberedOn === digests.get(table.connectionName))
+      ) {
+         if ("columns" in remembered) {
+            // As the read it stands for would: kept when the table has no
+            // last reading, or under a refresh, which replaces it.
+            const keep = !last || args.refresh;
+            if (keep) {
+               readingsOf(connections.get(table.connectionName)!).set(
+                  cached,
+                  remembered,
+               );
+            }
+            out[key] = keep ? remembered : (last ?? remembered);
+         } else if (!isFailedRead(remembered.unread)) {
+            // What the catalog holds (a table gone, `not_found`): answered
+            // as itself, never the table's last columns, refresh or not.
+            out[key] = remembered;
+         } else {
+            // A failed read: the last reading stands in, as for a read,
+            // a refreshing one included.
+            out[key] = keepLast && last ? last : remembered;
          }
-         out[key] = keep ? remembered : (last ?? remembered);
          continue;
       }
       if (last && !args.refresh) {
@@ -401,7 +431,7 @@ async function describeRelation(
    } catch (err) {
       // DuckDB's answer for a relation that does not exist ("Catalog Error:
       // Table with name t does not exist!"): what it holds, not a failure.
-      if (/\bdoes not exist\b/i.test(err instanceof Error ? err.message : "")) {
+      if (isDuckDBRelationMissing(err)) {
          return { reading: { unread: "not_found" } };
       }
       logger.warn("Upstream relation could not be described", {

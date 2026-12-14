@@ -55,7 +55,6 @@ import {
 } from "../domain/table_plans";
 import {
    type BuildPlan,
-   isLegacyFailedEntry,
    type ManifestEntry,
    type SourceFailure,
 } from "../domain/types";
@@ -707,9 +706,7 @@ export function reportSourceReused(kind: BuildKind, tier: BuildTier): void {
 /**
  * How many sources a run built, failed on, and reused, counted from what the
  * build returned (an instruction can be skipped without building).
- * `failures` is the authority on what failed; a legacy entry mirroring a
- * failure (`ManifestEntry.error`) is excluded from the other counts so one
- * lost source is not also reported as built or reused.
+ * `failures` is the authority on what failed.
  */
 export function tallySources(
    entries: Record<string, ManifestEntry>,
@@ -717,7 +714,7 @@ export function tallySources(
    carried: Record<string, ManifestEntry>,
 ): { sourcesBuilt: number; sourcesFailed: number; sourcesReused: number } {
    const built = Object.values(entries).filter(
-      (e) => !isLegacyFailedEntry(e) && !carried[e.sourceEntityId!],
+      (e) => !carried[e.sourceEntityId!],
    );
    return {
       sourcesBuilt: built.length,

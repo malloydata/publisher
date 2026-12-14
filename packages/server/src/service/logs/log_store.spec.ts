@@ -47,7 +47,7 @@ const record = (over: Partial<AccessRecord> = {}): AccessRecord => ({
    status: 200,
    durationMs: 12.4,
    rowCount: 3,
-   servedFrom: "storage",
+   servedFrom: "database",
    ...over,
 });
 
@@ -142,7 +142,7 @@ describe("logs store", () => {
          status: 500,
          duration_ms: 12,
          row_count: 3,
-         served_from: "storage",
+         served_from: "database",
          shape_key: "0123456789abcdef",
          given_names: ["ROLES"],
          error: "ConversionException",
@@ -172,7 +172,7 @@ describe("logs store", () => {
             `SELECT row_count::INTEGER AS row_count, served_from FROM "server"."query" ORDER BY event_id`,
          ),
       ).toEqual([
-         { row_count: 0, served_from: "storage" },
+         { row_count: 0, served_from: "database" },
          { row_count: null, served_from: null },
       ]);
    });

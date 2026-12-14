@@ -48,10 +48,8 @@ import {
 } from "../../../src/service/materialization/run/extract_catalog";
 import { isBuildConflict } from "../../../src/service/materialization/run/extract_build_errors";
 import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
-import {
-   buildExtracts,
-   type ExtractBuildContext,
-} from "../../../src/service/materialization/run/extract_build";
+import { type ExtractBuildContext } from "../../../src/service/materialization/run/extract_build";
+import { buildExtracts } from "../../../src/test_helpers/extract_builds";
 import { issuePassthroughRead } from "../../../src/service/materialization/run/materialization_build_session";
 import {
    connectionConfigOf,
@@ -215,7 +213,7 @@ describe.skipIf(!url)("extract builds", () => {
             ...(base
                ? {
                     mode: "incremental" as const,
-                    base: { generation: base.extract!.generation, entry: base },
+                    base: { generation: base.generation!, entry: base },
                  }
                : {}),
             ...(options.upstreams ? { upstreams: options.upstreams } : {}),

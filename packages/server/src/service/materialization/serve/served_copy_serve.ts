@@ -14,6 +14,7 @@
  * reported as a coded package warning.
  */
 
+import { compileFacts } from "../../compile_facts";
 import type { AuthorReroot } from "./served_copy_columns";
 import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
 import { CompiledCopyLanes } from "./served_copy_lanes";
@@ -846,13 +847,13 @@ export class ServedCopyServe {
       const attempt = await this.beginAttempt(compiled, queryString, givens);
       const { runnable, virtualMap, prepared, decline } = attempt;
       await this.checkSourceDeclines(attempt, "chain");
-      const { sql, tablesRead } = await readsRerootedTables(attempt);
+      const { compiledSql, tablesRead } = await readsRerootedTables(attempt);
       await checkGateColumnsKept(attempt, tablesRead);
       await this.checkSourceDeclines(attempt, "zone");
       await this.checkResultShape(attempt, tablesRead);
       const pairsRead = await pairsReadPerTable(
          attempt,
-         sql,
+         compiledSql,
          (compiled.pairs ?? []).filter((p) =>
             tablesRead.some((b) => b.tablePath === p.tablePath),
          ),
@@ -1013,7 +1014,7 @@ export class ServedCopyServe {
          }
          const served = resultShapeOf(
             await compiling(() =>
-               runnable.getPreparedResult({
+               compileFacts(runnable, {
                   virtualMap,
                   givens: givens as never,
                }),
@@ -1112,7 +1113,7 @@ export class ServedCopyServe {
    /**
     * `decline` read again against the pin: a `served_copy_not_served` that
     * the pin caused, because a table on the queried source's chain is past
-    * its freshness window and was left out of the copy, is
+    * its freshness bound and was left out of the copy, is
     * `served_copy_stale`. Anything else is returned as it is.
     */
    async staleDeclineFor(
@@ -1143,7 +1144,8 @@ export class ServedCopyServe {
       }
       return staleOnChain(stale, chain)
          ? new LegDecline("served_copy_stale", undefined, {
-              message: "a table on the queried source's chain is stale",
+              message:
+                 "a table on the queried source's chain is past its freshness bound",
            })
          : decline;
    }
@@ -1634,7 +1636,7 @@ export class ServedCopyServe {
     * declares; and for one whose bases declare a measure, view or join it
     * inherits, which the re-root would otherwise lose. Undefined when
     * the source is neither, or no such ancestor is on the walk: a source with
-    * none keeps only its own blocks (decision 2). A base's given-reading
+    * none keeps only its own blocks. A base's given-reading
     * `where:` or dimension is never left out of a build (it refuses the
     * source at plan), so no block is kept to re-apply one.
     */
@@ -2112,8 +2114,7 @@ export class ServedCopyServe {
             inline("inline", "compiled");
             return {
                materializer,
-               // eslint-disable-next-line @typescript-eslint/no-explicit-any
-               def: modelDefOf(model as any),
+               def: modelDefOf(model as Parameters<typeof modelDefOf>[0]),
                runtime: runtime as unknown as GraftRuntime,
             };
          } catch (err) {

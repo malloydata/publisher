@@ -2,16 +2,26 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The MySQL describe over recorded prepare metadata (mysql_characterization
- * .spec.ts records the same against a real MySQL 8.4): the type each
- * protocol column maps to, how each collation compares, the casts its fixes
- * write, and the session it runs the prepare in.
+ * The MySQL describe's conformance table over recorded prepare metadata
+ * (mysql_characterization.spec.ts records the same against a real MySQL
+ * 8.4): the type each protocol column maps to, how each collation compares,
+ * the casts its fixes write, and the session it runs the prepare in.
  */
 
 import { describe, expect, it } from "bun:test";
+import {
+   bytewise,
+   collationTable,
+   equality,
+   order,
+   type Refusal,
+   refused,
+   type TypeRow,
+   typeTable,
+} from "../../test_helpers/conformance/dialect_describe";
 import { MYSQL_SESSION_SETUP_SQL } from "../dialects/mysql";
 import { DescribeDeadline } from "./describe_timeout";
-import { judgeExtractColumns } from "./extract_types";
+import { judgeExtractColumns, type TextComparison } from "./extract_types";
 import {
    describeOnSession,
    type MysqlCollation,
@@ -37,161 +47,159 @@ const collation = (name: string, pad = "NO PAD"): MysqlCollation => ({
    pad,
 });
 
-describe("how MySQL text compares", () => {
-   it("is bytewise under binary and a NO PAD UTF-8 _bin collation", () => {
-      expect(mysqlComparison(collation("binary"))).toEqual({
-         kind: "bytewise",
-      });
-      expect(mysqlComparison(collation("utf8mb4_0900_bin"))).toEqual({
-         kind: "bytewise",
-      });
-   });
+const ignores = (name: string, what: string) =>
+   equality(`compares under the collation ${name}, which ${what}`);
 
-   it("changes equality under a case- or accent-insensitive collation, and a PAD SPACE one", () => {
-      expect(mysqlComparison(collation("utf8mb4_0900_ai_ci"))).toEqual({
-         kind: "equality",
-         reason:
-            "compares under the collation utf8mb4_0900_ai_ci, which ignores case and accents",
-      });
-      expect(mysqlComparison(collation("utf8mb4_0900_as_ci"))).toEqual({
-         kind: "equality",
-         reason:
-            "compares under the collation utf8mb4_0900_as_ci, which ignores case",
-      });
-      expect(
-         mysqlComparison(collation("utf8mb4_general_ci", "PAD SPACE")),
-      ).toEqual({
-         kind: "equality",
-         reason:
-            "compares under the collation utf8mb4_general_ci, which ignores case and accents and trailing spaces",
-      });
-      expect(mysqlComparison(collation("utf8mb4_bin", "PAD SPACE"))).toEqual({
-         kind: "equality",
-         reason:
-            "compares under the collation utf8mb4_bin, which ignores trailing spaces",
-      });
-   });
-
-   it("keeps equality and orders otherwise under another character set's _bin or case-sensitive collation", () => {
-      expect(mysqlComparison(collation("gb18030_bin"))).toEqual({
-         kind: "order",
-         collation: "gb18030_bin",
-      });
-      expect(mysqlComparison(collation("latin1_general_cs"))).toEqual({
-         kind: "order",
-         collation: "latin1_general_cs",
-      });
-   });
-
-   it("changes equality under a case- and accent-sensitive Unicode collation, which equates a precomposed character with its decomposed spelling", () => {
+collationTable(
+   "how MySQL text compares",
+   [
+      // Byte-wise under binary and a NO PAD UTF-8 _bin collation.
+      [collation("binary"), bytewise],
+      [collation("utf8mb4_0900_bin"), bytewise],
+      // Equality changes under a case- or accent-insensitive collation, and a PAD SPACE one.
+      [
+         collation("utf8mb4_0900_ai_ci"),
+         ignores("utf8mb4_0900_ai_ci", "ignores case and accents"),
+      ],
+      [
+         collation("utf8mb4_0900_as_ci"),
+         ignores("utf8mb4_0900_as_ci", "ignores case"),
+      ],
+      [
+         collation("utf8mb4_general_ci", "PAD SPACE"),
+         ignores(
+            "utf8mb4_general_ci",
+            "ignores case and accents and trailing spaces",
+         ),
+      ],
+      [
+         collation("utf8mb4_bin", "PAD SPACE"),
+         ignores("utf8mb4_bin", "ignores trailing spaces"),
+      ],
+      // Equality kept, order changed, under another character set's _bin or case-sensitive collation.
+      [collation("gb18030_bin"), order("gb18030_bin")],
+      [collation("latin1_general_cs"), order("latin1_general_cs")],
       // Probed on MySQL 8.4: _utf8mb4 X'C3A9' = X'65CC81' is 1 under
       // utf8mb4_0900_as_cs, 0 under utf8mb4_0900_bin.
-      expect(mysqlComparison(collation("utf8mb4_0900_as_cs"))).toEqual({
-         kind: "equality",
-         reason:
-            "compares under the collation utf8mb4_0900_as_cs, which equates a precomposed character with its decomposed spelling",
-      });
-   });
+      [
+         collation("utf8mb4_0900_as_cs"),
+         ignores(
+            "utf8mb4_0900_as_cs",
+            "equates a precomposed character with its decomposed spelling",
+         ),
+      ],
+   ] as [MysqlCollation, TextComparison][],
+   mysqlComparison,
+   (c) => `${c.name} (${c.pad})`,
+);
 
-   it("is unknown under a collation the server does not list", () => {
-      expect(mysqlComparison(undefined).kind).toBe("unknown");
-   });
+/** A protocol column, with the type the catalog declares for it. */
+interface MysqlNative {
+   readonly f: Partial<MysqlField>;
+   readonly declared?: string;
+}
+
+/** A row: the column's fields, stored as `verdict` or refused, as `origin`. */
+const m = (
+   f: Partial<MysqlField>,
+   verdict: string | Refusal,
+   origin?: string,
+   declared?: string,
+): TypeRow<MysqlNative> => ({
+   title: `${origin ?? verdict} from ${JSON.stringify(f)}`,
+   native: { f, ...(declared !== undefined ? { declared } : {}) },
+   ...(origin !== undefined ? { origin } : {}),
+   ...(typeof verdict === "string"
+      ? { stored: verdict }
+      : { refused: verdict }),
 });
 
-describe("the DuckDB type each MySQL column maps to", () => {
-   const t = (over: Partial<MysqlField>, declared?: string) =>
-      mysqlOriginType(field(over), declared, collation("utf8mb4_0900_bin"));
+const unmappedMessage = (origin: string) =>
+   `q.{} is ${origin} on my; no DuckDB type holds it exactly`;
 
-   it("keeps an integer's width and sign", () => {
-      expect(t({ columnType: 1, flags: 0 })).toMatchObject({
-         origin: "tinyint",
-         duckdb: "TINYINT",
-      });
-      expect(t({ columnType: 1, flags: 32 })).toMatchObject({
-         duckdb: "UTINYINT",
-      });
-      expect(t({ columnType: 9, flags: 32 })).toMatchObject({
-         origin: "mediumint unsigned",
-         duckdb: "UINTEGER",
-      });
-      expect(t({ columnType: 8, flags: 32 })).toMatchObject({
-         duckdb: "UBIGINT",
-      });
-      expect(t({ columnType: 1 }, "tinyint(1)")).toMatchObject({
-         origin: "tinyint(1)",
-         duckdb: "TINYINT",
-      });
-   });
-
-   it("keeps a DECIMAL's precision and scale, read from its length", () => {
-      expect(
-         t({ columnType: 246, columnLength: 12, decimals: 2 }),
-      ).toMatchObject({ origin: "decimal(10,2)", duckdb: "DECIMAL(10,2)" });
-      expect(
-         t({ columnType: 246, columnLength: 11, decimals: 2, flags: 32 }),
-      ).toMatchObject({ duckdb: "DECIMAL(10,2)" });
-      expect(t({ columnType: 246, columnLength: 11 })).toMatchObject({
-         duckdb: "DECIMAL(10,0)",
-      });
-   });
-
-   it("refuses a DECIMAL past 38 digits with a cast that keeps its integer digits and one for a carry, or its text", () => {
-      expect(
-         t({ columnType: 246, columnLength: 67, decimals: 30 }),
-      ).toMatchObject({
-         kind: "unmapped",
-         origin: "decimal(65,30)",
-         fix: { cast: '::"DECIMAL(38,2)"', changesValues: true },
-      });
-      expect(
-         t({ columnType: 246, columnLength: 42, decimals: 10 }),
-      ).toMatchObject({
-         fix: { cast: '::"DECIMAL(38,7)"' },
-      });
+typeTable<MysqlNative>(
+   "the DuckDB type each MySQL column maps to",
+   [
+      // An integer keeps its width and sign.
+      m({ columnType: 1, flags: 0 }, "TINYINT", "tinyint"),
+      m({ columnType: 1, flags: 32 }, "UTINYINT"),
+      m({ columnType: 9, flags: 32 }, "UINTEGER", "mediumint unsigned"),
+      m({ columnType: 8, flags: 32 }, "UBIGINT"),
+      m({ columnType: 1 }, "TINYINT", "tinyint(1)", "tinyint(1)"),
+      // A DECIMAL keeps its precision and scale, read from its length.
+      m(
+         { columnType: 246, columnLength: 12, decimals: 2 },
+         "DECIMAL(10,2)",
+         "decimal(10,2)",
+      ),
+      m(
+         { columnType: 246, columnLength: 11, decimals: 2, flags: 32 },
+         "DECIMAL(10,2)",
+      ),
+      m({ columnType: 246, columnLength: 11 }, "DECIMAL(10,0)"),
+      // Past 38 digits: a cast that keeps its integer digits and one for a
+      // carry, or its text, MySQL's own CAST types.
+      m(
+         { columnType: 246, columnLength: 67, decimals: 30 },
+         {
+            fix: ['{}::"DECIMAL(38,2)"'],
+            message: unmappedMessage("decimal(65,30)"),
+            confirm: true,
+         },
+         "decimal(65,30)",
+      ),
+      m(
+         { columnType: 246, columnLength: 42, decimals: 10 },
+         refused('{}::"DECIMAL(38,7)"'),
+         "decimal(40,10)",
+      ),
       // DECIMAL(39,1): 38 nines and .9 rounds to 10^38, which 38 integer
       // digits cannot hold (MySQL's CAST would clamp it).
-      expect(
-         t({ columnType: 246, columnLength: 41, decimals: 1 }),
-      ).toMatchObject({ origin: "decimal(39,1)", fix: { cast: '::"CHAR"' } });
-      expect(t({ columnType: 246, columnLength: 66 })).toMatchObject({
-         fix: { cast: '::"CHAR"' },
-      });
-   });
+      m(
+         { columnType: 246, columnLength: 41, decimals: 1 },
+         refused('{}::"CHAR"'),
+         "decimal(39,1)",
+      ),
+      m(
+         { columnType: 246, columnLength: 66 },
+         refused('{}::"CHAR"'),
+         "decimal(65,0)",
+      ),
+      // Temporal types map to the microsecond; TIME's range passes a day.
+      m({ columnType: 7 }, "TIMESTAMP"),
+      m({ columnType: 12, decimals: 6 }, "TIMESTAMP"),
+      m({ columnType: 10 }, "DATE"),
+      m(
+         { columnType: 11 },
+         { fix: ['{}::"CHAR"'], message: unmappedMessage("time") },
+         "time",
+      ),
+      // BIT(1) is a BOOLEAN; bytes, a wider BIT, JSON and GEOMETRY are not.
+      m({ columnType: 252, characterSet: 63 }, refused(), "varbinary"),
+      m({ columnType: 16, columnLength: 1 }, "BOOLEAN"),
+      m({ columnType: 16, columnLength: 8 }, refused(), "bit(8)"),
+      m({ columnType: 245, characterSet: 63 }, refused('{}::"CHAR"'), "json"),
+      m({ columnType: 255, characterSet: 63 }, refused(), "geometry"),
+   ],
+   async (native, column) =>
+      judgeExtractColumns(
+         [
+            {
+               name: column,
+               type: mysqlOriginType(
+                  field(native.f),
+                  native.declared,
+                  collation("utf8mb4_0900_bin"),
+               ),
+            },
+         ],
+         { connectionName: "my", exactCompare: [], target: { queryName: "q" } },
+      ),
+);
 
-   it("maps temporal types to the microsecond, and refuses TIME, whose range passes a day", () => {
-      expect(t({ columnType: 7 })).toMatchObject({ duckdb: "TIMESTAMP" });
-      expect(t({ columnType: 12, decimals: 6 })).toMatchObject({
-         duckdb: "TIMESTAMP",
-      });
-      expect(t({ columnType: 10 })).toMatchObject({ duckdb: "DATE" });
-      expect(t({ columnType: 11 })).toMatchObject({
-         kind: "unmapped",
-         origin: "time",
-         fix: { cast: '::"CHAR"' },
-      });
-   });
-
-   it("maps BIT(1) to BOOLEAN, and refuses bytes, a wider BIT, JSON and GEOMETRY", () => {
-      expect(t({ columnType: 252, characterSet: 63 })).toEqual({
-         kind: "unmapped",
-         origin: "varbinary",
-      });
-      expect(t({ columnType: 16, columnLength: 1 })).toMatchObject({
-         duckdb: "BOOLEAN",
-      });
-      expect(t({ columnType: 16, columnLength: 8 })).toEqual({
-         kind: "unmapped",
-         origin: "bit(8)",
-      });
-      expect(t({ columnType: 245, characterSet: 63 })).toMatchObject({
-         kind: "unmapped",
-         origin: "json",
-         fix: { cast: '::"CHAR"' },
-      });
-      expect(t({ columnType: 255, characterSet: 63 })).toEqual({
-         kind: "unmapped",
-         origin: "geometry",
-      });
+describe("MySQL types past the table", () => {
+   it("is unknown under a collation the server does not list", () => {
+      expect(mysqlComparison(undefined).kind).toBe("unknown");
    });
 
    it("compares text by its collation, and an ENUM by its declared order", () => {
@@ -215,56 +223,6 @@ describe("the DuckDB type each MySQL column maps to", () => {
          origin: "enum('b','a')",
          text: { kind: "order", collation: "its ENUM's declared order" },
       });
-   });
-});
-
-describe("the findings a MySQL column takes", () => {
-   it("offers a DECIMAL cast and a CHAR cast, MySQL's own CAST types", () => {
-      const judged = judgeExtractColumns(
-         [
-            {
-               name: "big",
-               type: mysqlOriginType(
-                  field({ columnType: 246, columnLength: 67, decimals: 30 }),
-                  "decimal(65,30)",
-                  undefined,
-               ),
-            },
-            {
-               name: "span",
-               type: mysqlOriginType(
-                  field({ columnType: 11 }),
-                  "time",
-                  undefined,
-               ),
-            },
-         ],
-         { connectionName: "my", exactCompare: [], target: { queryName: "q" } },
-      );
-      expect(
-         judged.findings.map((f) => [f.code, f.message, f.fix[0]?.edits[0]]),
-      ).toEqual([
-         [
-            "extract-type-unmapped",
-            "q.big is decimal(65,30) on my; no DuckDB type holds it exactly",
-            {
-               kind: "set_query_column",
-               queryName: "q",
-               column: "big",
-               expression: 'big::"DECIMAL(38,2)"',
-            },
-         ],
-         [
-            "extract-type-unmapped",
-            "q.span is time on my; no DuckDB type holds it exactly",
-            {
-               kind: "set_query_column",
-               queryName: "q",
-               column: "span",
-               expression: 'span::"CHAR"',
-            },
-         ],
-      ]);
    });
 });
 

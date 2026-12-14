@@ -7,6 +7,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import { originReadConformance } from "../../../test_helpers/conformance/dialect_origin_read";
 import type { PlannedExtract } from "../domain/extract_generation";
 import {
    databricksExactSelect,
@@ -36,6 +37,42 @@ const described = (name: string, originType: string) => ({
    name,
    originType,
    strings: [],
+});
+
+const DATED = [
+   described("id", "int"),
+   described("day", "date"),
+   described("ats", "array<timestamp>"),
+];
+
+originReadConformance("databricks", {
+   planned,
+   described: DATED,
+   read: databricksOriginRead,
+   checks: ["__publisher_range_0", "__publisher_range_1"],
+   witnesses: {
+      __publisher_range_0: "__publisher_witness_0",
+      __publisher_range_1: "__publisher_witness_1",
+   },
+   // No row out of range, or no row at all: nothing to report.
+   clean: [{ __publisher_range_0: 1, __publisher_range_1: null }],
+   flagged: [
+      {
+         row: {
+            __publisher_range_0: 0,
+            __publisher_witness_0: "0002-01-01",
+            __publisher_range_1: 1,
+         },
+         findings: [
+            {
+               column: "day",
+               message:
+                  "q.day holds 0002-01-01 on dbx, a date outside years 1 to 9999; the extract stores dates and timestamps from year 1 to 9999",
+               why: "an extract must hold every value exactly, and a build reads dates and timestamps from year 1 to 9999",
+            },
+         ],
+      },
+   ],
 });
 
 describe("the Databricks exact read", () => {
@@ -82,54 +119,15 @@ describe("the Databricks exact read", () => {
       );
    });
 
-   it("fails the build on a date outside years 1 to 9999, which its yyyy text would misstate", () => {
+   it("checks a date outside years 1 to 9999, which its yyyy text would misstate, at the top and in an array", () => {
       // Spark's `yyyy` is the year of the era: 2 BC would be written 0002.
-      const read = databricksOriginRead(planned, [
-         described("id", "int"),
-         described("day", "date"),
-         described("ats", "array<timestamp>"),
-      ]);
-      expect(read.checks).toEqual([
-         "__publisher_range_0",
-         "__publisher_range_1",
-      ]);
-      expect(read.witnesses).toEqual({
-         __publisher_range_0: "__publisher_witness_0",
-         __publisher_range_1: "__publisher_witness_1",
-      });
-      const sql = read.wrap("SELECT 1");
+      const sql = databricksOriginRead(planned, DATED).wrap("SELECT 1");
       expect(sql).toContain(
          "CASE WHEN coalesce((__o.`day` < DATE'0001-01-01' OR __o.`day` > DATE'9999-12-31'), false) THEN 0 ELSE 1 END AS `__publisher_range_0`",
       );
       expect(sql).toContain(
          "exists(__o.`ats`, __y0 -> coalesce((CAST(__y0 AS DATE) < DATE'0001-01-01' OR CAST(__y0 AS DATE) > DATE'9999-12-31'), false))",
       );
-      // No row out of range, or no row at all: nothing to report.
-      expect(
-         read.findings({ __publisher_range_0: 1, __publisher_range_1: null }),
-      ).toEqual([]);
-      expect(
-         read.findings({
-            __publisher_range_0: 0,
-            __publisher_witness_0: "0002-01-01",
-            __publisher_range_1: 1,
-         }),
-      ).toEqual([
-         {
-            code: "extract-precision-lost",
-            severity: "error",
-            location: {
-               file: "a.malloy",
-               line: 3,
-               queryName: "q",
-               column: "day",
-            },
-            message:
-               "q.day holds 0002-01-01 on dbx, a date outside years 1 to 9999; the extract stores dates and timestamps from year 1 to 9999",
-            why: "an extract must hold every value exactly, and a build reads dates and timestamps from year 1 to 9999",
-            fix: [],
-         },
-      ]);
    });
 
    it("checks nothing for a query with no date or timestamp", () => {

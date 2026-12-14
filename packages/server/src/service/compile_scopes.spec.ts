@@ -72,6 +72,62 @@ describe("compile scopes (compileSource)", () => {
    ) =>
       env.compileSource("pkg", modelPath, source, includeSql, undefined, scope);
 
+   // -- includeSql: SQL only from what governance admitted (K-1) ----------
+
+   it("file: returns the governed query's SQL in a package that serves a model", async () => {
+      const { sql, problems } = await compile(
+         "tracks.malloy",
+         `${TRACKS_MODEL}\nrun: tracks -> v`,
+         "file",
+         true,
+      );
+      expect(sql).toContain("SELECT");
+      expect(problems.some((p) => p.code === "compile-sql-withheld")).toBe(
+         false,
+      );
+   });
+
+   it("file: withholds the SQL, and says so, in a package that serves no model", async () => {
+      await env.installPackage("empty", async (stagingPath) =>
+         writePackageFiles(stagingPath, { "data.txt": "nothing to model" }),
+      );
+      const { sql, problems } = await env.compileSource(
+         "empty",
+         "new.malloy",
+         `source: s is duckdb.sql("select 1 as x")\nrun: s -> { select: x }`,
+         true,
+         undefined,
+         "file",
+      );
+      expect(sql).toBeUndefined();
+      expect(
+         problems.filter((p) => p.code === "compile-sql-withheld"),
+      ).toMatchObject([{ severity: "warn" }]);
+   });
+
+   it("file: still binds the givens when it withholds the SQL: one with no value is an error", async () => {
+      await env.installPackage("empty", async (stagingPath) =>
+         writePackageFiles(stagingPath, { "data.txt": "nothing to model" }),
+      );
+      const { sql, problems } = await env.compileSource(
+         "empty",
+         "new.malloy",
+         [
+            "##! experimental { givens }",
+            "given: LIMIT_N :: number",
+            `source: s is duckdb.sql("select 1 as x")`,
+            "run: s -> { select: x; where: x < $LIMIT_N }",
+         ].join("\n"),
+         true,
+         undefined,
+         "file",
+      );
+      expect(sql).toBeUndefined();
+      expect(
+         problems.filter((p) => p.code === "compiler-given-no-value"),
+      ).toMatchObject([{ severity: "error" }]);
+   });
+
    // -- scope "file": the edit validator ----------------------------------
 
    it("file: validates an EDIT to an existing definition, which append cannot", async () => {

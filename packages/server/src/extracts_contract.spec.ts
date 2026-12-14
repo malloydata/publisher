@@ -25,6 +25,8 @@ type Schema = {
    pattern?: string;
    readOnly?: boolean;
    minItems?: number;
+   minimum?: number;
+   deprecated?: boolean;
    $ref?: string;
    items?: Schema;
    allOf?: Schema[];
@@ -93,8 +95,31 @@ function inV0Words(schema: Schema, name: string): Schema {
       .replaceAll("tableName", "physicalTableName")
       .replaceAll("destinationName", "destination")
       .replaceAll("RunManifest", "BuildManifest")
-      .replaceAll("target's `BuildPlanEntry`", "target's `PersistSourcePlan`");
+      .replaceAll("target's `BuildPlanEntry`", "target's `PersistSourcePlan`")
+      // v1's error body names the field `details`, v0's `detail`.
+      .replaceAll("details.legacyReason", "detail.legacyReason");
    return JSON.parse(text) as Schema;
+}
+
+/**
+ * A v0 component without its deprecated `extract.generation` alias (D-A),
+ * which v1 never carried: the generation is the instruction's and the
+ * entry's own there.
+ */
+function withoutV0Alias(schema: Schema, name: string): Schema {
+   if (name !== "ExtractInstruction" && name !== "ExtractManifestFields") {
+      return schema;
+   }
+   const copy = structuredClone(schema);
+   if (copy.properties?.generation?.deprecated) {
+      delete copy.properties.generation;
+   }
+   return JSON.parse(
+      JSON.stringify(copy).replaceAll(
+         "whose generation (`generation`, or its deprecated alias `extract.generation`) is not",
+         "whose `generation` is not",
+      ),
+   ) as Schema;
 }
 
 /** A property of `schema`, looking through an `allOf`. */
@@ -109,7 +134,9 @@ describe("the extracts contract", () => {
    it("v0 and v1 declare the same extract components, bar each spec's table names", () => {
       for (const name of SHARED) {
          expect(v1[name]).toBeDefined();
-         expect(v0[name]).toEqual(inV0Words(v1[name], name));
+         expect(withoutV0Alias(v0[name], name)).toEqual(
+            inV0Words(v1[name], name),
+         );
       }
       // v1 names the bound table by its tableId where it has one.
       expect(v1.ExtractStatus.properties?.tableId).toBeDefined();
@@ -159,8 +186,6 @@ describe("the extracts contract", () => {
             expect(field?.type).toBe("boolean");
             expect(schemas[schema].required ?? []).not.toContain("neverLive");
             expect(field?.description).toContain("Absent means false");
-            expect(field?.description).toContain("Not emitted by any");
-            expect(field?.description).toContain("builds extracts");
          }
          const extract = schemas.ExtractPlan;
          expect(keys(extract)).toEqual(
@@ -191,30 +216,40 @@ describe("the extracts contract", () => {
          expect(extract.description).toContain(
             "one inherited from the model file or the package is ignored",
          );
-         // freshness.max sits on the plan entry, beside its window, not in extract.
+         // freshness.max sits on the plan entry, beside its window, not in
+         // extract: the declaration alone decides it, for every kind, and no
+         // manifest changes it (decided 2026-12-13).
          const max =
             name === "v0"
                ? plan.properties?.freshnessMaxSeconds
                : schemas.Freshness.properties?.maxSeconds;
          expect(max?.type).toBe("integer");
-         expect(max?.description).toContain("never from a manifest");
-         expect(max?.description).toContain(
-            "Present only where a declaration sets it; today only",
+         expect(flat(max?.description)).toContain(
+            "The declaration alone decides it",
          );
          if (name === "v1") {
-            // A manifest entry's freshness never carries maxSeconds.
             const entryFreshness = propertyOf(
                schemas.ManifestEntry,
                "freshness",
             );
             expect(entryFreshness?.$ref).toBe(ref("Freshness"));
-            expect(entryFreshness?.description).toContain(
-               "never carries `maxSeconds`",
+            expect(flat(entryFreshness?.description)).toContain(
+               "It never carries `maxSeconds`",
             );
          } else {
+            // A host sends no max, and the window and fallback it sent
+            // before 0.25.0 are ignored.
             expect(
                propertyOf(schemas.ManifestEntry, "freshnessMaxSeconds"),
             ).toBeUndefined();
+            for (const field of [
+               "freshnessWindowSeconds",
+               "freshnessFallback",
+            ]) {
+               const prop = propertyOf(schemas.ManifestEntry, field);
+               expect(prop?.deprecated).toBe(true);
+               expect(flat(prop?.description)).toContain("Ignored");
+            }
          }
          expect(plan.required ?? []).not.toContain("freshnessMaxSeconds");
          if (name === "v1") {
@@ -246,8 +281,16 @@ describe("the extracts contract", () => {
          const instruction = schemas.ExtractInstruction;
          // v1 names the choice as a plan entry does, `refresh`.
          const mode = name === "v0" ? "mode" : "refresh";
+         // The generation is the instruction's own (D-A). v0 keeps
+         // `extract.generation` as its deprecated alias for one release; v1
+         // has no alias at all.
          expect(keys(instruction)).toEqual(
-            sorted(["generation", mode, "base", "upstreams"]),
+            sorted([
+               ...(name === "v0" ? ["generation"] : []),
+               mode,
+               "base",
+               "upstreams",
+            ]),
          );
          expect(instruction.properties?.[mode]?.enum).toEqual([
             "full",
@@ -267,7 +310,22 @@ describe("the extracts contract", () => {
          expect(flat(instruction.description)).toContain(
             "a build is refused when generation N is already recorded, as a table or a snapshot",
          );
-         expect(instruction.required).toEqual(["generation"]);
+         expect(instruction.required).toBeUndefined();
+         const top = schemas.BuildInstruction.properties?.generation;
+         expect(top?.type).toBe("integer");
+         expect(top?.minimum).toBe(1);
+         if (name === "v0") {
+            expect(instruction.properties?.generation?.deprecated).toBe(true);
+            expect(flat(top?.description)).toContain(
+               "`extract.generation` is read as an alias of this field for one release",
+            );
+         } else {
+            expect(instruction.properties?.generation).toBeUndefined();
+            expect(flat(top?.description)).toContain(
+               "It is the only place v1 names the generation: `ExtractInstruction` carries none.",
+            );
+            expect(flat(top?.description)).not.toContain("extract.generation");
+         }
          expect(instruction.description).toContain(
             "`<address>__g<generation>`",
          );
@@ -284,7 +342,7 @@ describe("the extracts contract", () => {
             sorted([
                "target",
                "address",
-               "generation",
+               ...(name === "v0" ? ["generation"] : []),
                "snapshot",
                "base",
                "watermark",
@@ -340,10 +398,32 @@ describe("the extracts contract", () => {
          expect(flat(fields.description)).toContain(
             "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          );
-         // Every generation, a full one included, carries its snapshot.
+         // Every generation, a full one included, carries its snapshot. Its
+         // generation is the entry's own (D-A); `extract.generation` is its
+         // deprecated mirror, written for one release.
          expect(sorted(fields.required ?? [])).toEqual(
-            sorted(["target", "address", "generation", "snapshot"]),
+            sorted(["target", "address", "snapshot"]),
          );
+         const entryGeneration = propertyOf(
+            schemas.ManifestEntry,
+            "generation",
+         );
+         expect(entryGeneration?.type).toBe("integer");
+         if (name === "v0") {
+            expect(fields.properties?.generation?.deprecated).toBe(true);
+            expect(flat(entryGeneration?.description)).toContain(
+               "it reads this field first, and an entry whose two values differ is refused",
+            );
+         } else {
+            // v1 has no `extract.generation`: the entry's own is the one.
+            expect(fields.properties?.generation).toBeUndefined();
+            expect(flat(entryGeneration?.description)).toContain(
+               "required on an extract's entry",
+            );
+            expect(flat(entryGeneration?.description)).not.toContain(
+               "extract.generation",
+            );
+         }
          expect(fields.properties?.address?.pattern).toBe(ADDRESS);
          expect(fields.description).toContain("`dataAsOf`");
          expect(fields.description).toContain("no `neverLive`");
@@ -526,14 +606,28 @@ describe("the extracts contract", () => {
          );
       });
 
-      it(`${name}: the EXTRACT_* 409 body carries ExtractUnavailableDetails`, () => {
+      it(`${name}: an extract's refusal body carries ExtractUnavailableDetails`, () => {
+         // Since 0.25.0 a reader an extract cannot answer gets SOURCE_REFUSED,
+         // the 0.24.x reason on detail.legacyReason (v1 details.legacyReason);
+         // the two refinement refusals keep their own reasons (400s).
          const reasons = [
-            "EXTRACT_AWAITING_BUILD",
-            "EXTRACT_REFUSED",
-            "EXTRACT_EXPIRED",
+            "SOURCE_REFUSED",
             "EXTRACT_REFINEMENT_REFUSED",
             "EXTRACT_TIMEZONE_REFUSED",
          ];
+         if (name === "v1") {
+            for (const gone of ["EXTRACT_AWAITING_BUILD", "EXTRACT_REFUSED"]) {
+               expect(schemas.ErrorReason.enum).not.toContain(gone);
+            }
+         } else {
+            expect(
+               schemas.Error.properties?.detail?.properties?.legacyReason?.enum,
+            ).toEqual([
+               "EXTRACT_AWAITING_BUILD",
+               "EXTRACT_REFUSED",
+               "EXTRACT_EXPIRED",
+            ]);
+         }
          if (name === "v0") {
             expect(schemas.Error.properties?.extract?.$ref).toBe(
                ref("ExtractUnavailableDetails"),
@@ -551,6 +645,17 @@ describe("the extracts contract", () => {
                "`ExtractUnavailableDetails`",
             );
          }
+         // An extract past its freshness bound answers SOURCE_REFUSED with
+         // `load-table-expired`: EXTRACT_EXPIRED is retired (0.25.0).
+         if (name === "v0") {
+            expect(
+               (schemas.Error.properties?.reason?.description ?? "").includes(
+                  "* EXTRACT_EXPIRED:",
+               ),
+            ).toBe(false);
+         } else {
+            expect(schemas.ErrorReason.enum).not.toContain("EXTRACT_EXPIRED");
+         }
          const details = schemas.ExtractUnavailableDetails;
          expect(keys(details)).toEqual(
             sorted([
@@ -558,10 +663,7 @@ describe("the extracts contract", () => {
                ...TARGET_FORM,
                "modelPath",
                "findingCode",
-               "generation",
-               "dataAsOf",
                "field",
-               "freshnessMaxSeconds",
             ]),
          );
          expect(sorted(details.required ?? [])).toEqual(
@@ -694,9 +796,9 @@ describe("the extracts contract", () => {
    it("docs/extracts.md names only what this release leaves out, never a phase's debt", () => {
       expect(docs).not.toContain("### What the implementations still owe");
       expect(docs).toContain("### Not in this release");
-      expect(flat(docs)).toContain(
-         "Trino has no describer, so it is refused as `extract-origin-unsupported`",
-      );
+      // Every connection type with a describer is an origin; none is listed
+      // as waiting for one.
+      expect(flat(docs)).not.toContain("has no describer");
       expect(flat(docs)).not.toContain("is pending");
       expect(flat(docs)).toContain(
          "is built over that stored table, never from the origin's raw rows",
@@ -822,9 +924,9 @@ describe("the extracts contract", () => {
       );
    });
 
-   it("docs/extracts.md: neverLive is set on every extract's entry", () => {
+   it("docs/extracts.md: neverLive is set on every extract's entry, derived from its refuse fallback", () => {
       expect(flat(docs)).toContain(
-         "It is set on every extract's entry, planned or refused, and on no entry that caches a live source",
+         "It is derived from the entry's resolved `freshness.fallback`, never from its kind: every extract's entry carries it, since an extract resolves to `refuse`",
       );
       expect(flat(docs)).not.toContain("`neverLive` is first emitted once");
    });
@@ -859,11 +961,20 @@ describe("the extracts contract", () => {
          docs.split("\n").find((l) => l.startsWith(`| \`${code}\``)) ?? "";
       // SQL on the bound connection is held to a scope, never refused for being there.
       expect(row("extract-raw-sql")).toBe("");
+      // K-5: model text reads only its own package's extracts.
       expect(flat(docs)).toContain(
-         "A model may read another package's extract, or any table Publisher wrote, by its physical name, as any reader of the database may",
+         "Model text cannot read another package's extracts.",
       );
       expect(flat(docs)).toContain(
-         "Its load warns `physical-table-read-by-name`",
+         "is refused, with the code `extract-read-out-of-scope`",
+      );
+      // The boundary is a managed connection's; any other route to a
+      // destination's catalog is the operator's to keep from packages.
+      expect(flat(docs)).toContain(
+         "This boundary holds on a managed connection and on the connection a package extracts into",
+      );
+      expect(flat(docs)).toContain(
+         "builds into a `destinationSchema` of its own, never `main`",
       );
       expect(row("extract-origin-unsupported")).toContain(
          "`<conn>.sql(…), a managed destination catalog`",
@@ -1016,12 +1127,12 @@ describe("the extracts contract", () => {
          "**In a future release `storage=` will fail the load**",
          "A declaration the rewrite cannot convert for what its text says **fails the whole package's load**",
          "A hand-written `#(extract)` follows the same outcome rule for the findings both can raise",
-         "A finding the origin's state raises refuses that extract alone, never the package's load: its readers answer 409 `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package loads and serves.",
+         "A finding the origin's state raises refuses that extract alone, never the package's load: its readers answer 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`), `/status` reports it `refused` with its `finding`, and the rest of the package loads and serves.",
          "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails.",
-         "Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `EXTRACT_REFUSED`) while a load still finds the finding, and awaits its build (409 `EXTRACT_AWAITING_BUILD`) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails. Findings from the text alone always fail the load.",
+         "Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`)) while a load still finds the finding, and awaits its build (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`)) once a reload no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails. Findings from the text alone always fail the load.",
          "A rollup (`#(rollup)`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
-         "each rewritten declaration answers 409 `EXTRACT_AWAITING_BUILD` until its first generation binds. There is no pre-build.",
+         "each rewritten declaration answers 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`) until its first generation binds. There is no pre-build.",
          "`<dest> has no managed DuckLake connection over its catalog: add one`",
       ]) {
          expect(d).toContain(phrase);
@@ -1053,7 +1164,7 @@ describe("the extracts contract", () => {
       const row = (begin: string) =>
          flat(docs.split("\n").find((l) => l.startsWith(begin)));
       for (const phrase of [
-         "An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, Databricks, a `publisher` proxy",
+         "An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, Databricks, Trino, a `publisher` proxy",
          "DuckLake is an origin only for a chained extract",
          "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches, read once per package load (immutable within a version, so cached per version; an unversioned package's edited file is read again at its next reload, which watch mode runs on a save, and a build that reads a file edited since the load writes nothing and fails, asking for a reload, since its table's address names the file as the load read it); a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name",
          "the ETag a build reads is recorded on the build as provenance, never in the address",
@@ -1076,7 +1187,7 @@ describe("the extracts contract", () => {
          "must be a URL or an absolute path",
       );
       expect(row("| `extract-origin-unsupported`")).toContain(
-         "(Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, Databricks, a `publisher` proxy and, for a chained extract, DuckLake are origins)",
+         "(Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, Databricks, Trino, a `publisher` proxy and, for a chained extract, DuckLake are origins)",
       );
    });
 
@@ -1142,7 +1253,7 @@ describe("the extracts contract", () => {
       const d = flat(docs);
       for (const phrase of [
          "Every finding is decided at load, the same way on a standalone server (whose bound generations are its own run store's) and a host (whose are its manifest's), for a hand-written extract and a generated one alike",
-         "| the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package serves |",
+         "| the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`), `/status` reports it `refused` with its `finding`, and the rest of the package serves |",
          "Every code is in exactly one row: none is decided by default.",
          "A hand-written extract names every part itself. A rewritten `storage=` declaration fills only a BigQuery table's missing project",
          "fails 400 `EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field",
@@ -1205,7 +1316,7 @@ describe("the extracts contract", () => {
             "a chained extract's delta likewise reads its upstream's rows at or past that mark, less `lookback=`, and trusts no echoed upstream snapshot for where to start",
             "starts from the boundary the base generation recorded in its snapshot's tag, the newest watermark its copy held at or below a cap on that build's clock for a date or timestamp",
             "never from the echoed `watermark`, which is informational",
-            "A `400` (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field) answers: `base.entry` whose `extract.generation` is not `base.generation`, whose `extract.address` or `extract.target` is not this version's plan's",
+            `A \`400\` (v0 \`reason\` \`BUILD_INSTRUCTIONS_INVALID\`; v1 \`INVALID_REQUEST\`, its \`InvalidRequestDetails\` naming the field) answers: \`base.entry\` whose ${schemas === v0 ? "generation (`generation`, or its deprecated alias `extract.generation`)" : "`generation`"} is not \`base.generation\`, whose \`extract.address\` or \`extract.target\` is not this version's plan's`,
             "an `upstreams` entry whose `extract.target` is not one this extract reads, whose `extract.address` is not that upstream's plan address in this version",
             "A `failures` entry answers what only the catalog can tell: a `base.entry` snapshot that does not exist on that table, and a head that is not that snapshot.",
          ]) {
@@ -1277,7 +1388,7 @@ describe("the extracts contract", () => {
          "A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract_finding` with this message as `reason`; v1 `reason` `EXTRACT_FINDING` with it as `message`), with the finding as `extractFinding`.",
       );
       expect(row("| `extract-precision-lost`")).toContain(
-         "once the run commits the extract stops serving its previous generation and awaits a build (`409 EXTRACT_AWAITING_BUILD`)",
+         "once the run commits the extract stops serving its previous generation and awaits a build (409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`))",
       );
       for (const schemas of [v0, v1]) {
          expect(

@@ -4,8 +4,8 @@
 /**
  * A load failure's code (`[package-load-timeout]`, `[persist-unknown-key]`)
  * reaches `loadErrors[].codes` however the entry's message is composed: a
- * failed reload's message with the upstream withdrawal sentences after it,
- * and a stale entry's parts joined into one.
+ * message with sentences joined after it, and a stale entry's parts joined
+ * into one.
  */
 import { describe, expect, it } from "bun:test";
 import { PackageLoadTimeoutError } from "../errors";
@@ -18,14 +18,13 @@ const TIMEOUT = new PackageLoadTimeoutError(
    "packageLoad.timeoutMs",
    240_000,
 ).message;
-const WITHDRAWN =
-   "Its stored tables built from an upstream table that changed answer live until they are rebuilt.";
+const AFTER = "Its stored tables keep serving within their bound.";
 
 describe("a load failure's code", () => {
    it("survives sentences joined after its coded line", () => {
-      const message = joinLoadMessages([TIMEOUT, WITHDRAWN]);
+      const message = joinLoadMessages([TIMEOUT, AFTER]);
       expect(codesOfLines(message)).toEqual(["package-load-timeout"]);
-      expect(message).toContain(WITHDRAWN);
+      expect(message).toContain(AFTER);
    });
 
    it("leaves messages without a coded line joined with a space, as before", () => {
@@ -48,12 +47,21 @@ describe("a load failure's code", () => {
                   },
                ],
             ]),
-         getExhaustedTransientFailures: () => [],
-         getKeptUnreadUpstreams: () => [
+         // A second part, joined after the coded line: a manifest bind the
+         // retries gave up on.
+         getExhaustedTransientFailures: () => [
             {
+               work: "bind",
                packageName: "pkg",
-               sources: ["orders"],
-               since: "2026-12-11T00:00:00.000Z",
+               serving: true,
+               failure: {
+                  attempts: 4,
+                  firstFailedAt: 0,
+                  lastError: "connection reset",
+                  lastErrorObject: new Error("connection reset"),
+                  failedAt: "2026-12-11T00:00:00.000Z",
+                  exhausted: true,
+               },
             },
          ],
       } as unknown as Parameters<typeof packageLoadProblems>[1];
@@ -63,7 +71,7 @@ describe("a load failure's code", () => {
          stale: true,
          codes: ["package-load-timeout"],
       });
-      expect(entry.message).toContain("upstream_unread");
+      expect(entry.message).toContain("could not be bound");
       // The message keeps the coded line a line of its own, as `codes` is
       // documented to be read from it.
       expect(codesOfLines(entry.message ?? "")).toEqual([
@@ -98,7 +106,6 @@ describe("a load failure's code", () => {
                },
             },
          ],
-         getKeptUnreadUpstreams: () => [],
       } as unknown as Parameters<typeof packageLoadProblems>[1];
       const [entry] = packageLoadProblems("env", env);
       expect(entry.codes).toEqual(["package-load-timeout"]);

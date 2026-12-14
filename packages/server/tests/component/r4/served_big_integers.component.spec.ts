@@ -434,7 +434,7 @@ source: s is base -> { select: * } extend {
    const live = new Map<string, Outcome>();
    beforeAll(async () => {
       await freshLoadPool();
-      restore = withSwitch("cutover");
+      restore = withSwitch();
       loader = await loadFixture({ "m.malloy": model });
       for (const c of duckdbCases) {
          live.set(c.name, await loader.run("m.malloy", c.malloy));

@@ -183,7 +183,7 @@ describe("an include that hides a column a v1 table stores", () => {
 
    beforeAll(async () => {
       await freshLoadPool();
-      restore = withSwitch("on");
+      restore = withSwitch();
       const loader = await loadFixture({ ...DATA_FILES, ...hiddenFiles });
       for (const s of sources) {
          live.set(queryOf(s), await loader.run("m.malloy", queryOf(s)));

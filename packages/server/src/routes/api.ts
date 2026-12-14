@@ -475,7 +475,8 @@ function registerConnectionRoutes(
       ) => Promise<unknown>,
    ) => {
       // A client that goes away cancels the statement it started, where the
-      // driver allows: the slot is released on `close`.
+      // driver allows. A statement the driver cannot stop keeps the slot until
+      // it settles (holdQuerySlotUntil, through raceStatementAbort).
       app.post(
          `${conn}${suffix}`,
          querySlots.middleware,
@@ -640,6 +641,7 @@ function registerPackageRoutes(
                   packageController.dryRunPackage(
                      req.params.environmentName,
                      req.body,
+                     optionalBooleanParam(req, "strict"),
                   ),
                );
             }
@@ -647,6 +649,7 @@ function registerPackageRoutes(
                packageController.addPackage(
                   req.params.environmentName,
                   req.body,
+                  optionalBooleanParam(req, "strict"),
                ),
             );
             // The same metadata as before for a package with no versions; a

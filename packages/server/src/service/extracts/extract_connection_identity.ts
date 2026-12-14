@@ -18,7 +18,7 @@
  * | snowflake  | account, database, schema                                       |
  * | bigquery   | the data project: `defaultProjectId`, else the key's `project_id` |
  * | postgres   | host, port, database (a connection string's, its userinfo and query dropped) |
- * | trino      | server, port, catalog, schema                                   |
+ * | trino      | the coordinator's host and port, catalog, schema                |
  * | databricks | host, defaultCatalog, defaultSchema. One with any `setupSQL` has none |
  * | mysql      | host, port, database                                            |
  * | sqlserver  | server and port, or instance; database                          |
@@ -70,8 +70,9 @@
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { toPublicConnection } from "../connection_public_view";
-import { databricksHostName, databricksSettingName } from "./databricks_names";
-import { snowflakeSettingName } from "./snowflake_table_path";
+import { TablePath } from "../quoting";
+import { databricksHostName } from "./databricks_names";
+import { trinoPathPrefix } from "./trino_session";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -228,8 +229,14 @@ function attachmentIdentity(a: AttachedDatabase): unknown {
          ? {
               snowflake: [
                  snowflakeAccountName(a.snowflakeConnection.account),
-                 snowflakeSettingName(a.snowflakeConnection.database),
-                 snowflakeSettingName(a.snowflakeConnection.schema),
+                 TablePath.settingName(
+                    a.snowflakeConnection.database,
+                    "snowflake",
+                 ),
+                 TablePath.settingName(
+                    a.snowflakeConnection.schema,
+                    "snowflake",
+                 ),
               ],
            }
          : {}),
@@ -297,6 +304,42 @@ export function snowflakeAccountName(
    return name === "" ? undefined : name;
 }
 
+/**
+ * A Trino coordinator as the cluster it names: the server URL's host,
+ * lower-cased, the port it is reached on (the URL's, else the `port`
+ * setting, else the scheme's default, as the driver merges them), and its
+ * path, when it has one (a gateway that routes to clusters by prefix), its
+ * trailing slash dropped. Its userinfo, scheme and query are dropped, so
+ * `http://Trino:8080` and `https://user:pass@trino:8080/` name one cluster
+ * and `https://gw/a` and `https://gw/b` two. A server that is not a URL is
+ * kept as written, lower-cased.
+ */
+export function trinoCoordinator(
+   server: string | null | undefined,
+   port: number | null | undefined,
+): { server?: string; port?: string; path?: string } {
+   const trimmed = server?.trim();
+   if (!trimmed) return {};
+   let url: URL;
+   try {
+      url = new URL(trimmed);
+   } catch {
+      return {
+         server: trimmed.toLowerCase(),
+         ...(port ? { port: String(port) } : {}),
+      };
+   }
+   const effective =
+      url.port ||
+      (port ? String(port) : url.protocol === "https:" ? "443" : "80");
+   const path = trinoPathPrefix(url);
+   return {
+      server: url.hostname.toLowerCase(),
+      port: effective,
+      ...(path !== "" ? { path } : {}),
+   };
+}
+
 /** The types already warned about, so an unknown one logs once. */
 const warned = new Set<string>();
 
@@ -351,8 +394,8 @@ function locatingFields(
          // `SALES`) name one extract, and `"sales"` (exact) another.
          const fields = {
             account: snowflakeAccountName(s?.account),
-            database: snowflakeSettingName(s?.database),
-            schema: snowflakeSettingName(s?.schema),
+            database: TablePath.settingName(s?.database, "snowflake"),
+            schema: TablePath.settingName(s?.schema, "snowflake"),
          };
          return (
             requires(
@@ -365,14 +408,13 @@ function locatingFields(
       case "trino": {
          const t = config.trinoConnection;
          const fields = {
-            server: t?.server,
-            port: t?.port,
+            ...trinoCoordinator(t?.server, t?.port),
             catalog: t?.catalog,
             schema: t?.schema,
          };
          return (
             requires(
-               { server: t?.server, catalog: t?.catalog },
+               { server: fields.server, catalog: t?.catalog },
                "trino",
                "set its server and catalog",
             ) ?? {
@@ -405,8 +447,8 @@ function locatingFields(
          // name one extract.
          const fields = {
             host: databricksHostName(d?.host),
-            catalog: databricksSettingName(d?.defaultCatalog),
-            schema: databricksSettingName(d?.defaultSchema),
+            catalog: TablePath.settingName(d?.defaultCatalog, "databricks"),
+            schema: TablePath.settingName(d?.defaultSchema, "databricks"),
          };
          return (
             requires({ host: fields.host }, "databricks", "set its host") ?? {

@@ -32,6 +32,7 @@
  * an entry-point gate (`leg.ts`), so the gate policy has no row for it.
  */
 
+import { compileFacts } from "../../compile_facts";
 import { VariantCompileCache } from "./variant_compile_cache";
 import type {
    ModelDef,
@@ -263,15 +264,21 @@ export class PersistedQueryServe {
       // An exact call shows in the public result schema; a query that goes
       // on past it shows only in its text.
       if (call.laterStages === 0) {
-         const result = await args.authorRunnable.getPreparedResult({
+         const result = await compileFacts(args.authorRunnable, {
             ...(args.givens ? { givens: args.givens as never } : {}),
          } as never);
          if (result.resultExplore.name !== plan.queryName) throw notTheQuery;
       }
       const table = this.views.tableOf(plan, args.pinned, args.buildManifest);
-      if (!table.built) throw new LegDecline("query_not_built");
+      if (!table.built) {
+         throw new LegDecline("query_not_built", undefined, {
+            ...(table.tableId ? { tableIds: [table.tableId] } : {}),
+         });
+      }
       if (table.stale || (!table.virtualMap && !table.databaseTable)) {
-         throw new LegDecline("query_stale");
+         throw new LegDecline("query_stale", undefined, {
+            ...(table.tableId ? { tableIds: [table.tableId] } : {}),
+         });
       }
       const altered = alteredColumnsRefusal(table);
       if (altered) {
@@ -429,7 +436,7 @@ async function queryShape(
       Array.isArray(prepared.pipeline) ? prepared.pipeline : []
    ) as StageIR[];
    const last = stages[stages.length - 1];
-   const result = await call.getPreparedResult();
+   const result = await compileFacts(call);
    const { columns, orderBy } = stageShape(
       last,
       resultKinds(result.resultExplore),

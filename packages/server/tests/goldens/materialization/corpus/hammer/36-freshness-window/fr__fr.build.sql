@@ -27,7 +27,7 @@ FROM __stage0 as base
 ##! experimental.persistence
 import { daily__mat__base is daily } from 'fr.malloy'
 
-#@ persist name="fr_daily"
+#@ persist name="fr_daily" freshness.fallback="live" freshness.window="1h"
 source: daily__mat is daily__mat__base -> {
   select:
     order_date,

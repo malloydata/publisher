@@ -76,7 +76,7 @@
  * is a `group_by:` of the source's own stored columns and the joined source's
  * `j__<field>` columns, whose rows are distinct because the pair's keys (the
  * source's primary key and the joined source's) are among them, and one flag
- * written by a window over them (Evidence 8): {@link PAIR_PARENT_ROW}, true on
+ * written by a window over them: {@link PAIR_PARENT_ROW}, true on
  * exactly one row per parent, childless parents included.
  *
  * The served copy reads the table as the source itself, with no join (see
@@ -243,13 +243,10 @@ import {
 import { buildQueryWindows } from "./rolling_window";
 import { keyCheckPipeline, keyTypeProbePipeline } from "../text/key_check_text";
 
-/** The route `#(materialize)` is on. */
 export const MATERIALIZE_ROUTE = "materialize";
 
-/** Appended to an author model path to name its generated build companion. */
 export const MATERIALIZE_COMPANION_SUFFIX = ".materialize.malloy";
 
-/** The generated build source's name for a materialized source. */
 export function buildSourceName(declaredName: string): string {
    return `${declaredName}__mat`;
 }
@@ -279,7 +276,6 @@ export const PAIR_PARENT_ROW = "__parent_row";
  */
 export const PAIR_LANE_COLUMN = "__pair_lane";
 
-/** The given-reading terms among a plan's read-time terms. */
 export function givenReadTerms(
    plan: Pick<MaterializePlan, "readTimeTerms">,
 ): GivenReadTerm[] {
@@ -332,12 +328,10 @@ function typedNull(type: string): string {
    return type === "number" ? "pick 0 when false else null" : `null::${type}`;
 }
 
-/** One generated build source's `#@ persist` line. */
 function persistLine(plan: MaterializePlan): string {
    return persistLineOf(plan.persist, plan.mergeKeys);
 }
 
-/** The `#@ persist` line carrying `persist`'s keys, each by its key path, and `mergeKeys` as `merge_key=`. */
 export function persistLineOf(
    persist: Readonly<Record<string, string>>,
    mergeKeys?: readonly string[],
@@ -367,17 +361,12 @@ export function persistLineOf(
    return keys ? `#@ persist ${keys}` : "#@ persist";
 }
 
-/** One stored column as a build's select list reads it. */
 function selectItem(c: MaterializeColumn): string {
    if (c.join === undefined) return `    ${identifier(c.dimension)}`;
    const through = (c.path ?? [c.join]).map(identifier).join(".");
    return `    ${identifier(c.column)} is ${through}.${identifier(c.dimension)}`;
 }
 
-/**
- * A generated build source's body: a `select:` of every stored column, or a
- * pair table's build over them ({@link pairBody}).
- */
 function buildSourceBody(plan: MaterializePlan): string {
    const select = plan.columns.map(selectItem).join(",\n");
    // A two-sided window's lower bound, its term left out of the build copy,
@@ -388,7 +377,6 @@ function buildSourceBody(plan: MaterializePlan): string {
    return `${where}${plan.pair ? pairBody(plan.pair, select) : `  select:\n${select}`}`;
 }
 
-/** One generated build source. */
 function emitBuildSource(plan: MaterializePlan): string {
    const given = givenReadTerms(plan);
    // malloy-text: each term is the author's own given-reading where:, re-applied as written on its own declaration
@@ -603,7 +591,8 @@ function emitKeyTypeProbe(plan: MaterializePlan): string[] {
  * it has one: the copy leaves out the terms the build leaves out (a given's,
  * a rolling window's upper bound), so the check counts the rows the table
  * stores. Over the author's source it would count only the rows those terms
- * keep, and pass while the table holds a key twice.
+ * keep, and pass while the table holds a key twice. A joined side the copy
+ * re-roots is read from the copy too.
  */
 function checkImport(
    check: InlineUniquenessCheck,
@@ -614,18 +603,24 @@ function checkImport(
 ): string {
    const joined = parseSourceID(check.joinedSourceID);
    const own = check.pairLevel === 0 && check.joinedSourceID === plan.sourceID;
-   const path = own
-      ? (buildCopyPaths.get(plan.sourceID) ?? importPath)
-      : ((joined && importPathForFile?.(joined.url)) ?? importPath);
+   // A joined stored side the build copy re-roots on its build source
+   // (`joinedStored`): the check reads it from that copy, so compiled over
+   // the build's manifest it reads the table the build reads, never the
+   // origin beside it.
+   const rerooted = plan.joinedStored?.some(
+      (side) => side.sourceID === check.joinedSourceID,
+   );
+   const path =
+      own || rerooted
+         ? (buildCopyPaths.get(plan.sourceID) ?? importPath)
+         : ((joined && importPathForFile?.(joined.url)) ?? importPath);
    return `import { ${identifier(checkAlias(check))} is ${identifier(joined?.name ?? check.join)} } from ${stringLiteral(path)}`;
 }
 
-/** The alias a generated file imports a uniqueness check's joined source under. */
 function checkAlias(check: InlineUniquenessCheck): string {
    return `${check.queryName}__source`;
 }
 
-/** The alias a generated file imports an author source under. */
 function importAlias(plan: MaterializePlan): string {
    return `${plan.buildSourceName}__base`;
 }
@@ -668,37 +663,107 @@ export function generatedNamesOf(plan: MaterializePlan): string[] {
    ];
 }
 
-/** Ends a level file's name: one depth of a chain's generated sources. */
 const MATERIALIZE_LEVEL_SUFFIX = ".materialize-level.malloy";
 
-/** The level file of `level`'s generated sources, beside the author's model. */
 export function levelFileName(modelFileName: string, level: number): string {
    return `${modelFileName}.${level}${MATERIALIZE_LEVEL_SUFFIX}`;
 }
 
 /**
- * Each plan's depth in its chain of extension tables, by sourceID: 0
- * for one built over the raw chain, its parent's plus one otherwise. A plan
- * whose parent is not among `plans` is depth 0 (its copy then refuses it).
+ * The plans `plan`'s build reads the tables of, among `byID`: the parent it
+ * extends (`buildsOver`) and each joined stored side (`joinedStored`).
+ */
+function storedInputsOf(
+   plan: MaterializePlan,
+   byID: ReadonlyMap<string, MaterializePlan>,
+): MaterializePlan[] {
+   return [
+      ...(plan.buildsOver ? [plan.buildsOver.sourceID] : []),
+      ...(plan.joinedStored ?? []).map((j) => j.sourceID),
+   ].flatMap((id) => {
+      const p = byID.get(id);
+      return p ? [p] : [];
+   });
+}
+
+/**
+ * Each plan's level, by sourceID: 0 for one that reads no other plan's
+ * table, otherwise one more than the highest of its parent and its joined
+ * stored sides (`joinedStored`), whose build sources its copy imports from
+ * their level files. Visited depth first with three colours: an input met
+ * while it is still being visited closes a cycle, and that edge is not
+ * counted, so every plan gets a level ({@link storedJoinCycles} finds the
+ * cycles, which the planner refuses). A parent or side not among `plans`
+ * is not counted (a copy then refuses or reads it from its origin).
  */
 export function chainLevels(
    plans: readonly MaterializePlan[],
 ): Map<string, number> {
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    const levels = new Map<string, number>();
-   const levelOf = (plan: MaterializePlan, depth = 0): number => {
+   const visiting = new Set<string>();
+   const levelOf = (plan: MaterializePlan): number => {
       const known = levels.get(plan.sourceID);
       if (known !== undefined) return known;
-      const parent = plan.buildsOver
-         ? byID.get(plan.buildsOver.sourceID)
-         : undefined;
-      const level =
-         parent && depth < plans.length ? levelOf(parent, depth + 1) + 1 : 0;
+      visiting.add(plan.sourceID);
+      let level = 0;
+      for (const input of storedInputsOf(plan, byID)) {
+         if (visiting.has(input.sourceID)) continue;
+         level = Math.max(level, levelOf(input) + 1);
+      }
+      visiting.delete(plan.sourceID);
       levels.set(plan.sourceID, level);
       return level;
    };
    for (const plan of plans) levelOf(plan);
    return levels;
+}
+
+/**
+ * Each plan whose build reads, through its parent and joined stored sides,
+ * a table built from its own (a cycle no level order can build), with the
+ * shortest such cycle as the plans' names, from it back to it, each reading
+ * the next. Empty when there is none.
+ */
+export function storedJoinCycles(
+   plans: readonly MaterializePlan[],
+): Map<string, string[]> {
+   const byID = new Map(plans.map((p) => [p.sourceID, p]));
+   const out = new Map<string, string[]>();
+   for (const plan of plans) {
+      // Breadth first from its inputs, so the cycle named is a shortest one.
+      const from = new Map<string, string | undefined>();
+      let frontier = storedInputsOf(plan, byID);
+      for (const p of frontier) from.set(p.sourceID, undefined);
+      let closed = false;
+      while (frontier.length > 0 && !closed) {
+         const next: MaterializePlan[] = [];
+         for (const p of frontier) {
+            if (p.sourceID === plan.sourceID) {
+               closed = true;
+               break;
+            }
+            for (const input of storedInputsOf(p, byID)) {
+               if (from.has(input.sourceID)) continue;
+               from.set(input.sourceID, p.sourceID);
+               next.push(input);
+            }
+         }
+         frontier = next;
+      }
+      if (!closed) continue;
+      const path: string[] = [];
+      for (
+         let id: string | undefined = plan.sourceID;
+         id !== undefined;
+         id = from.get(id)
+      ) {
+         path.push(byID.get(id)?.sourceName ?? id);
+         if (path.length > plans.length + 1) break;
+      }
+      out.set(plan.sourceID, [plan.sourceName, ...path.reverse()]);
+   }
+   return out;
 }
 
 /** A plan built over the raw chain instead of its parent's build source. */
@@ -784,7 +849,6 @@ ${plans
 `;
 }
 
-/** The generated files for one author model. */
 interface GeneratedBuildFiles {
    /** The companion: compiled, and its build targets are every generated source. */
    entry: string;

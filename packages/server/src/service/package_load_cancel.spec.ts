@@ -334,41 +334,6 @@ describe("a package load past its deadline", () => {
       expect(env.getRefusedReloads().has("pkg")).toBe(true);
    }, 30_000);
 
-   it("records no refusal for a refreshing reload its client left when its reread only kept a source serving", async () => {
-      const env = await Environment.create("testEnv", envPath, []);
-      writePackage(path.join(envPath, "pkg"), GOOD_MODEL);
-      await env.addPackage("pkg");
-      const serving = await env.getPackage(parsePackageName("pkg"), false);
-      // The safety reread could not read an upstream for a transient reason:
-      // its source keeps serving (keptUnread), nothing is withdrawn.
-      const kept = spyOn(serving, "withdrawChangedUpstreams").mockResolvedValue(
-         {
-            sources: [],
-            tables: [],
-            unread: { sources: [], tables: undefined },
-            keptUnread: { sources: ["ones"], tables: ["orders"] },
-         } as unknown as Awaited<
-            ReturnType<Package["withdrawChangedUpstreams"]>
-         >,
-      );
-      spies.push(kept as unknown as Mock<(...args: never[]) => unknown>);
-      holdDiscovery();
-      const disconnect = new AbortController();
-      const reloading = withPackageLoadDeadline(
-         "pkg",
-         () =>
-            env.getPackage(parsePackageName("pkg"), true, {
-               refreshSchemas: true,
-            }),
-         { disconnect: disconnect.signal, startedAt: performance.now() },
-      );
-      await reached(spies[1], reloading);
-      disconnect.abort(new Error("client disconnected"));
-      await reloading.catch(() => undefined);
-      expect(kept).toHaveBeenCalled();
-      expect(env.getRefusedReloads().has("pkg")).toBe(false);
-   }, 30_000);
-
    it("installs no reload whose deadline passes while its bindings are prepared", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       const pkgDir = path.join(envPath, "pkg");

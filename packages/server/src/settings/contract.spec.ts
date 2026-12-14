@@ -368,6 +368,37 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
       })),
    ],
+   refuseOnDrift: [
+      { name: "unset is on", expect: value(true) },
+      {
+         name: "PUBLISHER_REFUSE_ON_DRIFT=false is observe mode",
+         env: { PUBLISHER_REFUSE_ON_DRIFT: "false" },
+         expect: value(false),
+      },
+      {
+         name: "--no-refuse-on-drift",
+         argv: ["--no-refuse-on-drift"],
+         expect: value(false),
+      },
+      {
+         name: "false in the file",
+         file: { refuseOnDrift: false },
+         expect: value(false),
+      },
+   ],
+   strictPublish: [
+      { name: "unset is on", expect: value(true) },
+      {
+         name: "PUBLISHER_STRICT_PUBLISH=false",
+         env: { PUBLISHER_STRICT_PUBLISH: "false" },
+         expect: value(false),
+      },
+      {
+         name: "--no-strict-publish",
+         argv: ["--no-strict-publish"],
+         expect: value(false),
+      },
+   ],
    contractLargeColumns: [
       { name: "unset is 5000", expect: value(5000) },
       {

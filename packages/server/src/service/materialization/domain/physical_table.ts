@@ -158,9 +158,9 @@ function foldedSegments(name: string): string[] {
 /**
  * The storage destination an entry's table lives in: an extract's
  * `destination`, or the place an earlier release's storage build recorded
- * (`storageDestinationName`, retained; this release also accepts it on an
- * extract's entry, as an input alias for `destination`). Absent on a database
- * entry, whose table lives in its `connectionName`.
+ * (`storageDestinationName`, retained so the reclaim can drop that table).
+ * Absent on a database entry, whose table lives in its `connectionName`. An
+ * extract's binding reads `destination` alone.
  */
 export function entryDestination(entry: {
    destination?: string | null;

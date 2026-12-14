@@ -17,6 +17,7 @@
  * the attempts it took and its last error.
  */
 
+import { assertTestSeam } from "../test_seam";
 import { outsideAnyLoad } from "./package_load_deadline";
 export interface TransientRetryPolicy {
    firstDelayMs: number;
@@ -34,13 +35,6 @@ const DEFAULT_POLICY: TransientRetryPolicy = {
    now: () => Date.now(),
 };
 
-/**
- * Attempts at reading an upstream table a refresh could not read. More than
- * a load's, since each is one schema read and the stored tables keep serving
- * meanwhile; after the last, the next reload or rebind reads it again.
- */
-export const UPSTREAM_REREAD_ATTEMPTS = 10;
-
 let override: Partial<TransientRetryPolicy> | undefined;
 
 export function transientRetryPolicy(): TransientRetryPolicy {
@@ -51,6 +45,7 @@ export function transientRetryPolicy(): TransientRetryPolicy {
 export function setTransientRetryPolicyForTesting(
    policy: Partial<TransientRetryPolicy> | undefined,
 ): void {
+   assertTestSeam("setTransientRetryPolicyForTesting");
    override = policy;
 }
 

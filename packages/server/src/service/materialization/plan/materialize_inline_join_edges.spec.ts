@@ -3,9 +3,10 @@
 
 /**
  * A `#(materialize)` source's edges to the stored tables its build reads: the
- * parent it extends. An inlined join's stored source, `#(materialize)` or its
- * `#@ persist` synonym, is inlined from its warehouse SQL, and a reference
- * join is read only at query time, so neither adds an edge.
+ * parent it extends, and an inlined join's stored source, `#(materialize)` or
+ * its `#@ persist` synonym, whose table the build reads rather than its
+ * warehouse SQL (docs/inputs.md, Appendix D, I10). A reference join is read
+ * only at query time, so it adds no edge.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -47,7 +48,7 @@ async function edgesOf(model: string, name: string) {
 }
 
 describe("a #(materialize) source's edges to the stored tables its build reads", () => {
-   it("names only the parent it extends when it inlines a #@ persist source, whose warehouse SQL it reads", async () => {
+   it("names the parent it extends and a #@ persist source it inlines, whose table it reads", async () => {
       const { c, reads } = await edgesOf(
          `${RAW}${pb()}#(materialize) name="ma" inline=["pb"]
 source: ma is pa extend {
@@ -57,9 +58,9 @@ source: ma is pa extend {
 `,
          "ma",
       );
-      // pb has its own table; ma inlines its warehouse SQL instead.
+      // pb has its own table, which ma's build reads.
       expect(builtNames(c)).toContain("pb");
-      expect(reads).toEqual(["pa"]);
+      expect(reads).toEqual(["pa", "pb"]);
    });
 
    it("names none for a stored source it only references", async () => {
@@ -76,7 +77,7 @@ source: ma is pa extend {
       expect(reads).toEqual(["pa"]);
    });
 
-   it("names none for a #(materialize) source it inlines, whose warehouse SQL it reads", async () => {
+   it("names a #(materialize) source it inlines, whose table it reads", async () => {
       const { reads } = await edgesOf(
          `${RAW}#(materialize) name="mz"
 source: mz is raw2 extend { dimension: e3 is e }
@@ -88,7 +89,7 @@ source: ma is pa extend {
 `,
          "ma",
       );
-      expect(reads).toEqual(["pa"]);
+      expect(reads).toEqual(["mz", "pa"]);
    });
 
    it("plans a source extending pa that references pa's twin", async () => {

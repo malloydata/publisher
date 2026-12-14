@@ -13,6 +13,7 @@ import type { Tag } from "@malloydata/malloy-tag";
 import { components } from "../../../api";
 import { readRoute } from "./declaration";
 import {
+   freshnessWindowSeconds,
    isFreshnessFallback,
    type DeclaredFreshness,
 } from "../domain/freshness";
@@ -22,18 +23,15 @@ type QueryMetadata = components["schemas"]["QueryMetadata"];
 export type WirePackageMaterialization =
    components["schemas"]["PackageMaterializationConfig"];
 
-/** One layer's contribution to the resolved freshness (all optional). */
 type FreshnessLayer = DeclaredFreshness;
 
-/** A layer's tag; a group in it is read through `routeGroup`. */
 export type ReadableTag = Tag;
 
 /**
- * Read `freshness.window` / `freshness.fallback` from one tag layer, keeping only
- * recognized values. Nested keys, so {@link deriveAnnotationFields} misses them.
- * Per-source `sharing`/`schedule` are retired keys that fail every load
- * (`<route>-retired-key`, `PUBLISHER_ROUTES` in annotation_reader.ts), not
- * resolved here.
+ * One tag layer's `freshness.*`, keeping only recognized values. Nested keys,
+ * so {@link deriveAnnotationFields} misses them. Per-source `sharing`/`schedule`
+ * are retired keys that fail every load (`<route>-retired-key`,
+ * `PUBLISHER_ROUTES` in annotation_reader.ts), not resolved here.
  */
 export function tagFreshnessLayer(
    tag: ReadableTag | undefined,
@@ -44,6 +42,8 @@ export function tagFreshnessLayer(
    if (typeof window === "string") layer.window = window;
    const fallback = tag.text("freshness", "fallback");
    if (isFreshnessFallback(fallback)) layer.fallback = fallback;
+   const max = tag.text("freshness", "max");
+   if (typeof max === "string") layer.max = max;
    return layer;
 }
 
@@ -61,13 +61,13 @@ function modelTagLayers(
 }
 
 /**
- * The model-file (`##`) freshness layer, from the model's own `##` tag: the
- * `materialization` envelope first, then the bare form, per key, as
- * {@link resolveFreshness} reads it.
+ * The model-file (`##`) freshness layer: the `materialization` envelope
+ * first, then the bare form, per key.
  */
 export function modelFreshnessLayer(
    tag: ReadableTag | undefined,
 ): FreshnessLayer {
+   // `freshness.max` is read from the source's own declaration only.
    const [envelope, bare] = modelTagLayers(tag).map(tagFreshnessLayer);
    return {
       ...(bare.window !== undefined ? { window: bare.window } : {}),
@@ -79,7 +79,6 @@ export function modelFreshnessLayer(
    };
 }
 
-/** The package-level `materialization.freshness` as a resolution layer. */
 function packageFreshnessLayer(
    cfg: WirePackageMaterialization | null | undefined,
 ): FreshnessLayer {
@@ -101,9 +100,9 @@ function safeSourceTag(source: PersistSource): ReadableTag | undefined {
 }
 
 /**
- * The model-file-level (`##`) tag resolved for the source, or undefined on a
- * parse failure. The model-file layer sits between the source annotation and
- * the package default in most-specific-wins resolution.
+ * The model-file-level (`##`) tag, or undefined on a parse failure. The
+ * model-file layer sits between the source annotation and the package default
+ * in most-specific-wins resolution.
  */
 function safeModelTag(source: PersistSource): ReadableTag | undefined {
    try {
@@ -144,6 +143,23 @@ export function resolveFreshness(
    if (window !== undefined) freshness.window = window;
    if (fallback !== undefined) freshness.fallback = fallback;
    return freshness;
+}
+
+/**
+ * The `freshness.max=` a source's own declaration gives, in seconds: the
+ * rollup's own declaration for a rollup, else the source's tag. Never
+ * inherited from the model file or the package (the declaration owns it,
+ * docs/freshness.md). Undefined when it declares none, or one that is not
+ * a duration (refused at load).
+ */
+export function declaredFreshnessMaxSeconds(
+   source: PersistSource,
+   rollup?: DeclaredFreshness,
+): number | undefined {
+   const max = rollup
+      ? rollup.max
+      : tagFreshnessLayer(safeSourceTag(source)).max;
+   return max === undefined ? undefined : freshnessWindowSeconds(max);
 }
 
 /**
@@ -212,9 +228,8 @@ export function composeDeclaredQueryMetadata(layers: {
 }
 
 /**
- * Author-declared bags (package, model file, source), least specific first,
- * composed into the one `model` layer a merge takes: each later bag
- * overwrites property by property. Null when none declares anything.
+ * Author-declared bags, least specific first: each later bag overwrites
+ * property by property. Null when none declares anything.
  */
 export function layerDeclaredQueryMetadata(
    ...layers: (QueryMetadata | null | undefined)[]

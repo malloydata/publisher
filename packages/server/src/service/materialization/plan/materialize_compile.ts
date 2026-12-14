@@ -10,6 +10,7 @@
  * against the author's edits.
  */
 
+import { buildSQL, declaredBuild, buildTargetsOf } from "../../build_statement";
 import { mkSourceID, parseSourceID } from "../../source_identity";
 import { storesOwnOutput } from "../domain/identity_build";
 import { errorCodeOf } from "../../../error_code";
@@ -38,6 +39,7 @@ import {
    type KeyCheckCompiler,
 } from "../domain/key_check";
 import {
+   type JoinedCopySide,
    buildCopyDeclarationAt,
    buildCopyName,
    buildCopyText,
@@ -872,36 +874,37 @@ async function compileCompanion(
    for (const plan of plans) {
       // The key type probe's SQL, which a build describes and never runs.
       if (plan.keyTypeProbe) {
-         plan.keyTypeProbe.sql = await materializer
-            .loadQueryByName(plan.keyTypeProbe.queryName)
-            .getSQL()
-            .catch((error: unknown) => {
-               throw new CompanionCompileError(
-                  error,
-                  overlay,
-                  copyOwners,
-                  plan.sourceID,
-               );
-            });
+         plan.keyTypeProbe.sql = await buildSQL(
+            declaredBuild(
+               materializer.loadQueryByName(plan.keyTypeProbe.queryName),
+            ),
+         ).catch((error: unknown) => {
+            throw new CompanionCompileError(
+               error,
+               overlay,
+               copyOwners,
+               plan.sourceID,
+            );
+         });
       }
       for (const check of plan.uniquenessChecks ?? []) {
-         check.sql = await materializer
-            .loadQueryByName(check.queryName)
-            .getSQL()
-            .catch((error: unknown) => {
-               throw new CompanionCompileError(
-                  error,
-                  overlay,
-                  copyOwners,
-                  plan.sourceID,
-               );
-            });
+         check.sql = await buildSQL(
+            declaredBuild(materializer.loadQueryByName(check.queryName)),
+         ).catch((error: unknown) => {
+            throw new CompanionCompileError(
+               error,
+               overlay,
+               copyOwners,
+               plan.sourceID,
+            );
+         });
          checkCompilers.set(
             keyCheckCompilerKey(plan.sourceID, check.queryName),
             (buildManifest, connectionDigests) =>
-               materializer
-                  .loadQueryByName(check.queryName)
-                  .getSQL({ buildManifest, connectionDigests }),
+               buildSQL(
+                  declaredBuild(materializer.loadQueryByName(check.queryName)),
+                  { buildManifest, connectionDigests },
+               ),
          );
       }
    }
@@ -973,7 +976,7 @@ async function copyDeclaredBuilds(
       }),
    );
    const urlOf = (id: string) => parseSourceID(id)?.url;
-   const targets = await generated.runtime.getBuildTargets(generated.model);
+   const targets = await buildTargetsOf(generated.runtime, generated.model);
    const groups = [
       ...targets.connections.flatMap((c) =>
          c.targets.map((t) => t.sources.map((s) => s.sourceID)),
@@ -1076,6 +1079,7 @@ async function withBuildCopies(
             givenReadTerms(p).length > 0 ||
             leftOutWindowTerms(p.readTimeTerms).length > 0 ||
             p.buildsOver ||
+            (p.joinedStored?.length ?? 0) > 0 ||
             hiddenColumnsOf(p).length > 0,
       )
    ) {
@@ -1098,7 +1102,7 @@ async function withBuildCopies(
       copies,
       foreign,
    };
-   // Parents first: a stable sort by depth in the planned chains.
+   // Parents and joined stored sides first: a stable sort by level.
    const depth = chainLevels(plans);
    const visitOrder = plans
       .map((plan, index) => ({ plan, index }))
@@ -1192,10 +1196,20 @@ async function copiedPlan(
    const columns = original.columns.filter(
       (c) => c.access === undefined || lifted?.has(liftedName(c)),
    );
-   const plan: MaterializePlan =
+   const withColumns: MaterializePlan =
       columns.length === original.columns.length
          ? original
          : { ...original, columns };
+   // Each joined stored side kept before this plan (lower in the level
+   // order), re-rooted on its build source; any other is read from its
+   // origin, as a side that is not stored is.
+   const joinedKept = (withColumns.joinedStored ?? []).filter(
+      (j) =>
+         kept.has(j.sourceID) &&
+         text !== undefined &&
+         !withColumns.buildsOver?.crossFile,
+   );
+   let plan = withJoinedStored(withColumns, joinedKept);
    const liftAccess = lifted !== undefined;
    const given = givenReadTerms(plan).length > 0;
    const givens = (plan.givenDeclarations ?? []).map((g) => ({
@@ -1257,7 +1271,20 @@ async function copiedPlan(
          "declared in another file, whose chain its build copy cannot carry",
       );
    }
-   if (!leftOut && !plan.buildsOver && !liftAccess) return { plan, level: 0 };
+   const joinedSides = (p: MaterializePlan): JoinedCopySide[] =>
+      (p.joinedStored ?? []).map((j) => ({
+         plan: kept.get(j.sourceID) as MaterializePlan,
+         declaration: j.declaration,
+         importFrom: levelFileName(modelFileName, levels.get(j.sourceID) ?? 0),
+      }));
+   if (
+      !leftOut &&
+      !plan.buildsOver &&
+      !liftAccess &&
+      joinedSides(plan).length === 0
+   ) {
+      return { plan, level: 0 };
+   }
    const parentLevel = parent ? (levels.get(parent.sourceID) ?? 0) : 0;
    const chainOf = (p: MaterializePlan) =>
       p.buildsOver && parent
@@ -1266,11 +1293,22 @@ async function copiedPlan(
               importFrom: levelFileName(modelFileName, parentLevel),
            }
          : undefined;
-   // One copy per source: its terms taken out, its parent re-rooted, and
-   // its access modifiers lifted, as it needs.
-   const copy = buildCopyText(text as string, plan, chainOf(plan), {
+   // One copy per source: its terms taken out, its parent and joined stored
+   // sides re-rooted, and its access modifiers lifted, as it needs.
+   let copy = buildCopyText(text as string, plan, chainOf(plan), {
       liftAccess,
+      joined: joinedSides(plan),
    });
+   if ("reason" in copy && joinedSides(plan).length > 0) {
+      // A joined side that does not re-root is read from its origin.
+      plan = withJoinedStored(plan, []);
+      if (!leftOut && !plan.buildsOver && !liftAccess) {
+         return { plan, level: 0 };
+      }
+      copy = buildCopyText(text as string, plan, chainOf(plan), {
+         liftAccess,
+      });
+   }
    if ("reason" in copy && plan.buildsOver) {
       return unchained(
          `whose table its build copy cannot re-root: ${copy.reason}`,
@@ -1281,27 +1319,44 @@ async function copiedPlan(
    }
    const chain = chainOf(plan);
    const located = plan;
+   const joined = joinedSides(plan);
    ctx.copies.set(plan.sourceID, {
       fileName: buildCopyName(modelFileName, ctx.copies.size),
       text: copy.copy,
-      ...(chain
+      ...(chain || joined.length > 0
          ? {
               declarationAt: (at: { line: number; character: number }) =>
                  buildCopyDeclarationAt(
                     text as string,
                     located,
                     chain,
-                    { liftAccess },
+                    { liftAccess, joined },
                     ctx.contents,
                     at,
                  ),
            }
          : {}),
    });
+   // Above its parent and every joined side it re-roots, as chainLevels
+   // levels it.
+   const below = [
+      ...(plan.buildsOver ? [parentLevel] : []),
+      ...(plan.joinedStored ?? []).map((j) => levels.get(j.sourceID) ?? 0),
+   ];
    return {
       plan: given ? withGivenImports(plan, givens, modelFile) : plan,
-      level: plan.buildsOver ? parentLevel + 1 : 0,
+      level: below.length > 0 ? Math.max(...below) + 1 : 0,
    };
+}
+
+/** `plan` with `sides` as its joined stored sides; none removes the field. */
+function withJoinedStored(
+   plan: MaterializePlan,
+   sides: NonNullable<MaterializePlan["joinedStored"]>,
+): MaterializePlan {
+   if (sides.length === (plan.joinedStored?.length ?? 0)) return plan;
+   const { joinedStored: _joined, ...rest } = plan;
+   return sides.length > 0 ? { ...rest, joinedStored: sides } : rest;
 }
 
 /**
@@ -1420,7 +1475,7 @@ function copyRefusal(
          refusal: "reads_given",
       };
    }
-   // An upper-bound current-time term (option A): taken out of the copy
+   // An upper-bound current-time term: taken out of the copy
    // wherever this file writes it, the source's own or a base's.
    const elsewhere = windowsOut.find((t) =>
       t.at.some((use) => localPath(use.url) !== modelFile),
@@ -1762,6 +1817,23 @@ function nextRound(
             : p,
       );
    }
+   if (plan?.joinedStored?.length) {
+      // A build that does not compile over its joined stored sides' tables
+      // reads them from their origins, as before they were re-rooted.
+      reportPlanDiagnostic(
+         "warn",
+         "joined_side_not_rerooted",
+         "A #(materialize) build did not compile over the tables of the stored sources it joins; it reads them from their origins",
+         {
+            modelPath,
+            sourceName: plan.sourceName,
+            joined: plan.joinedStored.map((j) => j.sourceName),
+            code: errorCodeOf(error),
+            ...compileProblemFields(error),
+         },
+      );
+      return plans.map((p) => (p === plan ? withJoinedStored(p, []) : p));
+   }
    if (plan?.buildsOver) {
       reportPlanDiagnostic(
          "warn",
@@ -2055,7 +2127,7 @@ export async function otherFileBases(
       // files' bases stay available to their downstreams.
       let targets;
       try {
-         targets = await generated.runtime.getBuildTargets(generated.model);
+         targets = await buildTargetsOf(generated.runtime, generated.model);
       } catch (error) {
          reportPlanDiagnostic(
             "warn",

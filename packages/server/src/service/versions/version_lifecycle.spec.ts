@@ -1387,8 +1387,11 @@ function coldServiceWithContract() {
          recordContractLocation: async (_pkg, _version, location) => {
             const previous = state.contract;
             state.contract = location;
-            return async () => {
-               state.contract = previous;
+            return {
+               restore: async () => {
+                  state.contract = previous;
+               },
+               sameContract: () => false,
             };
          },
       },
@@ -1451,8 +1454,11 @@ describe("a placement that names a contract location and is cancelled", () => {
             recordContractLocation: async (_pkg, _version, location) => {
                const previous = contract;
                contract = location;
-               return async () => {
-                  contract = previous;
+               return {
+                  restore: async () => {
+                     contract = previous;
+                  },
+                  sameContract: () => false,
                };
             },
          },

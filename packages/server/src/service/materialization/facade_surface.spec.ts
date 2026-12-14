@@ -209,6 +209,7 @@ function entryExportsOf(code: string): string[] {
  * module, so it is a reviewed change, as for the facade's surface.
  */
 const ENTRY_EXPORTS = [
+   "./domain/collation:unfinalizedPostgresSQL",
    "./host:*",
    "./host:OriginDescribe",
    "./materialization_summary:MaterializationSummary",
@@ -219,6 +220,7 @@ const ENTRY_EXPORTS = [
    "./plan/addressing:withoutWithheldKeys",
    "./plan/load_gate_text:withNameProblems",
    "./domain/one_plan:plansAnyTable",
+   "./text/source_map:sourceChain",
    "./plan_lifecycle:BUILD_PLAN_REFRESH_WAIT_MS",
    "./plan_lifecycle:reportRefusedLoadPlan",
    "./reads/gate_reads:gateReadsOfSource",
@@ -250,11 +252,9 @@ const ENTRY_EXPORTS = [
    "./serve/bind:connectionMismatch",
    "./serve/bind:connectionsByAddress",
    "./serve/collation/bigquery:DRY_RUN_CANARY_SQL",
-   "./serve/collation/bigquery:bqPathSegments",
    "./serve/collation/bigquery:canaryPassed",
    "./serve/collation/bigquery:dryRunResult",
    "./serve/collation/catalog_io:catalogIO",
-   "./serve/collation/postgres:unfinalizedPostgresSQL",
    "./simulated_build:SimulationCache",
    "./simulated_build:simulateBuild",
    "./simulation_facts:simulationNoteMessage",

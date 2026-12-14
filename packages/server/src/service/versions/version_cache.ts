@@ -186,6 +186,35 @@ export class VersionCache<T> {
       return value;
    }
 
+   /** The version's generation: bumped by every evict, detach and replace. */
+   generationOf(packageName: string, versionId: string): number {
+      return this.generations.get(key(packageName, versionId)) ?? 0;
+   }
+
+   /**
+    * Serve `value`, loaded off the cache, in place of the copy cached now,
+    * unless an evict, a detach or another replace overtook `generation`
+    * (read before `value` began loading): then nothing changes and this
+    * answers undefined, and the caller releases `value`. Otherwise answers
+    * the copy it replaced, which the caller releases. A load in flight is
+    * overtaken, as by an evict.
+    */
+   replaceIfGeneration(
+      packageName: string,
+      versionId: string,
+      value: T,
+      generation: number,
+   ): { previous: T | undefined } | undefined {
+      const k = key(packageName, versionId);
+      if ((this.generations.get(k) ?? 0) !== generation) return undefined;
+      this.generations.set(k, generation + 1);
+      this.loading.delete(k);
+      const previous = this.loaded.get(k);
+      this.loaded.set(k, value);
+      this.lastUsed.set(k, this.now());
+      return { previous };
+   }
+
    /** Evict every version of every package, loaded or loading. */
    evictAll(): void {
       const keys = new Set([...this.loaded.keys(), ...this.loading.keys()]);

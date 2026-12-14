@@ -260,6 +260,9 @@ describe("R4: a persisted view on a gated source", () => {
             run.servedFrom,
          );
          expect(run.served.length).toBeGreaterThan(0);
+         // Only the caller's rows, whichever leg answered: equal to live is
+         // not enough, since live without its gate would agree (K-1).
+         for (const row of run.served) expect(row.tenant).toBe(tenant);
          fixture.setBindings(fixture.bindings);
          const result = await fixture.model.runQuery(
             (
