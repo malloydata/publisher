@@ -896,6 +896,39 @@ describe("step 1's rules", () => {
       ]);
    });
 
+   it("reports a flat dotted key at the top of the file, and leaves the setting at its default", () => {
+      const file = { "admin.allowedHosts": ["x"] };
+      const [message] = warningsFor({ file });
+      expect(message).toMatch(
+         /^"admin\.allowedHosts" in .*publisher\.config\.json is/,
+      );
+      expect(message).toEndWith(
+         'is ignored: a dotted name is not a path; nest it as {"admin": {"allowedHosts": …}}',
+      );
+      const fallback = withSettings({}, () =>
+         settings.get("admin.allowedHosts"),
+      );
+      withSettings({ file }, () => {
+         expect(settings.get("admin.allowedHosts")).toEqual(fallback);
+      });
+   });
+
+   it("reports a dotted name inside a section", () => {
+      const [message] = warningsFor({
+         file: { admin: { "allowed.hosts": ["x"] } },
+      });
+      expect(message).toEndWith(
+         'is ignored: a dotted name is not a path; nest it as {"allowed": {"hosts": …}}',
+      );
+   });
+
+   it("reads the nested form with no warning", () => {
+      withSettings({ file: { admin: { allowedHosts: ["x"] } } }, () => {
+         expect(Settings.current().warnings).toEqual([]);
+         expect(settings.get("admin.allowedHosts")).toEqual(["x"]);
+      });
+   });
+
    it("says a launch setting in the file is ignored, and what to set instead", () => {
       const [message] = warningsFor({ file: { root: "/srv" } });
       expect(message).toEndWith(

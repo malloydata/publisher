@@ -635,6 +635,16 @@ class Loader {
       const visit = (node: Record<string, unknown>, prefix: string) => {
          for (const [name, value] of Object.entries(node)) {
             const key = prefix ? `${prefix}.${name}` : name;
+            // Its dotted spelling equals a registry path, so `read` would pass it, yet the reader only walks nesting.
+            if (name.includes(".")) {
+               const nested = name
+                  .split(".")
+                  .reduceRight((inner, part) => `{"${part}": ${inner}}`, "…");
+               this.warnings.push({
+                  message: `"${name}" in ${file}${prefix ? ` (under "${prefix}")` : ""} is ignored: a dotted name is not a path; nest it as ${nested}`,
+               });
+               continue;
+            }
             if (whole.has(key) || read.includes(key)) continue;
             if (RETIRED_SETTINGS.some((r) => r.file === key)) continue;
             // A section holding settings, or one a retired setting lived in.
