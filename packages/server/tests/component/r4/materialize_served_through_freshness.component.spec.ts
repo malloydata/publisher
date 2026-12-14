@@ -3,12 +3,11 @@
 
 /**
  * An extension served through a `#(materialize)` table (it owns no table of
- * its own) honours its own `#@ freshness.*`, as one served through a
- * `#@ persist` table does: its window and fallback fold into the table's,
- * and the strictest fallback on the table wins (decided 2026-12-12): a
- * `fallback="live"` over a base declaring `refuse` is refused past the
- * bound, for both sources, and an invalid value fails the load. An extension that
- * writes no freshness of its own takes its base's and folds nothing.
+ * its own) follows that table and its freshness (freshness v1): its own
+ * `#@ freshness.*` is not read, so a `fallback="live"` over a base
+ * declaring `refuse` is refused past the bound, for both sources. An
+ * invalid value still fails the load. Neither source reads a model file's
+ * `## freshness`, which only warns.
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
@@ -43,7 +42,7 @@ describe("an extension served through a #(materialize) table", () => {
       await freshLoadPool();
    });
 
-   it('is refused past the bound though it declares #@ freshness.fallback="live": the base\'s refuse, the strictest, wins for both sources', async () => {
+   it('is refused past the bound though it declares #@ freshness.fallback="live": it follows its base\'s table, refuse included', async () => {
       await freshLoadPool();
       const loader = await loadFixture({
          "m.malloy": `${BASE}
@@ -67,7 +66,7 @@ source: ext is daily extend { dimension: z is 1 }
             /past its freshness bound/,
          );
       }
-      // The table's own fallback is the strictest of its sources'.
+      // The table's own freshness; the extension's keys are not read.
       const daily = Object.values(
          fixture.pkg.getBuildPlan()?.sources ?? {},
       ).find((s) => s.name === "daily");
@@ -97,7 +96,7 @@ source: ext is daily extend { dimension: z is 1 }
       );
    }, 120_000);
 
-   it("folds its model file's ## freshness layer, as over a #@ persist table", async () => {
+   it("does not read its model file's ## freshness layer", async () => {
       await freshLoadPool();
       const loader = await loadFixture({
          "base.malloy": `#(materialize) name="daily" freshness.fallback="refuse"
@@ -115,21 +114,25 @@ source: ext is daily extend { dimension: z is 1 }
       const daily = Object.values(
          fixture.pkg.getBuildPlan()?.sources ?? {},
       ).find((s) => s.name === "daily");
-      // Its window from its model file; its fallback its base's own.
-      expect(daily?.freshness).toEqual({ window: "1s", fallback: "refuse" });
+      // Its base's own declaration only: the model file's 1s is not read.
+      expect(daily?.freshness).toEqual({ fallback: "refuse" });
    }, 120_000);
 
-   it("fails the load on an invalid ## freshness value in its model file", async () => {
+   it("loads, with a warning, an invalid ## freshness value in its model file, which is not read", async () => {
       await freshLoadPool();
-      await expect(
-         loadFixture({
-            "base.malloy": BASE,
-            "m.malloy": `## freshness.fallback="bogus"
+      const loader = await loadFixture({
+         "base.malloy": BASE,
+         "m.malloy": `## freshness.fallback="bogus"
 import "base.malloy"
 source: ext is daily extend { dimension: z is 1 }
 `,
-         }),
-      ).rejects.toThrow(/freshness\.fallback=[\s\S]*materialize-invalid/);
+      });
+      fixture = await loader.bind();
+      expect(
+         (fixture.pkg.getPackageMetadata().warnings ?? []).some(
+            (w) => w.code === "freshness-key-unknown",
+         ),
+      ).toBe(true);
    }, 120_000);
 
    it("fails the load on an invalid #@ freshness value", async () => {
