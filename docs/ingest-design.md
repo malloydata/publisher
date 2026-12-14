@@ -303,7 +303,7 @@ a host runs no dlt child until it provides it.
 
 | Route | Does |
 |---|---|
-| `…/environments/{e}/syncs/{s}` | create, read, update, delete, keyed by (environment, name); `secrets` write-only; v1's `revision` (every write); `definitionRevision`, bumped only by a change to its definition (§7); and a `configEtag` as a connection's ([connections](connections.md#telling-whether-a-publisher-still-holds-the-config-you-sent-configetag)); a write that changes `source`, by route or push, answers 400 naming `source`; deleting a sync, or removing it by a push, while a package ingests it answers 409 `SYNC_IN_USE`. |
+| `…/environments/{e}/syncs/{s}` | create, read, update, delete, keyed by (environment, name); `secrets` write-only, each value 8 characters to 128 KiB less 64 bytes, no NUL, 1 MiB in all; v1's `revision` (every write); `definitionRevision`, bumped only by a change to its definition (§7); and a `configEtag` as a connection's ([connections](connections.md#telling-whether-a-publisher-still-holds-the-config-you-sent-configetag)); a write that changes `source`, by route or push, answers 400 naming `source`; deleting a sync, or removing it by a push, while a package ingests it answers 409 `SYNC_IN_USE`. |
 | `POST …/packages/{p}/materializations` | the existing run route: `sourceNames`, `reseed`, which applies to the selected sources (every ingest in the run without a selection), and `sources: {<key>: {maxDroppedRows?, interval?}}`, keyed by source name in v0 and by `sourceEntityId` in v1 (`RunOptions.sources`), mirrored per entry on the instruction; a field that doesn't fit the source's kind, or an unknown source answers 400; `sources` sets options and never selects |
 | `GET …/packages/{p}/status` | each ingest's `serveVerdicts` row (§5); the live warnings `ingest-pulled-twice` (D17) and `ingest-source-account-unreported` (Appendix F) |
 | `GET …/versions/{v}/inputs` | each handle's provider, verdict and `dataAsOf` ([inputs §7](inputs.md#7-the-read)) |
@@ -346,7 +346,8 @@ Running ingest behind a host, in build runners, is the host's milestone, after M
 
 **Proposals on the shared pages,** each under its decision there, open for the maintainers:
 [materialization architecture](materialization-architecture.md#open-decisions) Decision 2 (§5, D7), and
-[build runner](build-runner.md#9-open-decisions) Decisions 1 to 6 (§7, §8, D13). dlt's own answers to
+[build runner](build-runner.md#9-open-decisions) Decisions 1 to 6 (§7, §8, D13), and [external
+pipelines §5](external-pipelines.md#5-where-a-child-runs)'s hosted realization. dlt's own answers to
 [external pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appendix F.
 
 ## Appendix A. Decisions
@@ -447,7 +448,7 @@ declaration rows ship with the first ingest release, as experimental.
 It has no `extract` block and no `sql`. v0 requires `sql` today (`api-doc.yaml:13697`), so it leaves `required`,
 which changes v0 clients' generated code.
 
-**v0, an exception to [its freeze](publisher-v1.md#what-10-promises)** (§11): `sql` optional, the new kind and `runner`, and the run options. Only a package that declares the experimental `#(pipeline) dlt=`
+**v0, an exception to [its freeze](publisher-v1.md#what-10-promises)** (§11): `sql` optional, the new kind, `runner` and `dlt` (plan entry and status row), and the run options. Only a package that declares the experimental `#(pipeline) dlt=`
 emits them, so a v0 client that rejects an unknown enum value meets one only from a package that opted in.
 
 **The instruction** carries the top-level `generation` and `reseed`
@@ -476,8 +477,8 @@ every row carries ([materialization architecture](materialization-architecture.m
 `serveVerdicts[].dlt.parked` in both. The v1 row keeps `extract`, the generational binding state (`state`,
 `generation`, `manifestGeneration`): on a status row `extract` means that state, while on the plan entry, instruction
 and manifest entry it means the `#(extract)` build spec, which an ingest lacks. v0's `/api/v0/status` keeps an
-`extracts[]` row for an ingest with its required fields (`target`, `modelPath`, `address`, `state`,
-`physicalTableName`, `generation`, `manifestGeneration`), `runner: "dlt"` and a `dlt` block, without `parked`. Before
+`extracts[]` row for an ingest with `target`, `modelPath`, `address` and `state` (required), `physicalTableName` and
+`generation` while bound, `manifestGeneration`, `runner: "dlt"` and a `dlt` block, without `parked`. Before
 its first build its state is `awaiting_build`. A parked row-drop adds `{wouldDrop, headRows, allowance}`. When it is next
 due and why a refresh was skipped are every table's ([freshness §3.3](freshness.md#33-triggers-windows-or-a-schedule-never-both)).
 

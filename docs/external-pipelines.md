@@ -105,11 +105,12 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
   - **The relay:** Publisher runs it as the child, writes the request to its stdin, closes it, reads its stdout, and
     sets each secret in its environment.
   - **The supervisor:** the relay reaches a supervisor in the child's container over a socket the two containers
-    share, sending the named secrets in one frame ahead of the request. The supervisor starts the child with those
-    secrets in its environment and the request on its stdin.
+    share, sending the named secrets in one frame ahead of the request. The supervisor accepts only the names the
+    request lists, and starts the child with those secrets in its environment and the request on its stdin.
   - **Cancel:** the relay passes the signal on as a versioned cancel frame, after which the supervisor signals the
-    child and its `cancelled` comes back. EOF from the relay means only that the relay is gone: the supervisor kills
-    every process in the container before it closes the socket.
+    child and its `finished` with `outcome: "cancelled"` comes back. EOF from the relay means only that the relay is
+    gone: the supervisor kills and reaps every process in the container before it closes the socket, and Publisher
+    takes the relay's exit as the child's end only on exit 0.
 
   §2's "no socket" then covers the channel between Publisher and what it starts, and the socket is between two host
   processes. Publisher ships both halves: the relay in its image, the supervisor in the kind's variant.
