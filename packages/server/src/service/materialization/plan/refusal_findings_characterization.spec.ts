@@ -24,6 +24,7 @@ import { Package } from "../../package";
 import { materializeRefusal } from "./materialize_plan";
 import { queryRefusal, viewRefusal } from "./persisted_view";
 import { refusalFinding } from "./refusal";
+import { rollupReadsGivenRefusal } from "./rollup_plan";
 
 const ROWS = `duckdb.sql("select * from (values (1,'east','A',10.0),(2,'west','B',20.0)) as t(id, region, category, amount)")`;
 
@@ -389,6 +390,35 @@ describe("one refusal projector, for each mechanism", () => {
          message: "m1",
          subject: "s.t",
          model: "m.malloy",
+      });
+   });
+
+   it("a rollup whose build reads a given: not built, keyed by its build source", () => {
+      expect(
+         refusalFinding(
+            rollupReadsGivenRefusal(
+               { baseSourceName: "baked", grainDimensions: ["category"] },
+               {
+                  sourceID: `baked__rollup__category@${URL}.preaggregate.malloy`,
+                  name: "baked__rollup__category",
+               },
+            ),
+            "m.malloy",
+         ),
+      ).toEqual({
+         route: "rollup",
+         outcome: "unservable",
+         code: "rollup-not-built",
+         message:
+            '#(rollup) rollup of source "baked" at (category) is not built, so its measures are served live: its rows read a given, and a table holds one value\'s rows.',
+         subject: "baked",
+         model: "m.malloy",
+         refused: {
+            sourceID: `baked__rollup__category@${URL}.preaggregate.malloy`,
+            name: "baked__rollup__category",
+            tier: "database",
+            reason: "reads_given",
+         },
       });
    });
 });

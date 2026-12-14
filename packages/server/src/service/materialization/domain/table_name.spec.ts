@@ -14,6 +14,8 @@ import {
    readableSegment,
    readableTableName,
    readableVersion,
+   queryNameOfBuildName,
+   resultOfBuildName,
    sourceLabel,
    type TableIdentity,
 } from "./table_name";
@@ -373,5 +375,36 @@ describe("tableNamesMeet", () => {
       expect(tableNamesMeet("DB.S.T", "S.T")).toBe(true);
       expect(tableNamesMeet("proj.ds.t", "other.t")).toBe(false);
       expect(tableNamesMeet("p1.ds.t", "p2.ds.t")).toBe(false);
+   });
+});
+
+describe("a persisted result's build source name", () => {
+   it("reads a view's and a query's author names, and nothing else", () => {
+      expect(resultOfBuildName("orders__by_day__view")).toEqual({
+         leg: "view",
+         sourceName: "orders",
+         viewName: "by_day",
+      });
+      expect(resultOfBuildName("q1__query")).toEqual({
+         leg: "query",
+         queryName: "q1",
+      });
+      expect(resultOfBuildName("orders")).toBeUndefined();
+      expect(queryNameOfBuildName("q1__query")).toBe("q1");
+      expect(queryNameOfBuildName("orders")).toBe("orders");
+   });
+
+   it("reads a name holding a line terminator, which a backquoted identifier may", () => {
+      for (const sep of ["\n", "\r", "\u2028", "\u2029"]) {
+         expect(resultOfBuildName(`a${sep}b__query`)).toEqual({
+            leg: "query",
+            queryName: `a${sep}b`,
+         });
+         expect(resultOfBuildName(`s${sep}t__v__view`)).toEqual({
+            leg: "view",
+            sourceName: `s${sep}t`,
+            viewName: "v",
+         });
+      }
    });
 });
