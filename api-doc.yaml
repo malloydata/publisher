@@ -17082,10 +17082,13 @@ components:
         `AT (VERSION => <base snapshot>)` at or below the cap on that
         snapshot's commit time), less `lookback=`, and reads
         through the origin's newest value; never from the echoed `watermark`,
-        which is informational; a
-        chained extract's delta likewise reads its upstream's rows at or past
-        that mark, less `lookback=`, and trusts no echoed upstream snapshot
-        for where to start. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
+        which is informational. A
+        chained extract, or one over a stored table, never extends its base:
+        an incremental instruction for it builds a full generation of the
+        same number instead (`<address>__g<generation>`, its entry with no
+        `base`), and the run logs why (reason `chained`), because a delta from
+        its own mark would miss an upstream row restated, deleted or landed
+        late below that mark. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
         a range replace deletes `<wm> IS NULL OR <wm> >= <start>` and inserts
         the same predicate's rows from the origin, and when the base's mark is
         NULL the delta is the whole origin and the entry carries no
@@ -17124,7 +17127,8 @@ components:
             build, a reseed, a changed address, or in `auto` mode the fallback
             from an incremental build that cannot extend its base. `incremental` commits the
             delta of an extract declared `refresh="incremental"` onto the base
-            generation's table as a new DuckLake snapshot.
+            generation's table as a new DuckLake snapshot; a chained extract, or
+            one over a stored table, is built `full` whichever is asked.
         base:
           type: object
           description: With `mode` `incremental`, the generation it extends. Refused (400) otherwise.

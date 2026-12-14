@@ -34,8 +34,8 @@ the full note for each change.
 Every change below shipped in 0.25.0 unless marked (0.25.1). Each row cites the pull request that
 made it. In 0.25.0: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479,
 #2480, #2482, #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504,
-#2505, #2506, #2507, #2528 and #2534. In the 0.25.1 patch: #2473, #2517, #2518, #2535, #2537, #2541, #2559, #2561, #2563 and
-#2565. Two rows
+#2505, #2506, #2507, #2528 and #2534. In the 0.25.1 patch: #2473, #2517, #2518, #2535, #2537, #2541, #2559, #2561, #2563, #2565 and
+#2566. Two rows
 were released before 0.25.0 and matter only when upgrading from an older release: #2428 (0.24.0,
 for an upgrade from 0.23.x) and #2472 (0.24.1, for an upgrade from 0.24.0). Until the release, the
 [Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
@@ -241,6 +241,7 @@ manifest a 0.24.x run wrote, or rebuild under 0.24.x.
 | --- | --- | --- | --- |
 | An extract whose origin cannot describe what its query reads (a missing table or column), with no generation bound at its address | Its declaring file failed to compile at the extract's own line: the load or publish failed (424), and every other extract in the package went unpublished with it | Refused alone: its readers compile against one stand-in column, `extract_refused` (listed among a reading source's fields in model info and `get_context` while the extract is refused; ignore it), and a reader that compiles against it answers 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`) with `<origin> could not describe <q>: <the warehouse's error>` (one that names a column of the extract fails its own compile first); the file's other extracts publish and serve. A definition that names one of that extract's columns still fails its file's compile, and the load, as on 0.24.x ([extracts.md](extracts.md)) | Nothing. Create the table, or fix the query, then reload the package; a published version, which a reload answers unchanged, ships the fix as a new version: bump `version` in its `publisher.json` and publish it |
 | A malformed `#(column)` note on an extract query's output field (`compare="bogus"`, a reserved value such as `compare="nocase"`, another key, or a note that does not parse) | Loaded: the note was not read, and nothing said so | **Stricter:** fails the load, as the same note on a dimension always did, with the `#(column)` check's code (`column-invalid`, `column-unknown-key`, `column-unparseable`) and wording, reported as the extract's declaration finding: `<file>:<line>: [column-invalid] #(extract) on <q>: …` | Write `compare="exact"`, the one value `compare=` accepts (`origin`, `nocase`, `noaccent`, `pad` and `icu.<locale>` are reserved and fail the load), or remove the note |
+| **(0.25.1)** A chained extract (one reading another extract of its package) or an extract over a stored source, declared `refresh="incremental"` | Each build after the first committed a delta from the extract's own mark: a row its upstream restated, deleted or received late below that mark, or an upstream reseed, never reached it, so it served wrong answers until rebuilt | **Builds differently:** every build writes a new full generation, in `auto` mode and when a host's instruction asks for `incremental` (built as a full generation of the same number, `<address>__g<generation>`, rather than refused). The run logs `Extract reads an upstream, so it builds a full generation`, reason `chained`. Each build reads its upstream's whole copy, which costs more, for correct answers (#2566) | A host always binds the returned entry, not the instruction's `physicalTableName`: this is the first case where a host gets back a table other than the one it instructed. In `auto` mode each build writes a new full table, and every generation of a loaded version is kept until the version is archived, as for any full extract, so a scheduled chained extract keeps one full copy per run: archive old versions to reclaim them. The next build replaces any rows an earlier delta got wrong |
 
 ### MySQL as an extract origin (#2290)
 
@@ -779,3 +780,7 @@ they run. No setting, route or field is added. See [inputs.md](inputs.md#4-the-b
     answered `500`). Handle it as a failure of that request, not to retry automatically or at once,
     and raise `packageLoad.timeoutMs` for a package that needs longer
     ([section 2](#http-statuses-and-request-shapes)).
+29. **(0.25.1) Find incremental extracts over another extract or a stored source**: each build is
+    now a full generation, so expect more read and write per build, and a host that sends an
+    `incremental` instruction for one gets back a full entry (`<address>__g<generation>`, no
+    `base`) ([section 1](#extracts-2494)).
