@@ -24,6 +24,7 @@
  * onto its source's own table.
  */
 
+import { buildTargetsOf } from "../../build_statement";
 import { parseSourceID } from "../../source_identity";
 import {
    boundInvocationReason,
@@ -907,7 +908,7 @@ async function compileOverStoredGroup(
       overlay.set(args.url.href, text);
       const compiled = await files.compile(args.url, overlay);
       const sources = plannedSources(
-         await compiled.runtime.getBuildTargets(compiled.model),
+         await buildTargetsOf(compiled.runtime, compiled.model),
       );
       const built = bases.map((base) => ({
          base,

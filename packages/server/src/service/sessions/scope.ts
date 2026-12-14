@@ -111,6 +111,11 @@ export function inMetadataLane<T>(
    );
 }
 
+/** `fn`, synchronously, with `patch` laid over the current scope. */
+export function withSessionScopeSync<T>(patch: SessionScope, fn: () => T): T {
+   return scopes.run({ ...scopes.getStore(), ...patch }, fn);
+}
+
 /**
  * `op` bounded by `ms`: at the deadline its scope's signal aborts, which makes
  * the session broker cancel a statement it is running on the database (and

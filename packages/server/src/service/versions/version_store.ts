@@ -12,6 +12,7 @@ import {
    assertSafePackageName,
    safeJoinUnderRoot,
 } from "../../path_safety";
+import { noteLoadFailure } from "../package_load_deadline";
 import { hashPackageTree } from "./package_content_hash";
 import { isSemver, versionDirName } from "./semver";
 import {
@@ -111,6 +112,9 @@ export class VersionStore {
             description: manifest.description,
          };
       } catch (err) {
+         // Before the cleanup's awaits: a cancel during them must not
+         // replace this failure (a failed clone, say) with the cancel.
+         noteLoadFailure(err);
          await removeQuietly(stagingPath);
          throw err;
       }

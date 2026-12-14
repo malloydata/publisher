@@ -22,6 +22,7 @@
  * It imports nothing from `service/model.ts`, so the load worker can run it.
  */
 
+import { buildTargetsOf } from "../../build_statement";
 import { parseSourceID } from "../../source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
@@ -649,7 +650,7 @@ async function companionBuilds<P>(
       const plan = planByName.get(source.name);
       return plan;
    };
-   let targets = await generated.runtime.getBuildTargets(generated.model);
+   let targets = await buildTargetsOf(generated.runtime, generated.model);
    if (readsGiven) {
       // A table would hold one given value's rows, served to every caller.
       for (const target of targets.connections.flatMap((c) => c.targets)) {
