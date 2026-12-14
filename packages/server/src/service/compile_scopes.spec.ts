@@ -100,6 +100,29 @@ describe("compile scopes (compileSource)", () => {
       ).toMatchObject([{ severity: "warn" }]);
    });
 
+   it("file: still binds the givens when it withholds the SQL: one with no value is an error", async () => {
+      await env.installPackage("empty", async (stagingPath) =>
+         writePackageFiles(stagingPath, { "data.txt": "nothing to model" }),
+      );
+      const { sql, problems } = await env.compileSource(
+         "empty",
+         "new.malloy",
+         [
+            "##! experimental { givens }",
+            "given: LIMIT_N :: number",
+            `source: s is duckdb.sql("select 1 as x")`,
+            "run: s -> { select: x; where: x < $LIMIT_N }",
+         ].join("\n"),
+         true,
+         undefined,
+         "file",
+      );
+      expect(sql).toBeUndefined();
+      expect(
+         problems.filter((p) => p.code === "compiler-given-no-value"),
+      ).toMatchObject([{ severity: "error" }]);
+   });
+
    // -- scope "file": the edit validator ----------------------------------
 
    it("file: validates an EDIT to an existing definition, which append cannot", async () => {

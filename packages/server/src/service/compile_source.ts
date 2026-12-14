@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { compileFacts } from "./compile_facts";
 import { compiledSQL } from "./query_execution";
 import type { CheckedRunnable } from "./governance/governed_runnable";
 import {
@@ -1670,9 +1671,17 @@ async function compileVirtualFile(
                  },
               ] as LogMessage[])
             : [];
-      if (includeSql && governed && hasRunnable) {
+      if (includeSql && hasRunnable && (governed || queryMaterializer)) {
          try {
-            sql = await compiledSQL(governed, { givens });
+            if (governed) {
+               sql = await compiledSQL(governed, { givens });
+            } else if (queryMaterializer) {
+               // The SQL is withheld, but its givens are still bound, as
+               // the SQL's compile would bind them: a given with no value
+               // fails the request, never only the query later. An
+               // inspection: no SQL leaves it.
+               await compileFacts(queryMaterializer, { givens });
+            }
          } catch (error) {
             // A bad caller given surfaces as a Malloy `runtime-given-*`
             // error: a 400, not a silently omitted `sql`. The prefix is

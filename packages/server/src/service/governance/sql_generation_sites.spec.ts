@@ -344,6 +344,23 @@ function erasing(typeNode: ts.TypeNode | undefined): boolean {
       return true;
    }
    const type = checker.getTypeFromTypeNode(typeNode);
+   // The same through an alias (`type Opaque = unknown`): decided on the
+   // resolved type, not its spelling.
+   if (
+      type.flags &
+      (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive)
+   ) {
+      return true;
+   }
+   if (
+      type.flags & ts.TypeFlags.Object &&
+      checker.getPropertiesOfType(type).length === 0 &&
+      type.getCallSignatures().length === 0 &&
+      type.getConstructSignatures().length === 0 &&
+      !checker.getIndexInfosOfType(type).length
+   ) {
+      return true;
+   }
    if ((type.flags & ts.TypeFlags.TypeParameter) === 0) return false;
    // A standard or library container's own parameter (`Map<K, V>.set`,
    // `Promise<T>`) keeps what it stores typed. Anything else's, our own
@@ -413,6 +430,68 @@ function erasedArgumentSites(): Record<string, number> {
       visit(sf);
    }
    return counts;
+}
+
+/**
+ * Each exported callable of `sf` (a function declaration, or an exported
+ * `const` holding an arrow or a function expression) that returns a
+ * parameter it took as erasing (see {@link erasing}): `name(param)`.
+ */
+function passThroughsIn(sf: ts.SourceFile): string[] {
+   const out: string[] = [];
+   const exported = (node: ts.Node) =>
+      ts.canHaveModifiers(node) &&
+      (ts.getModifiers(node) ?? []).some(
+         (m) => m.kind === ts.SyntaxKind.ExportKeyword,
+      );
+   const callables: { name: string; fn: ts.SignatureDeclaration }[] = [];
+   for (const statement of sf.statements) {
+      if (ts.isFunctionDeclaration(statement) && statement.name) {
+         if (exported(statement)) {
+            callables.push({ name: statement.name.text, fn: statement });
+         }
+      } else if (ts.isVariableStatement(statement) && exported(statement)) {
+         for (const d of statement.declarationList.declarations) {
+            if (
+               d.initializer &&
+               (ts.isArrowFunction(d.initializer) ||
+                  ts.isFunctionExpression(d.initializer))
+            ) {
+               callables.push({ name: d.name.getText(), fn: d.initializer });
+            }
+         }
+      }
+   }
+   for (const { name, fn } of callables) {
+      const returned = fn.type
+         ? checker.getTypeFromTypeNode(fn.type)
+         : undefined;
+      for (const param of fn.parameters) {
+         if (!erasing(param.type) || !ts.isIdentifier(param.name)) continue;
+         const paramName = param.name.text;
+         const paramType = checker.getTypeAtLocation(param);
+         const isParam = (node: ts.Node | undefined) =>
+            node !== undefined &&
+            ts.isIdentifier(node) &&
+            node.text === paramName;
+         let returnsIt =
+            returned !== undefined &&
+            (returned === paramType ||
+               (returned.isUnion() && returned.types.includes(paramType)));
+         const body = (fn as { body?: ts.Node }).body;
+         // An arrow's expression body is its return.
+         if (body && !ts.isBlock(body) && isParam(body)) returnsIt = true;
+         const visit = (node: ts.Node): void => {
+            if (ts.isReturnStatement(node) && isParam(node.expression)) {
+               returnsIt = true;
+            }
+            ts.forEachChild(node, visit);
+         };
+         if (body) visit(body);
+         if (returnsIt) out.push(`${rel(sf.fileName)} ${name}(${paramName})`);
+      }
+   }
+   return out;
 }
 
 /** The type text of each exported function's first parameter, by name. */
@@ -488,51 +567,11 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
       // The hand-off ratchet exempts a call into a SQL module, which holds
       // only while none of their exports returns a parameter it took as
       // unknown, any or a bare type parameter.
-      const passThrough: string[] = [];
-      for (const module of SQL_MODULES) {
-         const sf = files.find((f) => rel(f.fileName) === module)!;
-         for (const statement of sf.statements) {
-            if (
-               !ts.isFunctionDeclaration(statement) ||
-               !statement.name ||
-               !statement.modifiers?.some(
-                  (m) => m.kind === ts.SyntaxKind.ExportKeyword,
-               )
-            ) {
-               continue;
-            }
-            const returned = statement.type
-               ? checker.getTypeFromTypeNode(statement.type)
-               : undefined;
-            for (const param of statement.parameters) {
-               if (!erasing(param.type) || !ts.isIdentifier(param.name)) {
-                  continue;
-               }
-               const name = param.name.text;
-               const paramType = checker.getTypeAtLocation(param);
-               let returnsIt =
-                  returned !== undefined &&
-                  (returned === paramType ||
-                     (returned.isUnion() &&
-                        returned.types.includes(paramType)));
-               const visit = (node: ts.Node): void => {
-                  if (
-                     ts.isReturnStatement(node) &&
-                     node.expression &&
-                     ts.isIdentifier(node.expression) &&
-                     node.expression.text === name
-                  ) {
-                     returnsIt = true;
-                  }
-                  ts.forEachChild(node, visit);
-               };
-               if (statement.body) visit(statement.body);
-               if (returnsIt)
-                  passThrough.push(`${module} ${statement.name.text}(${name})`);
-            }
-         }
-      }
-      expect(passThrough).toEqual([]);
+      expect(
+         SQL_MODULES.flatMap((module) =>
+            passThroughsIn(files.find((f) => rel(f.fileName) === module)!),
+         ),
+      ).toEqual([]);
    });
 
    it("query_execution.ts runs only a CallerRunnable, and shows a CheckedRunnable's SQL", () => {
@@ -600,7 +639,7 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
       const callers = [...importersOf(CALLER_MODULE)]
          .filter(([, names]) =>
             names.some((n) =>
-               ["prepareAndRun", "preparedSQL", "compiledSQL"].includes(n),
+               ["prepareAndRun", "preparedSQL", "compiledSQL", "*"].includes(n),
             ),
          )
          .map(([file]) => file)
@@ -658,6 +697,11 @@ function indexed<T>(x: T, k: keyof T) { return x[k]; }
 export function generic(q: QueryMaterializer) { return indexed(q, "getSQL"); }
 class Box<T> { constructor(readonly value: T) {} read(k: keyof T) { return this.value[k]; } }
 export function boxed(q: QueryMaterializer) { return new Box(q); }
+type Opaque = unknown;
+function keep(x: Opaque) { return x; }
+export function aliased(q: QueryMaterializer) { return keep(q); }
+export const id = (x: unknown) => x;
+export const idBlock = function (x: unknown) { return x; };
 `;
 
 describe("K-1: the scan catches every bypass form", () => {
@@ -696,12 +740,21 @@ describe("K-1: the scan catches every bypass form", () => {
             [`${at}#reflect`]: 1,
             [`${at}#generic`]: 1,
             [`${at}#boxed`]: 1,
+            [`${at}#aliased`]: 1,
          });
          // A re-export with a .js specifier and a dynamic import both count.
          const probeImports = importsOf(files[0])
             .filter((i) => i.file === path.join(SRC, BUILD_MODULE))
             .map((i) => i.names.join(","));
          expect(probeImports).toEqual(["buildSQL", "*"]);
+         // An exported arrow or function expression is checked as a
+         // declaration is: returning an erasing parameter is a pass-through.
+         expect(passThroughsIn(files[0]).sort()).toEqual(
+            [
+               "service/zz_k1_probe.ts id(x)",
+               "service/zz_k1_probe.ts idBlock(x)",
+            ].sort(),
+         );
       } finally {
          ({ checker, files } = saved);
       }

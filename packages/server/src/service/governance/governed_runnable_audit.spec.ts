@@ -83,6 +83,26 @@ function declaredIn(
       : undefined;
 }
 
+/**
+ * The brand `type` carries, decided on the resolved type, so a local alias
+ * (`type B = BuildRunnable`) or an intersection is seen through: the name of
+ * the brand type that declares a `[BRAND]` member it has.
+ */
+function brandOf(type: ts.Type): string | undefined {
+   for (const prop of checker.getPropertiesOfType(type)) {
+      for (const decl of prop.declarations ?? []) {
+         if (srcRel(decl.getSourceFile().fileName) !== MODULE) continue;
+         for (let p: ts.Node | undefined = decl.parent; p; p = p.parent) {
+            if (ts.isTypeAliasDeclaration(p)) {
+               if (BRANDS.has(p.name.text)) return p.name.text;
+               break;
+            }
+         }
+      }
+   }
+   return undefined;
+}
+
 /** `Class.method` (or the function) enclosing `node`. */
 function enclosing(node: ts.Node): string {
    const names: string[] = [];
@@ -137,14 +157,8 @@ function scan(): { uses: Use[]; casts: string[] } {
             }
          }
          if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) {
-            let type = node.type;
-            while (ts.isParenthesizedTypeNode(type)) type = type.type;
-            if (ts.isTypeReferenceNode(type)) {
-               const name = declaredIn(
-                  checker.getSymbolAtLocation(type.typeName),
-                  MODULE,
-                  BRANDS,
-               );
+            {
+               const name = brandOf(checker.getTypeFromTypeNode(node.type));
                if (name) {
                   const line =
                      sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
@@ -359,6 +373,8 @@ describe("the audit catches every way around it", () => {
             `export const b = (q: unknown) => <BuildRunnable>q;`,
             `export function c(q: QueryMaterializer) { return mint(q); }`,
             `export const d = [mint];`,
+            `type Local = BuildRunnable;`,
+            `export const f = (q: unknown) => q as Local;`,
             `import { declaredBuild as declared } from "./build_statement";`,
             `export function e(q: QueryMaterializer) { return declared(q); }`,
          ].join("\n"),
@@ -371,6 +387,7 @@ describe("the audit catches every way around it", () => {
          expect(casts).toEqual([
             "service/zz_k1_audit_probe.ts:7 CallerRunnable",
             "service/zz_k1_audit_probe.ts:8 BuildRunnable",
+            "service/zz_k1_audit_probe.ts:12 BuildRunnable",
          ]);
          expect(declaredBuildUses()).toEqual([
             "service/zz_k1_audit_probe.ts e",
