@@ -75,7 +75,6 @@ import {
    type DeltaTarget,
    type ExtensionParent,
    type IncrementalLineage,
-   type LedgerParent,
    type IncrementalStep,
    type RecordedBoundary,
    type SqlRunner,
@@ -86,8 +85,8 @@ import {
    coordinateWithParent,
    ledgerParentOf,
    type ParentStep,
-   type UnprovenGeneration,
 } from "./incremental_upstream";
+import type { LedgerParent, UnprovenGeneration } from "../domain/incremental";
 import {
    INCREMENTAL_LATE_ROWS_CODE,
    INCREMENTAL_MERGE_KEY_NOT_UNIQUE_CODE,
@@ -681,7 +680,7 @@ function recordedAdvancedBy(
  * for a delta or a rebuild; the recorded one, for a refresh that applied
  * nothing. Reported on the ledger entry (`advancedBy`).
  */
-export function advancedByOf(
+function advancedByOf(
    context: IncrementalRunContext,
    lineage: IncrementalLineage,
    did: "delta" | "full" | "none" | undefined,
@@ -1319,7 +1318,7 @@ async function reportLateRows(params: {
  * The manifest entry's `lateRows` field: what the late-row check found below
  * this run's delta, or nothing when it found nothing or did not run.
  */
-export function lateRowsFields(
+function lateRowsFields(
    lateRows: LateRows | undefined,
 ): { lateRows: LateRows } | Record<never, never> {
    return lateRows ? { lateRows } : {};
@@ -1333,7 +1332,7 @@ export function lateRowsFields(
  * a planned delta that fails is not counted and the delta:seed ratio does not
  * read high exactly when the feature is failing.
  */
-export function reportIncrementalStep(params: {
+function reportIncrementalStep(params: {
    step: Extract<IncrementalStep, { mode: "seed" | "skip" }>;
    sourceName: string;
    packageName: string;

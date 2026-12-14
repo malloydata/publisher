@@ -101,7 +101,7 @@ import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
 import { declaredFreshnessIndex } from "./run/freshness_stamp";
 import { newestVersions, scopeOf } from "./run/schedule_eligibility";
 import type { KeptTable } from "./domain/types";
-import { type UnprovenGeneration } from "./run/incremental_upstream";
+import { type UnprovenGeneration } from "./domain/incremental";
 import { splitManifestEntries } from "./run/manifest_loader";
 import { isRollupOrigin } from "./domain/table_plans";
 import type {

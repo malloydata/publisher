@@ -104,7 +104,7 @@ import {
    type LateRows,
    type MergeKeyNotUnique,
 } from "./domain/types";
-import type { LedgerParent } from "./run/incremental_apply";
+import type { LedgerParent } from "./domain/incremental";
 import {
    boundParentReads,
    incrementalEntriesOf,

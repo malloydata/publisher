@@ -443,7 +443,7 @@ const incrementalStepCounter = lazyCounter(
    "publisher_materialization_incremental_step_total",
    'Refreshes of a source declared refresh="incremental". Labels: step ' +
       "('delta'|'seed'|'skip'), reason ('none' on a delta; for seed/skip a " +
-      "bounded reason code, IncrementalStepReasonCode). A 'seed' is a full rebuild the delta path " +
+      "bounded reason code, IncrementalStepReason). A 'seed' is a full rebuild the delta path " +
       "declined, so a rising seed rate means the feature is not engaging — and " +
       "the reason label says why without a log dive.",
 );

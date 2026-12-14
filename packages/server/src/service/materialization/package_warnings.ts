@@ -45,7 +45,7 @@ import {
    type IncrementalCheck,
    type IncrementalCheckFinding,
 } from "./domain/incremental";
-import type { UnprovenGeneration } from "./run/incremental_upstream";
+import type { UnprovenGeneration } from "./domain/incremental";
 import {
    isPersistedQuerySourceID,
    isRollupOrigin,
