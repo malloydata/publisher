@@ -289,7 +289,10 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "nothing_to_do": "there was nothing to do",
                      "blocked": "it was blocked and needs a person",
                      "needs_person": "incomplete: a question needs a person",
-                     "golden_read": "an agent of the run read a held-out golden",
+                     # What the audit can know: a call named the place (paid run 9, item 10: the app said
+                     # an agent read a golden when a command had only named the sealed folder). What it found
+                     # in a run is on the step's own row (`why`).
+                     "golden_read": "the golden audit found a call that names a place a held-out golden is kept",
                      "golden_audit_skipped": "no transcript to audit, so nobody checked the held-out goldens"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
 # The reasons that end a run normally, never a stop: a latency run whose

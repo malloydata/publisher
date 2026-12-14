@@ -302,7 +302,7 @@ source: candidate_status is candidate_as_stored extend {
       pick 'a trigger asked for a written reason and nobody was there to write it' when orr.outcome_reason = 'needs_reason'
       pick 'a measurement it was decided on was not valid' when orr.outcome_reason = 'check_invalid'
       pick 'the acceptance check could not read its runs' when orr.outcome_reason = 'cannot_check'
-      pick 'not measured: an agent of the run read a held-out golden' when orr.outcome_reason = 'golden_read'
+      pick 'not measured: the golden audit found a call that names a place a held-out golden is kept' when orr.outcome_reason = 'golden_read'
       pick 'nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml' when orr.outcome_reason = 'reruns_not_served'
       pick 'search could not judge a question on both sides' when orr.outcome_reason = 'every_item_judged'
       pick 'search did not get better for the questions it was aimed at' when orr.outcome_reason = 'aimed_items_improve'
@@ -391,7 +391,7 @@ source: candidate_status is candidate_as_stored extend {
       pick 'there was nothing to do' when w.stop_reason = 'nothing_to_do'
       pick 'it was blocked and needs a person' when w.stop_reason = 'blocked'
       pick 'incomplete: a question needs a person' when w.stop_reason = 'needs_person'
-      pick 'an agent of the run read a held-out golden' when w.stop_reason = 'golden_read'
+      pick 'the golden audit found a call that names a place a held-out golden is kept' when w.stop_reason = 'golden_read'
       pick 'no transcript to audit, so nobody checked the held-out goldens' when w.stop_reason = 'golden_audit_skipped'
       else replace(w.stop_reason, '_', ' ')
     #(doc) Its status in words (record.STATUS_LABEL).

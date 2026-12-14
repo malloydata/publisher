@@ -19,6 +19,8 @@ source: step_rows is step -> {
     label is max(label) { where: label != '' }
     voids is count() { where: event = 'voided' }
     void_why is max(why) { where: event = 'voided' and why != '' }
+    // What the end said beside its reason code: for a run the golden audit voided, the call it found.
+    end_why is max(why) { where: event = 'ended' and why != '' }
 } extend {
   #(doc) A command's step (R exec, R measure, ...), not a workflow step.
   dimension: command is commands > 0
@@ -129,7 +131,7 @@ source: steps is step_status0 extend {
       pick 'there was nothing to do' when reason = 'nothing_to_do'
       pick 'it was blocked and needs a person' when reason = 'blocked'
       pick 'incomplete: a question needs a person' when reason = 'needs_person'
-      pick 'an agent of the run read a held-out golden' when reason = 'golden_read'
+      pick 'the golden audit found a call that names a place a held-out golden is kept' when reason = 'golden_read'
       pick 'no transcript to audit, so nobody checked the held-out goldens' when reason = 'golden_audit_skipped'
       else replace(reason, '_', ' ')
 }

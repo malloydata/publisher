@@ -272,7 +272,7 @@ REASONS: dict[str, tuple[str, str]] = {
     "needs_reason": ("undecided", "a trigger asked for a written reason and nobody was there to write it"),
     "check_invalid": ("undecided", "a measurement it was decided on was not valid"),
     "cannot_check": ("undecided", "the acceptance check could not read its runs"),
-    "golden_read": ("undecided", "not measured: an agent of the run read a held-out golden"),
+    "golden_read": ("undecided", "not measured: the golden audit found a call that names a place a held-out golden is kept"),
     "reruns_not_served": ("undecided", "nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml"),
     # quality, the free search check: the search rule's conditions (boxes/decide.py SEARCH_RULE)
     "every_item_judged": ("undecided", "search could not judge a question on both sides"),

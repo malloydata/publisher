@@ -363,7 +363,7 @@
   },
   "golden_read": {
    "result": "undecided",
-   "words": "not measured: an agent of the run read a held-out golden"
+   "words": "not measured: the golden audit found a call that names a place a held-out golden is kept"
   },
   "keep_rule_held": {
    "result": "kept",

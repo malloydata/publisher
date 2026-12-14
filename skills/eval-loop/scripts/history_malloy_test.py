@@ -134,6 +134,26 @@ def voided_try(d: pathlib.Path) -> None:
                                                "run_id": f"q-{wf}-{n}{sd}"} for n in (1, 2, 3) for sd in "ab"])
 
 
+AUDIT_FOUND = ("a Bash call of the conductor named the sealed held-out goldens (held-out/) "
+               "(agent-1.jsonl line 262, call toolu_1)")
+
+
+def void_run(d: pathlib.Path) -> None:
+    """three_checks, as an improve run the golden audit voided: its step ended stopped, golden_read, with what
+    the audit found on the step's row (paid run 9: R end now stores it)."""
+    wf = "t_2612100000"
+    history_model_test.three_checks(d)
+    history_model_test.write(d, "check_run", [{"workflow_run_id": wf, "check_n": n, "side": sd, "position": 0,
+                                               "run_id": f"q-{wf}-{n}{sd}"} for n in (1, 2, 3) for sd in "ab"])
+    history_model_test.write(d, "workflow", [{"workflow_run_id": wf, "origin": "local",
+                                              "started_at": "2026-12-10T00:00:00+00:00"}])
+    step = {"workflow_run_id": wf, "seq": 1, "task": "improve-quality", "kind": "improve_quality", "command": False}
+    history_model_test.write(d, "step", [
+        {**step, "event": "started", "at": "2026-12-10T00:00:00+00:00"},
+        {**step, "event": "ended", "at": "2026-12-10T06:00:00+00:00", "status": "stopped", "reason": "golden_read",
+         "why": AUDIT_FOUND}])
+
+
 TMP: pathlib.Path
 SERVER: history_server.Served | None = None
 WF = ""
@@ -717,7 +737,17 @@ def page_more(d: pathlib.Path) -> None:
         {"finding_id": "fd-stale", "workflow_run_id": "w1", "instrument": "answer", "measurement_id": ms["r_a"],
          "code": "STALE-ROUTES", "owner": "dataset", "failure_group": "X13", "cause": "stale routes", "items": 1,
          "qids": "q4", "items_json": json.dumps([{"qid": "q4", "why": "route 1 fails"}]),
-         "at": "2026-12-11T01:30:00+00:00"}])
+         "at": "2026-12-11T01:30:00+00:00"},
+        # Two more findings of the answer instrument, as R check stores them: a flip and an unstable question.
+        # Neither is a stale route (paid run 9, item 8: the run's page listed five of these as stale routes).
+        {"finding_id": "fd-flip", "workflow_run_id": "w1", "instrument": "answer", "measurement_id": ms["r_a"],
+         "code": "flip", "owner": "model", "cause": "answerer_slip", "items": 1, "qids": "q4",
+         "items_json": json.dumps([{"qid": "q4", "run_a": "r_a", "run_b": "r_b"}]),
+         "at": "2026-12-11T01:40:00+00:00"},
+        {"finding_id": "fd-unstable", "workflow_run_id": "w1", "instrument": "answer", "measurement_id": ms["r_a"],
+         "code": "UNSTABLE-UNSORTED", "owner": "model", "cause": "unstable, and the script could not tell",
+         "items": 1, "qids": "q4", "items_json": json.dumps([{"qid": "q4", "half": "unknown"}]),
+         "at": "2026-12-11T01:41:00+00:00"}])
     why = f"{compare_rules.AWAITING_SIGNOFF} (aaaa then, bbbb now)"
     w(d, "decision", [{"decision_id": "d-c1", "candidate_id": "w1_c1", "workflow_run_id": "w1", "instrument": "answer",
                        "round": 1, "result": "kept", "comparison_id": "cp-1", "at": "2026-12-11T05:00:00+00:00"}])
@@ -853,7 +883,7 @@ def guides(d: pathlib.Path) -> None:
     history_model_test.write_confirms(d)
 
 
-FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,), "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,),
+FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,), "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,), "void_run": (void_run,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
             "split": (record_test.retrieval_split,), "latency": (latency_run,), "latency_band": (latency_band,),
             "latency_kept3": (latency_kept_unreplayed,), "latency_last": (latency_rejected_last,),
@@ -1260,6 +1290,27 @@ class PageMore(Served):
         # One the model does not list stays a field, said with a capital like the other kinds.
         self.assertEqual(got["field:customers:made_up"], ("field", "Field", "customers", "made_up"))
 
+    def test_a_run_the_audit_voided_says_what_the_audit_found(self):
+        # Paid run 9, item 10: the app said an agent read a held-out golden. The audit found a call that named
+        # the sealed folder, and the run's page now says that, with the call the end stored.
+        (run,) = self.run_view("void_run", "workflows", "run_row", "workflow_run_id = 't_2612100000'", "t")
+        (kind,) = run["kinds"]
+        self.assertEqual((kind["kind"], kind["status"], kind["reason"]), ("improve_quality", "stopped", "golden_read"))
+        self.assertEqual(kind["reason_label"], record.STEP_REASON_LABEL["golden_read"])
+        self.assertEqual(kind["reason_label"], "the golden audit found a call that names a place a held-out golden "
+                                               "is kept")
+        self.assertEqual(kind["reason_why"], AUDIT_FOUND)
+
+    def test_each_check_s_questions_right_on_every_try_beside_the_average(self):
+        # Paid run 9, item 9: the app said 75.5 of 88 (the average of two tries) and the loop 74 (right on
+        # every try), and nothing said which is which. three_checks: the baseline got q1 and q2 right on try a
+        # and q1 on try b, so one question of four is right on every try, and the average is 1.5.
+        got = {r["check_n"]: (r["right_every_try"], r["questions"])
+               for r in self.run_view("void_run", "check_every_try", "by_check", "", "t")}
+        self.assertEqual(got, {1: (1, 4), 2: (3, 4), 3: (1, 4)})
+        (first,) = [r for r in self.run_view("void_run", "quality_history", "over_time", "", "t") if r["check_n"] == 1]
+        self.assertEqual(first["right_avg"], 1.5)
+
     def test_the_findings_made_without_a_score_of_the_target_and_of_one_run(self):
         every = self.run_view("page_more", "model_findings", "every", "", "t")
         self.assertEqual([(r["finding_id"], r["instrument"], r["failure_group"], r["run_id"], r["model_version"])
@@ -1271,6 +1322,9 @@ class PageMore(Served):
                          [("fd-read", "AMBIGUOUS", "model"), ("fd-stale", "STALE-ROUTES", "dataset")])
         self.assertEqual(json.loads(mine[1]["items_json"])[0]["why"], "route 1 fails")
         self.assertEqual(self.run_view("page_more", "run_model_findings", "in_run", "workflow_run_id = 'w9'", "t"), [])
+        # The fixture holds a flip and an unstable finding of the answer instrument too: only a stale route is
+        # a route a script found stale.
+        self.assertEqual({r["code"] for r in every}, {"STALE-ROUTES", "AMBIGUOUS"})
 
     def test_a_question_set_aside_to_await_sign_off_comes_with_its_golden_s_repair_note(self):
         from boxes import compare_rules

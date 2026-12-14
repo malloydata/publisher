@@ -414,9 +414,11 @@ source: run_subject is measurement -> {
   group_by: workflow_run_id, subject_id
 }
 
-#(doc) What was found without scoring an answer's value. An agent's read of the model before any answer run (instrument `model_reader`): two definitions or two descriptions of one thing, a default that is not stated, a wrong route left reachable, a description that teaches something that fails. And what a script flagged from an answer run's record alone (instrument `answer`): routes of a golden that are stale on that model version. Each has its failure group (`failure_group`, diagnose_rules.FAILURE_GROUPS), who owns the fix, the fields it names (`need`) and, in `items_json`, what a script checked of the agent's claim.
+#(doc) What was found without scoring an answer's value. An agent's read of the model before any answer run (instrument `model_reader`): two definitions or two descriptions of one thing, a default that is not stated, a wrong route left reachable, a description that teaches something that fails. And what a script flagged from an answer run's record alone (instrument `answer`, code `STALE-ROUTES`, diagnose_answer.CAUSES): routes of a golden that are stale on that model version. No other finding of an answer run is here: a flip or an unstable question is not a stale route. Each has its failure group (`failure_group`, diagnose_rules.FAILURE_GROUPS), who owns the fix, the fields it names (`need`) and, in `items_json`, what a script checked of the agent's claim.
 source: model_findings is finding extend {
-  where: instrument = 'model_reader' | 'answer'
+  // Of an answer run's findings only the stale routes: a flip and an unstable question are findings of the
+  // answer instrument too, with pages of their own, and neither says a route is stale.
+  where: instrument = 'model_reader' or (instrument = 'answer' and code = 'STALE-ROUTES')
   primary_key: finding_id
   join_one: s is subject on s.subject_id = subject_id
   join_one: m is measurement on m.measurement_id = measurement_id

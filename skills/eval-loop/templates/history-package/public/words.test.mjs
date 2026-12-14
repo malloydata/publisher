@@ -1384,6 +1384,13 @@ test('the headline is first → latest, each the average of its tries, with the 
   // One try: no tries line. One measurement: "at the only measurement". No holdout: no holdout line.
   const one = [q({ right_avg: 81, right_tries: '81', holdout_answers: 0 })]
   assert.equal(qualityTriesLine(one), null)
+  // Paid run 9, item 9: the app said 75.5 of 88 and the loop said 74 of 88, and nothing said which is which.
+  const { everyTryLine } = await import('./words.js')
+  const at = { workflow_run_id: 'w9', check_n: 1, right_tries: '77,74', right_avg: 75.5, answers: 88, started_at: '2026-12-14T15:08:00Z', is_first: true, is_latest: true }
+  const every = [{ workflow_run_id: 'w9', check_n: 1, questions: 88, right_every_try: 74 }, { workflow_run_id: 'w8', check_n: 1, questions: 88, right_every_try: 80 }]
+  assert.equal(everyTryLine([at], every), 'Right on every try: 74 of 88. The loop’s own commands print this count; the headline is the average of the tries, so a question right on one try of two counts a half there.')
+  assert.equal(everyTryLine([{ ...at, right_tries: '77' }], every), null)   // one try: the two numbers are the same
+  assert.equal(everyTryLine([at], []), null)                                // no count stored for its check
   assert.equal(qualityHeadWords(one).only, true)
   assert.equal(splitLine(one, 'holdout'), null)
   assert.equal(splitLine(one, 'working'), 'Working questions: 54 of 63')

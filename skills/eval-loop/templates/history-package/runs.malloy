@@ -17,7 +17,7 @@ import "questions.malloy"
 
 #(doc) Each step with the place of its status among a kind's outcomes (5 stopped, 4 lost, 3 running, 2 skipped, 1 anything else), and its place among the kind's workflow steps, or its commands, newest first.
 source: kind_step_rows is steps -> {
-  group_by: workflow_run_id, target, kind, kind_label, seq, command, status, reason,
+  group_by: workflow_run_id, target, kind, kind_label, seq, command, status, reason, end_why,
     has_reason is (reason ?? '') != ''
   calculate:
     newest is row_number() { partition_by: workflow_run_id, kind, command; order_by: seq desc }
@@ -39,6 +39,8 @@ source: kind_status is kind_step_rows -> {
     worst_rank is max(rank)
     workflow_reason is max(pick reason when (status = 'stopped' | 'lost' | 'skipped') and reason != '' else null) {
       where: not command and newest = 1 }
+    workflow_why is max(pick end_why when (status = 'stopped' | 'lost' | 'skipped') else null) {
+      where: not command and newest = 1 }
     last_command_status is max(status) { where: command and newest = 1 }
     last_command_reason is max(reason) { where: command and reason != '' and newest_reasoned = 1 }
 } extend {
@@ -50,6 +52,8 @@ source: kind_status is kind_step_rows -> {
     status is pick 'stopped' when (workflow_rank ?? worst_rank) = 5 pick 'lost' when (workflow_rank ?? worst_rank) = 4
       pick 'running' when (workflow_rank ?? worst_rank) = 3 pick 'skipped' when (workflow_rank ?? worst_rank) = 2
       else 'done'
+    #(doc) What its last workflow step's end said beside the reason: for a run the golden audit voided, the call it found (the tool, the place it named, the transcript's file and line). Null when the end stored none.
+    reason_why is workflow_why
     #(doc) Why it stopped, was lost or was skipped, as a code.
     reason is workflow_reason ?? (
       pick last_command_reason when (status = 'stopped' | 'lost') and last_command_status = 'stopped' else null)
@@ -74,7 +78,7 @@ source: kind_status is kind_step_rows -> {
       pick 'there was nothing to do' when reason = 'nothing_to_do'
       pick 'it was blocked and needs a person' when reason = 'blocked'
       pick 'incomplete: a question needs a person' when reason = 'needs_person'
-      pick 'an agent of the run read a held-out golden' when reason = 'golden_read'
+      pick 'the golden audit found a call that names a place a held-out golden is kept' when reason = 'golden_read'
       pick 'no transcript to audit, so nobody checked the held-out goldens' when reason = 'golden_audit_skipped'
       else replace(reason, '_', ' ')
 }
@@ -322,7 +326,7 @@ source: candidate_event_words is candidate_event extend {
       pick 'a trigger asked for a written reason and nobody was there to write it' when reason = 'needs_reason'
       pick 'a measurement it was decided on was not valid' when reason = 'check_invalid'
       pick 'the acceptance check could not read its runs' when reason = 'cannot_check'
-      pick 'not measured: an agent of the run read a held-out golden' when reason = 'golden_read'
+      pick 'not measured: the golden audit found a call that names a place a held-out golden is kept' when reason = 'golden_read'
       pick 'nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml' when reason = 'reruns_not_served'
       pick 'search could not judge a question on both sides' when reason = 'every_item_judged'
       pick 'search did not get better for the questions it was aimed at' when reason = 'aimed_items_improve'
@@ -546,7 +550,7 @@ source: workflows is workflow extend {
       facts.options_faster, facts.options_over_budget
     nest: kinds is {
       group_by: kind_status.kind, kind_status.kind_label, kind_status.status, kind_status.status_label,
-        kind_status.reason, kind_status.reason_label
+        kind_status.reason, kind_status.reason_label, kind_status.reason_why
     }
     nest: candidates is {
       group_by: candidates.candidate_id, candidates.kind, candidates.status, candidates.option_id,

@@ -18,7 +18,7 @@ export const resultOf = (status) => (KEPT_STATUSES.includes(status) ? 'kept' : [
 export const droppedSlower = (c) => c?.status === 'dropped' && c.reason === 'slower'
 /** A latency change dropped because an answer changed or a query failed with its tables. */
 export const droppedAnswers = (c) => c?.status === 'dropped' && ['rows_changed', 'query_failed'].includes(c.reason)
-/** A change left undecided because an agent of its run read a held-out golden: not measured. */
+/** A change left undecided because the golden audit found a call that names a place a held-out golden is kept: not measured. */
 export const voided = (c) => c?.status === 'undecided' && c.reason === 'golden_read'
 /** A result in words ("tried, not kept"), and a reason code in words. */
 export const resultWords = (result) => RULES?.outcomes?.[result] ?? result
@@ -1641,7 +1641,7 @@ const outOf = (c) => `of ${c.out_of}${isTrue(c.screened_on_focus) ? ' focus ques
  */
 export function qualitySentence(c, what = null) {
   if (!c) return null
-  if (voided(c)) return 'Not counted: its run was voided, because an agent read a held-out golden.'
+  if (voided(c)) return 'Not counted: its run was voided, because the golden audit found a call that names a place a held-out golden is kept.'
   if (c.base_a == null || c.cand_a == null || !c.out_of) return 'Not measured yet.'
   const moved = `from ${triesRange(c.base_a, c.base_b)} to ${triesRange(c.cand_a, c.cand_b)} ${outOf(c)}`
   if (KEPT_STATUSES.includes(c.status)) return `${cap1(what || 'This candidate')} took answers right ${moved}.`
@@ -2822,6 +2822,19 @@ export function qualityTriesLine(points) {
   const at = (t, when) => (t.length > 1 ? `${and(t)} ${when}` : `${t[0] ?? 'one try'} ${when}`)
   const same = a.length === b.length && a.length > 1
   return `${same ? `${cap1(numberWord(a.length))} tries each` : 'Each is the average of its tries'}: ${at(a, 'at first')}, ${at(b, 'at the latest')}.`
+}
+/**
+ * Which number is which, under the quality headline: "Right on every try: 74 of 88. The loop’s own commands print this
+ * count; the headline is the average of the tries." `points` are quality_history over_time rows and `rows`
+ * check_every_try by_check rows. Said only for a latest measurement of more than one try whose check has the count:
+ * with one try the two numbers are the same.
+ */
+export function everyTryLine(points, rows) {
+  const f = firstAndLatest(points)
+  if (!f || triesOf(f.latest.right_tries).length < 2) return null
+  const mine = (Array.isArray(rows) ? rows : []).find((r) => r.workflow_run_id === f.latest.workflow_run_id && Number(r.check_n) === Number(f.latest.check_n))
+  if (!mine || mine.right_every_try == null || !Number(mine.questions)) return null
+  return `Right on every try: ${Number(mine.right_every_try)} of ${Number(mine.questions)}. The loop’s own commands print this count; the headline is the average of the tries, so a question right on one try of two counts a half there.`
 }
 /**
  * One split's line under the headline, first → latest: "Working questions: 54 → 61.5 of 63". Null when the split has

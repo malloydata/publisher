@@ -49,7 +49,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, storyLines, examplesLine, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown, ringPhases, phaseOf, stepsWords,
-  avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
+  avgText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, everyTryLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
   measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, averageOfTries, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
@@ -160,6 +160,8 @@ const Q = {
   // Before and after, defined once (history.malloy): the first and latest full measurement of the model people use,
   // every one between them, the changes that were not kept, and the kept changes a chart marks.
   qualityHistory: `run: quality_history -> over_time + { where: target = ${S.lit(TARGET)}; limit: 5000 }`,
+  // Each check's questions right on every try: the count the loop's commands print, beside the average the headline is.
+  everyTry: all('check_every_try', 'by_check'),
   qualityNotKept: `run: quality_history -> not_kept + { where: target = ${S.lit(TARGET)}; limit: 5000 }`,
   latencyHistory: `run: latency_history -> over_time + { where: target = ${S.lit(TARGET)}; limit: 5000 }`,
   latencyNotKept: `run: latency_history -> not_kept + { where: target = ${S.lit(TARGET)}; limit: 5000 }`,
@@ -745,10 +747,10 @@ function historyBlock(kind, { overview = false } = {}) {
   const quality = kind === 'quality'
   return block({
     kicker: quality ? 'Answers right' : 'Query time', key: `history-${kind}`, span: 12, period: false, allowEmpty: true, reserve: 380, headline: null,
-    queries: () => (quality ? [Q.qualityHistory, Q.qualityNotKept, Q.keptChanges, Q.setEvents, Q.candidates, Q.latencyHistory] : [Q.latencyHistory, Q.latencyNotKept, Q.keptChanges, Q.candidates, Q.qualityHistory]),
+    queries: () => (quality ? [Q.qualityHistory, Q.qualityNotKept, Q.keptChanges, Q.setEvents, Q.candidates, Q.latencyHistory, Q.everyTry] : [Q.latencyHistory, Q.latencyNotKept, Q.keptChanges, Q.candidates, Q.qualityHistory]),
     what: quality ? 'Before is the first full measurement in this record, after the latest, both of the model people use. A full measurement answers every question, twice (two tries); its number is the average of the tries. Working and holdout questions add up to every question. Each point opens its measurement; each marked line opens a change the loop kept. A change that was not kept is a hollow dot off the line.'
       : 'Before is the first replay of the workload in this record, after the latest, both of the model people use. The typical query and the slowest 5% count each query as often as people ran it. Each point opens its replay; each marked line opens a change the loop kept. A change that was not kept is a hollow dot off the line. The scale is logarithmic.',
-    draw: ([rows, notKept, markers, a, b, c], body) => {
+    draw: ([rows, notKept, markers, a, b, c, everyTry], body) => {
       const points = sortAt(rows)
       if (overview) kickerTo(body, kind)
       body.closest('.block').dataset.guide = `${kind}-section`
@@ -756,7 +758,7 @@ function historyBlock(kind, { overview = false } = {}) {
       const f = firstAndLatest(points)
       const w = quality ? qualityHeadWords(points) : latencyHeadWords(points)
       put(body, headSentence(kind, w, f.first, f.latest))
-      if (quality) put(body, [qualityScoreLine(points), qualityTriesLine(points), splitLine(points, 'working'), splitLine(points, 'holdout')].filter(Boolean).map((t) => h('p', { class: 'split-line', text: t })))
+      if (quality) put(body, [qualityScoreLine(points), qualityTriesLine(points), everyTryLine(points, everyTry), splitLine(points, 'working'), splitLine(points, 'holdout')].filter(Boolean).map((t) => h('p', { class: 'split-line', text: t })))
       else put(body, [slowestLine(points), points.length > 1 ? 'Both count each query as often as people ran it in a day.' : null].filter(Boolean).map((t) => h('p', { class: 'split-line', text: t })))
       const repairs = quality ? placeRepairs(points.map((p) => ({ at: p.started_at, workflow_run_id: p.workflow_run_id })), repairMarks(a)) : []
       if (points.length + arr(notKept).length > 1) put(body, historyChart(kind, points, { notKept: sortAt(notKept), markers: arr(markers), repairs }))
@@ -1097,7 +1099,7 @@ function latencyChangeCards() {
  * `qh` and `lh` are quality_history and latency_history over_time rows. A run is told by its kept change, else its
  * newest one.
  */
-function improveRuns(cands, kind, qh = [], lh = []) {
+function improveRuns(cands, kind, qh = [], lh = [], runs = []) {
   // `kind` is one kind, or a list of them for a page that lists every improve run (the Overview).
   const kinds = [].concat(kind)
   const by = new Map()
@@ -1107,12 +1109,16 @@ function improveRuns(cands, kind, qh = [], lh = []) {
     if (!had || (isKept(c) && !isKept(had)) || (isKept(c) === isKept(had) && t(c) > t(had))) by.set(c.workflow_run_id, c)
   }
   const list = [...by.values()].sort((x, y) => new Date(y.last_event_at) - new Date(x.last_event_at))
-  if (!list.length) return state('No improve run yet.')
+  // An improve run that tried no change is an improve run too (`runs`: the runs table's rows, each with its kinds):
+  // it is listed with why it stopped, never left out as "No improve run yet" while the Runs page lists it.
+  const none = noChangeRuns(runs, kinds, new Set(by.keys()))
+  const noChange = none.length ? h('ul', { class: 'rows runs-list' }, none.map(({ run, kind: k }) => h('li', {}, h('span', {}, link('run', run.workflow_run_id, runName(run.workflow_run_id)), ': tried no change.'), status(k.status, stopWords(k))))) : null
+  if (!list.length) return noChange || state('No improve run yet.')
   const say = (c) => cap(runChange(c.kind === 'quality' ? qh : lh, c.workflow_run_id, c.kind) || 'not measured on every question')
   // Each run links to its page, and to the change it kept (or its newest try), so the walk Overview → run → kept
   // change is one click each.
   const change = (c) => [isKept(c) ? ' Kept ' : ' Tried ', link('candidate', c.candidate_id, c.title || candidateName(c.candidate_id)), isKept(c) ? '.' : waiting.has(c.candidate_id) ? ', waiting for its answer check.' : ', not kept.']
-  return h('ul', { class: 'rows runs-list' }, list.map((c) => h('li', {}, h('span', { title: c.kind === 'quality' ? runTries(qh, c.workflow_run_id) : null }, link('run', c.workflow_run_id, runName(c.workflow_run_id)), `: ${say(c)}.`, ...change(c)), status(statusOf(c), candidateStatus(c)))))
+  return [h('ul', { class: 'rows runs-list' }, list.map((c) => h('li', {}, h('span', { title: c.kind === 'quality' ? runTries(qh, c.workflow_run_id) : null }, link('run', c.workflow_run_id, runName(c.workflow_run_id)), `: ${say(c)}.`, ...change(c)), status(statusOf(c), candidateStatus(c))))), noChange]
 }
 /** The Overview's list of every improve run, quality and latency, newest first, each linking to its run and its kept change. */
 function runsBlock() {
@@ -1123,8 +1129,9 @@ function runsBlock() {
     draw: ([cands, qh, lh, runs], body) => {
       // Runs that tried no change, counted from the rows: said only when there are some (readthrough T-17).
       const tried = new Set(arr(cands).map((c) => c.workflow_run_id))
-      const others = arr(runs).filter((r) => r.workflow_run_id && !tried.has(r.workflow_run_id)).length
-      put(body, improveRuns(cands, ['quality', 'latency'], sortAt(qh), sortAt(lh)), h('p', { class: 'lead2__say' }, 'See ', link('runs', null, 'every run'), others ? `, including ${others === 1 ? 'one' : others} that only measured` : '', ', or ', link('candidates', null, 'every change'), '.'))
+      // Neither an improve run that tried a change nor one that tried none: it only measured.
+      const others = arr(runs).filter((r) => r.workflow_run_id && !tried.has(r.workflow_run_id)).length - noChangeRuns(runs, ['quality', 'latency'], tried).length
+      put(body, improveRuns(cands, ['quality', 'latency'], sortAt(qh), sortAt(lh), runs), h('p', { class: 'lead2__say' }, 'See ', link('runs', null, 'every run'), others > 0 ? `, including ${others === 1 ? 'one' : others} that only measured` : '', ', or ', link('candidates', null, 'every change'), '.'))
     },
   })
 }
@@ -1749,6 +1756,13 @@ const QUESTIONS = 'Every question and its right answer'
 const CANDIDATES = 'Every candidate'
 // Why a kind of work stopped, in words: "stopped: the logs could not be read".
 const stopWords = (k) => `${k.status === 'lost' ? 'no end was recorded' : k.status_label}${k.reason_label ? `: ${k.reason_label}` : ''}`
+/** The improve runs of `kinds` (quality, latency) among the runs table's rows that tried no change: [{ run, kind }], newest first. */
+function noChangeRuns(runs, kinds, tried) {
+  const want = [].concat(kinds).map((k) => `improve_${k}`)
+  return arr(runs).filter((r) => r.workflow_run_id && !tried.has(r.workflow_run_id))
+    .map((run) => ({ run, kind: arr(run.kinds).find((k) => want.includes(k.kind)) })).filter((x) => x.kind)
+    .sort((x, y) => new Date(y.run.started_at) - new Date(x.run.started_at))
+}
 function runsTable({ kicker, limit = null }) {
   return tableBlock({
     kicker, queries: () => [Q.runs, Q.runTotal, Q.qualityHistory, Q.latencyHistory, Q.searchRuns], open: { entity: 'run', key: 'workflow_run_id' }, sort: { key: 'started_at', desc: true },
@@ -2028,7 +2042,9 @@ function runStory(d, w, story) {
   const improved = arr(w.kinds).some((k) => String(k.kind).startsWith('improve_'))
   if (improved && !cands.length) out.push(h('li', {}, 'It was an improve run, and it ', b2('tried no candidate'), '. The timeline below shows how far it got.'))
   for (const k of arr(w.kinds).filter((x) => x.status === 'stopped' || x.status === 'lost' || (x.status === 'skipped' && x.reason_label))) {
-    out.push(h('li', {}, `${k.kind_label}: `, status(k.status, stopWords(k)), '.', k.status === 'lost' ? ' The run never said this workflow ended: its computer was lost or the run was cut off.' : k.reason_label ? '' : ' The run recorded no reason; its reply or pull request may say.'))
+    out.push(h('li', {}, `${k.kind_label}: `, status(k.status, stopWords(k)), '.', k.status === 'lost' ? ' The run never said this workflow ended: its computer was lost or the run was cut off.' : k.reason_label ? '' : ' The run recorded no reason; its reply or pull request may say.',
+      // What the end stored beside its reason, in the script's own words (quoted, so ?check=1 does not read it as the page's).
+      k.reason_why ? [' What it found: ', h('span', { 'data-code': '', text: `${k.reason_why}.` })] : null))
   }
   if (!out.length) out.push(h('li', { text: 'It recorded no measurement, no check and no candidate.' }))
   return out
