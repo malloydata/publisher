@@ -97,7 +97,9 @@ import {
    pinNothing,
    type Pinned,
    readsByAddress,
+   readsUnderCompilerKeys,
    type Snapshot,
+   underCompilerKeys,
 } from "./materialization/domain/binding";
 import type { BuildManifest } from "./materialization/domain/types";
 import {
@@ -509,8 +511,14 @@ interface RoutedRead {
    readonly effectiveBuildManifest: BuildManifest | undefined;
    readonly runManifest: BuildManifest | undefined;
    readonly keyedTable: Parameters<typeof readsByAddress>[1];
-   /** The binding store the run's manifest was filed from. */
-   readonly store: Pinned["store"];
+   /**
+    * The addresses a run over `effectiveBuildManifest` read, from the
+    * entries it recorded under `runManifest`: under the same filing.
+    */
+   readonly readsOf: (
+      read: ReadonlySet<string>,
+      runManifest: BuildManifest | undefined,
+   ) => ReadonlySet<string>;
 }
 
 /** A call of an extract's view target, as the run reads it. */
@@ -1433,10 +1441,15 @@ export class ModelServing {
                   : "no stored table answers its query",
          };
       }
+      // Filed in plan order, as a build upstream's compile always is: the
+      // build checks the tables it read against the ones it must read
+      // (storedAnswerProblem), and a key in conflict filed to neither would
+      // refuse a build that reads its own upstream's table.
       const routed = routedRead(
          answer,
          pinned,
          this.host.withoutPreaggregateEntries(pinnedManifest(pinned)),
+         "plan-order",
       );
       // Policy over data (K-1): a build has no caller, so governance fails
       // closed on anything caller-dependent, on the leg's own compile and
@@ -2465,10 +2478,20 @@ function refusingCoveringTable(
    return undefined;
 }
 
+/**
+ * How a routed run's manifest files compiler keys: `pinned` never across
+ * a key the pin resolves in conflict (a serving run, refused at such a
+ * key by assertNoKeyConflict); `plan-order` as every compile and build
+ * upstream always has, the first in plan order filling a shared key (a
+ * build compiled over stored tables, whose read set its build checks).
+ */
+type KeyFiling = "pinned" | "plan-order";
+
 function routedRead(
    answer: Answer,
    pinned: Pinned,
    withoutRollups: BuildManifest | undefined,
+   filing: KeyFiling = "pinned",
 ): RoutedRead {
    const runManifest = runManifestOf(answer, {
       pinned: pinnedManifest(pinned),
@@ -2481,15 +2504,21 @@ function routedRead(
          : undefined;
    const keyedTable =
       keyed && runManifest?.entries[keyed.tableId] ? keyed : undefined;
+   const keys = pinned.snapshot.compilerKeys;
    return {
       runManifest,
       keyedTable,
-      store: pinned.store,
+      readsOf:
+         filing === "pinned"
+            ? (read, m) => pinned.store.readsOf(read, m)
+            : (read, m) => readsUnderCompilerKeys(read, m, keys),
       // The relation map delivered through the filed manifest: each entry
-      // under the key Malloy files it under, never across a conflict, and
-      // the answer's own table under its key.
+      // under the key Malloy files it under (never across a conflict, for
+      // a serving run), and the answer's own table under its key.
       effectiveBuildManifest: manifestUnderCompilerKey(
-         pinned.store.file(runManifest),
+         filing === "pinned"
+            ? pinned.store.file(runManifest)
+            : underCompilerKeys(runManifest, keys),
          keyedTable,
       ),
    };
@@ -2519,7 +2548,7 @@ function lookingUp(
 
 /** The table addresses a routed run read, from the entries it recorded. */
 function readAddresses(read: RoutedRead, recorded: ReadonlySet<string>) {
-   return read.store.readsOf(
+   return read.readsOf(
       readsByAddress(recorded, read.keyedTable),
       read.runManifest,
    );

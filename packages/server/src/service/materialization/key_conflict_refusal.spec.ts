@@ -218,7 +218,10 @@ describe("same-SQL sources in conflict are refused", () => {
       const pinned = pin(
          makeSnapshot(
             [],
-            { a1: entry("t1"), a2: entry("t2") } as unknown as FreshnessManifest,
+            {
+               a1: entry("t1"),
+               a2: entry("t2"),
+            } as unknown as FreshnessManifest,
             KEYS,
          ),
          NOW,
@@ -240,5 +243,69 @@ describe("same-SQL sources in conflict are refused", () => {
          );
       expect(outcome).toBeInstanceOf(BadRequestError);
       expect((outcome as Error).message).toContain("min_amount");
+   });
+});
+
+describe("a build's route over stored tables files a key in conflict in plan order", () => {
+   it("reads its upstream's table through the shared key, and names it among its reads", async () => {
+      const found: unknown[] = [];
+      const runnable = {
+         getPreparedResult: async (opts: { buildManifest: BuildManifest }) => {
+            found.push(opts.buildManifest.entries.K);
+            return {
+               sql: "SELECT 1",
+               connectionName: "warehouse",
+               resultExplore: { allFields: [] },
+            };
+         },
+      };
+      // A leg that answers over the pinned manifest, keying no table of
+      // its own: its compile reaches the upstream through Malloy's key.
+      const leg = {
+         kind: "rollup",
+         applies: () => true,
+         attempt: async () => ({
+            runnable,
+            tablesRead: undefined,
+            shapeBindings: [],
+            virtualMap: undefined,
+            graftScope: undefined,
+         }),
+      };
+      const host = {
+         packageName: "p",
+         modelPath: "m.malloy",
+         compilationError: () => undefined,
+         modelMaterializer: () => ({ loadQuery: () => runnable }),
+         ensureSharedQueryModel: async () => {},
+         withoutPreaggregateEntries: (m: unknown) => m,
+         governor: {
+            governBuild: async (args: { runnable: unknown }) => args.runnable,
+         },
+      };
+      const pinned = pin(
+         makeSnapshot(
+            [],
+            {
+               a1: entry("t1"),
+               a2: entry("t2"),
+            } as unknown as FreshnessManifest,
+            KEYS,
+         ),
+         NOW,
+      );
+      const routed = await (
+         new ModelServing(host as unknown as ModelServingHost) as unknown as {
+            compileStoredRoute(
+               q: string,
+               p: unknown,
+               legs: unknown[],
+            ): Promise<{ sql?: string; reads?: ReadonlySet<string> }>;
+         }
+      ).compileStoredRoute("run: a1_source -> { aggregate: n }", pinned, [leg]);
+      // As every build upstream's compile: the first in plan order fills K.
+      expect(found).toEqual([expect.objectContaining({ tableName: "t1" })]);
+      expect(routed.sql).toBe("SELECT 1");
+      expect([...(routed.reads ?? [])]).toEqual(["a1"]);
    });
 });

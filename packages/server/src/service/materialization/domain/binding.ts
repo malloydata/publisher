@@ -969,6 +969,19 @@ function fileUnderCompilerKeys<M extends BuildManifest | undefined>(
 }
 
 /**
+ * The manifest entries a run over {@link underCompilerKeys}`(manifest, keys)`
+ * read, by address: a read of a key it filed is a read of the address that
+ * filled it.
+ */
+export function readsUnderCompilerKeys(
+   read: ReadonlySet<string>,
+   manifest: BuildManifest | undefined,
+   keys: CompilerKeys | undefined,
+): ReadonlySet<string> {
+   return readsUnderKeys(read, manifest, keys, new Map());
+}
+
+/**
  * The manifest entries a run over a manifest filed under `keys` (with
  * `conflicts` left out) read, by address: a read of a key it filed is a
  * read of the address that filled it.
