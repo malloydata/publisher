@@ -4842,25 +4842,59 @@ def cmd_measure(a) -> int:
 # DEFAULT_ANSWER_USD, CAP_MARGIN, CAP_FLOOR_USD, cost_cap).
 from boxes.measure_rules import DEFAULT_ANSWER_USD, cost_cap  # noqa: E402
 RUN_LABEL = re.compile(r"^q-(?P<wf>\d{12}_[0-9a-f]{6})-")
-COPY_LABEL = re.compile(r"-(?:rp|ro|rq)\d+a?$")
+# A run folder that is a copy of another, and the run it copies: `<run>-cl<k>` (a doubt cleared, R repair
+# --clear), `<run>-rp<k>` and `<run>-ro<k>` (judged again on some questions), `<run>-rq<k>` (a reworded
+# question's new answer spliced in). The answer that splice holds was paid for in a run of its own,
+# `<run>-rq<k>a`, which is no copy.
+COPY_OF = re.compile(r"^(?P<src>.+?)(?:-(?:cl|rp|ro|rq)\d+)+$")
 
 
-def run_costs(run: pathlib.Path) -> tuple[float, float, int]:
-    """(answerer dollars, judge dollars, answers) a run spent, from its own
-    events. A copy judged again (-rp, -ro) spent no answer of its own."""
+def paid_calls(run: pathlib.Path) -> list[tuple[str, tuple, float]]:
+    """Each paid call a run's events hold: ("answer" or "judge", what tells it from every other call, its
+    dollars). An answer is told by its question, try, cost, tokens, turns and seconds; a judgement by its
+    question, try, cost and the judge's own words. A copy of a run holds the same events, so its calls
+    have the same marks, whatever else the copy changed (a cleared doubt, fields derived again)."""
     from ledger import read_jsonl
     f = run / "events.jsonl"
     if not f.is_file():
-        return 0.0, 0.0, 0
+        return []
+    out = []
+    for e in read_jsonl(f):
+        if e.get("kind") == "attempt":
+            usd = float(e.get("cost_usd") or 0) + float((e.get("recovered_from") or {}).get("cost_usd") or 0)
+            out.append(("answer", (e.get("qid"), e.get("sample"), usd, *(e.get(k) for k in (
+                "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "num_turns",
+                "wall_seconds"))), usd))
+        elif e.get("kind") == "score":
+            usd = float(e.get("judge_cost_usd") or 0)
+            said = hashlib.sha256(str(e.get("reason") or "").encode()).hexdigest()[:16]
+            out.append(("judge", (e.get("qid"), e.get("sample"), usd, said), usd))
+    return out
+
+
+def run_costs(run: pathlib.Path, counted: dict | None = None) -> tuple[float, float, int]:
+    """(answerer dollars, judge dollars, answers) a run paid for, from its own events.
+
+    `counted` makes a sum over several runs count each paid call once (paid run 9, item 5: a run copied
+    by R repair --clear was added to the spend again, $12.69 of $39.41). It holds the calls already
+    charged, each with the runs it was charged to: a call is charged once to a run and its copies
+    (COPY_OF), and a copy is never charged a call any run was charged before. So a copy adds only what
+    was paid to make it: nothing for a cleared doubt, the new judgements of a run judged again. Give the
+    runs that are not copies first. With no `counted`, the run's own events are summed as they are."""
+    m = COPY_OF.match(run.name)
+    root = m["src"] if m else run.name
     ans = judge = 0.0
     n = 0
-    copy = bool(COPY_LABEL.search(run.name))
-    for e in read_jsonl(f):
-        if e.get("kind") == "attempt" and not copy:
-            ans += float(e.get("cost_usd") or 0) + float((e.get("recovered_from") or {}).get("cost_usd") or 0)
-            n += 1
-        elif e.get("kind") == "score":
-            judge += float(e.get("judge_cost_usd") or 0)
+    for kind, mark, usd in paid_calls(run):
+        if counted is not None:
+            by = counted.setdefault((kind, mark), set())
+            if root in by or (m and by):
+                continue
+            by.add(root)
+        if kind == "answer":
+            ans, n = ans + usd, n + 1
+        else:
+            judge += usd
     return ans, judge, n
 
 
@@ -4871,7 +4905,7 @@ def answer_cost(a) -> float:
     spent = n = 0.0
     if runs.is_dir():
         for d in runs.iterdir():
-            if d.is_dir() and not COPY_LABEL.search(d.name):
+            if d.is_dir() and not COPY_OF.match(d.name):
                 x, _, k = run_costs(d)
                 if x:
                     spent, n = spent + x, n + k
@@ -4882,6 +4916,16 @@ def run_cap(a, questions: int) -> float:
     """A run's cost cap: its questions times the measured cost of one
     answer, plus a margin."""
     return cost_cap(questions, answer_cost(a))
+
+
+def flips_spent(run: pathlib.Path) -> float:
+    """What classifying a check's flips cost: flip_triage.py keeps it in the check's run b
+    (flips_cost.json). A copy of that run holds the same file and paid nothing more, so only a run that
+    is no copy is read."""
+    import flip_triage
+    if COPY_OF.match(run.name):
+        return 0.0
+    return float((flip_triage.read_cost(run) or {}).get("cost_usd") or 0)
 
 
 def diagnose_spent(run: pathlib.Path) -> float:
@@ -4898,11 +4942,14 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
     """What this workflow run has spent, by step, in the order the steps come,
     from what the scripts stored (paid run 7, item 11: the conductor kept the
     tally by hand). The model reading (read_model.py's note); each check's
-    runs, answers and judge (the run folders' own events); the judge check;
+    runs, answers and judge (the run folders' own events) and its flip
+    classifier (flip_triage.py's flips_cost.json); the judge check;
     diagnosing a check's runs (the `diagnoser` events in their findings); the
     golden agent's routes on an edit; a candidate's reruns; the agent calls
     `eval.py optimize` made; and any other run of this workflow (one judged
-    again for a repair, or abandoned). spent_usd is the sum, so the budget and
+    again for a repair, or abandoned). Each paid call is counted once: a run
+    R copied (R repair --clear, a run judged again) adds only what was paid
+    to make the copy (run_costs). spent_usd is the sum, so the budget and
     this list cannot disagree. A step that cost nothing is left out."""
     import read_model
     out: list[tuple[str, float]] = []
@@ -4915,14 +4962,19 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
         mine = {d.name: d for d in runs.iterdir()
                 if d.is_dir() and (RUN_LABEL.match(d.name) or {"wf": ""})["wf"] == st["workflow"]}
     seen: set[str] = set()
+    counted: dict = {}  # each paid call, charged once (run_costs)
+
+    flips = [0.0]  # what the flip classifier cost for the runs last summed (flips_spent)
 
     def cost(labels: list[str]) -> tuple[float, float, float]:
         ans = judge = diag = 0.0
+        flips[0] = 0.0
         for lab in labels:
             if lab in mine and lab not in seen:
                 seen.add(lab)
-                x, j, _ = run_costs(mine[lab])
+                x, j, _ = run_costs(mine[lab], counted)
                 ans, judge, diag = ans + x, judge + j, diag + diagnose_spent(mine[lab])
+                flips[0] += flips_spent(mine[lab])
         return ans, judge, diag
     cands = {int(k): c for k, c in st.cands().items()}
     routes = {n: float((c.get("routes") or {}).get("cost_usd") or 0) for n, c in cands.items()}
@@ -4932,6 +4984,7 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
             add(f"the golden agent's routes on c{ck['cand']}", routes.pop(int(ck["cand"])))
         ans, judge, diag = cost([*(ck.get("a") or []), *(ck.get("b") or [])])
         add(f"check {n} ({who}): answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
+        add(f"the flip classifier of check {n}", flips[0])
         if int(n) == 1:
             # The judge check comes after the base check: what no run and no candidate holds of extra_usd.
             add("the judge check", float(st.get("extra_usd") or 0) - sum(
@@ -4950,8 +5003,12 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
     p = st.get("pending") or {}
     ans, judge, diag = cost([r["label"] for r in [*(p.get("a") or []), *(p.get("b") or [])]])
     add(f"check {p.get('n')}, half measured: answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
-    ans, judge, diag = cost(sorted(mine))
-    add(f"other runs of this workflow (judged again, or abandoned): answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
+    # Every other run folder of this workflow: the runs that are not copies first, so a copy is charged
+    # only what was paid to make it. A copy that cost nothing adds no line.
+    ans, judge, diag = cost(sorted(mine, key=lambda lab: (bool(COPY_OF.match(lab)), lab)))
+    add(f"other runs of this workflow (judged or answered again, or abandoned; a copy counts only what was "
+        f"paid to make it): answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
+    add("the flip classifier of those runs", flips[0])
     add("diagnose of those runs", diag)
     add("the agent calls of eval.py optimize", float(st.get("agent_usd") or 0))
     return out
@@ -7352,6 +7409,10 @@ def cmd_check(a) -> int:
             rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
             flips += rows
             flip_findings += flip_values(cards[ra["label"]], cards[rb["label"]], p["n"], rows)
+            # What classifying them cost (paid run 9, item 12: no line said it, and no total held it).
+            import flip_triage
+            print(f"# {rb['label']}: {flip_triage.cost_words(flip_triage.read_cost(db))}; it is in the run's "
+                  f"spend (R show)", file=sys.stderr)
     if flip_findings:
         record_store(a, st).write_findings("", flip_findings, batch=f"{st.wf}_{p['n']}_fl")
     # A question the two runs disagree on is a failure with a finding (eval-diagnose,

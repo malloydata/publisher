@@ -94,10 +94,15 @@ class ModelInThePromptTest(unittest.TestCase):
 
         def agent(prompt, **kw):
             seen.append((prompt, kw))
-            return agent_harness.AgentResult(text='{"class": "golden_wrong", "dimension": "grain"}')
-        with mock.patch.object(agent_harness, "spawn_agent", agent), contextlib.redirect_stderr(io.StringIO()), \
+            return agent_harness.AgentResult(text='{"class": "golden_wrong", "dimension": "grain"}', cost_usd=0.37)
+        err = io.StringIO()
+        with mock.patch.object(agent_harness, "spawn_agent", agent), contextlib.redirect_stderr(err), \
                 contextlib.redirect_stdout(io.StringIO()):
             ft.main(["--a", str(self.tmp / "a"), "--b", str(self.tmp / "b"), "--set", str(self.set)])
+        # What the call cost is printed and kept beside the flips, never on a flip's own row.
+        self.assertIn("the flip classifier cost $0.37: 1 agent call(s)", err.getvalue())
+        self.assertEqual(ft.read_cost(self.tmp / "b"), {"model": "opus", "calls": 1, "cost_usd": 0.37, "unpriced": 0})
+        self.assertNotIn("cost", (self.tmp / "b" / "flips.jsonl").read_text())
         (prompt, kw), = seen
         self.assertEqual(list(kw["skills"]), [])
         self.assertIn("- golden_wrong: the golden is wrong.", prompt)

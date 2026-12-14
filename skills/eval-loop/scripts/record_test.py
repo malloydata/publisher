@@ -101,6 +101,7 @@ class FakeEval:
         self.rc_for: dict[str, int] = {}
         self.no_run: set[str] = set()
         self.classes: dict[str, str] = {}
+        self.flip_usd: float | None = None  # what each flip's classifier call cost; None: the cost was not kept
         self.doubted: dict[str, list[str]] = {}
         self.attempt: dict = {}  # extra fields of every attempt event
         self.score: dict = {}    # extra fields of every score event
@@ -209,13 +210,19 @@ class FakeEval:
             a, b = pathlib.Path(flag("--a")), pathlib.Path(flag("--b"))
             va = self.verdicts.get(a.name, self.default)
             vb = self.verdicts.get(b.name, self.default)
+            asked = 0
             with (b / "flips.jsonl").open("w") as f:
                 for q in self.qids:
                     if q in va and va.get(q) != vb.get(q):
+                        asked += 1
                         f.write(json.dumps({"run_a": a.name, "run_b": b.name, "qid": q, "split": "dev",
                                             "verdict_a": va.get(q), "verdict_b": vb.get(q),
                                             "class": self.classes.get(q, "model_ambiguous"),
                                             "dimension": "period"}) + "\n")
+            if self.flip_usd is not None:
+                # What flip_triage.py keeps of its agent calls (write_cost).
+                import flip_triage
+                flip_triage.write_cost(b, "opus", [self.flip_usd] * asked)
             return 0, ""
         if words[:2] == ["EVAL", "accept"] and self.real_accept:
             # The real keep rule over the fixture runs this fake wrote.
@@ -645,6 +652,75 @@ class ImproveQualityTest(Base):
         # The budget reads the same total: one sum, so the two cannot disagree.
         a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
         self.assertEqual(record.spent_usd(a, record.State.load(self.out)), 7.66)
+
+    def test_r_check_says_what_the_flip_classifier_cost_and_the_spend_holds_it(self):
+        """Paid run 9, item 12: R check printed no cost for the flip classifier, and R show's spend had no
+        line for it."""
+        self.fake.attempt, self.fake.score, self.fake.flip_usd = {"cost_usd": 0.2}, {"judge_cost_usd": 0.1}, 0.3
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.verdicts = {f"q-{wf}-1a": {**self.fake.default, "q1": "no_match", "q2": "no_match"}}
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.assertIn(f"# q-{wf}-1b: the flip classifier cost $0.60: 2 agent call(s); it is in the run's spend",
+                      self.err)
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual(rep["spend"], [{"step": "check 1 (the base): answers $4.00, judge $2.00", "usd": 6.0},
+                                        {"step": "the flip classifier of check 1", "usd": 0.6}])
+        # A copy of run b carries the file and paid nothing more.
+        shutil.copytree(self.work / "runs" / f"q-{wf}-1b", self.work / "runs" / f"q-{wf}-1b-cl1")
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        self.assertEqual(record.spent_usd(a, record.State.load(self.out)), 6.6)
+
+    def test_a_check_classified_before_the_cost_was_kept_says_so(self):
+        self.baseline()
+        self.assertIn("the flip classifier's cost was not kept", self.err)
+
+    def test_a_run_copied_for_free_adds_nothing_to_the_spend(self):
+        """Paid run 9, item 5: the run spent $26.72, and after R repair --clear copied run b to -cl1, R show
+        printed $39.41: the copy's answers and verdicts, $12.69, counted a second time."""
+        self.fake.attempt = {"cost_usd": 0.2}
+        self.fake.score = {"judge_cost_usd": 0.1}
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.doubted = {f"q-{wf}-1b": ["q1"]}
+        self.R("measure"), self.R("measure"), self.R("check")
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        before = record.spent_usd(a, record.State.load(self.out))
+        self.assertEqual(before, 6.0)
+        self.R("repair", "--qid", "q1", "--clear", "--reason",
+               "The judge doubted the window; the rubric, golden and question are right and agree with the data.")
+        self.assertTrue((self.work / "runs" / f"q-{wf}-1b-cl1" / "events.jsonl").is_file())
+        self.assertEqual(record.spent_usd(a, record.State.load(self.out)), before)
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual(rep["spend"], [{"step": "check 1 (the base): answers $4.00, judge $2.00", "usd": 6.0}])
+        self.assertNotIn("other runs of this workflow", self.R("show")[1])
+
+    def test_a_copy_judged_again_adds_only_the_new_judgements(self):
+        # A run judged again on one question (R repair's -rp copy): the other verdicts are the same calls.
+        self.fake.attempt = {"cost_usd": 0.2}
+        self.fake.score = {"judge_cost_usd": 0.1}
+        self.baseline()
+        wf = self.state()["workflow"]
+        src = self.work / "runs" / f"q-{wf}-1a"
+        dst = self.work / "runs" / f"q-{wf}-1a-rp1"
+        shutil.copytree(src, dst)
+        events = [json.loads(x) for x in (dst / "events.jsonl").read_text().splitlines()]
+        for e in events:
+            if e["kind"] == "score" and e["qid"] == "q1":
+                e.update(judge_cost_usd=0.13, reason="judged again under the repaired rubric")
+        (dst / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        self.assertEqual(record.spent_usd(a, record.State.load(self.out)), 6.13)
+        # An answer paid for in a run of its own (-rq1a) is charged there, not again in the copy that holds it.
+        tiny, spliced = self.work / "runs" / f"q-{wf}-1a-rq2a", self.work / "runs" / f"q-{wf}-1a-rq2"
+        tiny.mkdir()
+        fresh = [{"kind": "attempt", "qid": "q2", "sample": 0, "cost_usd": 0.31},
+                 {"kind": "score", "qid": "q2", "sample": 0, "judge_cost_usd": 0.07, "reason": "the reworded one"}]
+        (tiny / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in fresh))
+        shutil.copytree(src, spliced)
+        kept = [e for e in events if e["qid"] != "q2" and not (e["kind"] == "score" and e["qid"] == "q1")]
+        (spliced / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in [*kept, *fresh]))
+        self.assertEqual(record.spent_usd(a, record.State.load(self.out)), 6.51)
 
     def test_r_show_lists_an_open_candidates_tries_and_a_dropped_ones_stay_readable(self):
         """Paid run 7, item 3: after a candidate's check, R show still printed only the base's tries, so why a

@@ -30,7 +30,9 @@ reading the model leaves open from a line the wrong answer ignored, and an
 `answerer_slip` must quote that line. It answers with a class and a dimension, both from fixed lists;
 no prose is kept, because the agent held the golden. A reply outside the lists
 leaves the flip unclassified (class ""). Writes `<b>/flips.jsonl`, which
-`record.py check` reads.
+`record.py check` reads, and `<b>/flips_cost.json`: how many agent calls it
+made and what they cost, which it also prints. `R check` says that cost and
+counts it in the run's spend.
 """
 from __future__ import annotations
 
@@ -144,6 +146,38 @@ def model_text(set_dir: pathlib.Path, run: pathlib.Path, cap: int = MODEL_CAP) -
     return text
 
 
+COST = "_cost_usd"          # on a row while the calls run; never written to flips.jsonl
+COST_FILE = "flips_cost.json"
+
+
+def write_cost(run_b: pathlib.Path, model: str, asked: list[float | None]) -> dict[str, Any]:
+    """Keep what the classifier's calls cost beside the flips: {"model", "calls", "cost_usd", "unpriced"}.
+    `asked` holds one cost per agent call, None where the call reported none (`unpriced` counts those)."""
+    cost = {"model": model, "calls": len(asked), "cost_usd": round(sum(x or 0 for x in asked), 4),
+            "unpriced": sum(1 for x in asked if x is None)}
+    (run_b / COST_FILE).write_text(json.dumps(cost) + "\n")
+    return cost
+
+
+def read_cost(run_b: pathlib.Path) -> dict[str, Any] | None:
+    """What write_cost kept for a check's run b; None when the classifier never ran there, or ran before
+    it kept its cost."""
+    try:
+        return json.loads((run_b / COST_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def cost_words(cost: dict[str, Any] | None) -> str:
+    """What the flip classifier cost, in one line."""
+    if cost is None:
+        return "the flip classifier's cost was not kept (it ran before the script kept it)"
+    if not cost.get("calls"):
+        return "the flip classifier asked no agent: $0.00"
+    return (f"the flip classifier cost ${float(cost.get('cost_usd') or 0):.2f}: {cost['calls']} agent call(s)"
+            + (f", {cost['unpriced']} of them with no cost reported" if cost.get("unpriced") else ""))
+
+
 def prompt(evidence: dict[str, Any], model: str) -> str:
     return PROMPT.format(evidence=json.dumps(evidence, indent=1, default=str)[:24000], model=model)
 
@@ -186,14 +220,18 @@ def main(argv: list[str]) -> int:
         # The quote is the agent's prose and it held the golden: it decides
         # the class here and is never kept.
         cls, dim = classify(agent_harness.last_json_object(r.text or "") or {})
-        return {**row, "class": cls, "dimension": dim, "owner": OWNERS[cls]}
+        return {**row, "class": cls, "dimension": dim, "owner": OWNERS[cls], COST: r.cost_usd}
 
     with futures.ThreadPoolExecutor(max_workers=max(1, a.parallel)) as pool:
         rows = list(pool.map(judge, flips))
 
+    # What the classifier cost: one agent call per flip that no run's own record settled.
+    asked = [r.pop(COST) for r in rows if COST in r]
+    cost = write_cost(a.b, a.model, asked)
     with (a.b / "flips.jsonl").open("w") as f:
         for r in rows:
             f.write(json.dumps({"kind": "flip", **r}) + "\n")
+    print(cost_words(cost), file=sys.stderr)
     for r in rows:
         print(f"{r['qid']:<48} {r['split'] or '':<8} {r['verdict_a'] or '-':>10} -> {r['verdict_b'] or '-':<10} "
               f"{r['class'] or 'unclassified':<19} {r['owner']}")

@@ -189,7 +189,7 @@ Each flip gets one class from the flip classifier, which reads the question,
 the golden, both answers, both final queries and the model's text. The owner
 comes from eval-diagnose's list and only says where to look first: the flipped
 question is then diagnosed like any other, and Diagnose's owner decides, not
-this column.
+this column. It is one agent call per flip no run's own record settled. `R check` prints what the calls cost, and `R show` counts it in the run's spend.
 
 | Class | What happened | Owner |
 | --- | --- | --- |
