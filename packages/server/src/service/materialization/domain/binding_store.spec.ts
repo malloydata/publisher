@@ -113,6 +113,34 @@ describe("the binding store's handles", () => {
       ]);
    });
 
+   it("builds the snapshot past an extract whose address is not a string, and keeps the entry for the resolver", () => {
+      // An address no String() can coerce: its toString and valueOf are no
+      // functions, as JSON can produce.
+      const unreadable = {
+         sourceEntityId: "x",
+         extract: {
+            target: "lake.bad",
+            address: { toString: 1, valueOf: 1 },
+            generation: 1,
+            snapshot: 1,
+         },
+      } as unknown as ManifestEntry;
+      const good = extract("lake.x", "x__x1");
+      const bound = makeSnapshot(
+         [binding("a")],
+         {},
+         undefined,
+         undefined,
+         undefined,
+         [unreadable, good],
+      );
+      expect(bound.handles.has(storedHandle("h_a"))).toBe(true);
+      expect(bound.handles.has("x__x1")).toBe(true);
+      expect(extractEntriesOf(bound)).toEqual([unreadable, good]);
+      const swapped = withExtracts(makeSnapshot([binding("a")]), [unreadable]);
+      expect(extractEntriesOf(swapped)).toEqual([unreadable]);
+   });
+
    it("never lets an extract whose address is a stored handle replace that table's refusal", () => {
       const refusals = new Map([["r1", refusing("r", false)]]);
       const clash = extract("lake.x", storedHandle("r1"));

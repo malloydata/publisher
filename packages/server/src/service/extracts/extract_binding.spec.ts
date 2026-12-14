@@ -1154,21 +1154,31 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
       }
    });
 
+   /** The refusal's reason and finding code: expired, not any other refusal. */
+   const findingOf = (error: unknown) => {
+      expect(errorReason(error)).toBe("SOURCE_REFUSED");
+      return (
+         internalErrorToHttpError(error as Error, { log: false }).json as {
+            finding?: { code?: string };
+         }
+      ).finding?.code;
+   };
+
    it("K-D: an extract past its bound when the query began is refused before its statement runs, whatever the clock reads then", async () => {
       const { manifest, crossing, late, start, read } =
          await pinnedSetUp("pinned_late");
       try {
          await withPinnedExtracts(pinnedOver(manifest), async () => {
-            expect(errorReason(await failureOf(read(late)))).toBe(
-               "SOURCE_REFUSED",
+            expect(findingOf(await failureOf(read(late)))).toBe(
+               "load-table-expired",
             );
          });
          // Begun past the bound, then the clock reads earlier: still refused.
          setSystemTime(new Date(start + 120_000));
          await withPinnedExtracts(pinnedOver(manifest), async () => {
             setSystemTime(new Date(start - 120_000));
-            expect(errorReason(await failureOf(read(crossing)))).toBe(
-               "SOURCE_REFUSED",
+            expect(findingOf(await failureOf(read(crossing)))).toBe(
+               "load-table-expired",
             );
          });
       } finally {

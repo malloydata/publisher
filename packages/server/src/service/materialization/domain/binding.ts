@@ -350,17 +350,24 @@ function handlesOf(
    for (const address of refusing?.keys() ?? []) stored(address);
    for (const b of bindings) stored(b.virtualHandle);
    for (const address of Object.keys(entries)) stored(address);
+   let unreadable = 0;
    for (const entry of extracts ?? []) {
       const e = entry as ManifestEntry & {
          extract?: { address?: unknown };
          sourceEntityId?: unknown;
       };
-      const address = String(e.extract?.address ?? e.sourceEntityId ?? "");
-      // An address under the reserved prefix is no valid extract address,
-      // and must never replace a stored table's handle (its refusal with
-      // it), so it is held apart; the extract resolver still reads it,
-      // and refuses it, as before.
-      const handle = extractHandle(address);
+      const raw = e.extract?.address ?? e.sourceEntityId;
+      // A manifest's address is never coerced: one that is not a string
+      // is held under a handle of its own, so one bad entry cannot stop
+      // the snapshot being built. An address under the reserved prefix is
+      // no valid extract address, and must never replace a stored table's
+      // handle (its refusal with it), so it is held apart too. The extract
+      // resolver still reads both, and refuses them, as before.
+      const address = typeof raw === "string" ? raw : "";
+      const handle =
+         typeof raw === "string"
+            ? extractHandle(address)
+            : `extract:unreadable:${unreadable++}`;
       const known = handles.get(handle);
       handles.set(handle, {
          kind: "extract",
