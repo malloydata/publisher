@@ -35,6 +35,7 @@ import {
 } from "../../annotation_reader";
 import { ownLevelNotes, type AnnotationNote } from "../../annotations";
 import { declares, readNotes, readNotesIfAny } from "./declaration";
+import { spellingText } from "./refusal";
 import { persistDeclarationProblems } from "./persist_annotation_validation";
 import {
    bothSpellingsProblem,
@@ -62,11 +63,6 @@ export interface DeclaredPersistQuery {
    spelling?: "materialize";
    /** Why a `#(materialize)` declaration is invalid. */
    materializeProblems?: ResultProblem[];
-}
-
-/** How a declaration is spelled in a message. */
-export function spellingText(spelling: "materialize" | undefined): string {
-   return spelling === "materialize" ? "#(materialize)" : "#@ persist";
 }
 
 /**

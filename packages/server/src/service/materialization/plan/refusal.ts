@@ -32,7 +32,6 @@ import {
 import type { TableOrigin } from "../domain/table_plans";
 import type { RefusedReason } from "../domain/types";
 import type { DocumentLocation } from "@malloydata/malloy";
-import { spellingText } from "./persisted_query";
 
 /** A refusal record's key. */
 export function refusalKey(
@@ -170,6 +169,11 @@ export type PlanRefusal = {
         outcome: { refused: RefusalKey };
      }
 );
+
+/** How a declaration is spelled in a message. */
+export function spellingText(spelling: "materialize" | undefined): string {
+   return spelling === "materialize" ? "#(materialize)" : "#@ persist";
+}
 
 /** The workaround a not-built persisted query's warning names. */
 function workaround(name: string, spelling?: "materialize"): string {
