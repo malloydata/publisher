@@ -182,6 +182,11 @@ Scorecards, so its run folders may be gone; only a judged copy (`R repair`),
 which is never stored, is read from its folder. One that cannot be finished is
 dropped with `R check --abandon`.
 
+What a decision reads of a candidate comes back from its rows: the runs it
+is compared with (its `candidate_run` rows), the round its next decision is,
+a round of reruns half done (stored on the decision that asked for it), and
+the confirm check as the base once it kept the edits of a search run.
+
 What the run pinned when it began comes back from its rows too: each golden's
 hash (`golden_pin` rows, written when its improve-quality step began) and who
 signs off (on its workflow row). Neither is ever taken from the set as it is

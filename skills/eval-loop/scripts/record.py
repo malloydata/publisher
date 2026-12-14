@@ -777,7 +777,13 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # lost, and whether the gain reached the bar that sends the loop to
         # its answer check (loop_rules.search_gain_reached). Empty otherwise.
         ("loop_base_found", "integer", V), ("loop_base_items", "integer", V), ("loop_lost", "integer", V),
-        ("bar_reached", "boolean", V)]),
+        ("bar_reached", "boolean", V),
+        # On a decision that asks for a round of reruns (reason more_runs):
+        # the round it asked for, as JSON (rerun_plan_of): its number, the
+        # questions to try again on each side, and which of them each rerun
+        # answers. Question ids only. A resume reads it back, so a round half
+        # done goes on where it stopped and is not paid for again.
+        ("rerun_plan_json", "varchar", V)]),
     # R decide's reading of each question of a decision's Comparison, a row
     # each (the decision row's questions_json): its role (DECISION_ROLES), what
     # it did in the score (DECISION_MOVES), the earlier kept edit it undoes
@@ -3216,6 +3222,7 @@ def truthy(v) -> bool:
 RESUME_TABLES = {"workflow": "workflows", "golden_pin": "golden_pins",
                  "step": "steps", "measurement": "measurements", "check": "checks",
                  "candidate": "candidates", "candidate_run": "candidate_runs", "candidate_event": "candidate_events",
+                 "decision": "decisions",
                  "golden": "goldens", "log_sample": "log_samples", "option": "options",
                  "candidate_target": "candidate_targets",
                  "measurement_void": "measurement_voids"}
@@ -3337,6 +3344,7 @@ def resume(a) -> int:
     # RESUME_TABLES until the history model has a source for it, so only a
     # folder of rows that holds the table says so.
     voided = {r["run_id"] for r in read_rows(rows_dir, "measurement_void", workflow_run_id=wf)}
+    confirm_reruns: dict[int, dict] = {}  # confirm check -> the reruns it paid for, and their rounds
     for r in sorted(R["measurement"], key=lambda r: (r.get("started_at") or "", r["run_id"])):
         if r.get("kind") == "latency":
             # A voided replay still holds its number: counting it keeps the
@@ -3352,11 +3360,22 @@ def resume(a) -> int:
                 st["incomplete_replays"] = [*(st.get("incomplete_replays") or []), r["run_id"]]
             continue
         n = cand_n(r.get("candidate_id") or "")
+        # A rerun that did not finish does not count (measure_rerun): it is no try of its round.
+        counts = (r.get("status") or "complete") == "complete"
         if r.get("selection") == "rerun" and n is not None:
             c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": "quality"})
             c["rounds"] = max(int(c.get("rounds") or 0), int(r.get("rerun") or 0))
             side = "candidate" if r.get("role") == "candidate" else "baseline"
-            c.setdefault("reruns", {"baseline": [], "candidate": []})[side].append(r["run_id"])
+            reruns = c.setdefault("reruns", {"baseline": [], "candidate": []})
+            if counts:
+                reruns[side].append(r["run_id"])
+            continue
+        if r.get("selection") == "rerun" and params_of(r["run_id"]).get("confirm_check"):
+            # A rerun a confirm check asked for, on its base: it names the check, not a candidate.
+            x = confirm_reruns.setdefault(int(params_of(r["run_id"])["confirm_check"]), {"reruns": [], "rounds": 0})
+            if counts:
+                x["reruns"].append(r["run_id"])
+                x["rounds"] = max(x["rounds"], int(r.get("rerun") or 0))
             continue
         if not r.get("check_n") or r["check_n"] in st["checks"]:
             continue
@@ -3401,6 +3420,23 @@ def resume(a) -> int:
     if kind == "quality" and kept:
         _, c = max(kept, key=lambda x: x[0])
         st["baseline_check"], st["base_candidate"] = c["check"], c["id"]
+        # Its runs, reruns included, are the next candidate's base (cmd_decide, on a keep).
+        ck = st["checks"].get(str(c["check"])) or {}
+        st["base_labels"] = [*(ck.get("a") or []), *(ck.get("b") or []), *(c.get("reruns") or {}).get("candidate", [])]
+    # A confirm check that kept the edits of a search run is the base from then on (decide_confirm): the
+    # next candidate is compared with its runs, not with the first baseline check, which would credit it
+    # with what those edits gained. A candidate kept on its own check after it is the base instead.
+    searched = any(r.get("instrument") == "search" for r in R["measurement"])
+    held = [n for n, r in confirm_decided.items() if r == "kept" and st["checks"].get(str(n), {}).get("mark") == "confirm"
+            and n > int((st.get("baseline_check") if kept else 0) or 0)]
+    if kind == "quality" and searched and held:
+        n = max(held)
+        ck = st["checks"][str(n)]
+        top = max((c for c in st.cands().values() if c["id"] in confirms[n][0] and c.get("last") in KEPT_STATES),
+                  key=lambda c: cand_n(c["id"]) or 0, default={})
+        st["origin"] = {"check": n, "a": list(ck["a"]), "b": list(ck["b"]), "candidate": top.get("id", "")}
+        st["baseline_check"], st["base_labels"] = n, list(ck["a"]) + list(ck["b"])
+    rebuild_candidates(st, R, events)
     # A confirm check measured before a later candidate's check confirms
     # nothing now: R candidate after it starts one again (cmd_candidate).
     last_cand = max((int(c.get("check") or 0) for c in st.cands().values()), default=0)
@@ -3411,7 +3447,9 @@ def resume(a) -> int:
             ids = confirms[int(n)][0] if decided else [c["id"] for _, c in kept_quality(st)]
             st["confirm"] = None if int(n) in reopened_since else {
                 "check": int(n), "verdict": ck["verdict"], "cids": ids, "a": ck["a"], "b": ck["b"],
-                "decided": decided or (None if ids or ck["verdict"] != "VALID" else "dropped")}
+                "decided": decided or (None if ids or ck["verdict"] != "VALID" else "dropped"),
+                # The reruns it already paid for (confirm_reruns), so no round is paid for twice.
+                **({k: v for k, v in confirm_reruns[int(n)].items() if v} if int(n) in confirm_reruns else {})}
     # What this run repaired (a hold or a retirement is not a repair) and
     # what it holds for a person: each question's newest key row of the run.
     newest: dict[str, dict] = {}
@@ -3475,6 +3513,83 @@ def resume(a) -> int:
     audit_at_begin(a, st)
     issue_mark(st)
     return 0
+
+
+def rebuild_candidates(st: State, R: dict[str, list[dict]], events: dict[str, dict[str, dict]]) -> None:
+    """Rebuild, on resume, what R decide reads of each candidate and nothing else holds: the runs it is
+    compared with, and the round its next decision is. From the record:
+
+    - its base runs are its `candidate_run` rows of role baseline, in the order written (cmd_candidate):
+      `base_labels`, the first as `baseline`, and the check they are of as `baseline_check`. Without them
+      a candidate reopened after a later keep was compared with that later edit's runs.
+    - its round is its newest answer decision's, plus one when that decision asked for reruns or the
+      candidate was reopened since (cmd_decide, reopen_candidate). Without it the next decision wrote
+      over the one before.
+    - `max_rounds`, for a reopened candidate: the round it was reopened into and the usual rerun rounds
+      after it.
+    - an open round of reruns, from the decision that asked for it (`rerun_plan_json`) and the reruns of
+      that round that finished: R measure --rerun goes on with the ones left."""
+    checks = st.get("checks") or {}
+    base_of: dict[str, list[str]] = {}
+    for r in R.get("candidate_run") or []:
+        if r.get("role") == "baseline":
+            base_of.setdefault(r["candidate_id"], []).append(r["run_id"])
+    decided: dict[str, list[dict]] = {}
+    for d in R.get("decision") or []:
+        if (d.get("instrument") or "answer") == "answer" and str(d.get("round") or "").lstrip("-").isdigit():
+            decided.setdefault(d["candidate_id"], []).append(d)
+    done: dict[tuple[str, int, str], int] = {}
+    for c in st.cands().values():
+        for side, runs in (c.get("reruns") or {}).items():
+            for run in runs:
+                m = RUN_LABEL.match(run)
+                rnd = re.search(r"r(\d+)[bc]\d+(?:-\d+)?$", run)
+                if rnd:
+                    done[(c["id"], int(rnd[1]), side)] = done.get((c["id"], int(rnd[1]), side), 0) + 1
+    for c in st.cands().values():
+        base = base_of.get(c["id"]) or []
+        if base:
+            c["baseline"] = base[0]
+            c["base_labels"] = base
+            n = next((int(n) for n, ck in sorted(checks.items(), key=lambda x: int(x[0]))
+                      if base[0] in [*(ck.get("a") or []), *(ck.get("b") or [])]), None)
+            if n is not None and c.get("kind") == "quality":
+                c["baseline_check"] = n
+        ds = sorted(decided.get(c["id"]) or [], key=lambda d: int(d["round"]))
+        if not ds:
+            continue
+        last = ds[-1]
+        ro = parse_at((events.get(c["id"], {}).get("reopened") or {}).get("at"))
+        at = parse_at(last.get("at"))
+        reopened = ro is not None and (at is None or ro >= at)
+        asked = last.get("reason") == "more_runs"
+        c["rounds"] = max(int(c.get("rounds") or 0), int(last["round"]) + (1 if asked or reopened else 0))
+        if ro is not None:
+            before = [int(d["round"]) for d in ds if (parse_at(d.get("at")) or ro) <= ro]
+            if before:
+                c["max_rounds"] = max(before) + 1 + MAX_RERUN_ROUNDS
+        if c.get("last") == "open" and asked and not reopened and last.get("rerun_plan_json"):
+            try:
+                plan = json.loads(last["rerun_plan_json"])
+            except ValueError:
+                continue
+            if isinstance(plan, dict) and plan.get("round"):
+                c["plan"] = {**plan, "done": {side: done.get((c["id"], int(plan["round"]), side), 0)
+                                              for side in ("baseline", "candidate")}}
+
+
+def rerun_plan_of(r: dict, round_: int) -> dict | None:
+    """The round of reruns the keep rule asked for (accept.py's `rerun` and `rerunTries`), as the candidate
+    holds it while the round is open and as its decision stores it: the round's number, the questions to
+    try again on each side, and which of them each rerun answers (decide_rules.rerun_plan)."""
+    want = r.get("rerun")
+    if want is None:
+        return None
+    tries = r.get("rerunTries") or {}
+    return {"round": round_, "baseline": want.get("baseline") or [], "candidate": want.get("candidate") or [],
+            "done": {"baseline": 0, "candidate": 0},
+            "tries": {side: decide_rules.rerun_plan(tries.get(side) or {q: RERUNS for q in want.get(side) or []})
+                      for side in ("baseline", "candidate")}}
 
 
 def rebuild_confirm_drops(st: State, events: dict[str, dict[str, dict]],
@@ -4397,7 +4512,7 @@ def base_is_origin(st: State, n: int) -> bool:
     if not origin:
         return False
     if c.get("base_labels"):
-        return c["base_labels"] == origin["a"] + origin["b"]
+        return sorted(c["base_labels"]) == sorted(origin["a"] + origin["b"])
     kept = [k for k, x in st.cands().items() if int(k) < n and x.get("kind") == "quality"
             and x.get("last") in KEPT_STATES]
     return not kept or st.cands()[max(kept, key=int)].get("selection") in SCREENS
@@ -9850,6 +9965,8 @@ def cmd_decide(a) -> int:
     if rc in (0, 1, 5):
         siblings(a, st, c)
     aside = set_aside_findings(a, st, c, base, r)
+    if d["reason"] == "more_runs":
+        d = {**d, "rerun_plan": rerun_plan_of(r, rounds + 1)}  # stored with the decision that asks for it
     write_decision(a, st, c["id"], rounds, result, d, explain=explain, flips=flips,
                    explanation=(a.explain or "").strip() if d["result"] == "kept" else "", findings=aside)
     # What decided it, so R candidate --reopen can tell when that changed.
@@ -9887,11 +10004,7 @@ def cmd_decide(a) -> int:
             raise Refused(f"eval.py accept asked for more runs but wrote no result to {result}.",
                           "R decide again")
         c["rounds"] = rounds + 1
-        tries = r.get("rerunTries") or {}
-        c["plan"] = {"round": rounds + 1, "baseline": want.get("baseline") or [],
-                     "candidate": want.get("candidate") or [], "done": {"baseline": 0, "candidate": 0},
-                     "tries": {side: decide_rules.rerun_plan(tries.get(side) or {q: RERUNS for q in want.get(side) or []})
-                               for side in ("baseline", "candidate")}}
+        c["plan"] = rerun_plan_of(r, rounds + 1)
         runs = sum(rerun_count(c["plan"], side) for side in ("baseline", "candidate") if c["plan"][side])
         st.save()
         print(f"# {c['id']}: more runs needed (round {rounds + 1} of {last_round}).", file=sys.stderr)
@@ -10595,7 +10708,9 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path, d:
         "regressions": ",".join(x.split(" (")[0] for x in r.get("regressions") or []),
         "explain_triggers": ",".join(k for k in EXPLAIN_TRIGGERS if k in explain),
         "explanation": clip("decision", "explanation", explanation), "comparison_id": comparison_id,
-        "questions_json": json.dumps(questions)}])
+        "questions_json": json.dumps(questions),
+        "rerun_plan_json": json.dumps({k: v for k, v in d["rerun_plan"].items() if k != "done"})
+        if d.get("rerun_plan") else None}])
     write(a.out, "decision_item", batch, decision_items(questions, compared.get("items") if compared else [],
                                                         {**base_row(st), "candidate_id": cid, "round": round_,
                                                          "comparison_id": comparison_id}))

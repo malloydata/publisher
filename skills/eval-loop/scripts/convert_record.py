@@ -161,6 +161,10 @@ golden changed during the run. A resume of a converted run says its first
 pin is unknown, and reads its sign-off setting as the strictest (record.py
 restore_pins).
 
+What a resume reads of a candidate. An old decision that asked for reruns
+never stored the round it asked for (`rerun_plan_json` stays empty): a
+resume of a round half done asks R decide for the round again.
+
 Other columns. A measurement with no status is complete, as the old reader
 read it; one box.py made, named by its id, gets that id as its measurement_id. A decision question or pooled Comparison item with no fail counts
 gets every try that did not pass as a fail: old rows cannot tell a near

@@ -376,6 +376,13 @@ class Base(unittest.TestCase):
     def state(self):
         return json.loads((self.out / "state.json").read_text())
 
+    def resume(self, rows=None) -> dict:
+        """Lose the state and rebuild it from the run's rows (R begin --resume): the state before."""
+        before = self.state()
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", before["workflow"], "--rows", str(rows or self.out), "--target", TARGET)
+        return before
+
     def questions(self):
         """Each question R decide's stored decisions read (record.decision_questions),
         every value as text, as the CSV rows of the old table read."""
@@ -3805,6 +3812,53 @@ class SearchFirstTest(Base):
             self.R("measure", "--search")
         return wf
 
+    def confirmed_at_search(self) -> str:
+        wf = self.kept_at_search()
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": [], "net": 2}
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+        self.assertEqual(self.state()["confirm"]["decided"], "kept")
+        return wf
+
+    def test_a_resume_after_a_confirm_check_kept_the_edits_still_stands_on_that_check(self):
+        """The edits kept at search were confirmed: the next candidate is compared with the confirm check's
+        runs. A resume that fell back to the first baseline check would credit it with their gains."""
+        t0, ticks = record.utcnow(), itertools.count()
+        record.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
+        wf = self.confirmed_at_search()
+        before = self.resume()
+        after = self.state()
+        self.assertEqual(before["origin"]["check"], 2)
+        for k in ("origin", "baseline_check", "base_labels", "confirmed"):
+            self.assertEqual(after[k], before[k], k)
+        self.assertEqual(record.base_check(record.State.load(self.out)),
+                         (2, [f"q-{wf}-2a-k", f"q-{wf}-2b-k"]))
+        self.R("candidate", "--targets", "q4", "--title", "a definition")
+        self.assertEqual(self.state()["candidates"]["3"]["base_labels"], [f"q-{wf}-2a-k", f"q-{wf}-2b-k"])
+
+    def test_a_resume_keeps_the_reruns_a_confirm_check_already_paid_for(self):
+        """R decide reruns a confirm check's unread held-out questions on the base, a round at a time. Their
+        runs are measurements that name the check, so a resume finds them and no round is paid for twice."""
+        # Seconds apart, as a run's steps are: a resume reads what a check decided from the order of its rows.
+        t0, ticks = record.utcnow(), itertools.count()
+        record.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
+        wf = self.kept_at_search()
+        for side in "ab":  # a run says when it started, which the fake leaves out
+            self.fake.run_meta[f"q-{wf}-2{side}-k"] = {"started": record.now()}
+        self.R("measure"), self.R("measure"), self.R("check")  # the confirm check, not yet decided
+        n = self.state()["confirm"]["check"]
+        for i, status in ((1, "complete"), (2, "complete"), (3, "incomplete")):
+            label = f"q-{wf}-k{n}r1b{i}"
+            record.write(self.out, "measurement", label, [{
+                "run_id": label, "workflow_run_id": wf, "target": TARGET, "seq": 90 + i, "kind": "quality",
+                "role": "baseline", "candidate_id": "", "status": status, "selection": "rerun", "rerun": 1,
+                "started_at": record.now(), "selection_params": json.dumps({
+                    "requested": "rerun", "members": 2, "confirm_check": n})}])
+        self.resume()
+        cf = self.state()["confirm"]
+        self.assertEqual((cf["check"], cf["decided"]), (n, None))
+        self.assertEqual((cf["reruns"], cf["rounds"]), ([f"q-{wf}-k{n}r1b1", f"q-{wf}-k{n}r1b2"], 1))
+
     def answer_edit_checked(self, wf: str, lost=(), kept=True) -> dict:
         """An answer-phase edit opened on the edits kept at search, its one answer check and R decide."""
         self.R("candidate", "--targets", "q4", "--title", "a definition")
@@ -7063,6 +7117,98 @@ class ReopenTest(Base):
         # Only q1 was rerun: the recorded check was reused, q3 was not asked for.
         runs = [w for w in self.fake.calls if w[:2] == ["EVAL", "run"]]
         self.assertEqual({w[w.index("--only") + 1] for w in runs if "--only" in w}, {"q1"})
+
+
+class ResumeKeepsACandidatesBaseTest(ReopenTest):
+    """P1-4's class: what R decide reads of a candidate is in the record, so a resume keeps it. Each test
+    resumes mid-run and decides."""
+
+    def setUp(self):
+        Base.setUp(self)
+        t0, ticks = datetime.datetime(2026, 12, 10, 4, 0, tzinfo=datetime.timezone.utc), itertools.count()
+        record.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
+
+    def checked(self, targets: str) -> None:
+        self.R("candidate", "--targets", targets, "--title", f"edit for {targets}")
+        self.R("measure"), self.R("measure"), self.R("check")
+
+    def accept_call(self) -> dict[str, list[str]]:
+        acc = [c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]][-1]
+        return {f: [pathlib.Path(acc[i + 1]).name for i, w in enumerate(acc) if w == f] for f in ("--run", "--baseline")}
+
+    def kept_after_reruns(self) -> str:
+        """c1, kept after one round of reruns: the base of the next candidate is its check and its reruns."""
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.checked("q1")
+        self.fake.accept_rc = 4
+        self.R("decide", "--no-auto")
+        for _ in range(6):
+            self.R("measure", "--rerun")
+        self.fake.accept_rc = 0
+        self.R("decide")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        return wf
+
+    def test_a_candidate_on_a_kept_one_is_still_compared_with_all_of_its_base_runs(self):
+        wf = self.kept_after_reruns()
+        base = [f"q-{wf}-2a", f"q-{wf}-2b"] + [f"q-{wf}-c1r1c{i}" for i in (1, 2, 3)]
+        self.checked("q2")
+        self.assertEqual(self.state()["candidates"]["2"]["base_labels"], base)
+        before = self.resume()
+        after = self.state()
+        self.assertEqual(after["base_labels"], before["base_labels"])
+        for k in ("base_labels", "baseline", "baseline_check"):
+            self.assertEqual(after["candidates"]["2"][k], before["candidates"]["2"][k], k)
+        self.R("decide")
+        self.assertEqual(self.accept_call()["--baseline"], base)
+        # The next candidate's base is still the kept one's runs, reruns and all.
+        self.assertEqual(self.state()["candidates"]["2"]["last"], "kept")
+
+    def test_a_reopened_candidate_keeps_its_own_base_and_its_round(self):
+        """c1 kept, c2 dropped on c1, c3 kept on c1, c2 reopened: its base is c1's runs, never c3's, and its
+        next decision is a new round, which does not write over the one that dropped it."""
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.checked("q1")
+        self.R("decide")
+        self.checked("q2")
+        self.fake.accept_rc, self.fake.rule_version = 1, 1
+        self.R("decide")
+        self.fake.accept_rc, self.fake.rule_version = 0, None
+        self.checked("q3")
+        self.R("decide")
+        self.assertEqual([self.state()["candidates"][n]["last"] for n in "123"], ["kept", "dropped", "kept"])
+        self.R("candidate", "--reopen", "c2", "--why", self.WHY)
+        before = self.resume()
+        c0, c = before["candidates"]["2"], self.state()["candidates"]["2"]
+        self.assertEqual(c0["base_labels"], [f"q-{wf}-2a", f"q-{wf}-2b"])
+        for k in ("last", "base_labels", "baseline", "baseline_check", "rounds", "max_rounds"):
+            self.assertEqual(c[k], c0[k], k)
+        self.R("decide")
+        self.assertEqual(self.accept_call(), {"--run": [f"q-{wf}-3a", f"q-{wf}-3b"],
+                                              "--baseline": [f"q-{wf}-2a", f"q-{wf}-2b"]})
+        self.assertNotIn("--final", [c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]][-1])
+        rounds = sorted((r["round"], r["result"]) for r in self.rows("opt_decision__") if r["candidate_id"] == f"{wf}_c2")
+        self.assertEqual(rounds, [("0", "dropped"), ("1", "kept")])
+
+    def test_a_round_of_reruns_half_done_goes_on_where_it_stopped(self):
+        """R decide asked for a round of reruns and two were measured: a resume runs the four left, not six more."""
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.checked("q1")
+        self.fake.accept_rc = 4
+        self.R("decide", "--no-auto")
+        self.R("measure", "--rerun"), self.R("measure", "--rerun")
+        before = self.resume()
+        c0, c = before["candidates"]["1"], self.state()["candidates"]["1"]
+        self.assertEqual((c["rounds"], c["plan"]), (c0["rounds"], c0["plan"]))
+        n = len([x for x in self.fake.calls if x[:2] == ["EVAL", "run"]])
+        for _ in range(4):
+            self.assertEqual(self.R("measure", "--rerun")[0], 0)
+        labels = [x[x.index("--label") + 1] for x in self.fake.calls if x[:2] == ["EVAL", "run"]][n:]
+        self.assertEqual(labels, [f"q-{wf}-c1r1c3"] + [f"q-{wf}-c1r1b{i}" for i in (1, 2, 3)])
+        self.assertIn("no reruns are asked for", self.refused("measure", "--rerun"))
 
 
 class DecideDoesNotRepair(unittest.TestCase):
