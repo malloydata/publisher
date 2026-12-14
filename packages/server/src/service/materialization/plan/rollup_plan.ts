@@ -258,7 +258,7 @@ function isRollupVariantPlan(plan: unknown): plan is RollupVariantPlan {
  * rollup variant, so the tier check that refuses a gated build (the database
  * `authorize` refusal) does not apply to it. True only for a rollup
  * the rollup leg planned over a gated base, whose every gate the planner proved exact on
- * the rollup (table 1: each field a grain dimension, no gated join), at a
+ * the rollup (each field a grain dimension, no gated join), at a
  * placement the gate policy allows (`domain/gate_policy.ts`). The build plan,
  * the host-instructed build and the serve bind all ask this one question,
  * through `gateEnforcedAtRead`, so a rollup is never built that cannot be read,
@@ -2136,8 +2136,7 @@ export function joinOneKey(sourceID: string, keyColumn: string): string {
 
 /**
  * The join_ones declared in `map` keyed on one column of a declared source,
- * each as {@link joinOneKey}: the rollup key checks a run needs (known
- * limitation 29). A rollup whose base and grain no join_one names is never
+ * each as {@link joinOneKey}: the rollup key checks a run needs. A rollup whose base and grain no join_one names is never
  * read through a join_one, so its check would be a scan for nothing.
  */
 export function joinOneKeysOf(map: SourceMap): Set<string> {

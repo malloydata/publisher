@@ -49,7 +49,7 @@ import { assertTestSeam } from "../../test_seam";
 
 /**
  * Whether a failed binding check refuses what it breaks (`enforce`) or is
- * only reported (`observe`, 0.25's behaviour): the `refuseOnDrift` setting,
+ * only reported (`observe`, report only): the `refuseOnDrift` setting,
  * on by default (docs/inputs.md, §8).
  */
 export function inputCheckModeSetting(): "observe" | "enforce" {
@@ -528,7 +528,7 @@ function postgresUnreadNote(error: string | undefined): string {
  * denied or "not authorized" at any level, a schema, dataset, database or
  * catalog missing, a credential, extension or download failure, or a
  * message this does not know. Such a read says nothing of the table, so it
- * is incomplete and refuses nothing (decided item 24).
+ * is incomplete and refuses nothing.
  */
 export function affirmativeUnreadCode(
    error: string | undefined,
@@ -925,8 +925,8 @@ export function nothingServable(): FindingDraft {
 
 /**
  * The finding that refuses one model file of a published version whose load
- * had no previous model to keep serving (docs/inputs.md, §5, decided item
- * 27): `load-model-refused` when the file itself did not compile,
+ * had no previous model to keep serving (docs/inputs.md, §5):
+ * `load-model-refused` when the file itself did not compile,
  * `load-import-refused` when what failed is a file it imports (`imported`,
  * package-relative), and `load-curation-refused` when the file is the
  * version's curation file, which refuses the whole version. Malloy's message
@@ -981,7 +981,7 @@ export function checkIncomplete(
 /**
  * How many inputs `findings` report incomplete: each input once, however
  * many of its sources a `load-check-incomplete` names. A `table('t')` and a
- * `virtual('t')::T` of one handle are two inputs (decided item 25).
+ * `virtual('t')::T` of one handle are two inputs.
  */
 export function incompleteInputCount(findings: readonly LoadFinding[]): number {
    return new Set(
@@ -999,7 +999,7 @@ export function incompleteInputCount(findings: readonly LoadFinding[]): number {
 
 /**
  * One input held to what the check read of its bound relation. What the
- * check could not read is not compared (decided item 24): an input whose
+ * check could not read is not compared: an input whose
  * columns were not read reports only `load-check-incomplete`, and so does an
  * inferred one whose native types were not read, since its comparison reads
  * them, so either keeps the verdict it had. A declared input is checked by

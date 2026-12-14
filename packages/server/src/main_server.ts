@@ -182,7 +182,7 @@ async function startSimulationWatch(
 
 /**
  * Start the standalone materialization scheduler, or return null when
- * `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` is off (the default, so an
+ * `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` is off (the default, so an
  * orchestrated deployment never runs it), or when simulated materialization
  * is on, which makes no materialization write. A function so tests can drive
  * the real env-var path; buildApp calls it once.

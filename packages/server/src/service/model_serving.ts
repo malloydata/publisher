@@ -1126,7 +1126,7 @@ export class ModelServing {
     * refuses rather than answers live (`refuse`, or the retired
     * `stale_ok`): a table it read, or, for a rollup, the rollup's own entry
     * or its base's table. Such an answer is never retried on the warehouse
-    * when its store fails (docs/freshness.md, Decision 6).
+    * when its store fails (docs/freshness.md).
     */
    private answerRefusesLive(answer: Answer, pinned: Pinned): boolean {
       if (answer.leg === "live") return false;

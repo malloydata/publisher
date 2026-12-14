@@ -1279,8 +1279,8 @@ export class InvalidModelPathError extends BadRequestError {
 
 /**
  * A query request that names neither query text nor a query to run (or a view
- * without its source). A subclass so MCP advice can say how to name a view,
- * which it used to try by matching a message no throw site produced. Still a 400.
+ * without its source). A subclass so MCP advice can say how to name a view by
+ * its class, not its message. Still a 400.
  */
 export class InvalidQueryRequestError extends BadRequestError {
    override get kind(): "invalid_query_request" {
@@ -3021,8 +3021,8 @@ export class WriteConflictError extends Error {
 /**
  * A write to a package installed from a `location`, which a reload would
  * discard: a reload fetches the package again from there and replaces its
- * files. 409, `reason` PACKAGE_INSTALLED_FROM_LOCATION. Interim, until package
- * storage keeps server-side writes apart from the fetched copy (#1560).
+ * files. 409, `reason` PACKAGE_INSTALLED_FROM_LOCATION: package storage does
+ * not keep server-side writes apart from the fetched copy.
  */
 export class InstalledFromLocationError extends Error {
    get kind(): "installed_from_location" {

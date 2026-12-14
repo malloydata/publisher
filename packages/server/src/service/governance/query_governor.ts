@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * `QueryGovernor`: the authorization half of a {@link Model}, moved out of
- * `../model.ts` verbatim. It owns every gate a query passes through after the
+ * `QueryGovernor`: the authorization half of a {@link Model}. It owns every gate a query passes through after the
  * query boundary admits it — locks, caller joins, the row-level graft and its
  * proof, the bind guards and the `#(carries)` ceiling — and is the only code
  * that mints a {@link CallerRunnable}.

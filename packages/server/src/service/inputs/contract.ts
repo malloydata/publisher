@@ -11,8 +11,8 @@
  * - the **machine form** ({@link VersionContract}): each input's columns and,
  *   for a table or `.sql()` read, the serialized schema Malloy compiled
  *   against when it was captured (a `TableSourceDef` or `SQLSourceDef`, with
- *   number kinds), which a served version compiles against (I4) and checks
- *   against (I6);
+ *   number kinds), which a served version compiles against and checks
+ *   against;
  * - **`contracts.malloy`** ({@link contractsMalloyText}): one `type:` per
  *   handle, with a comment where the type text loses a number kind or a
  *   native type, for authors to read and copy.

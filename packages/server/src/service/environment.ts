@@ -4433,7 +4433,7 @@ export class Environment {
             }
             // No room for a second copy (RSS between the governor's low- and
             // high-water marks): the copy served is taken out of service
-            // first, as before 0.25.1, and the version loads on its next
+            // first, and the version loads on its next
             // request if this load fails. A build of the version may still
             // be running on it: its connections are released once the build
             // settles.

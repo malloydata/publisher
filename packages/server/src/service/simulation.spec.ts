@@ -337,7 +337,7 @@ describe("with simulation on, the materialization service refuses", () => {
 describe("the standalone scheduler at shutdown", () => {
    it("registers its stop to run as any shutdown begins", () => {
       const { restore } = installSettings({
-         env: { PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER: "true" },
+         env: { PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true" },
       });
       try {
          const hooks: Array<() => void> = [];
@@ -365,7 +365,7 @@ describe("with simulation on, the other materialization writes refuse", () => {
       const { restore } = installSettings({
          env: {
             ...SIMULATE,
-            PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER: "true",
+            PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true",
          },
       });
       try {

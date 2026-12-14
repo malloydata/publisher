@@ -2103,7 +2103,7 @@ async function loadPackage(
       files.imported,
    );
    // Each model starts once the package files it imports have compiled, so
-   // their translations are in the cache; the rest overlaps as it used to.
+   // their translations are in the cache; the rest compile concurrently.
    // compileOneModel reports a failure in-band, so a failed import still lets
    // its importers start.
    const compiles = new Map<string, Promise<SerializedModel>>();
