@@ -669,7 +669,13 @@ export class EnvironmentStore
     * why initialization failed.
     */
    public storeUnusable: StoreUnusableError | undefined;
+   /**
+    * One mutex per environment name while any caller holds or waits on it,
+    * so every load or reload of a name queues behind the one before it.
+    */
    private environmentMutexes = new Map<string, Mutex>();
+   /** The reload of each name in flight, which a concurrent reload shares. */
+   private environmentReloads = new Map<string, Promise<Environment>>();
    /**
     * Read in the constructor, not after storage opens: write paths check it
     * before they wait for initialization, so a write during a slow first
@@ -2925,19 +2931,22 @@ export class EnvironmentStore
          return environment;
       }
 
-      // Serialize so concurrent requests do not create the environment twice.
-      let environmentMutex = this.environmentMutexes.get(environmentName);
-      if (environmentMutex?.isLocked()) {
-         await environmentMutex.waitForUnlock();
-         const existingEnvironment = this.environments.get(environmentName);
-         if (existingEnvironment && !reload) {
-            return existingEnvironment;
-         }
-      }
-      environmentMutex = new Mutex();
-      this.environmentMutexes.set(environmentName, environmentMutex);
+      // A reload while one is in flight shares it: one config read, one
+      // connection sync and one environment build for every caller.
+      const inFlight = reload
+         ? this.environmentReloads.get(environmentName)
+         : undefined;
+      if (inFlight) return inFlight;
 
-      return environmentMutex.runExclusive(async () => {
+      // Serialize so concurrent requests do not create the environment twice:
+      // one mutex per name, created once, so every caller queues on it.
+      let environmentMutex = this.environmentMutexes.get(environmentName);
+      if (!environmentMutex) {
+         environmentMutex = new Mutex();
+         this.environmentMutexes.set(environmentName, environmentMutex);
+      }
+      const mutex = environmentMutex;
+      const run = mutex.runExclusive(async () => {
          const existingEnvironment = this.environments.get(environmentName);
          if (existingEnvironment !== undefined && !reload) {
             return existingEnvironment;
@@ -2990,6 +2999,23 @@ export class EnvironmentStore
             },
          );
       });
+      if (reload) this.environmentReloads.set(environmentName, run);
+      const settled = () => {
+         if (this.environmentReloads.get(environmentName) === run) {
+            this.environmentReloads.delete(environmentName);
+         }
+         // Dropped once nobody holds or waits on it, so a name that never
+         // resolves leaves nothing behind. A later caller makes a new one,
+         // which no caller of this one can be holding.
+         if (
+            !mutex.isLocked() &&
+            this.environmentMutexes.get(environmentName) === mutex
+         ) {
+            this.environmentMutexes.delete(environmentName);
+         }
+      };
+      run.then(settled, settled);
+      return run;
    }
 
    /**
