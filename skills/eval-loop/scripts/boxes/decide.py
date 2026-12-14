@@ -97,8 +97,7 @@ from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_r
 # fell. With no question named, the mean height over every judged question
 # must rise. "Found behind a field the route does not need" (shaky) and
 # exact recall are gone from the rule: neither says the agent had less work.
-# This reading of "moved up on every stored try" is the study's inference and
-# the build's: the owner has not confirmed it.
+# The owner confirmed this rule on 2026-12-14.
 #
 # 2: a question search found before that is not found with the edit is lost,
 # whatever it became.

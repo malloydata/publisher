@@ -155,7 +155,9 @@ is not the field.
 The number is said in one sentence, in questions, per stored try (`score_rules.search_sentence`). The
 answer run's Score reads the same measure off the calls its own agent made (`score_search.reading`). A try
 the judges called right is also read by the fields its own final query read (`score_answer.own_route`), so
-it reads `never` only when that query read a field no call returned.
+it reads `never` only when that query read a field no search or listing returned. The sentence then says
+how many of those read the field's name in a description, or in a package guide the answerer fetched
+(`measure_answer.guide_tokens`).
 
 The keep rule is `decide.SEARCH_RULE`, written as data, version 3: every item is judged on both sides or
 neither (else the decision is undecided); no aimed item moved down the ladder and at least one moved up
