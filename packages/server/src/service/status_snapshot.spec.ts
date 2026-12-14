@@ -19,6 +19,7 @@ import {
 } from "./versions/version_service";
 import type { Version } from "../storage/DatabaseInterface";
 import { StatusSnapshot, type StatusVersionRecords } from "./status_snapshot";
+import { ownedDuckDBCallsInFlight } from "./duckdb_hard_close";
 
 /**
  * The correctness proof for the `/status` snapshot (ms2data/service#7795).
@@ -36,6 +37,13 @@ import { StatusSnapshot, type StatusVersionRecords } from "./status_snapshot";
 
 const GOOD = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
 const BROKEN = `source: numbers is duckdb.sql("SELECT 1 AS answer") extend { dimension: x is nope }\n`;
+
+/**
+ * A memory ceiling every DuckDB instance overruns, so each body carries
+ * `duckdbMemoryOvercommit` and the comparison covers it whatever the host's
+ * memory, not only on a runner small enough to overcommit.
+ */
+const REPORT_OVERCOMMIT = { PUBLISHER_MEMORY_MAX_BYTES: String(1024 * 1024) };
 
 let root: string;
 let store: EnvironmentStore | undefined;
@@ -157,6 +165,37 @@ async function settleLoads(): Promise<void> {
 }
 
 /**
+ * Wait out the DuckDB statements the loaded copies still have running in
+ * the background: a load reads its models' string capabilities without
+ * waiting (recordStringCapabilitiesAtLoad), and a copy released while one
+ * runs keeps its instance open until it returns. `duckdbMemoryOvercommit`
+ * counts the open instances when it is read, so an instance closing between
+ * the snapshot's read and the listing's would differ though neither is
+ * wrong (a macOS release gate saw 24 against 23).
+ */
+async function settleDuckDBCalls(): Promise<void> {
+   const copies = store!
+      .getLoadedEnvironments()
+      .flatMap((environment) => [
+         ...(
+            environment as unknown as { packages: Map<string, Package> }
+         ).packages.values(),
+         ...(environment.getVersionService()?.cache.entries() ?? []).map(
+            ([, , copy]) => copy as Package,
+         ),
+      ]);
+   const deadline = Date.now() + 30_000;
+   while (
+      copies.some((copy) => ownedDuckDBCallsInFlight(copy.getMalloyConfig()))
+   ) {
+      if (Date.now() > deadline) {
+         throw new Error("DuckDB statements still running after 30 s");
+      }
+      await new Promise((r) => setTimeout(r, 5));
+   }
+}
+
+/**
  * The snapshot answers what the old computation answers, building nothing.
  * `inFlight`: the step holds a load open on purpose, so none is waited for.
  */
@@ -165,6 +204,7 @@ async function expectSnapshotEqualsFresh(
    inFlight = false,
 ): Promise<void> {
    if (!inFlight) await settleLoads();
+   await settleDuckDBCalls();
    for (const includeLoading of [false, true]) {
       const before = misses();
       const snapshot = await store!.getStatus({ includeLoading });
@@ -223,6 +263,7 @@ for (const inline of ["on", "off"]) {
                // versions.
                PUBLISHER_WATCH: "alpha,beta",
                PUBLISHER_PACKAGE_INLINE_FIELDS: inline,
+               ...REPORT_OVERCOMMIT,
             },
          );
          const alpha = await environmentOf("alpha");
@@ -306,6 +347,7 @@ for (const inline of ["on", "off"]) {
          await boot([{ name: "org", packages: ["anchor"] }], {
             PUBLISHER_VERSION_PROMOTION: "explicit",
             PUBLISHER_PACKAGE_INLINE_FIELDS: inline,
+            ...REPORT_OVERCOMMIT,
          });
          let org = await environmentOf("org");
          let versions = org.getVersionService() as VersionService<Package>;
