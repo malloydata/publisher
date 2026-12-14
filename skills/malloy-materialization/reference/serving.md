@@ -43,7 +43,7 @@ Three more shapings change the model, so each is a tier-2 change (`reference/est
 
 ## How a stored table is served
 
-A query against a package with bound tables is compiled over the **served copy**: your own files, held in memory, with each materialized source's definition replaced by its stored table under the same name. Its `extend` blocks, annotations and every other line are your text, so an extension, a join to it, a view, a named query or a source in a file that imports it reads the stored table with no change to how it is written. A reader whose query reaches a stored source whose table is stale past its freshness window is served **live** instead.
+A query against a package with bound tables is compiled over the **served copy**: your own files, held in memory, with each materialized source's definition replaced by its stored table under the same name. Its `extend` blocks, annotations and every other line are your text, so an extension, a join to it, a view, a named query or a source in a file that imports it reads the stored table with no change to how it is written. A table past its freshness window still serves, marked stale; a reader whose query reaches a stored source whose table is past its **bound** (`freshness.max`, else twice the window) is served **live** instead.
 
 Routing is decided per query, not per source, so one source can serve some queries from its table and others live:
 
