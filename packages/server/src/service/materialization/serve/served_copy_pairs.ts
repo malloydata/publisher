@@ -554,8 +554,8 @@ function pairRecordsOf(
       }
       return out;
    };
-   // A join the author hides keeps its modifier on its record (known
-   // limitation 24), read off the author's compiled source.
+   // A join the author hides keeps its modifier on its record, read off the
+   // author's compiled source.
    const joinAccess = (join: string) => {
       const def = (
          sourceFields as {

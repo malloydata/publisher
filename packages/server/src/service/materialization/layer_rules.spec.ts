@@ -196,11 +196,22 @@ describe("H1 and H2: the documentation lint rules", () => {
       expect(history?.message).toContain("has 7");
    });
 
+   it("H2 fires on a design doc's numbered decision, divergence, fact, table or limitation", async () => {
+      // Each counts once, a limitation split across a line break included.
+      const [planted] = await eslint.lintText(
+         "/** Header. */\n// Per docs/freshness.md, Decision 12 (divergence 5, contract fact 3, table 1, known\n// limitation 29).\nexport const x = 1;\n",
+         { filePath: path.join(MZ_DIR, "plan", "__planted__.ts") },
+      );
+      const history = planted.messages.find(
+         (m) => m.ruleId === "publisher/no-history-comments",
+      );
+      expect(history?.message).toContain("has 5");
+   });
+
    it("H2 does not read a list's words without a number as a label", async () => {
-      // The same words in ordinary prose, a module's own numbered rule, and
-      // a doc's own decision number.
+      // The same words in ordinary prose, and a module's own numbered rule.
       const [clean] = await eslint.lintText(
-         "/** Header. */\n// An option, the rows it reads, a rule of thumb, in any case a decision; Rule 6 of this module; docs/freshness.md, Decision 12; an optional A, 10 rows.\nexport const x = 1;\n",
+         "/** Header. */\n// An option, the rows it reads, a rule of thumb, in any case a decision; Rule 6 of this module; a table, in fact; an optional A, 10 rows.\nexport const x = 1;\n",
          { filePath: path.join(MZ_DIR, "plan", "__planted__.ts") },
       );
       expect(
