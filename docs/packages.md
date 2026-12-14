@@ -317,7 +317,17 @@ There is no directory scan: a package on disk serves only once it is registered.
 
 - A `{ "name": "...", "location": "..." }` entry under an environment in `publisher.config.json`.
   The `location` can be a local path (absolute, `~/`, or relative to the config file, written
-  `./sales`) or a `https://github.com/...`, `gs://`, or `s3://` URL. See
+  `./sales`) or a `https://github.com/...`, `gs://`, or `s3://` URL, or an `https://` URL of a `.zip`
+  (a short-lived signed URL, for a caller with no cloud identity; it is fetched once and an
+  https redirect is followed). Publisher answers and records a location without its userinfo, query
+  and fragment, since a signed URL's query is a credential, so a package installed from one cannot be
+  fetched again: publish it again. A `manifestLocation` may be an `https://` URL the same way: the
+  request that names it reads it once, and after a restart it is bound again by naming it again.
+  The server keeps the manifest that request read, with the version, so an unload under memory pressure
+  and a reload bind from it rather than from the recorded location, which has lost the signature; a restart
+  is the one case that loses it, so name the manifest again after one.
+  The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
+  egress is a proxy cannot fetch an https location. See
   [configuration.md](configuration.md#bring-your-own-config) for the full recipe.
 - On a running server, `POST /api/v0/environments/{env}/packages` with
   `{"name": "...", "location": "/absolute/path"}`. See [api-overview.md](api-overview.md). Like

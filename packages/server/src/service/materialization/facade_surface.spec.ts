@@ -210,6 +210,8 @@ function entryExportsOf(code: string): string[] {
  */
 const ENTRY_EXPORTS = [
    "./domain/collation:unfinalizedPostgresSQL",
+   "./domain/types:FetchedManifest",
+   "./domain/types:ManifestPreread",
    "./host:*",
    "./host:OriginDescribe",
    "./materialization_summary:MaterializationSummary",
@@ -226,6 +228,7 @@ const ENTRY_EXPORTS = [
    "./reads/gate_reads:gateReadsOfSource",
    "./reads/gate_reads:queryFilterReadsOfQuery",
    "./run/extract_catalog:snapshotsChangingTables",
+   "./run/manifest_loader:fetchManifestEntries",
    "./run/manifest_loader:isUsableTableName",
    "./run/manifest_loader:LocationTooLargeError",
    "./run/manifest_loader:readLocationBounded",

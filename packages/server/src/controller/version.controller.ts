@@ -5,6 +5,8 @@ import { requestContractLocation } from "../service/inputs/contract_location";
 import { parseBindingRecord } from "../service/inputs/binding_record";
 import {
    isManifestLocation,
+   type ManifestRequest,
+   versionManifestRequest,
    MANIFEST_LOCATION_FORMS,
 } from "./manifest_location";
 import { components } from "../api";
@@ -136,7 +138,7 @@ export class VersionController {
          environmentName,
          "binding a version's manifest",
       );
-      const location = request.legacyPatch
+      const { location, preread } = request.legacyPatch
          ? legacyPatchLocation(body)
          : putLocation(body, request.json ?? true);
       // Where the version's host keeps its input contract (docs/inputs.md,
@@ -171,6 +173,7 @@ export class VersionController {
          location as string | null,
          contractLocation,
          bindingRecord,
+         preread,
       );
       return environment.describePackage(loaded);
    }
@@ -358,7 +361,7 @@ function toApiVersion(
  * `{}` is how they say null. A request not sent as JSON is refused, because
  * its body never reaches here and would otherwise read as `{}`.
  */
-function putLocation(body: unknown, json: boolean): string | null {
+function putLocation(body: unknown, json: boolean): ManifestRequest {
    if (!json) {
       throw new BadRequestError(
          'Send the body as `application/json`: `{"manifestLocation": "…"}` ' +
@@ -397,7 +400,7 @@ function putLocation(body: unknown, json: boolean): string | null {
  * fields (including the `versionId` the legacy middleware adds) are ignored,
  * as before; the field must be present, string or null, as it always had to.
  */
-function legacyPatchLocation(body: unknown): string | null {
+function legacyPatchLocation(body: unknown): ManifestRequest {
    const fields = (
       body && typeof body === "object" && !Array.isArray(body) ? body : {}
    ) as Record<string, unknown>;
@@ -409,12 +412,15 @@ function legacyPatchLocation(body: unknown): string | null {
    return checkedLocation(fields.manifestLocation, "");
 }
 
-function checkedLocation(location: unknown, absentNote: string): string | null {
-   if (location === null) return null;
+function checkedLocation(
+   location: unknown,
+   absentNote: string,
+): ManifestRequest {
+   if (location === null) return { location: null };
    if (typeof location !== "string" || !isManifestLocation(location)) {
       throw new BadRequestError(
          `\`manifestLocation\` must be ${MANIFEST_LOCATION_FORMS}, or null ${absentNote}to serve live.`,
       );
    }
-   return location;
+   return versionManifestRequest(location);
 }

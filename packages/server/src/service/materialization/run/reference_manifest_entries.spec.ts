@@ -1,10 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import * as fs from "fs/promises";
-import * as os from "os";
-import * as path from "path";
+import { describe, expect, it } from "bun:test";
 import type { ManifestEntry } from "../domain/types";
 import {
    ManifestCommitter,
@@ -138,27 +135,17 @@ describe("a reference's ledger over this worker's own entry", () => {
 });
 
 describe("a bound manifest's repeated merge key on an entry a run carries", () => {
-   let dir: string;
-   beforeEach(async () => {
-      dir = await fs.mkdtemp(path.join(os.tmpdir(), "bound-carry-"));
-   });
-   afterEach(async () => {
-      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
-   });
-
    /** `carried` after seeding from a bound manifest holding `up`. */
    async function seeded(
       carried: Record<string, ManifestEntry>,
       building: string[] = [],
    ): Promise<Record<string, ManifestEntry>> {
-      const file = path.join(dir, "manifest.json");
-      await fs.writeFile(
-         file,
-         JSON.stringify({
-            entries: {
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         {
+            tableNameManifest: {
                up: {
-                  sourceEntityId: "up",
-                  physicalTableName: "up_t",
+                  tableName: "up_t",
                   connectionName: "warehouse",
                   builtAt: "2026-11-19T00:00:00.000Z",
                   ledger: {
@@ -175,12 +162,8 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
                   schema: [{ name: "id", type: "number" }],
                },
             },
-         }),
-         "utf8",
-      );
-      await new ManifestCommitter({} as never).seedFromBoundManifest(
-         carried,
-         { getPackageMetadata: () => ({ manifestLocation: file }) },
+            extractEntries: {},
+         },
          building.map((sourceEntityId) => ({ sourceEntityId }) as never),
       );
       return carried;
@@ -281,5 +264,40 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
       );
       expect(carried.up?.builtAt).toBe("2026-11-20T00:00:00.000Z");
       expect(carried.up?.mergeKeyNotUnique).toBeUndefined();
+   });
+});
+
+describe("seedFromBoundManifest", () => {
+   const bound = {
+      tableNameManifest: {
+         up: { tableName: "up_t", connectionName: "warehouse" },
+      },
+      extractEntries: {},
+      digest: "d",
+   };
+
+   it("seeds from the manifest the bind fetched, and reads no location", async () => {
+      const carried: Record<string, ManifestEntry> = {};
+      // The committer holds nothing to fetch with: it has only what it is given.
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         bound,
+         [],
+      );
+      expect(carried.up).toEqual({
+         sourceEntityId: "up",
+         physicalTableName: "up_t",
+         connectionName: "warehouse",
+      });
+   });
+
+   it("seeds nothing when the package has no bound manifest", async () => {
+      const carried: Record<string, ManifestEntry> = {};
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         undefined,
+         [],
+      );
+      expect(carried).toEqual({});
    });
 });

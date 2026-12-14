@@ -1789,13 +1789,18 @@ export class MaterializationService {
          // A reference is an IDENTITY, not a full copy. Upstream entries are
          // filled in DESCENDING precedence from:
          //   1. the `referenceManifest` in this call;
-         //   2. the package's BOUND manifest (`manifestLocation`), which lets a
-         //      worker that never built the upstream reuse its table;
+         //   2. the package's BOUND manifest, as the bind read it (never read
+         //      again from its location), which lets a worker that never built
+         //      the upstream reuse its table;
          //   3. this worker's most recent local manifest.
-         // Each fills the fields a reference omits (sourceName, schema). Each
-         // step is best-effort: a fetch/read failure leaves the entries as
-         // they are.
-         await this.committer.seedFromBoundManifest(carried, pkg, instructions);
+         // Each fills the fields a reference omits (sourceName, schema). The
+         // bound manifest is in memory; a read of the store leaves the
+         // entries as they are when it fails.
+         await this.committer.seedFromBoundManifest(
+            carried,
+            environment.boundManifestEntries?.(pkg),
+            instructions,
+         );
          if (Object.keys(carried).length > 0) {
             await this.committer.resolveReferencesFromStore(
                carried,

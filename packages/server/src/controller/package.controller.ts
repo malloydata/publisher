@@ -38,13 +38,17 @@ import {
    PackageAdmissionRefusedError,
    PackageVersionError,
    BuildPlanUnavailableError,
+   VersionFilesMissingError,
    VersionRegistryUnboundError,
 } from "../errors";
 import { logger } from "../logger";
+import { redactLocation } from "../redaction";
 import type { RetrievalService } from "../retrieval/service";
 import type { PackageAdmin } from "../service/environment_ports";
 import type { Environment } from "../service/environment";
 import type { Package } from "../service/package";
+import type { ManifestPreread } from "../service/materialization";
+import { isHttpsArchiveURL } from "../service/package_sources";
 import { formatPublishRejections } from "../service/publish_checks";
 import { refuseUnderSimulation } from "../service/simulation";
 import {
@@ -52,7 +56,7 @@ import {
    recordPackageDryRun,
 } from "../package_load_metrics";
 import type { VersionService } from "../service/versions/version_service";
-import { versionManifestLocation } from "./manifest_location";
+import { versionManifestRequest } from "./manifest_location";
 import { changedFields } from "./versioned_patch";
 import { admitPatch } from "../service/package_patch";
 import { plansAnyTable } from "../service/materialization";
@@ -641,6 +645,12 @@ export class PackageController {
       }
       const location = resident?.location;
       if (resident && location) {
+         // Recorded without its signature, so there is nothing to fetch it with.
+         if (isHttpsArchiveURL(location)) {
+            throw new VersionFilesMissingError(
+               `Package ${packageName} was installed from an https URL: publish it again.`,
+            );
+         }
          // Re-apply only what the orchestrator set (location and manifest),
          // else the package serves live until the next drift check. All else
          // is the new tree's to declare, and a reload stays fail-safe rather
@@ -793,7 +803,9 @@ export class PackageController {
                   );
                   return {
                      ...pkg.getPackageMetadata(),
-                     location: bodyLocation,
+                     location: redactLocation(bodyLocation, {
+                        keepGitHubRef: true,
+                     }),
                      ...(versionId !== undefined && { versionId }),
                      ...(buildPlan && { buildPlan }),
                      ...(serveVerdicts.length > 0 && { serveVerdicts }),
@@ -951,11 +963,16 @@ export class PackageController {
       /** The request's `strict`; the `strictPublish` setting when absent, read only when it matters. */
       strict: boolean | undefined,
    ): Promise<Package> {
-      const { manifestLocation, contractLocation, bindingRecord } =
-         versionedPublishFields(body);
+      const {
+         manifestLocation,
+         manifestPreread,
+         contractLocation,
+         bindingRecord,
+      } = versionedPublishFields(body);
       const published = await versions.publish(packageName, download, {
          sourceLocation: location,
          manifestLocation,
+         manifestPreread,
          ...(contractLocation ? { contractLocation } : {}),
          ...(bindingRecord ? { bindingRecord } : {}),
          description: body.description ?? undefined,
@@ -1063,14 +1080,25 @@ export class PackageController {
       if (
          typeof body.location === "string" &&
          body.location !== "" &&
-         body.location !== target.getPackageMetadata().location
+         redactLocation(body.location, { keepGitHubRef: true }) !==
+            redactLocation(target.getPackageMetadata().location ?? "", {
+               keepGitHubRef: true,
+            })
       ) {
          throw reinstallInPlaceRefused(packageName);
       }
+      // The manifest goes through the same edge as a version's: validated, and
+      // stored, logged and answered without a signed URL's credential.
+      const manifest = versionManifestRequest(body.manifestLocation);
+      const applied =
+         manifest.location === undefined
+            ? body
+            : { ...body, manifestLocation: manifest.location };
       // A change a reload would discard is refused (see admitPatch), judged
       // under the package lock against the metadata the update applies to.
-      const result = await environment.updatePackage(packageName, body, {
+      const result = await environment.updatePackage(packageName, applied, {
          admit: (update, resident) => admitPatch(packageName, update, resident),
+         manifestPreread: manifest.preread,
       });
       await this.environmentStore.addPackageToDatabase(
          environmentName,
@@ -1108,7 +1136,9 @@ export class PackageController {
       ) {
          throw new BadRequestError("`description` must be a string.");
       }
-      const manifestLocation = versionManifestLocation(fields.manifestLocation);
+      const { location: manifestLocation, preread } = versionManifestRequest(
+         fields.manifestLocation,
+      );
       const latest = await versions.latestOf(packageName);
       const refuse = (why: string) =>
          new PackageVersionError(
@@ -1149,11 +1179,29 @@ export class PackageController {
       // a generated client serializes a field it was never given as null,
       // which would otherwise turn latest back to serving live. Clearing a
       // binding is PUT .../versions/{version}/manifest's.
-      const loaded = manifestLocation
-         ? await versions.setManifest(packageName, latest, manifestLocation)
-         : await environment.getPackage(parsePackageName(packageName), false, {
-              versionId: VersionRef.parse(latest),
-           });
+      // An https location is stored without its credential, so a client that
+      // echoes the package back sends the bound location, and nothing rebinds.
+      const echoed =
+         !preread &&
+         manifestLocation?.startsWith("https://") &&
+         manifestLocation === version.manifestPath;
+      const loaded =
+         manifestLocation && !echoed
+            ? await versions.setManifest(
+                 packageName,
+                 latest,
+                 manifestLocation,
+                 undefined,
+                 undefined,
+                 preread,
+              )
+            : await environment.getPackage(
+                 parsePackageName(packageName),
+                 false,
+                 {
+                    versionId: VersionRef.parse(latest),
+                 },
+              );
       return environment.describePackage(loaded);
    }
 
@@ -1199,6 +1247,7 @@ function dryRunOutcome(error: unknown): PackageDryRunOutcome {
  */
 function versionedPublishFields(body: ApiPackage): {
    manifestLocation: string | null | undefined;
+   manifestPreread: ManifestPreread | undefined;
    contractLocation: string | undefined;
    bindingRecord: BindingRecord | undefined;
 } {
@@ -1210,8 +1259,12 @@ function versionedPublishFields(body: ApiPackage): {
    ) {
       throw new BadRequestError("`description` must be a string.");
    }
+   const { location, preread } = versionManifestRequest(
+      fields.manifestLocation,
+   );
    return {
-      manifestLocation: versionManifestLocation(fields.manifestLocation),
+      manifestLocation: location,
+      manifestPreread: preread,
       contractLocation: requestContractLocation(fields.contractLocation),
       // The version's binding record, with its generation (docs/inputs.md,
       // §3, I16), applied to the copy the placement serves.

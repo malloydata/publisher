@@ -167,6 +167,15 @@ Concretely:
   over plain http sends neither header and its `Host` is a name. The main API and MCP have no Host check, so a
   rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
   browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
+- **A publish can make the server fetch an https URL.** A package `location` or `manifestLocation` that is
+  an `https://` URL makes the server download from any host the caller names, so a caller who can publish
+  can reach whatever the server's network can. Link-local addresses (169.254.0.0/16, fe80::/10) and the
+  cloud metadata names and addresses are refused where the host is resolved, on the first request and on
+  every redirect hop, and the connection goes to the address checked. Private and loopback ranges are
+  allowed, since operators host packages on internal servers, so the egress policy of the network the
+  server runs in is the control for the rest. The download connects to the host directly and does not
+  use `HTTPS_PROXY`, so it does not pass through a proxy that would apply a policy of its own; a server
+  whose only egress is a proxy cannot fetch an https location.
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own
   defaults, so a model can read and write local files and open network connections. That is what
   lets a package read the Parquet beside it, and on a single-tenant deployment it is ordinary. It

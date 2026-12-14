@@ -1,0 +1,188 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A manifest a request read with a credential (a signed URL) is kept with the
+ * package it bound, since the recorded location has lost the credential: a
+ * reload binds from it, where a fetch of the location would fail.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import fs from "fs/promises";
+import os from "os";
+import path from "path";
+import { writePackageFiles } from "../test_helpers/temp_package";
+import { Environment } from "./environment";
+import { parsePackageName } from "./identity";
+import type { ManifestPreread } from "./materialization";
+import type { Package } from "./package";
+
+type Bind = (
+   pkg: Package,
+   uri: string,
+   recompile: "always" | "if-changed",
+   fetched?: Promise<unknown>,
+) => Promise<void>;
+type Internals = {
+   bindManifest: Bind;
+   bindManifestIfConfigured: (pkg: Package) => Promise<void>;
+   shareManifestFetches: <T>(
+      fn: () => Promise<T>,
+      preread?: ManifestPreread,
+   ) => Promise<T>;
+   prereadOf: (
+      location: string,
+      preread: ManifestPreread,
+   ) => Promise<unknown> | undefined;
+   keptManifests: Map<string, unknown>;
+};
+
+const SIGNED_LOCATION = "https://h.test/m.json";
+
+describe("an unversioned package bound from a credentialed read", () => {
+   let rootDir: string;
+   let env: Environment;
+   let pkg: Package;
+   let reads: number;
+   const internals = () => env as unknown as Internals;
+
+   const credentialedBind = async () => {
+      pkg.updateStoredMetadata({ manifestLocation: SIGNED_LOCATION });
+      const read: ManifestPreread["read"] = async () => {
+         reads++;
+         return { tableNameManifest: {}, extractEntries: {}, digest: "d1" };
+      };
+      await internals().bindManifest(
+         pkg,
+         SIGNED_LOCATION,
+         "if-changed",
+         internals().prereadOf(SIGNED_LOCATION, {
+            location: SIGNED_LOCATION,
+            read,
+         }),
+      );
+   };
+
+   beforeEach(async () => {
+      reads = 0;
+      rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "publisher-kept-"));
+      const envPath = path.join(rootDir, "env");
+      writePackageFiles(
+         path.join(envPath, "pkg"),
+         { "m.malloy": `source: base is duckdb.sql("SELECT 1 AS a")\n` },
+         { manifest: { name: "pkg" } },
+      );
+      env = await Environment.create("testEnv", envPath, []);
+      await env.addPackage("pkg");
+      pkg = await env.getPackage(parsePackageName("pkg"), false);
+   });
+
+   afterEach(async () => {
+      await env.closeAllConnections().catch(() => undefined);
+      await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
+   });
+
+   it("is bound again by a reload from the manifest it kept, with no read of the location", async () => {
+      await credentialedBind();
+      expect(reads).toBe(1);
+      expect(env.boundManifestEntries(pkg)).toBeDefined();
+      expect(internals().keptManifests.size).toBe(1);
+
+      // The watch-mode reload binds a package with no request: what it would
+      // fetch is the recorded location, which holds no credential.
+      await internals().bindManifestIfConfigured(pkg);
+
+      expect(reads).toBe(1);
+      expect(env.boundManifestEntries(pkg)).toBeDefined();
+   });
+
+   it("keeps what it kept when a refused bind's restore binds the same bytes again", async () => {
+      await credentialedBind();
+      expect(internals().keptManifests.size).toBe(1);
+      const bound = (
+         env as unknown as {
+            boundManifests: WeakMap<
+               Package,
+               { uri: string; manifest: unknown }
+            >;
+         }
+      ).boundManifests.get(pkg)!;
+      // What restoreBinding passes after a refused bind of another location:
+      // the stored copy of the manifest, not the object a credentialed read made.
+      await internals().bindManifest(
+         pkg,
+         SIGNED_LOCATION,
+         "always",
+         Promise.resolve(bound.manifest),
+      );
+      expect(internals().keptManifests.size).toBe(1);
+   });
+
+   it("is read inside a request that names no manifest, and not inside one that reads this location", async () => {
+      await credentialedBind();
+      let fresh = 0;
+      // A request that names something else (a contract location): no read of
+      // this location is in its scope, so the load binds what was kept.
+      const fetches = spyOn(
+         env as unknown as {
+            fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+         },
+         "fetchManifestEntriesWithTimeout",
+      );
+      await internals().shareManifestFetches(() =>
+         internals().bindManifestIfConfigured(pkg),
+      );
+      expect(fetches).not.toHaveBeenCalled();
+      fetches.mockRestore();
+      expect(reads).toBe(1);
+      expect(env.boundManifestEntries(pkg)).toBeDefined();
+      // A request that reads this location (a new credential) binds that read.
+      await internals().shareManifestFetches(
+         () => internals().bindManifestIfConfigured(pkg),
+         {
+            location: SIGNED_LOCATION,
+            read: async () => {
+               fresh++;
+               return {
+                  tableNameManifest: {},
+                  extractEntries: {},
+                  digest: "d2",
+               };
+            },
+         },
+      );
+      expect(fresh).toBe(1);
+      expect(reads).toBe(1);
+   });
+
+   it("drops what it kept when the binding is cleared", async () => {
+      await credentialedBind();
+      expect(internals().keptManifests.size).toBe(1);
+      await env.updatePackage("pkg", { manifestLocation: null }, {});
+      expect(internals().keptManifests.size).toBe(0);
+   });
+
+   it("drops what it kept when another location is bound", async () => {
+      await credentialedBind();
+      expect(internals().keptManifests.size).toBe(1);
+      const file = path.join(rootDir, "manifest.json");
+      await fs.writeFile(file, JSON.stringify({ entries: {} }));
+      pkg.updateStoredMetadata({ manifestLocation: file });
+      await internals().bindManifest(pkg, file, "always");
+      expect(internals().keptManifests.size).toBe(0);
+   });
+
+   it("keeps nothing from a read that held no credential", async () => {
+      const file = path.join(rootDir, "manifest.json");
+      await fs.writeFile(file, JSON.stringify({ entries: {} }));
+      pkg.updateStoredMetadata({ manifestLocation: file });
+      await internals().bindManifest(pkg, file, "if-changed");
+      expect(internals().keptManifests.size).toBe(0);
+   });
+
+   it("drops what it kept when the package goes", async () => {
+      await credentialedBind();
+      await env.deletePackage("pkg");
+      expect(internals().keptManifests.size).toBe(0);
+   });
+});

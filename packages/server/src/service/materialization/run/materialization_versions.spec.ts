@@ -1585,6 +1585,109 @@ describe("memory pressure's unload of an idle version", () => {
       }
    });
 
+   it("rebinds a version bound from a credentialed read from the manifest it kept, after a memory unload, with no fetch", async () => {
+      const location = writePackage("1.0.0", 1, "version");
+      const manifestLocation = "https://h.example.test/m.json";
+      let reads = 0;
+      await env.getVersionService()!.publish(
+         PKG,
+         async (stagingPath) => {
+            await fs.promises.cp(location, stagingPath, { recursive: true });
+         },
+         {
+            sourceLocation: location,
+            promotion: "on-publish",
+            manifestLocation,
+            manifestPreread: {
+               location: manifestLocation,
+               read: async () => {
+                  reads++;
+                  return {
+                     tableNameManifest: {},
+                     extractEntries: {},
+                     digest: "d1",
+                  };
+               },
+            },
+         },
+      );
+      expect(reads).toBe(1);
+      env.unloadVersionForMemory(PKG, "1.0.0");
+      const reloaded = await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("1.0.0"),
+      });
+      // Bound again, though the location it names holds no credential now: a
+      // fetch of it would fail, and the copy would serve live.
+      expect(reloaded.getManifestLocation()).toBe(manifestLocation);
+      expect(env.boundManifestEntries(reloaded)).toBeDefined();
+      expect(reads).toBe(1);
+   });
+
+   it("keeps no manifest for a publish that rolled back", async () => {
+      const location = writePackage("1.0.0", 1, "version");
+      const manifestLocation = "https://h.example.test/m.json";
+      await expect(
+         env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, { recursive: true });
+            },
+            {
+               sourceLocation: location,
+               promotion: "on-publish",
+               manifestLocation,
+               manifestPreread: {
+                  location: manifestLocation,
+                  read: async () => ({
+                     tableNameManifest: {},
+                     extractEntries: {},
+                     digest: "d1",
+                  }),
+               },
+               validate: () => {
+                  throw new Error("refused");
+               },
+            },
+         ),
+      ).rejects.toThrow("refused");
+      expect(
+         (env as unknown as { keptManifests: Map<string, unknown> })
+            .keptManifests.size,
+      ).toBe(0);
+   });
+
+   it("forgets the manifest it kept when the version is deleted", async () => {
+      const location = writePackage("1.0.0", 1, "version");
+      const manifestLocation = "https://h.example.test/m.json";
+      const versions = env.getVersionService()!;
+      await versions.publish(
+         PKG,
+         async (stagingPath) => {
+            await fs.promises.cp(location, stagingPath, { recursive: true });
+         },
+         {
+            sourceLocation: location,
+            promotion: "on-publish",
+            manifestLocation,
+            manifestPreread: {
+               location: manifestLocation,
+               read: async () => ({
+                  tableNameManifest: {},
+                  extractEntries: {},
+                  digest: "d1",
+               }),
+            },
+         },
+      );
+      const kept = () =>
+         (env as unknown as { keptManifests: Map<string, unknown> })
+            .keptManifests.size;
+      expect(kept()).toBe(1);
+      await publish("2.0.0", 2, "version");
+      await versions.deleteVersion(PKG, "1.0.0");
+      expect(kept()).toBe(0);
+   });
+
    it("keeps every version a write named latest since the last registry read unloadable", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");

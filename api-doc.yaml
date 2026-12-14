@@ -2049,6 +2049,15 @@ paths:
           $ref: "#/components/responses/Conflict"
         "410":
           $ref: "#/components/responses/Gone"
+        "413":
+          description: >-
+            An `https://` `.zip` location's download passed the 2 GiB limit
+            the server holds it to, which is fixed and is not a setting. The
+            download stops and nothing is installed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "424":
           $ref: "#/components/responses/PackageManifestError"
         "500":
@@ -5750,7 +5759,10 @@ components:
           type: ["string", "null"]
           minLength: 1
           description: >-
-            Where the build manifest to bind is: a gs:// or s3:// URI, a
+            Where the build manifest to bind is: a gs:// or s3:// URI, an
+            https:// URL (a signed one is answered and recorded without its
+            userinfo, query and fragment, and is read once, by the request
+            that binds it, so bind it again after a restart), a
             file:// URL, or an absolute path on this server (a mounted volume).
             Once one binds, the version is the host's from then on, as it is
             once a host's instructed run of it has run, even one whose
@@ -7887,7 +7899,8 @@ components:
             Package location. A LOCAL path must start with `./`, `../`, `~/`,
             or `/`; a `./` or `../` path resolves against the config file's
             directory, and `~/` against the home directory. Anything else is
-            read as a remote URI (github, s3, gcs, https), so a bare name like
+            read as a remote URI (github, s3, gcs, or an https URL of a
+            `.zip`, which may be a short-lived signed URL), so a bare name like
             `sales` is not local and the package is skipped with
             "Invalid package path" in the server's loadErrors. At boot a local
             package is COPIED into publisher_data/ and the copy is served, so
@@ -7896,8 +7909,12 @@ components:
             and live-reloads them instead. The mount is chosen when the
             environment is first loaded from config, so adding `--watch-env`
             to a later boot needs `--init` to re-mount a package already
-            copied. On an update, a `location` equal to the one the package
-            was installed from is a metadata update and nothing is fetched; a
+            copied. An https location is answered and recorded without its
+            userinfo, query and fragment (a signed URL's query is a
+            credential), so a package installed from a signed URL is not
+            fetched again, and publishing it again takes a new URL. On an
+            update, a `location` equal to the one the package
+            was installed from, compared after that stripping, is a metadata update and nothing is fetched; a
             different one reinstalls the package from it, and an update that
             arrives while an install is in progress waits for it and is decided
             against the copy that install leaves resident. To fetch the same
@@ -8215,11 +8232,14 @@ components:
           type: ["string", "null"]
           description: |
             Where the externally-computed manifest for this package is: a gs://
-            or s3:// URI, a file:// URL, or an absolute path on this server (a
-            mounted volume). On (re)load the publisher reads it and binds
-            persist references (sourceEntityId -> physicalTableName). Null =
-            serve live. For a package with published versions, a relative path
-            is refused with 400.
+            or s3:// URI, an https:// URL (a signed one is answered and recorded
+            without its userinfo, query and fragment, and is read once by the
+            request that names it, so it binds again only when named again), a
+            file:// URL, or an absolute path on this server (a mounted volume).
+            On (re)load the publisher reads it and binds persist references
+            (sourceEntityId -> physicalTableName). Null = serve live. A
+            relative path is refused with 400, on a PATCH of an unversioned
+            package as on a version's routes.
         queryMetadata:
           oneOf:
             - $ref: "#/components/schemas/QueryMetadata"

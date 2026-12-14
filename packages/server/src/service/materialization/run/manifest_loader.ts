@@ -8,7 +8,7 @@
  * entries are kept whole for their serve bindings. Read by environment.ts when
  * it binds a package's manifest, and by the manifest committer.
  *
- * Reads the manifest from a file, GCS or S3 location; logs and skips an entry
+ * Reads the manifest from a file, GCS, S3 or https location; logs and skips an entry
  * that recorded a failed source or names no table. Never filters on freshness,
  * which the serve path does per query.
  */
@@ -23,36 +23,23 @@ import * as fs from "fs/promises";
 import { fileURLToPath } from "url";
 import { components } from "../../../api";
 import { logger } from "../../../logger";
+import { redactLocation } from "../../../redaction";
+import {
+   guardedFetch,
+   httpsGet,
+   transportCode,
+} from "../../package_sources/https_fetch";
 import {
    FreshnessManifest,
    ManifestEntry,
    entryDestination,
+   type FetchedManifest,
+   type ManifestPreread,
 } from "../domain/types";
 
-type WireBuildManifest = components["schemas"]["BuildManifest"];
+export type { FetchedManifest, ManifestPreread };
 
-/**
- * A fetched build manifest, split by tier. An entry in a storage destination
- * (an extract's, which names its destination) lives on another connection and
- * is bound by the extract binder, so it must never enter the same-connection
- * `tableName` substitution.
- */
-export interface FetchedManifest {
-   /** Database entries: same-connection `tableName` substitution. */
-   tableNameManifest: FreshnessManifest;
-   /**
-    * Entries in a storage destination by sourceEntityId, kept whole for the
-    * extract bindings: an extract's generations are bound, any other is
-    * declined at bind.
-    */
-   extractEntries: Record<string, ManifestEntry>;
-   /**
-    * The sha256 (hex) of the manifest's bytes as fetched: what tells two
-    * builds' manifests at one URI apart (`boundManifestDigest`). Absent for
-    * entries that were not fetched from a manifest.
-    */
-   digest?: string;
-}
+type WireBuildManifest = components["schemas"]["BuildManifest"];
 
 /**
  * A manifest location that holds no usable build manifest: nothing is there
@@ -82,6 +69,7 @@ export function isManifestNotFound(error: unknown): boolean {
    if (typeof error !== "object" || error === null) return false;
    const e = error as {
       code?: unknown;
+      status?: unknown;
       name?: unknown;
       $metadata?: { httpStatusCode?: unknown };
    };
@@ -90,6 +78,8 @@ export function isManifestNotFound(error: unknown): boolean {
       e.code === "ENOTDIR" ||
       // @google-cloud/storage's ApiError
       e.code === 404 ||
+      // An https manifest's 404
+      e.status === 404 ||
       // @aws-sdk/client-s3
       e.name === "NoSuchKey" ||
       e.name === "NoSuchBucket" ||
@@ -150,13 +140,67 @@ function parseBucketUri(
    return { bucket: rest.slice(0, slash), key: rest.slice(slash + 1) };
 }
 
+/** The most an https build manifest may be: past it the read stops and the bind is refused. */
+const MANIFEST_MAX_BYTES = 64 * 1024 * 1024;
+
 /**
- * Read the raw bytes of a manifest URI (gs://, s3://, file://, or local
- * path), as the object stores them: what the digest covers. GCS's
+ * `chunks` gathered into one buffer, refused once they pass `maxBytes` by the
+ * error `tooLarge` builds; leaving the loop stops the source.
+ */
+async function gatherBounded(
+   chunks: AsyncIterable<Uint8Array | string>,
+   maxBytes: number,
+   tooLarge: () => Error,
+): Promise<Uint8Array> {
+   const parts: Uint8Array[] = [];
+   let total = 0;
+   for await (const chunk of chunks) {
+      const bytes =
+         typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Uint8Array);
+      total += bytes.byteLength;
+      if (total > maxBytes) throw tooLarge();
+      parts.push(bytes);
+   }
+   return Buffer.concat(parts);
+}
+
+/** `response`'s body, read to the end unless it passes `maxBytes`, which throws {@link LocationTooLargeError}. */
+async function readBodyBounded(
+   response: Response,
+   uri: string,
+   maxBytes: number,
+): Promise<Uint8Array> {
+   try {
+      return await gatherBounded(
+         response.body as unknown as AsyncIterable<Uint8Array>,
+         maxBytes,
+         () => new LocationTooLargeError(redactLocation(uri), maxBytes),
+      );
+   } catch (error) {
+      if (error instanceof LocationTooLargeError) throw error;
+      // A body that stalls or is cut surfaces here, outside httpsGet's mapping.
+      throw new Error(
+         `Could not download the build manifest from ${redactLocation(uri)}: ${transportCode(error)}`,
+      );
+   }
+}
+
+/** The fetch an https manifest is read with, and its size limit; a test swaps them. */
+export const MANIFEST_HTTPS_FOR_TESTS = {
+   fetch: guardedFetch,
+   maxBytes: MANIFEST_MAX_BYTES,
+};
+
+/**
+ * Read the raw bytes of a manifest URI (gs://, s3://, https://, file://, or
+ * local path), as the object stores them: what the digest covers. GCS's
  * `download()` decompresses an object stored with `Content-Encoding: gzip`,
  * so for one the digest covers the decompressed bytes.
  */
-export async function readManifestBytes(uri: string): Promise<Uint8Array> {
+export async function readManifestBytes(
+   uri: string,
+   signal?: AbortSignal,
+): Promise<Uint8Array> {
    if (uri.startsWith("gs://")) {
       const { bucket, key } = parseBucketUri(uri, "gs://");
       gcsClient ??= new Storage();
@@ -173,6 +217,27 @@ export async function readManifestBytes(uri: string): Promise<Uint8Array> {
          throw new Error(`Empty S3 response for manifest URI: ${uri}`);
       }
       return res.Body.transformToByteArray();
+   }
+   if (uri.startsWith("https://")) {
+      const response = await httpsGet(
+         uri,
+         "the build manifest",
+         MANIFEST_HTTPS_FOR_TESTS.fetch,
+         signal,
+      ).catch((error: unknown) => {
+         // Plain, so a 4xx from the host is not this server's 400. A refusal
+         // (401, 403, 410) is what an expired signature answers, so it reads as
+         // a 404 does: nothing this request may read is there.
+         const status = (error as { status?: number }).status;
+         throw Object.assign(new Error((error as Error).message), {
+            status:
+               status === 401 || status === 403 || status === 410
+                  ? 404
+                  : status,
+            httpStatus: status,
+         });
+      });
+      return readBodyBounded(response, uri, MANIFEST_HTTPS_FOR_TESTS.maxBytes);
    }
    if (uri.startsWith("file://")) {
       return fs.readFile(fileURLToPath(uri));
@@ -257,21 +322,16 @@ export async function readLocationBounded(
          stream.destroy?.();
          throw timedOut();
       }
-      const chunks: Uint8Array[] = [];
-      let total = 0;
-      for await (const chunk of stream as AsyncIterable<Uint8Array | string>) {
-         const bytes =
-            typeof chunk === "string"
-               ? Buffer.from(chunk)
-               : (chunk as Uint8Array);
-         total += bytes.byteLength;
-         if (total > bounds.maxBytes) {
-            stream.destroy?.();
-            throw new LocationTooLargeError(uri, bounds.maxBytes);
-         }
-         chunks.push(bytes);
+      try {
+         return await gatherBounded(
+            stream as AsyncIterable<Uint8Array | string>,
+            bounds.maxBytes,
+            () => new LocationTooLargeError(uri, bounds.maxBytes),
+         );
+      } catch (error) {
+         if (error instanceof LocationTooLargeError) stream.destroy?.();
+         throw error;
       }
-      return Buffer.concat(chunks);
    };
    const reading = read();
    // Once the deadline has answered, the read's own end is not awaited.
@@ -291,18 +351,28 @@ export async function readLocationBounded(
  * not a JSON object whose `entries`, if any, is an object.
  */
 export async function fetchManifestEntries(
-   uri: string,
+   location: string,
+   /** Aborting it releases an https read's socket. */
+   signal?: AbortSignal,
 ): Promise<FetchedManifest> {
+   // Named in every message and log: an https location can be a signed URL.
+   const uri = redactLocation(location);
    let bytes: Uint8Array;
    try {
-      bytes = await readManifestBytes(uri);
+      bytes = await readManifestBytes(location, signal);
    } catch (err) {
       if (isManifestNotFound(err)) {
+         const http = (err as { httpStatus?: number }).httpStatus;
          throw new ManifestUnusableError(
             "not_found",
-            `No build manifest at ${uri}`,
+            `No build manifest at ${uri}${http === undefined ? "" : ` (HTTP ${http})`}`,
             { cause: err },
          );
+      }
+      if (err instanceof LocationTooLargeError) {
+         throw new ManifestUnusableError("invalid", err.message, {
+            cause: err,
+         });
       }
       if ((err as { code?: unknown } | null)?.code === "EISDIR") {
          throw new ManifestUnusableError(

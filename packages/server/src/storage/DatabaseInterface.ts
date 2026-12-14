@@ -448,7 +448,7 @@ export interface Version {
    dirName: string;
    /** SHA-256 (hex) over the version's files at publish. */
    contentHash: string;
-   /** The location it was published from, exactly as given; re-fetched from. */
+   /** The location it was published from, less a URL's userinfo, query and fragment; re-fetched from. */
    sourceLocation: string | null;
    /** The build manifest the version is bound to; null serves live. */
    manifestPath: string | null;

@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { redactSensitive } from "./logger";
 import { redactLocation } from "./redaction";
+import { undiciSpanAttributes } from "./otel_url_redaction";
 import { urlRefusal } from "./service/extracts/extract_url_identity";
 
 /**
@@ -100,11 +101,17 @@ describe("redactLocation reads a location as the URL parser does", () => {
       }
    });
 
-   it("drops the fragment of a GitHub URL from a logged location", () => {
+   it("drops the fragment of a GitHub URL from a logged location and a span's url.full", () => {
       const location = "https://github.com/o/r/tree/feat#frag";
       expect(JSON.stringify(redactSensitive({ location }))).not.toContain(
          "frag",
       );
+      expect(
+         undiciSpanAttributes({
+            origin: "https://github.com",
+            path: "/o/r/tree/feat#frag",
+         })["url.full"],
+      ).toBe("https://github.com/o/r/tree/feat");
    });
 
    it("cuts only the userinfo from the text as written, so a ref or directory the parser would percent-encode survives", () => {

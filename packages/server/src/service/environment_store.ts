@@ -135,6 +135,7 @@ import type {
    StatusReader,
 } from "./environment_ports";
 import {
+   assertNoGitHubQuery,
    isGitHubURL,
    isLocalPath,
    PackageSources,
@@ -3407,6 +3408,18 @@ export class EnvironmentStore
          // packages at one ref share a clone and different refs do not.
          let locationKey = _package.location;
          if (isGitHubURL(_package.location)) {
+            try {
+               assertNoGitHubQuery(_package.location);
+            } catch (error) {
+               // Refused before grouping, so it fails this package alone and joins no clone.
+               this.recordMountFailure(
+                  error,
+                  _package.location,
+                  [_package.name],
+                  mountErrors,
+               );
+               continue;
+            }
             const githubInfo = parseGitHubUrl(_package.location);
             if (githubInfo) {
                const ref = gitHubTreeRef(_package.location);
@@ -3423,7 +3436,11 @@ export class EnvironmentStore
          });
       }
 
-      const totalPackages = packages.length;
+      // Refused packages joined no group, so they are not in the count.
+      const totalPackages = [...locationGroups.values()].reduce(
+         (sum, group) => sum + group.length,
+         0,
+      );
       let mountedCount = 0;
       for (const [groupedLocation, packagesForLocation] of locationGroups) {
          // A short hash keeps paths under Windows MAX_PATH.

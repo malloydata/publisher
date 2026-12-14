@@ -32,6 +32,38 @@ export async function downloadAndUnzip(
 }
 
 /**
+ * Write an object's body to `filePath` chunk by chunk, each write awaited,
+ * so memory stays at one chunk and nothing waits on a stream's `drain`
+ * (which Bun's `fs.WriteStream` can fail to emit). An error mid-transfer
+ * (the network, the disk) cancels the body, closes the file and rejects the
+ * download, rather than surfacing as an unhandled rejection.
+ */
+export async function writeBody(
+   body: { transformToWebStream(): ReadableStream<Uint8Array> },
+   filePath: string,
+): Promise<void> {
+   const reader = body.transformToWebStream().getReader();
+   const out = await fs.promises.open(filePath, "w").catch(async (error) => {
+      await reader.cancel(error).catch(() => undefined);
+      throw error;
+   });
+   try {
+      for (
+         let chunk = await reader.read();
+         !chunk.done;
+         chunk = await reader.read()
+      ) {
+         await out.writeFile(chunk.value);
+      }
+   } catch (error) {
+      await reader.cancel(error).catch(() => undefined);
+      await out.close().catch(() => undefined);
+      throw error;
+   }
+   await out.close();
+}
+
+/**
  * Extract a downloaded archive into a sibling directory named for it
  * (`<dir>/pkg.zip` -> `<dir>/pkg`), replacing whatever is there, and return
  * that directory. Only for an archive the server downloaded itself.

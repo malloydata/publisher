@@ -6,8 +6,13 @@ import { Storage } from "@google-cloud/storage";
 import * as path from "path";
 import { simpleGit } from "simple-git";
 import { redactLocation } from "../../redaction";
+import { guardedFetch, type HttpsFetch } from "./https_fetch";
 import { GcsPackageSource, isGCSURL } from "./gcs_source";
 import { GitPackageSource, isGitHubURL } from "./git_source";
+import {
+   HttpsArchivePackageSource,
+   isHttpsArchiveURL,
+} from "./https_archive_source";
 import { isLocalPath, LocalPackageSource } from "./local_source";
 import { isS3URL, S3PackageSource } from "./s3_source";
 import type { PackageSource } from "./types";
@@ -19,7 +24,12 @@ export {
    stripGitProgressNoise,
 } from "./clone_progress";
 export { isGCSURL } from "./gcs_source";
-export { GitPackageSource, isGitHubURL } from "./git_source";
+export {
+   assertNoGitHubQuery,
+   GitPackageSource,
+   isGitHubURL,
+} from "./git_source";
+export { isHttpsArchiveURL } from "./https_archive_source";
 export { gitHubTreeRef, parseGitHubUrl } from "./github_url";
 export {
    isLocalPath,
@@ -34,6 +44,7 @@ export { extractZipInto, unzipEnvironment } from "./zip";
 export interface PackageSourceClients {
    gcsClient?: Storage;
    s3Client?: S3;
+   fetch?: HttpsFetch;
    simpleGit?: typeof simpleGit;
 }
 
@@ -53,13 +64,14 @@ export interface SelectedPackageSource {
  * the two callers have always differed: a configured package
  * ({@link forConfiguredLocation}) resolves a relative local path and refuses
  * a location no source claims, while a publish ({@link fetchForPublish})
- * treats any `https://` or `git@` location as a GitHub clone and only an
- * absolute path as local.
+ * treats any `https://` or `git@` location, bar a non-GitHub `.zip`, as a
+ * GitHub clone and only an absolute path as local.
  */
 export class PackageSources {
    readonly git: GitPackageSource;
    readonly gcs: GcsPackageSource;
    readonly s3: S3PackageSource;
+   readonly httpsArchive: HttpsArchivePackageSource;
    readonly local = new LocalPackageSource();
 
    constructor(
@@ -70,6 +82,9 @@ export class PackageSources {
       let gcsClient = clients.gcsClient;
       let s3Client = clients.s3Client;
       this.git = new GitPackageSource(clients.simpleGit ?? simpleGit);
+      this.httpsArchive = new HttpsArchivePackageSource(
+         clients.fetch ?? guardedFetch,
+      );
       this.gcs = new GcsPackageSource(() => (gcsClient ??= new Storage()));
       this.s3 = new S3PackageSource(
          () =>
@@ -81,7 +96,8 @@ export class PackageSources {
 
    /**
     * How to bring a configured `location` to `targetPath`, chosen by its
-    * scheme: GCS, GitHub, S3, then an absolute or relative local path.
+    * scheme: GCS, GitHub, S3, an https `.zip`, then an absolute or relative
+    * local path.
     * Undefined for any other form.
     */
    forConfiguredLocation(
@@ -121,6 +137,17 @@ export class PackageSources {
          };
       }
 
+      if (isHttpsArchiveURL(location)) {
+         const named = redactLocation(location);
+         return {
+            source: this.httpsArchive,
+            location,
+            action: "download package archive",
+            subject: named,
+            starting: `Downloading package archive from "${named}" to "${targetPath}"`,
+         };
+      }
+
       if (isLocalPath(location)) {
          const packagePath: string = this.resolveLocalPath(location);
          return {
@@ -137,7 +164,8 @@ export class PackageSources {
 
    /**
     * Fetch a published package location into `targetPath`: a GitHub URL, a
-    * gs:// or s3:// prefix (or .zip), or an absolute local directory or .zip.
+    * gs:// or s3:// prefix (or .zip), a signed https .zip, or an absolute
+    * local directory or .zip.
     * Callers pass a staging folder, so a long download holds no lock.
     */
    async fetchForPublish(
@@ -148,7 +176,11 @@ export class PackageSources {
       signal?: AbortSignal,
    ): Promise<void> {
       const opts = { environmentName, packageName, ...(signal && { signal }) };
-      if (
+      if (isHttpsArchiveURL(packageLocation)) {
+         await this.httpsArchive.fetch(packageLocation, targetPath, {
+            signal,
+         });
+      } else if (
          packageLocation.startsWith("https://") ||
          packageLocation.startsWith("git@")
       ) {

@@ -43,7 +43,7 @@ import {
    SourceFailure,
    entryDestination,
 } from "../domain/types";
-import { fetchManifestEntries, splitManifestEntries } from "./manifest_loader";
+import { splitManifestEntries, type FetchedManifest } from "./manifest_loader";
 import { type RunLifecycle } from "./run_lifecycle";
 import { readRunHistory } from "../../versions/run_history";
 
@@ -470,32 +470,19 @@ export class ManifestCommitter {
    }
 
    /**
-    * Seed upstream reuse from the package's BOUND manifest (`manifestLocation`),
-    * so a worker that never built an upstream can still reuse its table. Adds
-    * bound upstreams not already carried and fills gaps in thin references; an
-    * explicit `referenceManifest` field always wins. Sources this build produces
-    * are skipped. Best-effort: a fetch failure is ignored. Mutates `carried`.
+    * Seed upstream reuse from the package's BOUND manifest (`bound`, as the
+    * bind fetched it, never read again from its location), so a worker that
+    * never built an upstream can still reuse its table. Adds bound upstreams
+    * not already carried and fills gaps in thin references; an explicit
+    * `referenceManifest` field always wins. Sources this build produces are
+    * skipped. Mutates `carried`.
     */
    async seedFromBoundManifest(
       carried: Record<string, ManifestEntry>,
-      pkg: { getPackageMetadata(): { manifestLocation?: string | null } },
+      fetched: FetchedManifest | undefined,
       instructions: BuildInstruction[],
    ): Promise<void> {
-      const manifestLocation = pkg.getPackageMetadata().manifestLocation;
-      if (!manifestLocation) return;
-      let fetched;
-      try {
-         fetched = await fetchManifestEntries(manifestLocation);
-      } catch (err) {
-         logger.warn(
-            "Build upstream resolution: bound manifest fetch failed; ignoring",
-            {
-               manifestLocation,
-               code: errorCodeOf(err),
-            },
-         );
-         return;
-      }
+      if (!fetched) return;
       // Storage entries carry their full shape; database ones are rebuilt from
       // the tableName manifest.
       const bound: Record<string, ManifestEntry> = {

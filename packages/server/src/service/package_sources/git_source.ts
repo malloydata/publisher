@@ -3,12 +3,13 @@
 
 import * as fs from "fs";
 import type { simpleGit } from "simple-git";
+import { BadRequestError } from "../../errors";
 import { logger } from "../../logger";
+import { redactLocation } from "../../redaction";
 import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
 } from "../../path_safety";
-import { redactLocation } from "../../redaction";
 import { extractErrorDataFromError } from "../db_utils";
 import {
    CloneProgressReporter,
@@ -19,12 +20,49 @@ import {
 import { gitHubTreeRef, parseGitHubUrl } from "./github_url";
 import type { PackageFetchOptions, PackageSource } from "./types";
 
-/** A `https://github.com/...` or `git@github.com:...` location. */
+/**
+ * A `git@github.com:...` location, or an https one on github.com, by its
+ * parsed host (any case or port) and with no userinfo: a location that names
+ * a user is a signed download, which an archive is read as.
+ */
 export function isGitHubURL(location: string): boolean {
-   return (
-      location.startsWith("https://github.com/") ||
-      location.startsWith("git@github.com:")
+   if (location.startsWith("git@github.com:")) return true;
+   try {
+      const url = new URL(location.replace(/[\t\n\r]/g, ""));
+      return (
+         url.protocol === "https:" &&
+         url.hostname === "github.com" &&
+         url.username === "" &&
+         url.password === ""
+      );
+   } catch {
+      return location.startsWith("https://github.com/");
+   }
+}
+
+const GITHUB_LOCATION =
+   /^(?:https:\/\/(?:[^/?#]*@)?github\.com\/|git@github\.com:)/;
+
+/**
+ * Refuses a location with a query, whatever its host. A ref is written `/tree/<ref>` (spelled in the
+ * message without a leading slash, which a caller-visible message would read as a path), and a git
+ * ref cannot contain `?`, so a `?` is a query that would otherwise be dropped (serving
+ * the default branch), read as part of a path, or echoed by git in its errors.
+ * `#` is left alone: it can be in a ref.
+ */
+function refuseQuery(location: string): void {
+   if (!location.includes("?")) return;
+   const named = redactLocation(location, { userinfoOnly: true }).split("?")[0];
+   throw new BadRequestError(
+      GITHUB_LOCATION.test(location)
+         ? `A GitHub package location takes no query: "${named}". Name a branch or tag as owner/repo/tree/<ref>.`
+         : `A package location takes no query: "${named}". An https location whose path does not end in .zip is cloned as a GitHub repository, which takes none; name a branch or tag as owner/repo/tree/<ref>.`,
    );
+}
+
+/** {@link refuseQuery} for a location on github.com: the configured grouping and a publish call it before the location is parsed. */
+export function assertNoGitHubQuery(location: string): void {
+   if (GITHUB_LOCATION.test(location)) refuseQuery(location);
 }
 
 /**
@@ -40,7 +78,9 @@ export class GitPackageSource implements PackageSource {
       absoluteDirPath: string,
       opts?: Pick<PackageFetchOptions, "progress" | "signal">,
    ): Promise<void> {
-      // git echoes the URL it is given in its errors, and the logs below name it: neither may carry userinfo.
+      // Every location here is cloned as GitHub's (parseGitHubUrl matches the host anywhere), and git echoes the URL
+      // it is given in its errors, so a query is refused whatever the host and userinfo is stripped.
+      refuseQuery(location);
       const githubUrl = redactLocation(location, { userinfoOnly: true });
       const progressContext = opts?.progress;
       const signal = opts?.signal;

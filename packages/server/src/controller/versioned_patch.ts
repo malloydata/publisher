@@ -14,6 +14,7 @@
  * package_patch.ts's sameValue says why.
  */
 
+import { redactLocation } from "../redaction";
 import {
    PACKAGE_FIELD_DEFAULTS,
    isEmpty,
@@ -102,7 +103,14 @@ export function changedFields(
          if (READ_ONLY_PACKAGE_FIELDS.has(key)) return false;
          if (isUnset(value)) return false;
          if (key === "name") return value !== packageName;
-         if (key === "location") return value !== publishedFrom;
+         // The stored location is redacted, so a signed URL echoed back is the same one.
+         if (key === "location") {
+            return (
+               typeof value !== "string" ||
+               redactLocation(value, { keepGitHubRef: true }) !==
+                  redactLocation(publishedFrom ?? "", { keepGitHubRef: true })
+            );
+         }
          if (echoes(value, current[key])) return false;
          return !(
             isUnset(current[key]) && value === PACKAGE_FIELD_DEFAULTS[key]

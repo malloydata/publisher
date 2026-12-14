@@ -420,3 +420,36 @@ export function mergeKeyColumns(
       .filter((n) => n.length > 0);
    return names.length > 0 ? names : undefined;
 }
+
+/**
+ * A fetched build manifest, split by tier. An entry in a storage destination
+ * (an extract's, which names its destination) lives on another connection and
+ * is bound by the extract binder, so it must never enter the same-connection
+ * `tableName` substitution.
+ */
+export interface FetchedManifest {
+   /** Database entries: same-connection `tableName` substitution. */
+   tableNameManifest: FreshnessManifest;
+   /**
+    * Entries in a storage destination by sourceEntityId, kept whole for the
+    * extract bindings: an extract's generations are bound, any other is
+    * declined at bind.
+    */
+   extractEntries: Record<string, ManifestEntry>;
+   /**
+    * The sha256 (hex) of the manifest's bytes as fetched: what tells two
+    * builds' manifests at one URI apart (`boundManifestDigest`). Absent for
+    * entries that were not fetched from a manifest.
+    */
+   digest?: string;
+}
+
+/**
+ * A manifest a request names by a location that carries a credential, read
+ * once for that request: `location` is what is stored and logged, and `read`
+ * holds the credential, so nothing else does.
+ */
+export interface ManifestPreread {
+   location: string;
+   read(signal?: AbortSignal): Promise<FetchedManifest>;
+}
