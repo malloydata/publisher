@@ -257,12 +257,14 @@ Each verdict also carries the try's outcome (`score_rules.try_outcome`: the judg
 a script's route check against the Routes) and a wrong one's tag. The status is `pass` (any right outcome),
 `unsure` (left for a person), `fail`, or `undecided` when there is no verdict. A doubted golden is flagged on the verdict
 (`doubted`) and still counted. Totals: the pass rate over the judged working
-items and over the judged held-out items.
+items and over the judged held-out items. There is one pass rate (`score_rules.rate`): passes over
+passes plus fails. An unsure try is in neither number and is counted beside the rate.
 
 Compare pools the tries (`compare.pool`): several scorecards a side, each
 side of one subject. Each item carries, per side, how many tries were judged,
-how many passed, how many scorecards held it, and whether any doubted its
-golden. The search check still uses `compare.compare`, unchanged.
+how many passed and failed, how many scorecards held it, and whether any doubted its
+golden. Each side's totals give the same rate, with the unsure tries beside it.
+The search check still uses `compare.compare`, unchanged.
 
 The keep rule is accept.py's (`boxes/keep_answer.py`, called by both). It is stated in
 `reference/keep-rule.md`. `decide.answer_rule()` adds two conditions: a doubted golden must not decide it,

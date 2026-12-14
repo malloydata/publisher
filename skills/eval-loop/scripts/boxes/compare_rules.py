@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from boxes import score_rules
 from boxes.score_rules import RIGHT_OUTCOMES, outcome  # noqa: F401  (Score owns pass, fail or neither)
 
 Tally = tuple[int, int, int]
@@ -44,9 +45,10 @@ def neither(t: Tally) -> int:
 
 
 def share(t: Tally) -> float | None:
-    """Passes over passes and fails; None with neither."""
+    """A tally's pass rate (score_rules.rate): passes over passes and fails;
+    None with neither."""
     p, f, _ = t
-    return p / (p + f) if p + f else None
+    return score_rules.rate(p, f)
 
 
 def moved(base: Tally, cand: Tally) -> str:

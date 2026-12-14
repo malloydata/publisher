@@ -87,7 +87,7 @@ sys.path.insert(0, str(HERE))
 import ledger  # noqa: E402
 import rules  # noqa: E402
 from score_retrieval import split_line  # noqa: E402
-from boxes import decide_rules, loop_rules  # noqa: E402
+from boxes import decide_rules, loop_rules, score_rules  # noqa: E402
 
 DONE, STEP_FAILED, CANNOT_START, NEEDS_A_LOOK, NO_NUMBER = 0, 1, 3, 4, 5
 KINDS = ("quality", "speed")
@@ -123,7 +123,7 @@ def by_split(run: pathlib.Path, set_dir: pathlib.Path | None) -> dict[str, dict[
         s["decided"] += 1
         s["passed"] += bool(v["passed"])
     for s in out.values():
-        s["passRate"] = round(s["passed"] / s["decided"], 4)
+        s["passRate"] = round(score_rules.rate(s["passed"], s["decided"] - s["passed"]), 4)
     return dict(sorted(out.items()))
 
 
@@ -133,7 +133,7 @@ def quality_number(run: pathlib.Path, set_dir: pathlib.Path | None = None) -> di
     meta = read_json(run / "run.json")
     passed, decided = run_index.score_of(run)
     return {"passed": passed, "decided": decided,
-            "passRate": round(passed / decided, 4) if decided else None,
+            "passRate": round(score_rules.rate(passed, decided - passed), 4) if decided else None,
             "bySplit": by_split(run, set_dir),
             # Whether search found everything each answer needed, and how many
             # of those were right: score_retrieval.SPLIT, as the run stored it.

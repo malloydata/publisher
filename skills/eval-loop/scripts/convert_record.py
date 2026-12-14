@@ -901,7 +901,8 @@ def decision_values(rows: list[dict]) -> tuple[str, str, dict[str, list[dict]]]:
                ("same" if not bt and not ct else "undecided") if not bt or not ct else
                compare_rules.moved((bp, bf, bt), (cp, cf, ct)) or "same")
         items.append({"qid": r["qid"], "base_status": None, "candidate_status": None,
-                      "base_score": bp / bt if bt else None, "candidate_score": cp / ct if ct else None,
+                      "base_score": compare_rules.share((bp, bf, bt)),
+                      "candidate_score": compare_rules.share((cp, cf, ct)),
                       "moved": way, "split": r.get("split") or None, "tags": [],
                       "base_tries": bt, "base_passes": bp, "base_measured": None, "base_doubted": None,
                       "candidate_tries": ct, "candidate_passes": cp, "candidate_measured": None,

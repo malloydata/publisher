@@ -120,6 +120,10 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     def rate_words(ts: list[Tally]) -> tuple[int, int, int]:
         return sum(t[0] for t in ts), sum(t[0] + t[1] for t in ts), sum(cr.neither(t) for t in ts)
 
+    def rate_of(passes: int, decided: int) -> float | None:
+        """The one pass rate (compare_rules.share) of pooled tries: `decided` is passes plus fails."""
+        return cr.share((passes, decided - passes, decided))
+
     # Targets: each needs min_attempts tries on each side
     # (min_attempts_one_target when it is the only one) before the check
     # decides; until then it asks for reruns of the ones short of it. Their
@@ -130,8 +134,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
     short_cand = [q for q in targets if tally(cand, q)[2] < need]
     pb, db, eb = rate_words([tally(base, q) for q in targets])
     pc, dc, ec = rate_words([tally(cand, q) for q in targets])
-    rate_b = pb / db if db else None
-    rate_c = pc / dc if dc else None
+    rate_b, rate_c = rate_of(pb, db), rate_of(pc, dc)
     solved = [q for q in targets if tally(cand, q)[2] and tally(cand, q)[0] == tally(cand, q)[2]]
     still_open = [f"{q} ({tally(cand, q)[0]} of {tally(cand, q)[2]})" for q in targets
                   if 0 < tally(cand, q)[0] < tally(cand, q)[2]]
@@ -295,7 +298,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
         lo = [q for q in qs if counted(b, c, q) == "lost"]
         pb_, db_, _ = rate_words([tally(b, q) for q in qs])
         pc_, dc_, _ = rate_words([tally(c, q) for q in qs])
-        rise = (pc_ / dc_ - pb_ / db_) if db_ and dc_ else None
+        rise = (rate_of(pc_, dc_) - rate_of(pb_, db_)) if db_ and dc_ else None
         return {"gained": g, "lost": lo, "net": len(g) - len(lo), "pb": pb_, "db": db_, "pc": pc_, "dc": dc_,
                 "rise": rise, "ok": bool(rise is not None and rise > 0 and len(g) - len(lo) > 0)}
     scored = scored_of(base, cand)

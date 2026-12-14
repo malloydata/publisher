@@ -89,6 +89,55 @@ class OneRate(unittest.TestCase):
         self.assertEqual((r["working_passes"], r["working_tries"]), ONE_RATE)
 
 
+class OnePassOneUnsure(unittest.TestCase):
+    """The outside review of 2026-12-14, P2-a: one pass and one unsure try of a question gave 50% in
+    Compare's pooled totals and 100% in Score. An unsure try is neither a pass nor a fail, so every
+    reader says 1 of 1: the one rate is `score_rules.rate`."""
+
+    def card(self, subject, status, n):
+        from boxes import values
+        return values.Scorecard(instrument="answer", measurement_id=f"ms{n}", golden_id="ky", workload_id="wl",
+                                workload_version="v1", subject_id=subject, search_mode="lexical",
+                                statuses=["pass", "unsure", "fail"],
+                                items=[{"qid": "q", "status": status, "score": None, "split": "dev"}],
+                                totals={"settings": {}})
+
+    def test_the_same_rate_in_every_reader(self):
+        from boxes import compare, compare_rules, score_answer
+        rows = [{"verdict": "match"}, {"verdict": R.UNSURE}]
+        self.assertEqual(R.rate(1, 0), 1.0)
+        self.assertEqual(R.pass_rate(rows), 1.0)
+        self.assertEqual(R.score_parts(R.tally(rows), 2)["rate"], 1.0)
+        got = score_answer.rate([{"status": "x", "verdict": r["verdict"], "judge_doubt": None} for r in rows], "working")
+        self.assertEqual((got["working_passes"], got["working_tries"], got["working_pass_rate"]), (1, 1, 1.0))
+        self.assertEqual(compare_rules.share((1, 0, 2)), 1.0)
+        c = compare.pool([self.card("sb-a", "pass", 1), self.card("sb-a", "unsure", 2)],
+                         [self.card("sb-b", "pass", 3), self.card("sb-b", "pass", 4)])
+        t = c.base_totals
+        # Compare's pooled totals: the rate over passes and fails, with the unsure tries counted beside it.
+        self.assertEqual((t["passes"], t["fails"], t["unsure"], t["tries"], t["pass_rate"]), (1, 0, 1, 2, 1.0))
+        self.assertEqual((t["working_passes"], t["working_unsure"], t["working_pass_rate"]), (1, 1, 1.0))
+        self.assertEqual((t["held_out_tries"], t["held_out_pass_rate"]), (0, None))
+        # The item's score is the same share: the base passed every try that was a pass or a fail.
+        self.assertEqual((c.items[0]["base_score"], c.items[0]["candidate_score"], c.items[0]["moved"]),
+                         (1.0, 1.0, "same"))
+
+    def test_nothing_passed_or_failed_has_no_rate(self):
+        from boxes import compare
+        self.assertIsNone(R.rate(0, 0))
+        c = compare.pool([self.card("sb-a", "unsure", 1)], [self.card("sb-b", "pass", 2)])
+        self.assertEqual((c.base_totals["unsure"], c.base_totals["pass_rate"], c.items[0]["base_score"]),
+                         (1, None, None))
+
+    def test_no_second_copy_of_the_arithmetic(self):
+        # Every Python reader of a pass rate asks score_rules.rate: none divides passes by a count of its own.
+        own = re.compile(r"(passes|passed|\bp[bc]_?|\bp)(\"\])? / (len\(|\(p \+ f\)|decided|d[bc]_?\b|s\[\"decided\"\])")
+        for f in ("boxes/compare.py", "boxes/compare_rules.py", "boxes/keep_answer.py", "routine.py",
+                  "predictions.py", "convert_record.py"):
+            hits = [line.strip() for line in (HERE / f).read_text().splitlines() if own.search(line)]
+            self.assertEqual(hits, [], f)
+
+
 class Outcome(unittest.TestCase):
     def test_each_verdict(self):
         # The judge's retired words `wrong` and `refused_wrongly` are no fail now: convert_record.py rewrites them.

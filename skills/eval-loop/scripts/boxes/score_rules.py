@@ -9,7 +9,7 @@ What is here:
 
   outcome, passed       a verdict as pass, fail or neither.
   counts                whether a scored answer belongs in the totals.
-  tally, pass_rate      the totals and the one pass rate.
+  tally, rate, pass_rate  the totals and the one pass rate.
   score_line            the one line that says them, for R and the app.
   delivered             whether search delivered a field the golden needs.
   search_group          an answer's search split group: found or missed, by outcome;
@@ -304,11 +304,19 @@ def tally(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
     return t
 
 
+def rate(passed: int, failed: int) -> float | None:
+    """The one pass rate: passes over passes plus fails. A try that is neither
+    (the judges were not sure) is in neither number, so it never moves a rate;
+    a reader shows how many there were beside it. None when nothing passed or
+    failed. Every reader of a rate asks this, from counts it has
+    (`pass_rate`, Compare's pooled totals and tallies, the keep rule)."""
+    return passed / (passed + failed) if passed + failed else None
+
+
 def pass_rate(rows: Iterable[dict[str, Any]]) -> float | None:
-    """Passes over passes plus fails, over the rows that count. None when
-    no row passed or failed. The one pass rate."""
+    """`rate` over the rows that count. None when no row passed or failed."""
     t = tally(rows)
-    return t["passed"] / t["decided"] if t["decided"] else None
+    return rate(t["passed"], t["failed"])
 
 
 # The one line every report prints for a measurement's answers, so R, the run
@@ -332,7 +340,7 @@ def score_parts(t: dict[str, int], asked: int) -> dict[str, Any]:
     """The line's numbers from a tally: right, asked, decided, the rate (None
     when nothing was decided) and unsure answers."""
     return {"right": t["passed"], "asked": asked, "decided": t["decided"],
-            "rate": t["passed"] / t["decided"] if t["decided"] else None, "unsure": t["unsure"]}
+            "rate": rate(t["passed"], t["decided"] - t["passed"]), "unsure": t["unsure"]}
 
 
 def score_line(p: dict[str, Any], rate: str | None = None, tries: int = 1) -> str:

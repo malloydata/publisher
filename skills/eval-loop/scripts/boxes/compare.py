@@ -218,18 +218,23 @@ def moves(c: values.Comparison, way: str) -> list[str]:
 #
 #   tries     the scorecards that judged it (its status is in the order)
 #   passes    those whose status is the best one (`statuses[0]`)
+#   fails     those whose status is the worst one; a status between the two
+#             (the judges were not sure) is neither a pass nor a fail
 #   measured  the scorecards that hold it at all, judged or not
 #   doubted   whether any of them flagged its golden as doubted
 #
-# `score` is passes / tries. The item moved `gained` when that share is
+# `score` is its pass rate (compare_rules.share: passes over passes plus
+# fails; None when no try passed or failed). The item moved `gained` when that share is
 # higher on the candidate, `lost` when lower, `same` when equal or tried on
 # neither side, and `undecided` when tried on one side only. Its status on a
 # side is the best status when every try reached it, the worst status when
 # one did not, and `undecided` with no try. The scorecard ids of a side are
 # listed in `base_scorecard_ids` and `candidate_scorecard_ids`, and the first
 # of each is `base_scorecard_id` and `candidate_scorecard_id`.
-# The totals of a side: how many scorecards, their ids, the tries and
-# passes pooled (over every item, the working items and the held-out ones),
+# The totals of a side: how many scorecards, their ids, the tries, passes,
+# fails and unsure tries pooled (over every item, the working items and the
+# held-out ones) with the pass rate of each (the one rate: unsure tries are
+# counted beside it, never in it),
 # and the `settings` every scorecard of the side shares (None, with
 # `settings_differ` naming the goldens, when they do not).
 POOLED_FIELDS = ("split", "tags", "base_tries", "base_passes", "base_measured", "base_doubted",
@@ -242,8 +247,11 @@ def side_totals(scs: list[values.Scorecard], best: str, aside: set[str] = frozen
     every = [v for s in scs for v in s.items if v["status"] in order and v["qid"] not in aside]
 
     def rate(vs: list[dict[str, Any]], prefix: str) -> dict[str, Any]:
-        p = sum(1 for v in vs if v["status"] == best)
-        return {f"{prefix}tries": len(vs), f"{prefix}passes": p, f"{prefix}pass_rate": p / len(vs) if vs else None}
+        # The one pass rate (compare_rules.share, which is score_rules.rate): a try between the best
+        # and the worst status (the judges were not sure) is neither, counted as `unsure` beside it.
+        t = (sum(1 for v in vs if v["status"] == best), sum(1 for v in vs if v["status"] == order[-1]), len(vs))
+        return {f"{prefix}tries": t[2], f"{prefix}passes": t[0], f"{prefix}fails": t[1],
+                f"{prefix}unsure": compare_rules.neither(t), f"{prefix}pass_rate": compare_rules.share(t)}
     sets = [s.totals.get("settings") for s in scs]
     differ = sorted({k for x in sets for k in (x or {}) if any((y or {}).get(k) != x.get(k) for y in sets)})
     return {"measurements": len(scs), "scorecards": [s.id for s in scs], **rate(every, ""),
@@ -288,7 +296,7 @@ def pool(bases: list[values.Scorecard], cands: list[values.Scorecard],
         return {"tries": len(judged), "passes": passes, "fails": fails, "measured": len(vs),
                 "doubted": any(v.get("doubted") for v in vs),
                 "status": "undecided" if not judged else best if passes == len(judged) else order[-1],
-                "score": passes / len(judged) if judged else None, "first": vs[0] if vs else {}}
+                "score": compare_rules.share((passes, fails, len(judged))), "first": vs[0] if vs else {}}
     now = {v["qid"]: v.get("golden_sha") or "" for s in [*bases, *cands] for v in s.items}
     since = compare_rules.changed_since_first_pin(first_pin or {}, now)
 
