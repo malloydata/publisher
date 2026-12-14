@@ -141,12 +141,14 @@ parameter and `GET …/models/{path}` a `givens` query parameter, each the calle
 trusted tier set them. A source whose lock cannot admit the caller on the `#(secure)` givens
 supplied, or whose lock reads a secure given the trusted tier did not supply, is omitted from the
 listing and the ranked results, with its fields, queries and source info, the way a source locked
-with `#(authorize) false` always is. The counts count only what is shown.
+with `#(authorize) false` always is. The counts count only what is shown. On
+`GET …/models/{path}` the omission covers the whole response, the file's `sourceText` included.
 
 Only a secure given takes part. A plain given is whatever the request supplies, so hiding on it
 would hide nothing from a caller who can send any value; a lock term on a plain given is not
 evaluated and the source stays listed. `#(access_filter)` row filters never hide anything: they
-scope rows, not schema. With no givens supplied, every published source is listed, as before.
+scope rows, not schema. With no givens supplied, every published source is listed but one locked
+with `#(authorize) false`, which no caller can enter.
 
 This is discovery, not enforcement. The query route's gates decide what is served, and they decide
 the same way whether or not the source was listed; what this buys is an agent that sees only what

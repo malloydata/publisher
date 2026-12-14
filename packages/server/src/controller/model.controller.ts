@@ -7,6 +7,8 @@ import { logger } from "../logger";
 import type { PackageLookup } from "../service/environment_ports";
 import { withAnnotationFacts } from "../service/annotation_facts";
 import { lockedForCaller } from "../service/discovery_lock";
+import { isUnconditionalDenyAuthorize } from "../service/entities/access_gates";
+import { malloyIdentifiers } from "../service/query_text";
 import type { GivenValue } from "@malloydata/malloy";
 import type { VersionRef } from "../service/identity";
 import type { Model } from "../service/model";
@@ -27,59 +29,265 @@ export interface ModelReadOptions {
    /**
     * The caller's givens as the trusted tier set them. A source whose
     * `#(authorize)` lock cannot admit the caller on the `#(secure)` givens is
-    * omitted from the compiled model, with its queries and source info
-    * (service/discovery_lock.ts). Absent: every published source.
+    * omitted from the compiled model, with its queries, source info, model
+    * definition and model info entries (service/discovery_lock.ts). Absent:
+    * every published source but those locked with `#(authorize) false`,
+    * which no caller may enter.
     */
    givens?: Record<string, GivenValue>;
 }
 
 /**
- * The compiled model without the sources the caller cannot enter: their
- * `sources` entries, the named `queries` over them, and their `sourceInfos`
- * (JSON strings, matched on their `name`).
+ * The sources of `compiled` the caller cannot enter: those locked with an
+ * unconditional deny (`#(authorize) false`), whatever the givens, and, with
+ * `givens`, those whose `#(authorize)` lock cannot admit the caller on the
+ * `#(secure)` givens (service/discovery_lock.ts). `deniedByGivens` is the
+ * second set alone.
  */
-async function withoutLockedSources(
+async function lockedSourcesOf(
    model: Pick<Model, "lockOutcome">,
    compiled: ApiCompiledModel,
-   givens: Record<string, GivenValue>,
-): Promise<ApiCompiledModel> {
-   const locked = await lockedForCaller(
+   givens: Record<string, GivenValue> | undefined,
+): Promise<{ locked: Set<string>; deniedByGivens: Set<string> }> {
+   const sources = compiled.sources ?? [];
+   const deniedByGivens = await lockedForCaller(
       model,
-      (compiled.sources ?? []).flatMap((s) => (s.name ? [s.name] : [])),
+      sources.flatMap((s) => (s.name ? [s.name] : [])),
       givens,
    );
-   if (locked.size === 0) return compiled;
-   const nameOfInfo = (info: string): string | undefined => {
-      try {
-         return (JSON.parse(info) as { name?: string }).name;
-      } catch {
-         return undefined;
+   const locked = new Set(deniedByGivens);
+   for (const source of sources) {
+      if (source.name && isUnconditionalDenyAuthorize(source)) {
+         locked.add(source.name);
+         // Denied to every caller, whatever the givens: not this caller's.
+         deniedByGivens.delete(source.name);
       }
+   }
+   return { locked, deniedByGivens };
+}
+
+/**
+ * The names among `names` that a model file's text names as a source or a
+ * query: one it declares, one it refers to as a source or query (a run, an
+ * extension, a join; `references` of the raw model), or one its `export`
+ * lists. A field or an alias that only shares the name does not count.
+ */
+function namedInText(
+   text: string,
+   modelDef: unknown,
+   names: ReadonlySet<string>,
+): boolean {
+   if (names.size === 0) return false;
+   const def = (modelDef ?? {}) as {
+      modelID?: unknown;
+      contents?: Record<string, { location?: { url?: unknown } }>;
+      references?: {
+         type?: unknown;
+         text?: unknown;
+         location?: { url?: unknown };
+      }[];
    };
-   return {
+   const file = typeof def.modelID === "string" ? def.modelID : undefined;
+   for (const name of names) {
+      if (file && def.contents?.[name]?.location?.url === file) return true;
+   }
+   for (const ref of def.references ?? []) {
+      if (
+         (ref.type === "exploreReference" || ref.type === "queryReference") &&
+         typeof ref.text === "string" &&
+         names.has(ref.text) &&
+         (file === undefined || ref.location?.url === file)
+      ) {
+         return true;
+      }
+   }
+   for (const list of text.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
+      if (malloyIdentifiers(list[1]).some((name) => names.has(name))) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/** The `name` of a JSON-string entry (a `SourceInfo`), or undefined. */
+function nameOfJson(info: string): string | undefined {
+   try {
+      return (JSON.parse(info) as { name?: string }).name;
+   } catch {
+      return undefined;
+   }
+}
+
+/** The source a modelDef `contents` query entry runs over, when it names one. */
+function querySourceOf(entry: unknown): string | undefined {
+   if (!entry || typeof entry !== "object") return undefined;
+   const { type, structRef } = entry as { type?: unknown; structRef?: unknown };
+   if (type !== "query") return undefined;
+   if (typeof structRef === "string") return structRef;
+   if (structRef && typeof structRef === "object") {
+      const ref = structRef as { as?: unknown; name?: unknown };
+      if (typeof ref.as === "string") return ref.as;
+      if (typeof ref.name === "string") return ref.name;
+   }
+   return undefined;
+}
+
+/**
+ * `modelDef` (the served JSON) without the `hidden` names: their `contents`
+ * entries (a source's SQL or table path, its fields and its annotations,
+ * gate text included), their `exports`, and their `sourceRegistry` entries.
+ * A named query over a hidden source is hidden with it, and its name is
+ * added to `hidden`.
+ */
+function modelDefWithout(
+   modelDef: string,
+   hidden: Set<string>,
+): { modelDef: string; runsKept?: boolean[] } {
+   let def: {
+      contents?: Record<string, unknown>;
+      exports?: unknown;
+      sourceRegistry?: Record<string, unknown>;
+      queryList?: unknown[];
+   };
+   try {
+      def = JSON.parse(modelDef);
+   } catch {
+      return { modelDef };
+   }
+   const contents = { ...(def.contents ?? {}) };
+   for (const [name, entry] of Object.entries(contents)) {
+      const over = querySourceOf(entry);
+      if (over !== undefined && hidden.has(over)) hidden.add(name);
+   }
+   for (const name of hidden) delete contents[name];
+   const registry = def.sourceRegistry
+      ? Object.fromEntries(
+           Object.entries(def.sourceRegistry).filter(([key, value]) => {
+              const entry = (
+                 value as { entry?: { name?: unknown; as?: unknown } }
+              )?.entry;
+              const names = [key.split("@")[0], entry?.name, entry?.as].filter(
+                 (n): n is string => typeof n === "string",
+              );
+              return !names.some((n) => hidden.has(n));
+           }),
+        )
+      : undefined;
+   // A top-level `run:` reads its source inline, schema and gate included:
+   // kept only when it names a source still shown (`runReadsPublished`,
+   // as curation keeps them).
+   const runsKept = Array.isArray(def.queryList)
+      ? def.queryList.map((query) => {
+           const over = querySourceOf({ type: "query", ...(query as object) });
+           return over !== undefined && !hidden.has(over);
+        })
+      : undefined;
+   const shownDef = JSON.stringify({
+      ...def,
+      contents,
+      ...(runsKept
+         ? { queryList: def.queryList!.filter((_, k) => runsKept[k]) }
+         : {}),
+      // Editor go-to-definition data, which names every source the file
+      // uses and its fields; nothing that reads this response uses it.
+      references: [],
+      ...(Array.isArray(def.exports)
+         ? {
+              exports: (def.exports as unknown[]).filter(
+                 (n) => typeof n !== "string" || !hidden.has(n),
+              ),
+           }
+         : {}),
+      ...(registry ? { sourceRegistry: registry } : {}),
+   });
+   return { modelDef: shownDef, runsKept };
+}
+
+/**
+ * The compiled model without the `locked` sources: their `sources` entries,
+ * the named `queries` over them, their `sourceInfos` (JSON strings, matched
+ * on their `name`), their `modelDef` entries ({@link modelDefWithout}) and
+ * their `modelInfo` entries. Returns the names it hid, queries included.
+ */
+function withoutLockedSources(
+   compiled: ApiCompiledModel,
+   locked: Set<string>,
+): { shown: ApiCompiledModel; hidden: Set<string> } {
+   const hidden = new Set(locked);
+   if (locked.size === 0) return { shown: compiled, hidden };
+   for (const query of compiled.queries ?? []) {
+      if (query.name && query.sourceName && locked.has(query.sourceName)) {
+         hidden.add(query.name);
+      }
+   }
+   const served = compiled as ApiCompiledModel & { modelDef?: string };
+   const def =
+      typeof served.modelDef === "string"
+         ? modelDefWithout(served.modelDef, hidden)
+         : undefined;
+   const modelDef = def?.modelDef;
+   let modelInfo = compiled.modelInfo;
+   if (modelInfo !== undefined) {
+      try {
+         const info = JSON.parse(modelInfo) as {
+            entries?: { name?: string }[];
+            anonymous_queries?: unknown[];
+         };
+         // Index-aligned with `queryList`; when they disagree, show none.
+         const runsKept = def?.runsKept;
+         const runs = info.anonymous_queries;
+         modelInfo = JSON.stringify({
+            ...info,
+            ...(info.entries
+               ? {
+                    entries: info.entries.filter(
+                       (e) => !e.name || !hidden.has(e.name),
+                    ),
+                 }
+               : {}),
+            ...(runs
+               ? {
+                    anonymous_queries:
+                       runsKept && runsKept.length === runs.length
+                          ? runs.filter((_, k) => runsKept[k])
+                          : [],
+                 }
+               : {}),
+         });
+      } catch {
+         modelInfo = undefined;
+      }
+   }
+   const shown = {
       ...compiled,
       ...(compiled.sources
          ? {
               sources: compiled.sources.filter(
-                 (s) => !locked.has(s.name ?? ""),
+                 (s) => !hidden.has(s.name ?? ""),
               ),
            }
          : {}),
       ...(compiled.queries
          ? {
               queries: compiled.queries.filter(
-                 (q) => !q.sourceName || !locked.has(q.sourceName),
+                 (q) =>
+                    !hidden.has(q.name ?? "") &&
+                    (!q.sourceName || !hidden.has(q.sourceName)),
               ),
            }
          : {}),
       ...(compiled.sourceInfos
          ? {
               sourceInfos: compiled.sourceInfos.filter(
-                 (info) => !locked.has(nameOfInfo(info) ?? ""),
+                 (info) => !hidden.has(nameOfJson(info) ?? ""),
               ),
            }
          : {}),
-   };
+      ...(modelDef !== undefined ? { modelDef } : {}),
+      ...(modelInfo !== undefined ? { modelInfo } : {}),
+   } as ApiCompiledModel;
+   if (modelInfo === undefined) delete shown.modelInfo;
+   return { shown, hidden };
 }
 
 export class ModelController {
@@ -153,10 +361,21 @@ export class ModelController {
          model.annotationFacts(),
          servedPlanIfAvailable(p),
       );
-      const shown = options.givens
-         ? await withoutLockedSources(model, withFacts, options.givens)
-         : withFacts;
-      return sourceText === undefined ? shown : { ...shown, sourceText };
+      // A source the caller cannot enter is withheld with all it shows:
+      // its schema, its SQL, its gate. So is a file text that names one the
+      // caller's lock denies, whatever the caller asked to see; a source
+      // every caller is denied (`#(authorize) false`) leaves the text to
+      // curation, as before, so an admitted caller's editor reads it.
+      const { locked, deniedByGivens } = await lockedSourcesOf(
+         model,
+         withFacts,
+         options.givens,
+      );
+      const { shown } = withoutLockedSources(withFacts, locked);
+      const textShown =
+         sourceText !== undefined &&
+         !namedInText(sourceText, model.getModelDef(), deniedByGivens);
+      return textShown ? { ...shown, sourceText } : shown;
    }
 }
 

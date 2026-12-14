@@ -49,6 +49,7 @@ function buildController(
       getModel: sinon.stub().returns({
          assertFileOnSurface: () => {},
          showsFileText: () => true,
+         getModelDef: () => undefined,
          annotationFacts: () => ({
             indexed: new Map(),
             declarationOf: () => undefined,
