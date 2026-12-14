@@ -883,9 +883,18 @@ export class PackageMaterialization {
     * while bound, when it is next due, and why its last refresh was skipped.
     */
    private withFreshnessStatus(verdicts: ServeVerdict[]): ServeVerdict[] {
-      const sources = this.plan.buildPlan?.sources ?? {};
-      const bound = this.binding.boundDatabaseEntries() ?? {};
-      const materialization = this.owner.metadata().materialization;
+      // Status only adds to the verdicts: a plan or binding that cannot be
+      // read leaves them as they are.
+      let sources: NonNullable<BuildPlan["sources"]>;
+      let bound: FreshnessManifest;
+      let materialization: ApiPackage["materialization"];
+      try {
+         sources = this.plan.buildPlan?.sources ?? {};
+         bound = this.binding.boundDatabaseEntries() ?? {};
+         materialization = this.owner.metadata?.().materialization;
+      } catch {
+         return verdicts;
+      }
       const now = new Date();
       return verdicts.map((verdict) => {
          const source = sources[verdict.sourceID];

@@ -1131,6 +1131,7 @@ export function deriveSelfInstructions(
          carriedInstructions,
          recheck,
          options.upstreams,
+         skipCandidates.keys(),
       );
    }
 
@@ -1302,6 +1303,12 @@ function rebuildStaleUpstreams(
    carriedInstructions: ReadonlyMap<string, BuildInstruction>,
    recheck: Record<string, BuildInstruction>,
    rule: StaleUpstreamRule,
+   /**
+    * Due tables held back as skip candidates: their windows reach their
+    * inputs too, so an input past a candidate's window is rebuilt, and the
+    * candidate with it ({@link rebuildReaders}).
+    */
+   candidates: Iterable<string> = [],
 ): void {
    const narrowest = new Map<string, number>();
    const queue: [string, number][] = [];
@@ -1311,9 +1318,12 @@ function rebuildStaleUpstreams(
       narrowest.set(address, window);
       queue.push([address, window]);
    };
-   for (const instruction of instructions) {
-      const window = rule.windowSecondsAt(instruction.sourceEntityId);
-      if (window !== undefined) visit(instruction.sourceEntityId, window);
+   for (const address of [
+      ...instructions.map((i) => i.sourceEntityId),
+      ...candidates,
+   ]) {
+      const window = rule.windowSecondsAt(address);
+      if (window !== undefined) visit(address, window);
    }
    while (queue.length > 0) {
       const [address, window] = queue.pop()!;

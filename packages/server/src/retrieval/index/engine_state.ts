@@ -316,7 +316,7 @@ function readyState(
    const lastSyncedAt =
       index.vectors.size > 0 ? (lastWrite ?? Date.now()) : undefined;
    const values = index.report.values;
-   const valuesDueAt = "nextDueAt" in values ? values.nextDueAt : undefined;
+   const valuesDueAt = index.valuesDueAt;
    const synced = {
       ...(lastSyncedAt !== undefined ? { lastSyncedAt } : {}),
       ...(lacked && (lacked.embedding || lacked.llm) ? { lacked } : {}),

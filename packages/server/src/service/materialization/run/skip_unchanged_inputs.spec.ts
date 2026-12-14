@@ -130,6 +130,32 @@ describe("a due table built only from stored tables", () => {
       expect(skipped).toEqual({});
    });
 
+   it("is rebuilt, input first, when its input is past its own window", () => {
+      // The reader's 1h window reaches its input, built a day ago: the input
+      // is rebuilt rather than read stale, and the reader with it.
+      const { instructions, skipped } = deriveSelfInstructions(
+         plan(),
+         undefined,
+         prior() as never,
+         undefined,
+         undefined,
+         {
+            ...readerDue,
+            upstreams: {
+               windowSecondsAt: (address) =>
+                  address === READER ? 3600 : undefined,
+               upstreamsOf: (address) => (address === READER ? [INPUT] : []),
+               at: new Date(Date.parse(BUILT) + 24 * 3600_000),
+            },
+         },
+      );
+      expect(instructions.map((i) => i.sourceEntityId)).toEqual([
+         INPUT,
+         READER,
+      ]);
+      expect(skipped).toEqual({});
+   });
+
    it("is never skipped when it also reads a warehouse table of its own", () => {
       const joined = {
          type: "query_source",

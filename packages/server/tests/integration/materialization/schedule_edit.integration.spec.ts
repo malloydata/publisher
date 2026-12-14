@@ -18,7 +18,7 @@ const API = `/api/v0/environments/${PROJECT_NAME}/packages/${PACKAGE_NAME}`;
 
 // Exercises the editable-schedule PATCH path: materialization.schedule and
 // scope are writable via updatePackage, validated with the same rules a publish
-// enforces (schedule requires scope: version, valid 5-field cron), and
+// enforces (a valid 5-field cron, no freshness window beside it), and
 // persisted to publisher.json.
 describe("Editable materialization schedule (PATCH)", () => {
    let env: (RestE2EEnv & { stop(): Promise<void> }) | null = null;
@@ -105,16 +105,15 @@ describe("Editable materialization schedule (PATCH)", () => {
       expect(scheduleOf(await getPackage())).toBe("*/30 * * * *");
    });
 
-   it("rejects a schedule without version scope (400)", async () => {
+   it("accepts a schedule in scope package (freshness design v1)", async () => {
       const res = await patch({
          scope: "package",
          materialization: { schedule: "0 6 * * *" },
       });
-      expect(res.status).toBe(400);
-      // Prior good state preserved (scope + schedule both unchanged).
+      expect(res.ok).toBe(true);
       const pkg = await getPackage();
-      expect(pkg.scope).toBe("version");
-      expect(scheduleOf(pkg)).toBe("*/30 * * * *");
+      expect(pkg.scope).toBe("package");
+      expect(scheduleOf(pkg)).toBe("0 6 * * *");
    });
 
    it("clears the schedule with schedule: null", async () => {

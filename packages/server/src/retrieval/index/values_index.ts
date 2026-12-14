@@ -734,13 +734,6 @@ export interface ValueBuildReport {
     * the same way.
     */
    failed: Array<{ dimension: string; reason: string }>;
-   /**
-    * When the earliest read of a dimension over a live source comes due
-    * again (value_refresh.ts), in epoch ms: the engine rebuilds the index
-    * behind itself once it has passed (engine_state.ts). Absent when no
-    * live-source dimension was read or kept.
-    */
-   nextDueAt?: number;
    ms: number;
 }
 
@@ -849,7 +842,12 @@ export async function buildValueIndex(args: {
     * its givens.
     */
    givens?: Readonly<Record<string, readonly unknown[]>>;
-}): Promise<{ index: ValueIndex; report: ValueBuildReport }> {
+}): Promise<{
+   index: ValueIndex;
+   report: ValueBuildReport;
+   /** When the earliest live-source read comes due again; absent with none. */
+   valuesDueAt?: number;
+}> {
    const started = Date.now();
    const budgetMs = args.readBudgetMs ?? VALUE_READ_BUDGET_MS;
    const maxAgeMs = args.reuseMaxAgeMs ?? VALUE_REUSE_MAX_AGE_MS;
@@ -866,6 +864,12 @@ export async function buildValueIndex(args: {
    const connections = args.read ? await connectionsDigest(args.read) : "";
    const values: IndexedValue[] = [];
    const givenCombinations = combinationsOf(args.givens);
+   /**
+    * When the earliest read of a dimension over a live source comes due
+    * again (value_refresh.ts), in epoch ms. Kept off the report, which the
+    * build logs and replays compare: it is a clock reading.
+    */
+   let valuesDueAt: number | undefined;
    const report: ValueBuildReport = {
       dimensionsRead: 0,
       dimensionsReused: 0,
@@ -947,8 +951,8 @@ export async function buildValueIndex(args: {
       if (rule) {
          const readAts = kept.map((k) => k?.readAt ?? now);
          const due = Math.min(...readAts.map(dueAt));
-         if (report.nextDueAt === undefined || due < report.nextDueAt) {
-            report.nextDueAt = due;
+         if (valuesDueAt === undefined || due < valuesDueAt) {
+            valuesDueAt = due;
          }
       }
       const allKept = kept.every((k) => k !== undefined);
@@ -1076,7 +1080,11 @@ export async function buildValueIndex(args: {
       }
    }
    report.ms = Date.now() - started;
-   return { index: new ValueIndex(values), report };
+   return {
+      index: new ValueIndex(values),
+      report,
+      ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
+   };
 }
 
 /** A combination of givens as text that does not depend on key order. */

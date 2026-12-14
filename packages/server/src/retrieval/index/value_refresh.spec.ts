@@ -105,9 +105,7 @@ describe("a value index build under a refresh rule", () => {
          const before = Date.now();
          const first = await build(db, 3600);
          expect(asked.sort()).toEqual(["cities", "flights"]);
-         expect(first.report.nextDueAt).toBeGreaterThanOrEqual(
-            before + 3600_000,
-         );
+         expect(first.valuesDueAt).toBeGreaterThanOrEqual(before + 3600_000);
          // Inside the window: both reads reused.
          asked.length = 0;
          await build(db, 3600);

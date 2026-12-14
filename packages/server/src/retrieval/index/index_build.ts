@@ -130,6 +130,11 @@ export interface FcjIndex {
    keyword: KeywordIndex;
    /** Stored values of `#(index)` dimensions and doc value lists. */
    values: ValueIndex;
+   /**
+    * When the earliest read of a live-source `#(index)` dimension comes due
+    * again (value_refresh.ts), in epoch ms; absent with none.
+    */
+   valuesDueAt?: number;
    /** One-line summary by source key, when stored. */
    summaries: Map<string, string>;
    /** The provider the vectors were made with; null when there is none. */
@@ -251,6 +256,7 @@ export async function buildFcjIndex(args: {
    // Value index. Before the questions, because the `values` wording shows a
    // field's stored values on its line.
    let values = new ValueIndex([]);
+   let valuesDueAt: number | undefined;
    // The operator's switch wins over the package's: with value search off,
    // no warehouse value is read at all.
    const valueSettings = getDimensionValueSettings();
@@ -288,6 +294,7 @@ export async function buildFcjIndex(args: {
       });
       values = built.index;
       valueReport = built.report;
+      valuesDueAt = built.valuesDueAt;
    }
 
    // Questions.
@@ -478,6 +485,7 @@ export async function buildFcjIndex(args: {
       vectors,
       keyword,
       values,
+      ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
       summaries,
       provider: args.provider,
       report,
