@@ -18,6 +18,7 @@ import {
    lastRunStatementText,
    locateProblemsInCallerText,
    malloyPaths,
+   respellNames,
    stripMalloyCommentsAndLiterals,
    UNREADABLE_BASE,
 } from "./query_text";
@@ -1345,5 +1346,40 @@ describe("malloyPaths", () => {
          ["or"],
          ["amount", "sum"],
       ]);
+   });
+});
+
+describe("respellNames", () => {
+   const hidden = (name: string) => name === "secret_src";
+   const none = () => false;
+
+   it("respells each use in code at the same columns, and restores it", () => {
+      const text =
+         "run: a extend { join_one: l is secret_src on id = l.id } -> { group_by: name }\n" +
+         "source: m is `secret_src` extend {}";
+      const respelled = respellNames(text, hidden, none)!;
+      expect(respelled.text.length).toBe(text.length);
+      expect(respelled.text).not.toContain("secret_src");
+      const spelling = respelled.text.slice(31, 41);
+      expect(respelled.text).toBe(text.split("secret_src").join(spelling));
+      expect(respelled.restore(`undefined object '${spelling}'`)).toBe(
+         "undefined object 'secret_src'",
+      );
+   });
+
+   it("leaves a comment, a string, and a name after a dot alone", () => {
+      const text =
+         "run: a -> { group_by: l.secret_src; where: n = 'secret_src' } // secret_src";
+      expect(respellNames(text, hidden, none)).toBeUndefined();
+   });
+
+   it("picks a spelling nothing in the text or the model uses", () => {
+      const text =
+         "run: a extend { join_one: l is secret_src on id = l.id } -> { group_by: Q00000000x }";
+      const taken = (s: string) => s === "Q000000000";
+      const respelled = respellNames(text, hidden, taken)!;
+      const spelling = respelled.text.slice(31, 41);
+      expect(spelling).not.toBe("Q000000000");
+      expect(text).not.toContain(spelling);
    });
 });

@@ -118,8 +118,13 @@ index.malloy. Published sources: observations, observations_coordinator. Fix: qu
 The list holds only what the model read already shows the caller: the published sources, less any
 locked with `#(authorize) false`, and less any whose `#(authorize)` the caller's secure givens cannot
 pass, as `GET …/models/{path}` with the same givens leaves them out. The other plain forms are `No queryable model "…"`, `No queryable query "…"`
-and, where the caller's text names no run target the boundary can read (a join, a source the text
-declares itself), `Query target is not queryable.`
+and `Query target is not queryable.`
+
+In a model that carries a gate, text that names a hidden source or query anywhere other than as its
+`run:` target, in a join or as the base of a source or query the text declares, answers exactly as
+the same text naming a name the model does not declare: the same status, message and `problems`,
+with only the name differing. A join to a name that does not exist does not compile, so that answer
+is usually the compiler's **400**, `Reference to undefined object '…'`.
 
 Ad-hoc query text that does not compile follows the same boundary. When every `run:` statement in
 the text targets a source on the surface, or one the text derives only from such sources

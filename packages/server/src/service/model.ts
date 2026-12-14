@@ -128,6 +128,7 @@ import {
 } from "./authorize";
 import { buildFilterClause, FilterValidationError } from "./filter";
 import { compileErrorOf } from "./model_query_compile";
+import { isGenericRefusal, restoredValue } from "./unexported_as_missing";
 import {
    createEventLoopYielder,
    type EventLoopYielder,
@@ -139,6 +140,8 @@ import {
    extractRunTargets,
    lastRunStatementText,
    malloyIdentifiers,
+   respellNames,
+   type Respelling,
    stripMalloyCommentsAndLiterals,
 } from "./query_text";
 import {
@@ -1928,6 +1931,43 @@ export class Model {
    }
 
    /**
+    * Whether `name` is a source or query this model declares that a caller
+    * may not reach: `run:` of it is refused by the boundary. False under an
+    * inert boundary, and for a name this model does not declare.
+    */
+   public isUnexportedName(name: string): boolean {
+      const contents = this.modelDef?.contents;
+      if (!contents || !Object.hasOwn(contents, name)) return false;
+      try {
+         this.assertQueryBoundaryEarly(
+            undefined,
+            undefined,
+            `run: ${quotedIdentifier(name)}`,
+         );
+         return false;
+      } catch (error) {
+         return error instanceof NotQueryableError;
+      }
+   }
+
+   /**
+    * Caller `text` with each name it uses that `respell` picks (by default
+    * every {@link isUnexportedName}) spelled as a name this model does not
+    * declare, so its compile answers as for a missing name
+    * (unexported_as_missing.ts). Undefined when there is no such name.
+    */
+   public respellUnexportedNames(
+      text: string,
+      respell: (name: string) => boolean = (name) =>
+         this.isUnexportedName(name),
+   ): Respelling | undefined {
+      const contents = this.modelDef?.contents ?? {};
+      return respellNames(text, respell, (spelling) =>
+         Object.hasOwn(contents, spelling),
+      );
+   }
+
+   /**
     * Query boundary, step 1 of 2 — the PRE-compilation gate for "queryable ==
     * discoverable": a top-level target must be on the package's discovery
     * surface. This is the *what* axis; `#(authorize)` is the orthogonal *who*
@@ -2506,6 +2546,7 @@ export class Model {
       query: string,
       declaredNames: () => ReadonlySet<string> = () =>
          this.notebookDeclaredNames(),
+      respelledAgain = false,
    ): Promise<QueryTextRefusal | undefined> {
       const materializer = this.modelMaterializer;
       if (this.compilationError || !materializer || !this.modelDef) {
@@ -2518,6 +2559,23 @@ export class Model {
          false,
       );
       if (outcome.stage === "boundary") {
+         // The query route answers text that reaches an unexported name as
+         // the same text naming a missing name (unexported_as_missing.ts).
+         const respelled = respelledAgain
+            ? undefined
+            : isGenericRefusal(outcome.error)
+              ? this.respellUnexportedNames(query)
+              : undefined;
+         const asMissing =
+            respelled &&
+            (await this.consoleCellRefusal(
+               respelled.text,
+               declaredNames,
+               true,
+            ));
+         if (asMissing && asMissing.status === 400) {
+            return restoredValue(asMissing, respelled);
+         }
          return this.offSurfaceRefusal(
             outcome.error,
             query,
@@ -3934,6 +3992,7 @@ export class Model {
             this.assertQueryBoundaryEarly(sourceName, queryName, query),
          unqueryableTextRefusal: (query, compileError) =>
             this.unqueryableTextRefusal(query, compileError),
+         respellUnexportedNames: (text) => this.respellUnexportedNames(text),
          resolveQueryMetadata: (input, connectionName, sourceName) =>
             this.resolveQueryMetadata(input, connectionName, sourceName),
       };

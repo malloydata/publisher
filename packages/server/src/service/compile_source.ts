@@ -106,7 +106,16 @@ import {
    ExtractRerootTextChangedError,
    extractBinderOf,
 } from "./extracts/extract_binding";
-import { formatProblem, lastRunStatementText } from "./query_text";
+import {
+   formatProblem,
+   lastRunStatementText,
+   type Respelling,
+} from "./query_text";
+import {
+   isGenericRefusal,
+   restoredError,
+   restoredValue,
+} from "./unexported_as_missing";
 import {
    refinementRefused,
    rerootViewCall,
@@ -203,6 +212,33 @@ async function denyHiddenAsNotQueryable(
       }
       throw error;
    }
+}
+
+/**
+ * Append-scope text refused with the boundary's generic 404 for reaching a
+ * name the model declares but does not publish, respelled so that name is
+ * missing (unexported_as_missing.ts); undefined when the refusal is another.
+ * /compile reads an unexported source's schema by design, so an ordinary
+ * compile respells only the unexported names a gate guards, which is where it
+ * refuses; a document's tiles run on the query route, so a document respells
+ * every unexported name.
+ */
+function unexportedRespelling(
+   ctx: CompileContext,
+   error: unknown,
+): Respelling | undefined {
+   const { gateModel, scope, source, documentCandidate } = ctx;
+   if (scope !== "append" || source === undefined || !gateModel) {
+      return undefined;
+   }
+   if (!isGenericRefusal(error, true)) return undefined;
+   const governor = gateModel.governance();
+   return gateModel.respellUnexportedNames(
+      source,
+      (name) =>
+         gateModel.isUnexportedName(name) &&
+         (documentCandidate || governor.sourceIsGated(name)),
+   );
 }
 
 /** What /compile needs from the Environment it runs in. */
@@ -336,21 +372,43 @@ async function compileSourceWork(
       ).catch(async (error: unknown) => {
          throw await refusalForCaller(error, givens);
       });
-   const compileWith = async (versioned: Package | undefined) => {
-      const ctx = await openCompileContext(host, request, versioned);
-      // The diagnostics, and a refusal, name the package's files
-      // package-relative, never where this server keeps them.
-      const result = await withPackageRelativeErrors(ctx.packagePath, () => {
-         if (scope === "package") return compilePackageDryRun(ctx);
-         if (scope === "file") return compileFile(ctx);
-         return compileAppend(ctx);
-      });
-      return {
-         ...result,
-         problems: result.problems.map((problem) =>
-            packageRelativeProblem(problem, ctx.packagePath),
-         ),
-      };
+   const compileWith = async (
+      versioned: Package | undefined,
+      asked: CompileRequest = request,
+   ): Promise<CompileSourceResult> => {
+      const ctx = await openCompileContext(host, asked, versioned);
+      try {
+         if (!ctx.documentCandidate) await ctx.runEarlyGate();
+         // The diagnostics, and a refusal, name the package's files
+         // package-relative, never where this server keeps them.
+         const result = await withPackageRelativeErrors(ctx.packagePath, () => {
+            if (scope === "package") return compilePackageDryRun(ctx);
+            if (scope === "file") return compileFile(ctx);
+            return compileAppend(ctx);
+         });
+         return {
+            ...result,
+            problems: result.problems.map((problem) =>
+               packageRelativeProblem(problem, ctx.packagePath),
+            ),
+         };
+      } catch (error) {
+         const respelled =
+            asked === request ? unexportedRespelling(ctx, error) : undefined;
+         if (!respelled) throw error;
+         // The text with those names missing, compiled as this one was.
+         let answer: CompileSourceResult;
+         try {
+            answer = await compileWith(versioned, {
+               ...request,
+               source: respelled.text,
+            });
+         } catch (refusal) {
+            throw restoredError(refusal, respelled);
+         }
+         if (!answer.problems.some((p) => p.severity === "error")) throw error;
+         return restoredValue(answer, respelled);
+      }
    };
    // A published version compiles in its own folder with no lock: its files
    // never change.
@@ -660,8 +718,6 @@ async function openCompileContext(
          );
       }
    };
-   if (!documentCandidate) await runEarlyGate();
-
    // The package's MalloyConfig (borrowed; the package lifecycle releases it)
    // and its freshness-filtered build manifest, so compile sees the same
    // duckdb and the same persist routing as execution: otherwise includeSql

@@ -2071,6 +2071,17 @@ export class QueryGovernor {
    }
 
    /**
+    * Whether `name` carries an entry-point gate, its own or one inherited
+    * along its chain. True for any name when the gates could not be read.
+    */
+   public sourceIsGated(name: string): boolean {
+      return (
+         this.entryPointGatesUnresolved ||
+         (this.entryPointGatesBySource.get(name)?.length ?? 0) > 0
+      );
+   }
+
+   /**
     * Whether the request's own declarations establish that `entryPoint` — an
     * EPHEMERAL entry point, already known not to be a model-declared source —
     * derives only from model-declared UNGATED sources.
