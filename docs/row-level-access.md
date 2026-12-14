@@ -6,8 +6,8 @@ SPDX-License-Identifier: MIT
 # Row-level access
 
 > What this is: how to restrict **which rows** a caller sees, using [givens](givens.md). This is one
-> application of givens; for gating access with `#(access_filter)` see [authorize.md](authorize.md), and
-> for the base mechanism see [givens.md](givens.md).
+> application of givens; for refusing a caller outright with `#(authorize)` see
+> [authorize.md](authorize.md), and for the base mechanism see [givens.md](givens.md).
 
 > **Operating model.** Publisher is a microservice. It runs locally with your own permissions, or
 > inside your cloud behind the gateway or application that authenticates your users; it does not
@@ -16,16 +16,20 @@ SPDX-License-Identifier: MIT
 > givens from the verified identity, and is the only way to reach Publisher. See
 > [the operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway).
 
-Three related but distinct things live here — keep them apart:
+Two related but distinct things live here. Keep them apart:
 
-- **Row-level filtering** — a source scopes its own rows by a caller-supplied given. This is a
-  convenience and a performance/UX tool (each caller sees only their slice). It is _not_, by itself,
-  a security boundary: a caller who omits the given may see everything.
-- **Row-level access control** — the same row scoping, made **mandatory** and validated with an
-  `#(access_filter)` gate, behind a trusted tier. Now a caller _cannot_ opt out of their slice, and the
-  scoping value is one the trusted tier asserts from verified identity.
-- **Row-level authorize** — the gate itself does the row scoping, instead of pairing it with a
-  separate `where:`. See [Row-level authorize](#row-level-authorize) below.
+- **Row-level filtering**: a source scopes its own rows by a caller-supplied given in a `where:`.
+  This is a convenience and a performance/UX tool (each caller sees only their slice). It is _not_,
+  by itself, a security boundary: a caller who omits the given may see everything.
+- **Row-level access control**: the row scope written as an `#(access_filter)` gate, behind a
+  trusted tier. The filter is grafted onto every query that enters through the source, so a caller
+  _cannot_ opt out of their slice, and the scoping value is one the trusted tier asserts from
+  verified identity.
+
+`#(access_filter)` only ever filters: a caller it matches nowhere gets **200 with zero rows**.
+Whether a caller may query the source at all is the lock's question, `#(authorize)`, which answers
+**403** (see [authorize.md](authorize.md)). The two compose: the lock runs first, and a caller it
+refuses never reaches the filter.
 
 ## Row-level filtering
 
@@ -54,43 +58,12 @@ curl -X POST .../models/orders.malloy/query \
 
 On its own this is filtering, not access control: because `TENANT` has no default, a caller who omits
 it isn't scoped to a tenant, and a caller who supplies a _different_ tenant sees that tenant's rows.
-To make the scoping a boundary, add a gate.
+To make the scoping a boundary, write it as a gate.
 
 ## Row-level access control
 
-Pair the scoping `where:` with an [`#(access_filter)`](authorize.md) gate so the source is queryable only
-when a valid scoping value is asserted, and there is no "unscoped" path. An **unset** `TENANT` is a
-**403** (a gate-referenced given may carry no default, so there is nothing to fall back to); a
-**recognized-but-unlisted** tenant matches no row and gets **200 with zero rows**. Reach for
-[`#(authorize)`](authorize.md) instead when an unlisted tenant should be refused rather than served
-an empty result:
-
-```malloy
-##! experimental.givens
-
-#(secure)
-given: TENANTS :: string[]
-
-// Deny unless the trusted tier resolved the caller to a tenant on the allow-list.
-#(access_filter) tenant in $TENANTS
-source: orders is duckdb.table('orders.parquet') extend {
-  where: tenant in $TENANTS
-  measure: order_count is count()
-}
-```
-
-- `#(access_filter)` decides **whether** the caller may query `orders` at all.
-- `where: tenant in $TENANTS` decides **which rows** they get once allowed.
-
-Used together, callers can only reach `orders` with a recognized tenant, and only ever see that
-tenant's rows.
-
-## Row-level authorize
-
-The pairing above uses two expressions: `#(access_filter)` decides **whether** the caller may enter the
-source at all, and `where:` decides **which rows** they get once admitted. A gate that references a
-row field (see [authorize.md § Row-level gates](authorize.md#row-level-gates)) folds both jobs into
-one: instead of an all-or-nothing admit decision, the gate itself becomes the row filter.
+Write the row scope as an [`#(access_filter)`](authorize.md#row-level-gates) gate. The gate is the
+row filter, so there is no separate `where:` to write or to keep in sync:
 
 ```malloy
 ##! experimental.givens
@@ -104,25 +77,28 @@ source: orders is duckdb.table('orders.parquet') extend {
 }
 ```
 
-A caller with `GROUPS: [7, 8]` sees only rows where `org_id` is 7 or 8; a caller with no groups (or
-an empty array) sees zero rows — filtered rather than denied, and there is no separate `where:` to
-write or to keep in sync.
+- A caller with `GROUPS: ["7", "8"]` sees only rows where `org_id` is `7` or `8`.
+- A caller with an empty array, or with groups that match no row, gets **200 with zero rows**:
+  filtered, not denied.
+- A caller who does not send `GROUPS` at all gets **403**. A given a gate reads may carry no
+  default, so there is nothing to fall back to, and the request fails closed before anything runs.
+
+Reach for [`#(authorize)`](authorize.md) in addition when a caller should be refused rather than
+served an empty result, for example `#(authorize) 'analyst' = $ROLE` above the same source.
 
 ### Which to reach for
 
-- **`where: field in $GIVEN` alone** — a convenience filter, not access control. A caller who omits
+- **`where: field in $GIVEN` alone**: a convenience filter, not access control. A caller who omits
   the given sees everything. Use it when scoping is a UX nicety, not a boundary.
-- **`where:` paired with `#(access_filter)`** (the pattern above) — reach for this when the row scope
-  needs more than a single gate term can hold (a `filter<T>`, a range, a join-based lookup composed
-  across several fields, an `and` of terms over more givens than the gate references): a gate's body
-  is a narrow grammar of `and`-joined terms (see [authorize.md § Expression
-  Language](authorize.md#expression-language)), so anything needing its own named intermediate steps
-  or a comparison the grammar does not accept belongs in `where:` instead, with the gate covering
-  only the admit/deny decision.
-- **A row-level `#(access_filter)` gate alone** — when the access decision and the row scope are
-  the _same_ comparison (`org_id in $GROUPS` is both "may they enter" and "which rows"), write it
-  once as a gate. An unset or empty given fails closed to zero rows, with no matching pair of
-  expressions that could drift apart.
+- **An `#(access_filter)` gate alone** (the pattern above): when the row scope is one comparison per
+  given (`org_id in $GROUPS`). Write it once as a gate: an unset given is a 403, and an empty one
+  gives zero rows.
+- **An `#(access_filter)` gate plus a `where:`**: when the row scope needs more than a gate term can
+  hold (a `filter<T>`, a range, an expression over several fields). A gate's body is a narrow grammar
+  of `and`-joined terms (see [authorize.md § Expression Language](authorize.md#expression-language)),
+  so the rest of the scope belongs in `where:`, while the gate keeps the given it reads mandatory.
+- **`#(authorize)`**: whether the caller may query the source at all, answered 403. It does not
+  filter rows.
 
 A gate's expression follows the narrow grammar in
 [authorize.md § Expression Language](authorize.md#expression-language) — not the full Malloy
@@ -212,9 +188,9 @@ the gate nothing to filter, so every query against it is denied.
 
 ## Runnable example
 
-[`examples/governed-analytics`](../examples/governed-analytics) implements the row-level authorize
+[`examples/governed-analytics`](../examples/governed-analytics) implements the row-level access control
 pattern above in [`secured.malloy`](../examples/governed-analytics/secured.malloy): the
-`#(access_filter) tenant in $TENANTS` gate on `orders_secured` is both the admit decision and the row
+`#(access_filter) tenant in $TENANTS` gate on `orders_secured` is the row
 scope, with no separate `where:`. It ships in the default `examples` environment, so against the
 running example the same query returns different rows per caller:
 
@@ -256,7 +232,7 @@ not inline is read live, and does not warn. See
 _is_ carried to an extension that declares no gate of its own, but an extension declaring its OWN
 gate replaces it. So two things are yours to get right: which sources a
 caller can enter through (anything ungated that joins the base hands the base over), and what each
-extension re-exposes. Lock the base with `#(access_filter) false`, re-expose curated, separately-gated
+extension re-exposes. Lock the base with `#(authorize) false`, re-expose curated, separately-gated
 extensions with [access modifiers](https://docs.malloydata.dev/documentation/experiments/include),
 and do not rely on a join to carry the lock. See
 [authorize.md § The entry point, and only the entry point](authorize.md#the-entry-point-and-only-the-entry-point)
