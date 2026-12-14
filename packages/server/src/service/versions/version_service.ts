@@ -11,6 +11,7 @@ import { Mutex } from "async-mutex";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
+   PackageAdmissionRefusedError,
    PackageLoadTimeoutError,
    PackageNotFoundError,
    PackageVersionError,
@@ -1975,6 +1976,9 @@ export class VersionService<P = unknown> {
                served,
                generation,
                current,
+               // The bind's copy is the one the row now names: it serves
+               // even after a memory unload overtook its load.
+               { afterUnload: "serve" },
             );
             fresh = undefined;
             if (bindingRecord) {
@@ -2117,67 +2121,6 @@ export class VersionService<P = unknown> {
       }
    }
 
-   /**
-    * Serve `fresh`, loaded off the cache, in place of the copy cached now,
-    * which is released (its connections drain as an eviction's do). A load
-    * in flight for the version is overtaken, as by an evict.
-    *
-    * Only if nothing took the version out of the cache since `generation`
-    * was read. A delete or an archive did: refused (404, 410), and the
-    * caller releases `fresh`, so a deleted version's copy never returns to
-    * the cache. A memory unload did, with the row still the one the bind
-    * loaded: `fresh` serves. A version published again since is refused.
-    */
-   private async replaceCopy(
-      packageName: string,
-      versionId: string,
-      fresh: P,
-      generation: number,
-      expected: Version,
-   ): Promise<void> {
-      let swap = this.cache.replaceIfGeneration(
-         packageName,
-         versionId,
-         fresh,
-         generation,
-      );
-      if (swap === undefined) {
-         const now = this.cache.generationOf(packageName, versionId);
-         const row = await this.registry.getVersion(
-            this.environmentId,
-            packageName,
-            versionId,
-         );
-         if (!row) throw versionNotFound(packageName, versionId);
-         if (row.archived) throw versionArchived(packageName, versionId);
-         if (
-            row.contentHash === expected.contentHash &&
-            row.createdAt.getTime() === expected.createdAt.getTime()
-         ) {
-            swap = this.cache.replaceIfGeneration(
-               packageName,
-               versionId,
-               fresh,
-               now,
-            );
-         }
-         if (swap === undefined) {
-            throw new PackageVersionError(
-               "VERSION_CONFLICT",
-               `Version ${versionId} of package ${packageName} changed while the bind loaded it; send the bind again.`,
-            );
-         }
-      }
-      if (swap.previous !== undefined) {
-         this.requireHost().releaseVersion(
-            packageName,
-            versionId,
-            swap.previous,
-         );
-      }
-      this.reportLoaded(packageName, versionId, fresh);
-   }
-
    /** Run `fn` with one fetch per build manifest (VersionHost.shareManifestFetches). */
    private sharingManifestFetches<T>(fn: () => Promise<T>): Promise<T> {
       return this.host?.shareManifestFetches
@@ -2295,6 +2238,120 @@ export class VersionService<P = unknown> {
          "waiting for the version's files",
          fn,
       );
+   }
+
+   /**
+    * Load a version again beside the copy served (a re-check of its
+    * inputs), and serve the new copy in its place only once it has loaded:
+    * the copy served serves on while it loads, and if the load fails.
+    * `retire` takes the copy replaced (the host releases it, or holds it for
+    * a build still running on it). Call it holding the version's lock.
+    */
+   async reloadBeside(
+      packageName: string,
+      versionId: string,
+      retire: (previous: P) => void,
+   ): Promise<P> {
+      // Read with the copy: an unload while the new one loads bumps it.
+      const generation = this.cache.generationOf(packageName, versionId);
+      const expected = await this.getVersion(packageName, versionId);
+      // One package load under its own deadline: a copy produced past it
+      // is released, and the copy served serves on.
+      const fresh = await this.loadOffCache(packageName, versionId);
+      try {
+         await this.replaceCopy(
+            packageName,
+            versionId,
+            fresh,
+            generation,
+            expected,
+            { afterUnload: "refuse", retire },
+         );
+      } catch (error) {
+         const host = this.requireHost();
+         host.discardUnservedCopy?.(packageName, versionId, fresh);
+         host.releaseVersion(packageName, versionId, fresh);
+         throw error;
+      }
+      return fresh;
+   }
+
+   /**
+    * Serve `fresh`, loaded off the cache, in place of the copy cached now,
+    * which `retire` takes (by default released: its connections drain as an
+    * eviction's do). A load in flight for the version is overtaken, as by
+    * an evict.
+    *
+    * Only if nothing took the version out of the cache since `generation`
+    * was read; otherwise, unless `afterUnload` says to serve it, this throws
+    * and the caller releases `fresh`. A delete or an archive did: 404, 410.
+    * A version published again since: 409. A memory unload did, with the row
+    * still the one loaded: under `afterUnload: "serve"` (a bind, whose copy
+    * the row now names) `fresh` serves; under `"refuse"` (a re-check) 503,
+    * and the version stays unloaded, so a copy loaded beside another never
+    * undoes the unload the memory governor made.
+    */
+   private async replaceCopy(
+      packageName: string,
+      versionId: string,
+      fresh: P,
+      generation: number,
+      expected: Version,
+      options: {
+         afterUnload: "serve" | "refuse";
+         retire?: (previous: P) => void;
+      },
+   ): Promise<void> {
+      const retire =
+         options.retire ??
+         ((previous: P) =>
+            this.requireHost().releaseVersion(
+               packageName,
+               versionId,
+               previous,
+            ));
+      let swap = this.cache.replaceIfGeneration(
+         packageName,
+         versionId,
+         fresh,
+         generation,
+      );
+      if (swap === undefined) {
+         const now = this.cache.generationOf(packageName, versionId);
+         const row = await this.registry.getVersion(
+            this.environmentId,
+            packageName,
+            versionId,
+         );
+         if (!row) throw versionNotFound(packageName, versionId);
+         if (row.archived) throw versionArchived(packageName, versionId);
+         const sameRow =
+            row.contentHash === expected.contentHash &&
+            row.createdAt.getTime() === expected.createdAt.getTime();
+         if (sameRow && options.afterUnload === "refuse") {
+            throw new PackageAdmissionRefusedError(
+               `Version ${versionId} of package ${packageName} was unloaded while it was loaded again; its next request loads it.`,
+            );
+         }
+         if (sameRow) {
+            swap = this.cache.replaceIfGeneration(
+               packageName,
+               versionId,
+               fresh,
+               now,
+            );
+         }
+         if (swap === undefined) {
+            throw new PackageVersionError(
+               "VERSION_CONFLICT",
+               options.afterUnload === "serve"
+                  ? `Version ${versionId} of package ${packageName} changed while the bind loaded it; send the bind again.`
+                  : `Version ${versionId} of package ${packageName} changed while it was loaded again; try again.`,
+            );
+         }
+      }
+      if (swap.previous !== undefined) retire(swap.previous);
+      this.reportLoaded(packageName, versionId, fresh);
    }
 
    /** Load a registered version for the cache, restoring a missing tree. */

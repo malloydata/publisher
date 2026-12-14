@@ -281,7 +281,7 @@ describe("a bind that adopts the location", () => {
    });
 });
 
-describe("a bind whose load runs out of time", () => {
+describe("a bind or a re-check whose load runs out of time", () => {
    /** A load that takes `ms`, stopping early when its package load is cancelled. */
    const slowLoad = (ms: number) => async () => {
       const signal = packageLoadSignal();
@@ -345,6 +345,37 @@ describe("a bind whose load runs out of time", () => {
       expect(copies[1].released).toBe(true);
       // No longer the version's pending copy: a binding record pushed next
       // is checked against the copy served.
+      expect(discarded).toContain(copies[1]);
+   });
+
+   it("a re-check's load beside the copy served: stopped at its deadline, the copy served serves on", async () => {
+      const { svc, first } = await published();
+      duringNextLoad = slowLoad(2_000);
+      const failure = await svc
+         .reloadBeside(PKG, V, () => {
+            throw new Error("retired the copy served");
+         })
+         .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(svc.cache.peek(PKG, V)).toBe(first);
+      expect(first.released).toBe(false);
+      expect(copies).toHaveLength(2);
+   });
+
+   it("a re-check's load beside the copy served: a copy returned past its deadline is released", async () => {
+      const { svc, first } = await published();
+      // A load that does not stop when cancelled, returning late.
+      duringNextLoad = () => new Promise((r) => setTimeout(r, 300));
+      const failure = await svc
+         .reloadBeside(PKG, V, () => {
+            throw new Error("retired the copy served");
+         })
+         .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(svc.cache.peek(PKG, V)).toBe(first);
+      expect(first.released).toBe(false);
+      expect(copies).toHaveLength(2);
+      expect(copies[1].released).toBe(true);
       expect(discarded).toContain(copies[1]);
    });
 

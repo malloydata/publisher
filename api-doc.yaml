@@ -7011,8 +7011,12 @@ components:
           description: >-
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
             `load-type-field-widened`, `load-type-field-precision`,
-            `load-table-missing`, `load-table-unreadable` (the read was
-            denied),
+            `load-table-missing` (the database says the bound table is not
+            there, still so on a second read a few seconds later),
+            `load-table-unreadable` (a declared contract's type check failed
+            other than by a missing field or a type mismatch, or an extract
+            was refused with no code of its own; a read the database denies
+            is `load-check-incomplete`),
             `load-table-expired` (a stored table or extract generation is
             past its freshness bound, and its source has no live answer),
             `load-table-withdrawn` (a `refuse` stored table was taken out of
@@ -7029,8 +7033,9 @@ components:
             declare, such as `json`; the version runs with no input checks),
             `load-check-incomplete` (warn: the check could not read all of
             an input by the load's deadline, or its read failed without
-            saying the table is gone or not permitted, such as an
-            unreachable connection; the source keeps the verdict it had), `load-virtual-type-conflict` (warn: two declarations of one
+            saying that one table is gone, such as an unreachable
+            connection, a permission denied, or a missing schema or dataset;
+            the source keeps the verdict it had), `load-virtual-type-conflict` (warn: two declarations of one
             `virtual()` handle type a column differently, and only the first
             type is checked), `load-input-columns-added`, `load-model-refused`
             (a model file of an accepted version did not compile on a load

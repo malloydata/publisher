@@ -322,6 +322,32 @@ describe("a host's push of a version's binding record", () => {
       }
    });
 
+   it("starts the served copy's timed re-check when a push refuses a missing table, and stops it on a heal", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const timers = (
+         env as unknown as {
+            refusedRechecks: Map<string, { copy: WeakRef<Package> }>;
+         }
+      ).refusedRechecks;
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      expect(timers.has(key)).toBe(false);
+      const controller = controllerFor(env);
+      await controller.putInputs(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         record(1, connectionName, handle, "refused"),
+      );
+      expect(timers.get(key)?.copy.deref()).toBe(loaded);
+      await controller.putInputs(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         record(2, connectionName, handle, "bound"),
+      );
+      expect(timers.has(key)).toBe(false);
+   });
+
    it("answers 409 to a push no newer than the applied generation, and applies nothing", async () => {
       const { env, loaded, connectionName, handle } = await served();
       const controller = controllerFor(env);
