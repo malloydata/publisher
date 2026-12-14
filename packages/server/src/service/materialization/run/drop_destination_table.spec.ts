@@ -28,6 +28,8 @@ const ENV_ID = "env-1";
 const PKG = "pa";
 const DEST = "lake";
 const TABLE = "orders__x0123456789abcdef__g3";
+/** The next generation's table, which a newer run records. */
+const NEXT = "orders__x0123456789abcdef__g4";
 
 function entry(
    physicalTableName: string,
@@ -178,19 +180,49 @@ describe("drop-storage-materialized-table's guards", () => {
       });
    });
 
-   it("does not count the runs of an archived version", async () => {
+   it("does not count the runs of an archived version that no registered version serves", async () => {
+      // 2.0.0's own newer run is what it serves: 1.0.0's run is only an
+      // older link of the chain.
       const error = await refusal(
-         drop([run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "1.0.0")], {
-            archived: ["1.0.0"],
-         }),
+         drop(
+            [
+               run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "1.0.0"),
+               run("2", "MANIFEST_FILE_READY", [entry(NEXT)], "2.0.0"),
+            ],
+            { archived: ["1.0.0"] },
+         ),
       );
       // Past every guard, to the drop this harness cannot reach.
       expect(error.message).toContain("could not be dropped");
    });
 
-   it("does not count the runs of a deleted version", async () => {
+   it("refuses TABLE_IN_USE when an unarchived version that is not loaded would serve an archived version's package-scope run", async () => {
+      // 1.0.0 is archived and its auto run (scope: package) recorded the
+      // generation; 2.0.0 is registered, not loaded and has no run of its
+      // own, so its next load binds 1.0.0's run from the store.
       const error = await refusal(
-         drop([run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "0.9.0")]),
+         drop([run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "1.0.0")], {
+            archived: ["1.0.0"],
+         }),
+      );
+      expect((error as MaterializedTableDropRefusedError).reason).toBe(
+         "TABLE_IN_USE",
+      );
+      expect(error.message).toContain("version 2.0.0");
+      expect((error as MaterializedTableDropRefusedError).heldBy).toEqual({
+         packageName: PKG,
+         versionId: "2.0.0",
+         loaded: false,
+         via: "run",
+      });
+   });
+
+   it("does not count the runs of a deleted version that no registered version serves", async () => {
+      const error = await refusal(
+         drop([
+            run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "0.9.0"),
+            run("2", "MANIFEST_FILE_READY", [entry(NEXT)], "2.0.0"),
+         ]),
       );
       expect(error.message).toContain("could not be dropped");
    });

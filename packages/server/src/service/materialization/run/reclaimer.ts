@@ -906,6 +906,25 @@ function dropRefusalOf(
  * run's). Over-wide on purpose: a reader that does not exist only keeps a
  * table.
  */
+/**
+ * Every reader the registry says may serve from a package's runs, loaded or
+ * not: each unarchived version, read as a `scope: package` version and as a
+ * `scope: version` one (which it is is the version's setting, not known
+ * without loading it), or the unversioned slot when the package has no
+ * version registered. Over-wide on purpose: a reader that does not exist
+ * only keeps a table.
+ */
+function registeredReadersOf(
+   versionRows: readonly { versionId: string }[],
+   unarchived: ReadonlySet<string>,
+): ServingReader[] {
+   if (versionRows.length === 0) return [{}];
+   return [...unarchived].flatMap((v) => [
+      { versionId: v },
+      { versionId: v, owned: v },
+   ]);
+}
+
 function servingReadersOf(runs: Materialization[]): ServingReader[] {
    const readers: ServingReader[] = [{}];
    const versions = new Set(
@@ -1689,15 +1708,16 @@ export class Reclaimer {
          namesAtSite(site, e);
       const entriesOf = (m: Materialization) =>
          Object.values(m.manifest?.entries ?? {});
+      const versionRows = (
+         await this.repository.listVersionsByEnvironment(environmentId)
+      ).filter((v) => v.packageName === packageName);
+      // The registered versions in service (not archived or deleted).
+      const unarchived = new Set(
+         versionRows.filter((v) => !v.archivedAt).map((v) => v.versionId),
+      );
       // The versions whose runs hold the table, when an archived or deleted
       // version's do not. A run of no version is the package's own, and holds.
-      const loaded = site.archivedRunsHold
-         ? undefined
-         : new Set(
-              (await this.repository.listVersionsByEnvironment(environmentId))
-                 .filter((v) => v.packageName === packageName && !v.archivedAt)
-                 .map((v) => v.versionId),
-           );
+      const loaded = site.archivedRunsHold ? undefined : unarchived;
       const holding = runs.find(
          (m) =>
             m.id !== materializationId &&
@@ -1712,6 +1732,37 @@ export class Reclaimer {
             `committed run ${holding.id} of the package names a table ` +
                `'${physicalTableName}'`,
             holding,
+         );
+      }
+      // Whatever version ran it, a run holds the table while a registered
+      // reader would serve it as its newest run, loaded or not: a version
+      // binds its newest serving run from the store when it next loads, and
+      // a `scope: package` version reads an archived version's runs. The
+      // readers come from the registry, not the runs: an unarchived version
+      // with no run of its own still reads the package's.
+      for (const reader of registeredReadersOf(versionRows, unarchived)) {
+         const served = newestServingRun(runs, reader);
+         if (
+            !served ||
+            served.id === materializationId ||
+            !entriesOf(served).some(atSite)
+         ) {
+            continue;
+         }
+         const { versionId } = reader;
+         throw new MaterializedTableDropRefusedError(
+            "TABLE_IN_USE",
+            `Table ${site.where} is not dropped (TABLE_IN_USE): ` +
+               `${versionId !== undefined ? `version ${versionId} of the package` : "the package"} ` +
+               `serves run ${served.id}, which names it, as its newest run ` +
+               `(${isLoadedCopy(environment, packageName, versionId) ? "loaded" : "not loaded"}). ` +
+               `Archive or delete that version, or build it again, first.`,
+            {
+               packageName,
+               ...(versionId !== undefined ? { versionId } : {}),
+               loaded: isLoadedCopy(environment, packageName, versionId),
+               via: "run",
+            },
          );
       }
       if (
