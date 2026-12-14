@@ -2145,8 +2145,9 @@ paths:
             refused with 400 `CONTRACT_LOCATION_NOT_ALLOWED`. It is read now,
             so one that holds no contract (nothing there, over the size limit, not JSON, JSON that is not a
             contract, or a contract whose declared type the check cannot
-            declare; any other read failure, such as a permission denial or a
-            timeout, is a 500) is refused with 400 `CONTRACT_UNREADABLE`. A
+            declare; any other read failure, such as a permission denial, is a 500,
+            and a timeout, network error or object store 408, 429 or 5xx only
+            once retried with backoff within the read\'s 30 s) is refused with 400 `CONTRACT_UNREADABLE`. A
             contract this release cannot fully decode is never refused: an
             input it cannot read, or the whole contract when its
             `formatVersion` is later than this release's, compiles live with
@@ -5676,7 +5677,8 @@ components:
             bound, so one that holds no
             contract (nothing there, over the size limit, not JSON, or JSON
             that is not a contract; any other read failure, such as a
-            permission denial or a timeout, is a 500) is refused with 400
+            permission denial, is a 500, and a transient one only once retried
+            with backoff) is refused with 400
             `CONTRACT_UNREADABLE` and binds nothing. A contract this release
             cannot fully decode (an input it cannot read, or a later
             `formatVersion`) is not refused: that part compiles live with the
@@ -8195,7 +8197,8 @@ components:
             `CONTRACT_LOCATION_NOT_ALLOWED`. One that holds no contract (nothing
             there, over the size limit, not JSON, or JSON that is not a
             contract; any other read failure, such
-            as a permission denial or a timeout, is a 500) is refused with 400
+            as a permission denial, is a 500, and a transient one only once
+            retried with backoff) is refused with 400
             `CONTRACT_UNREADABLE`, and nothing is published. A contract this
             release cannot fully decode (an input it cannot read, or a later
             `formatVersion`) publishes: that part compiles live, with the
@@ -13455,7 +13458,9 @@ components:
             fully decode (an input it cannot read, or a later
             `formatVersion`) is never refused: that part compiles live with
             the warning `load-contract-unreadable`. Any other read failure (a
-            permission denial, a timeout) is a 500, a malformed location a 400
+            permission denial, or a timeout, network error or object store
+`8, 429 or 5xx that its retries with backoff did not clear) is a
+h0, a malformed location a 400
             with no reason, and one outside the allowed roots 400
             `CONTRACT_LOCATION_NOT_ALLOWED`. Nothing
             the request names is recorded, so a location recorded before

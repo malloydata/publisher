@@ -180,7 +180,9 @@ return the contracts as `inferredContracts` (handle, columns, types, kinds), nev
   or `capture_set_aside`, until the host names a `contractLocation`.
   A `contractLocation` must be under the environment's package storage or a
   `contractLocationRoots` root ([configuration](configuration.md)); one that is not answers
-  `400 CONTRACT_LOCATION_NOT_ALLOWED` and nothing is read. A location recorded earlier that the
+  `400 CONTRACT_LOCATION_NOT_ALLOWED` and nothing is read. A read that fails for now (a timeout,
+  a network error, an object store's 408, 429 or 5xx) is tried again with backoff, every try
+  within the read's one 30 s deadline, before it answers 500. A location recorded earlier that the
   roots no longer admit (after the setting changed) is not refused: the version compiles live,
   unchecked, with the warning `load-contract-unreadable`, whose detail says the roots no longer
   admit it.
