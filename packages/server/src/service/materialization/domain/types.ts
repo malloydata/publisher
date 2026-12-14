@@ -354,7 +354,20 @@ export type FreshnessManifest = Record<string, FreshnessAwareManifestEntry>;
  */
 export type RunManifestLoad =
    | { loaded: true }
-   | { loaded: false; step: "reload" | "bind"; error: string };
+   | {
+        loaded: false;
+        step: "reload" | "bind";
+        error: string;
+        /**
+         * A host owns what the package or version serves, so none of the
+         * run's tables are served and its `error` says so: no consequence
+         * of the failed step is appended to it.
+         */
+        hostOwned?: true;
+     };
+
+/** The step of a run's manifest load that did not take. */
+export type ManifestLoadStep = "reload" | "bind" | "timeout";
 
 /** Why a table a run replaced is kept rather than reclaimed, and listed. */
 export type KeptTableReason =

@@ -7162,6 +7162,7 @@ export class Environment {
                   return {
                      loaded: false,
                      step: "bind",
+                     hostOwned: true,
                      error:
                         "a host owns this version (it is bound to a host " +
                         "manifest, or was bound or built by a host): it " +
@@ -7183,6 +7184,7 @@ export class Environment {
             return {
                loaded: false,
                step: "bind",
+               hostOwned: true,
                error:
                   `bound to a host manifest (${manifestLocation}) while the ` +
                   `run built: its tables are served from that manifest, so ` +
@@ -7195,6 +7197,7 @@ export class Environment {
             return {
                loaded: false,
                step: "bind",
+               hostOwned: true,
                error:
                   `bound by a host while the run built: a version a host ` +
                   `has bound serves the host's manifest or live, so this ` +

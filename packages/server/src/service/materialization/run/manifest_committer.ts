@@ -39,6 +39,7 @@ import {
    BuildManifestResult,
    FreshnessManifest,
    ManifestEntry,
+   ManifestLoadStep,
    ManifestReference,
    SourceFailure,
    entryDestination,
@@ -68,10 +69,10 @@ const NOT_SERVED: Served = { metadata: {} };
 const AUTO_LOAD_TIMEOUT_MS = 10 * 60 * 1000;
 
 /** What each failed step leaves serving, for the run's `error`. */
-const NOT_SERVED_CONSEQUENCE: Record<string, string> = {
+const NOT_SERVED_CONSEQUENCE: Record<ManifestLoadStep, string> = {
    reload:
       "the package's models were not recompiled with this run's tables until its next reload or restart (or, for a published version, a rebind from the store) binds this run's manifest",
-   bind: "the run's database tables are served and its stored ones are not, until the package's next reload or restart binds this run's manifest",
+   bind: "the run's database tables are served and its extracts' tables are not, until the package's next reload or restart binds this run's manifest",
    timeout:
       "what the package serves is undecided until the load finishes, or its next reload or restart binds this run's manifest; a hung reload holds the package's lock until it returns, so the package's reloads, publishes and PATCHes wait (queries do not)",
 };
@@ -100,19 +101,25 @@ function recordServed(served: Served): void {
  * A load that did not take: the step, its error, and the record's `error`.
  * Exported for its spec.
  */
-export function notServed(step: string, loadError: string): Served {
+export function notServed(
+   step: ManifestLoadStep,
+   loadError: string,
+   opts: { hostOwned?: boolean } = {},
+): Served {
    // Read back by callers: no storage path in it.
    const error = redactSecrets(loadError);
+   // A host-owned outcome serves none of the run's tables, and its error
+   // says so: the step's consequence would contradict it.
+   const consequence = opts.hostOwned
+      ? ""
+      : `; ${NOT_SERVED_CONSEQUENCE[step]}`;
    return {
       metadata: {
          autoLoad: "failed",
          autoLoadStep: step,
          autoLoadError: error,
       },
-      error: `Built, but not served (${step}): ${error}; ${NOT_SERVED_CONSEQUENCE[step] ?? ""}`.replace(
-         /; $/,
-         "",
-      ),
+      error: `Built, but not served (${step}): ${error}${consequence}`,
    };
 }
 
@@ -356,7 +363,11 @@ export class ManifestCommitter {
                   // The message is on the run's record (notServed).
                },
             );
-            await finish(notServed(outcome.step, outcome.error));
+            await finish(
+               notServed(outcome.step, outcome.error, {
+                  hostOwned: outcome.hostOwned,
+               }),
+            );
          },
       });
    }

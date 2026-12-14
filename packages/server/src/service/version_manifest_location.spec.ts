@@ -944,7 +944,11 @@ describe("a local run of a host-bound package or version", () => {
          extracts: {},
          commit: async () => undefined,
       });
-      expect(outcome).toMatchObject({ loaded: false, step: "bind" });
+      expect(outcome).toMatchObject({
+         loaded: false,
+         step: "bind",
+         hostOwned: true,
+      });
    });
 
    it("is refused with a 409 once a host has bound the version, after it clears the manifest too", async () => {
