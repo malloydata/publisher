@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A declared `freshness.fallback="refuse"` is tighten-only (Kyle's ruling,
- * with `freshness.max`): a host's manifest entry can never loosen it to
- * `live`, and may tighten a declared `live` to `refuse`. The bind stamps
- * the resolved fallback on every binding and entry the snapshot holds, so
- * the stored-answer retry guard and the covering-table refusal read it, and
- * a host-orchestrated run stamps its committed entries by the same rule.
+ * The declaration alone decides a stored table's freshness: its window,
+ * fallback and max. A manifest entry carries the table's `dataAsOf` and
+ * nothing else about it, and a window, fallback or max a host still sends
+ * on one is neither read nor refused. The bind stamps the declared facts on
+ * every binding and entry the snapshot holds, so the pin, the stored-answer
+ * retry guard and the covering-table refusal read them, and a run, a
+ * host's included, commits its entries with `dataAsOf` alone.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -21,7 +22,7 @@ import { SourceRefusedError } from "../../errors";
 import type { Model } from "../model";
 import { ModelServing, type ModelServingHost } from "../model_serving";
 import { pin } from "./domain/binding";
-import { effectiveFreshnessFallback, freshnessOf } from "./domain/freshness";
+import { freshnessOf } from "./domain/freshness";
 import type {
    BuildPlan,
    FreshnessManifest,
@@ -90,10 +91,14 @@ async function facade(fallback: "live" | "refuse") {
    return m;
 }
 
-/** The table, bound by a host's manifest that says `hostFallback`. */
+/**
+ * The table, bound by a host's manifest that says `hostFallback`, with the
+ * window and max fields a host sent before 0.25.0 (`overrides`).
+ */
 const hosted = (
    hostFallback: "live" | "refuse",
    ageSeconds: number,
+   overrides: Record<string, unknown> = { freshnessWindowSeconds: 3600 },
 ): FreshnessManifest =>
    ({
       [ADDRESS]: {
@@ -102,8 +107,8 @@ const hosted = (
          contract: contractFor(),
          schema: COLUMNS,
          dataAsOf: new Date(Date.now() - ageSeconds * 1000).toISOString(),
-         freshnessWindowSeconds: 3600,
          freshnessFallback: hostFallback,
+         ...overrides,
       },
    }) as unknown as FreshnessManifest;
 
@@ -145,18 +150,6 @@ const stage = () =>
          }),
       }),
    } as unknown as ModelServingHost) as unknown as Stage;
-
-describe("effectiveFreshnessFallback", () => {
-   it("never loosens a declared refuse, and lets a host tighten a declared live", () => {
-      expect(effectiveFreshnessFallback("refuse", "live")).toBe("refuse");
-      expect(effectiveFreshnessFallback("stale_ok", "live")).toBe("refuse");
-      expect(effectiveFreshnessFallback("live", "refuse")).toBe("refuse");
-      expect(effectiveFreshnessFallback(undefined, "refuse")).toBe("refuse");
-      // Otherwise the entry's own value stands.
-      expect(effectiveFreshnessFallback("live", undefined)).toBeUndefined();
-      expect(effectiveFreshnessFallback(undefined, undefined)).toBeUndefined();
-   });
-});
 
 describe("a declared refuse table whose host manifest says live", () => {
    it("is bound as refuse, on its entry and its binding", async () => {
@@ -223,14 +216,17 @@ describe("a declared refuse table whose host manifest says live", () => {
 });
 
 describe("a declared live table whose host manifest says refuse", () => {
-   it("is bound as refuse: a host may tighten it", async () => {
+   it("is bound as live: a host's fallback is not read", async () => {
       const snapshot = await boundSnapshot("live", "refuse");
-      expect(snapshot.entries[ADDRESS]?.freshnessFallback).toBe("refuse");
+      expect(snapshot.entries[ADDRESS]?.freshnessFallback).toBe("live");
+      for (const b of snapshot.bindings) {
+         expect(b.freshnessFallback).toBe("live");
+      }
    });
 });
 
 describe("a host-orchestrated run's committed entries", () => {
-   it("keep a declared refuse though the host's entry says live", () => {
+   it("carry its dataAsOf and none of the host's freshness fields", () => {
       const plan = makeBuildPlan();
       const index = declaredFreshnessIndex({
          ...plan,
@@ -246,14 +242,20 @@ describe("a host-orchestrated run's committed entries", () => {
             [ADDRESS]: {
                sourceEntityId: ADDRESS,
                physicalTableName: "orders_t",
+               freshnessWindowSeconds: 86_400,
                freshnessFallback: "live",
+               freshnessMaxSeconds: 999_999,
             } as ManifestEntry,
          },
          index,
          new Set(),
-         new Date(),
+         new Date("2026-12-13T00:00:00.000Z"),
       );
-      expect(stamped[ADDRESS].freshnessFallback).toBe("refuse");
+      expect(stamped[ADDRESS]).toEqual({
+         sourceEntityId: ADDRESS,
+         physicalTableName: "orders_t",
+         dataAsOf: "2026-12-13T00:00:00.000Z",
+      });
    });
 });
 
@@ -325,7 +327,7 @@ describe("a refuse table the bind takes out of serving", () => {
       );
    });
 
-   it("keeps a host's refuse over a live declaration while the table is withdrawn", async () => {
+   it("answers a live declaration live while the table is withdrawn, whatever the host's fallback", async () => {
       const m = await facade("live");
       await m.bindCompiled({
          database: hosted("refuse", 60),
@@ -336,10 +338,8 @@ describe("a refuse table the bind takes out of serving", () => {
       });
       const snapshot = m.snapshot();
       expect(snapshot.entries[ADDRESS]).toBeUndefined();
-      expect(snapshot.refusing?.get(ADDRESS)).toMatchObject({
-         withdrawn: true,
-      });
-      // The declaration alone, with no host refuse: answered live.
+      expect(snapshot.refusing?.has(ADDRESS) ?? false).toBe(false);
+      // The same with a host's live: the declaration alone decides.
       const live = await facade("live");
       await live.bindCompiled({
          database: hosted("live", 60),
@@ -352,42 +352,52 @@ describe("a refuse table the bind takes out of serving", () => {
    });
 });
 
-describe("a declared window's bound under a host's window", () => {
-   for (const [label, hostWindow] of [
-      ["a wider host window (24h)", 86_400],
-      ["no host window", undefined],
-   ] as const) {
-      it(`expires a table declared window=1h with refuse at 10h old, under ${label}`, async () => {
-         const m = await facade("refuse");
-         const given = (
-            hosted("refuse", 10 * 3600) as unknown as Record<
-               string,
-               Record<string, unknown>
-            >
-         )[ADDRESS];
-         const { freshnessWindowSeconds: _declared, ...rest } = given;
-         await m.bindCompiled({
-            database: {
-               [ADDRESS]: {
-                  ...rest,
-                  ...(hostWindow !== undefined
-                     ? { freshnessWindowSeconds: hostWindow }
-                     : {}),
-               },
-            } as never,
-            databaseAsGiven: true,
-            observed: observed(),
-         });
-         const snapshot = m.snapshot();
-         const at = new Date();
+describe("a declared window's bound under a host's overrides", () => {
+   // The declaration: window=1h, refuse, no max, so its bound is 2h. Each
+   // case is a field a host sent before 0.25.0; none moves the bound.
+   const cases = [
+      ["no host field", {}],
+      ["a wider host window (24h)", { freshnessWindowSeconds: 86_400 }],
+      ["a narrower host window (10m)", { freshnessWindowSeconds: 600 }],
+      ["a looser host max (10h+)", { freshnessMaxSeconds: 40_000 }],
+      ["a tighter host max (1m)", { freshnessMaxSeconds: 60 }],
+   ] as const;
+
+   const bound = async (
+      overrides: Record<string, unknown>,
+      ageSeconds: number,
+   ) => {
+      const m = await facade("refuse");
+      await m.bindCompiled({
+         database: hosted("live", ageSeconds, overrides),
+         databaseAsGiven: true,
+         observed: observed(),
+      });
+      return m.snapshot();
+   };
+
+   for (const [label, overrides] of cases) {
+      it(`expires the table at 10h old, under ${label}`, async () => {
+         const snapshot = await bound(overrides, 10 * 3600);
          const entry = snapshot.entries[ADDRESS];
          expect(entry).toBeDefined();
-         // Twice the declared 1h window, whatever the host's says.
-         expect(freshnessOf(entry!, at)).toBe("expired");
+         expect(entry!.freshnessWindowSeconds).toBe(3600);
+         expect(entry!.freshnessMaxSeconds).toBeUndefined();
+         expect(entry!.freshnessFallback).toBe("refuse");
+         expect(freshnessOf(entry!, new Date())).toBe("expired");
+      });
+
+      it(`serves the table stale at 90m old, under ${label}`, async () => {
+         const snapshot = await bound(overrides, 90 * 60);
+         const at = new Date();
+         expect(freshnessOf(snapshot.entries[ADDRESS]!, at)).toBe("stale");
          const binding = snapshot.bindings.find(
             (b) => b.virtualHandle === ADDRESS,
          );
-         if (binding) expect(binding.freshnessMaxSeconds).toBe(7200);
+         expect(binding).toBeDefined();
+         expect(binding!.freshnessWindowSeconds).toBe(3600);
+         expect(binding!.freshnessMaxSeconds).toBeUndefined();
+         expect(pin(snapshot, at).serves(binding!)).toBe(true);
       });
    }
 });

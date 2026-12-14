@@ -8,13 +8,14 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# Freshness gate on a stored table — enforced per fallback
+# Freshness gate on a stored table — the declaration alone decides
 
-A bound table honors `{window, fallback}`. When a bound entry is stale past its
-window, the query's pin decides per `fallback`: `stale_ok` keeps reading the
-table, and `live` leaves it out of the build manifest, so the query is answered
-live. This scenario drives both outcomes: `stale_ok` keeps serving the (stale)
-stored table; `live` recomputes from the source warehouse.
+A bound table is held to its source's declared `{window, fallback}`; the host's
+manifest gives only the table's `dataAsOf`. Within its bound (twice the window)
+the query's pin reads the table; past it, `fallback="live"` leaves it out of the
+build manifest, so the query is answered live. A window or fallback the host
+still stamps on the entry is ignored, so it neither expires a table the
+declaration still serves nor keeps one the declaration has expired.
 
 ## Publisher
 
@@ -33,7 +34,7 @@ stored table; `live` recomputes from the source warehouse.
 
 source: orders is orders_pg.table('public.fr_orders')
 
-#(materialize) name="fr_daily"
+#(materialize) name="fr_daily" freshness.window="1h" freshness.fallback="live"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -65,14 +66,16 @@ Change the source so a live recompute (`1150`) differs from the stored snapshot.
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-01      | 1000       |
 
-## Bind fr (asof=2000-01-01T00:00:00Z, fresh=1, fallback=stale_ok)
+## Bind fr (fresh=1, fallback=stale_ok)
 
-Bind the entry stale-past-window (`dataAsOf` = year 2000, 1s window) with
-`stale_ok` — keep serving the stale stored table.
+Bind the entry with the `dataAsOf` its build recorded: minutes old, inside the
+declared 1h window. The host also stamps a 1s window and `stale_ok`, as a host
+did before 0.25.0; neither is read.
 
 ## Query base (again)
 
-Still `150` ⇒ `stale_ok` serves the stale stored table (does not recompute).
+Still `150` ⇒ the table is served, within the declared window, whatever the
+host's 1s window says.
 
 Expect:
 
@@ -81,14 +84,16 @@ Expect:
 | 2026-01-01 | 150          |
 | 2026-01-02 | 200          |
 
-## Bind fr (asof=2000-01-01T00:00:00Z, fresh=1, fallback=live)
+## Bind fr (asof=2000-01-01T00:00:00Z, fresh=999999999, fallback=stale_ok)
 
-Same stale entry, now `fallback=live` — the query's pin leaves the table out.
+The same entry with its data as of the year 2000: past the declared bound (2h).
+The host's wide window and `stale_ok` (read as `refuse` while hosts owned it)
+do not keep it.
 
 ## Query base (again)
 
-Live ⇒ `1150`. The serve honored the window and recomputed from the source
-warehouse.
+Live ⇒ `1150`. The declared `fallback="live"` answered from the source
+warehouse past the declared bound.
 
 Expect:
 
