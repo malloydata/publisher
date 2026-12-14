@@ -2123,9 +2123,13 @@ paths:
             Refused with 400 ("already has a contract") for a version whose
             recorded `contractLocation` reads. Refused with 400 too for a
             version this server owns whose stored contract was captured from
-            other content: load the version once (any read of it captures this
+            other content: load the version once (its load captures this
             content's contract in its place) and send the capture load again,
-            or name the version's contract with `contractLocation`. A recorded
+            or name the version's contract with `contractLocation`. A copy
+            already loaded that captured this content's contract but could not
+            store it is not refused: the capture load stores it then, and
+            answers it. One already loaded that captured none loads again only
+            after a restart or once it is evicted, as the message says. A recorded
             location that cannot be read is no contract, so its capture load
             runs, answering a stored capture as above when there is one. Refused with 400 too
             for a package with no published versions, and without

@@ -183,7 +183,10 @@ Behind a host, the host sends a one-time **capture load** for a version that has
 reload with `strict=true`. It captures for a version with no contract, or one whose contract cannot
 be read, at its recorded location or in the store (decided item 26; [§4](#4-the-binding-check)); it
 answers a readable stored capture of this content as it is; and it is refused while a recorded
-location reads, or when the stored contract was captured from other content. Its answer
+location reads, or when the stored contract was captured from other content (a load of the version
+captures this content's in its place; a copy already loaded that captured this content's but could
+not store it is not refused, since the capture load stores it then and answers it; one already
+loaded that captured none loads again only after a restart or an eviction). Its answer
 returns the contract, which the host stores and sends as `contractLocation` from then on; a worker
 given a `contractLocation` never infers its own. Standalone, the first load on a release that has
 contracts captures it into `publisher.db`. Either load counts it. A version that captured its own

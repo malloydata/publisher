@@ -4479,11 +4479,18 @@ export class Environment {
       // been lost). Standalone, once one is stored.
       // A resident standalone copy that captured a contract the store never
       // kept (its write failed) is no baseline yet: kept now, strictly, and
-      // answered, so a retry after storage recovers succeeds.
+      // answered, so a retry after storage recovers succeeds. That holds
+      // over a row left for other content too: the copy captured over it
+      // because it is not this version's, and stays resident, so no later
+      // read of it loads, or writes, again.
+      const storedForOtherContent =
+         stored !== null &&
+         stored !== undefined &&
+         stored.contentHash !== version.contentHash;
       if (
          !version.hostOwned &&
-         !stored?.contractLocation &&
-         !stored?.contract &&
+         ((!stored?.contractLocation && !stored?.contract) ||
+            storedForOtherContent) &&
          resident?.capturedInputContract() &&
          resident.getInputContract() !== undefined
       ) {
@@ -4543,8 +4550,14 @@ export class Environment {
          storedReadable &&
          stored!.contentHash !== version.contentHash
       ) {
+         // A copy resident here that captured nothing (its load could not
+         // read the store) is not loaded again by a read: only once it is
+         // evicted, or the server restarts.
+         const recovery = resident
+            ? "The copy loaded here captured none, and loads again, capturing this content's in its place, only after this server restarts or evicts it; send the capture load again then"
+            : "Load the version once (its load captures this content's contract in its place) and send the capture load again";
          throw new BadRequestError(
-            `Version ${versionId} of package ${packageName} has a stored contract captured from other content, which is not this version's. Load the version once (any read of it captures this content's contract in its place) and send the capture load again, or name the version's contract with contractLocation.`,
+            `Version ${versionId} of package ${packageName} has a stored contract captured from other content, which is not this version's. ${recovery}, or name the version's contract with contractLocation.`,
          );
       }
       if (hasContract) {
