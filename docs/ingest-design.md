@@ -205,6 +205,22 @@ sequenceDiagram
   materialization-architecture proposal (§10). The scheduler keys it (environment, package, source) and omits a
   stopped source from its runs through `sourceNames`; where it lives and what clears it is in D12. Every code a retry
   cannot fix is `retryable: false` (Appendix G).
+- **Cadence** follows freshness's modes like any table: in windows mode a pipeline builds past its window, in schedule
+  mode on every fire, and with neither it builds once, then on demand ([freshness
+  §3.3](freshness.md#33-triggers-windows-or-a-schedule-never-both)). Behind a host, the host triggers runs.
+- **Serving.** A reader serves its bound snapshot until `dataAsOf + freshness.max`, then answers `409 SOURCE_REFUSED`
+  with `load-table-expired`; before the first build, `load-table-unbuilt`. Stored readers are refused, as an extract's
+  are ([extracts](extracts.md#stored-tables-over-an-extract)).
+- **New data arrived.** An ingest is a plan entry of its package's run, so that run emits one batch at its end ([inputs
+  §6](inputs.md#6-drift-and-recovery)).
+- **Retention, three rules.** Pipeline snapshots leave only through an explicit expiry list: the host's, naming the ones
+  no bound version reads, through an extension of the admin snapshot delete; or, standalone, Publisher's own, on its
+  cleanup trigger. Every cutoff path (the catalog file cleanup, the snapshot delete's `olderThan`) spares them
+  whatever the cutoff; intermediate snapshots without a `pipeline` record may still expire, which is safe because DuckLake keeps every
+  file a remaining snapshot references. A table's newest pipeline snapshot never expires. The `pipeline` record alone protects nothing in DuckLake:
+  `ducklake_expire_snapshots` removes such a snapshot.
+- **No reclaim drops a pipeline table,** unlike an extract generation (`table_ledger.ts`); only its snapshots no bound version reads expire. Deleting the owning package or its last version leaves
+  the table and its mark, for a package the sync then names (Appendix D).
 
 ```mermaid
 flowchart LR
@@ -283,7 +299,8 @@ flag, never config, REST or a push. Behind a host, a build runner is that Publis
 7. **D13, D19 and `syncs[].package`.** Publisher starting the child by `sync.command`; the change to main's inputs
    check so a `virtual()` pipeline handle takes the package-provider step; and the sync record naming its owner, which [inputs](inputs.md#ownership)' ownership line carries as proposed on this branch, are open for the maintainers.
 
-**Proposals on the shared pages,** each under its decision there: [materialization architecture](materialization-architecture.md#open-decisions) Decision 2, Divergence 8 (no reclaim drops a pipeline table) and a kind-neutral stop on `retryable: false`; [inputs](inputs.md#ownership)' owner named by the sync record; [materialization](materialization.md#fails-the-load-or-refused-alone)'s "fails the load, or refused alone" table listing `pipeline-owned-elsewhere`, a suffix-less code that refuses alone, once it ships; [build runner](build-runner.md#9-open-decisions) Decisions 1 to 6; and [external pipelines
+**Proposals on the shared pages,** each under its decision there: [materialization architecture](materialization-architecture.md#open-decisions) Decision 2, Divergence 8 (no reclaim drops a pipeline table) and a kind-neutral stop on `retryable: false`; [inputs](inputs.md#ownership)' owner named by the sync record; the manifest entry's top-level `snapshot`, which changes
+an extract's entries too, with `extract.snapshot` as the alias; [materialization](materialization.md#fails-the-load-or-refused-alone)'s "fails the load, or refused alone" table listing `pipeline-owned-elsewhere`, a suffix-less code that refuses alone, once it ships; [build runner](build-runner.md#9-open-decisions) Decisions 1 to 6; and [external pipelines
 §5](external-pipelines.md#5-where-a-child-runs)'s hosted realization. dlt's answers to [external
 pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appendix F.
 
@@ -378,14 +395,18 @@ attach one catalog.
 
 **Ownership and a move.** A push may name a package the environment does not have yet: every declaration is refused
 until it exists, so a move can name B before B is published. A refused declaration has a `refusedSources` record,
-reason `owned_elsewhere`. The `syncs` change that reopens the landing connections also feeds main's plan refresh
-(`refreshBuildPlans`; readers wait on `BUILD_PLAN_REFRESHING`), which re-judges `pipeline-owned-elsewhere`, and the
-builder reads `syncs[].package` under the table lock just before the load, so an old owner's in-flight run commits
-nothing after the move.
+reason `owned_elsewhere`. The `syncs` change that reopens the landing connections also feeds main's plan refresh (`refreshBuildPlans`; readers wait on `BUILD_PLAN_REFRESHING`). A refresh re-runs the
+whole package load with `computeBuildPlan` (`package.ts:3849-3880`), so `refusedSources`, and with it
+`pipeline-owned-elsewhere`, is derived afresh in both directions, as a connection change's plan refresh lifts a refusal
+(`materialization.md:775`); the refresh selects refused sources' connections (`plan_lifecycle.ts:752-768`), and a
+refused pipeline source's landing connection goes into the plan's `buildConnectionNames`, so the new owner is selected. and the
+builder reads `syncs[].package` under the table lock just before the load, so an old owner's in-flight run commits nothing after the move. The package drop route
+(`DELETE …/packages/{p}/connections/{c}/materializedTables/{t}`, `catalog_admin.ts:156`) refuses a pipeline table while
+a sync names it; after the sync's removal, the table is the operator's to drop.
 
 **The generation and the snapshot.** The builder reads the previous generation from the newest `pipeline` record and
-adds 1; with none (an adopted skill table, or one whose records left after a sync's removal) it starts at 1.
-`ManifestEntry.generation`'s description widens past "as the build instruction chose it". The top-level `snapshot` is
+adds 1; with none (an adopted skill table, or one whose records left after a sync's removal) it starts at 1. Since the counter can restart after a sync's removal, the `snapshot` is the identity; main orders nothing
+by generation. `ManifestEntry.generation`'s description widens past "as the build instruction chose it". The top-level `snapshot` is
 lifted as `generation` was, with v0's `extract.snapshot` kept as an extract's alias for one release.
 
 **The commit's load record** gains `pipeline {generation, run}`; the table's name gives its handle. **The run's status entry** for a stream carries `dlt.previousOwner: "<env>/<pkg>"` only on the build that took the mark.
@@ -459,7 +480,10 @@ what is dlt's own. `sync.command` set on Windows refuses startup; one child runs
 - **The network guard.** Under `public` the child connects only to a public address, every IPv6 form that carries an
   IPv4 address judged by that address, resolved once and re-checked on each redirect. Under either network it refuses
   link-local and cloud metadata addresses. It covers Python sockets, not a native driver's own.
-- For each object whose owner is not Publisher's user, a fact read from the file with no setting, the host copies each completed object into a directory that user cannot
+- A staged object that is not a regular file with exactly one link (`lstat`, `st_nlink == 1`) fails its range,
+  `ingest-path-outside-staging`, so a child cannot hard-link a Publisher-owned file into staging; an object owned by
+  Publisher's user can then come only from a child running as that user. For each object whose owner is not
+  Publisher's user, a fact read from the file with no setting, the host copies each completed object into a directory that user cannot
   write, removes the original, and both the type check and the commit read only the copy: a copy, not a move, since
   the child can keep a writable descriptor. The copy counts against `sync.stagingMaxBytes`, so the peak is the budget
   plus one object in flight. A standalone child run as Publisher's own user is confined by nothing
