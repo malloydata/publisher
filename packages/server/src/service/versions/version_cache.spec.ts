@@ -300,4 +300,21 @@ describe("VersionCache.notLoadedCause", () => {
       cache.evict("p", "1.0.0");
       expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
    });
+
+   it("puts back the cause from before a rolled-back change, but keeps an unload made beside it", async () => {
+      const { cache, open, fail } = harness();
+      // The change's own load failed: put back nothing.
+      const failing = cache.get("p", "1.0.0");
+      await fail("p@1.0.0", new Error("model does not compile"));
+      await expect(failing).rejects.toThrow();
+      cache.restoreNotLoaded("p", "1.0.0", undefined);
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+      // The memory governor unloaded the copy while the change ran: kept.
+      const loading = cache.get("p", "1.0.0");
+      await open("p@1.0.0");
+      await loading;
+      cache.evict("p", "1.0.0", { kind: "memory_unloaded" });
+      cache.restoreNotLoaded("p", "1.0.0", undefined);
+      expect(cache.notLoadedCause("p", "1.0.0")?.kind).toBe("memory_unloaded");
+   });
 });

@@ -288,7 +288,8 @@ export class VersionCache<T> {
    /**
     * Put back why a version not held is not loaded, as read before a change
     * that was rolled back (undefined: nothing explains it). A version held
-    * now keeps none.
+    * now keeps none. An unload since (memory pressure, a failed rebind) is
+    * kept: it happened beside the change, and says why itself.
     */
    restoreNotLoaded(
       packageName: string,
@@ -296,6 +297,10 @@ export class VersionCache<T> {
       cause: NotLoadedCause | undefined,
    ): void {
       const k = key(packageName, versionId);
+      const now = this.notLoaded.get(k);
+      if (!this.loaded.has(k) && now !== undefined && now !== cause) {
+         if (now.kind !== "load_failed") return;
+      }
       if (this.loaded.has(k) || cause === undefined) {
          this.notLoaded.delete(k);
       } else {
