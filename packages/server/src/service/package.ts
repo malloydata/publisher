@@ -62,6 +62,7 @@ import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
 import {
    managedSchemas,
    managedSchemasOf,
+   publisherSchemasOf,
    extractScopeOf,
    recordConnectionType,
 } from "./connection_type";
@@ -4288,11 +4289,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             (connection) => extractScopeOf(connection),
             () => undefined,
          );
+      // The schemas destinations write into, which model text on a managed
+      // connection never reads; one that no longer resolves names none, and
+      // is held to the narrowest scope above.
+      const publisherSchemas = (connectionName: string) =>
+         connectionOf(connectionName).then(
+            (connection) => publisherSchemasOf(connection),
+            () => new Set<string>(),
+         );
       for (const [modelPath, sql] of authorSql) {
          lines.push(
             ...(await authorSqlRefusals(modelPath, sql, {
                managedSchemas: schemasOf,
                extractScope,
+               publisherSchemas,
             })),
          );
       }

@@ -78,6 +78,8 @@ import { runSQLBounded } from "./bounded_sql";
 import type { BoundCatalogScope } from "./connection_type";
 import {
    boundCatalogReads,
+   extractReadOutOfScopeMessage,
+   modelTextOutOfScope,
    managedCatalogMessage,
    managedCatalogRefusal,
 } from "./managed_catalog_scope";
@@ -1549,6 +1551,15 @@ export async function authorSqlRefusals(
       extractScope?: (
          connectionName: string,
       ) => Promise<BoundCatalogScope | undefined>;
+      /**
+       * The schemas of the managed connection of that name that storage
+       * destinations write into (connection_type.ts `publisherSchemasOf`):
+       * model text on a managed connection no package extracts into reads
+       * none of them, and no table at a version.
+       */
+      publisherSchemas?: (
+         connectionName: string,
+      ) => Promise<ReadonlySet<string>>;
    } = {},
 ): Promise<string[]> {
    const { sqlSources, tablePaths, expressions, byConnection } = inventory;
@@ -1567,7 +1578,11 @@ export async function authorSqlRefusals(
       const read = await boundCatalogReads(sql, scope);
       if ("refused" in read) {
          refusals.push(
-            `${modelPath}: ${managedCatalogMessage(what, connection, read.refused)}`,
+            `${modelPath}: ${
+               read.outOfScope
+                  ? extractReadOutOfScopeMessage(what, connection, read.refused)
+                  : managedCatalogMessage(what, connection, read.refused)
+            }`,
          );
       }
    }
@@ -1581,6 +1596,19 @@ export async function authorSqlRefusals(
          }
          const schemas = managed.get(connection);
          if (!schemas) continue;
+         const publisher =
+            (await options.publisherSchemas?.(connection)) ?? new Set();
+         const outOfScope = await modelTextOutOfScope(
+            sql,
+            connection,
+            publisher,
+         );
+         if (outOfScope) {
+            refusals.push(
+               `${modelPath}: ${extractReadOutOfScopeMessage(what, connection, outOfScope)}`,
+            );
+            continue;
+         }
          const refused = await managedCatalogRefusal(sql, connection, schemas);
          if (refused) {
             refusals.push(

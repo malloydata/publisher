@@ -398,12 +398,18 @@ describe("Environment: connections and storage destinations are disjoint", () =>
          expect(has(messages, REACHES)).toBe(false);
       });
 
-      it("still warns for a destination that builds into main", () => {
-         const messages = warnings(
-            onCatalog("models", asModels, {}, { managed: true }),
+      it("refuses at boot a destination that builds into main, which the managed connection reads as the database's own", () => {
+         for (const destination of [
             onCatalog("managed", asTier),
-         );
-         expect(has(messages, REACHES)).toBe(true);
+            onCatalog("managed", asTier, { destinationSchema: "main" }),
+         ]) {
+            expect(() =>
+               makeEnvironment(
+                  [onCatalog("models", asModels, {}, { managed: true })],
+                  [destination],
+               ),
+            ).toThrow(/sets ducklakeConnection\.destinationSchema/);
+         }
       });
 
       describe("a readableSchemas entry the destination builds into", () => {
