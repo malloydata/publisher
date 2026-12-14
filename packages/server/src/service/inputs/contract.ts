@@ -443,6 +443,32 @@ export function contractsMalloyText(contract: VersionContract): string {
    ].join("\n");
 }
 
+/**
+ * Whether two contracts hold the same inputs: compared on `inputs` alone,
+ * as a host compares them, so when each was captured (`capturedAt`) and the
+ * format it was written in (`formatVersion`) never make them differ. Object
+ * keys compare in any order; arrays (inputs, columns) in theirs.
+ */
+export function sameContractInputs(
+   a: Pick<VersionContract, "inputs">,
+   b: Pick<VersionContract, "inputs">,
+): boolean {
+   return canonicalJson(a.inputs) === canonicalJson(b.inputs);
+}
+
+/** `value` as JSON with every object's keys sorted. */
+function canonicalJson(value: unknown): string {
+   return JSON.stringify(value, (_key, v: unknown) =>
+      v !== null && typeof v === "object" && !Array.isArray(v)
+         ? Object.fromEntries(
+              Object.entries(v as Record<string, unknown>).sort(([x], [y]) =>
+                 x < y ? -1 : x > y ? 1 : 0,
+              ),
+           )
+         : v,
+   );
+}
+
 /** One input's contract as the publish answer lists it (`inferredContracts`). */
 export interface InferredContractWire {
    connectionName: string;

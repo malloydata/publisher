@@ -544,3 +544,17 @@ export interface BigQueryBuildUnread {
 export interface CapabilityRound {
    readonly kind: "capability-read-round";
 }
+
+/**
+ * Malloy's Postgres query SQL with its final stage taken off: a compiled
+ * query ends `SELECT row_to_json(finalStage) as row FROM <stage> AS
+ * finalStage`, one JSON column with no collation, so the probe reads the
+ * stage it wraps instead, whose `probe_value` keeps its column's collation.
+ * SQL with no such stage is returned as it is.
+ */
+export function unfinalizedPostgresSQL(sql: string): string {
+   return sql.replace(
+      /\bSELECT row_to_json\(finalStage\) as row FROM (__stage\d+) AS finalStage\s*$/,
+      "SELECT * FROM $1",
+   );
+}
