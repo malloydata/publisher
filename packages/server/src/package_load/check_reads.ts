@@ -86,11 +86,12 @@ export function applyNativeReadings(
 
 /**
  * `relation` as the check reads it: a failed read is a refusal only when the
- * database says the table is not there or the read is not permitted
- * ({@link affirmativeUnreadCode}). Any other failure (unreachable, busy, out
- * of sessions, its statement timeout, rate-limited, resuming, or an error
- * this does not know) says nothing of the table, so it is incomplete like a
- * read past the deadline, and keeps the verdict the input had.
+ * database says that one table is not there ({@link affirmativeUnreadCode}).
+ * Any other failure (unreachable, busy, out of sessions, its statement
+ * timeout, rate-limited, resuming, a permission denied, a schema or catalog
+ * missing, or an error this does not know) says nothing of the table, so it
+ * is incomplete like a read past the deadline, and keeps the verdict the
+ * input had.
  */
 export function unreadForNow(relation: LiveRelation): LiveRelation {
    if (relation.schema !== undefined) return relation;
@@ -122,7 +123,7 @@ function turnedAwayForNow(message: string | undefined): boolean {
 /**
  * A declared input's problems from its check file as findings. A type
  * check's own problem (a `user-type-*` code), or a read the database says
- * found no table or was not permitted, refuses. The check file's compile
+ * found no table, refuses. The check file's compile
  * reads the table again, so any other problem is a read that said nothing
  * of the table: the input is incomplete, like the first read's (decided
  * item 24), never a refusal of a table that may be fine.

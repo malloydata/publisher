@@ -536,8 +536,8 @@ operator-only. `message` uses model names; physical names go in `detail`, with
 `load-curation-refused`, `load-virtual-source-bound-twice`) omits it. Malloy's message goes in
 `why` as written, and `why` is never parsed for a field name: a finding names a field only once
 Malloy supplies it structured ([Appendix D](#appendix-d-publisher-work-and-malloy-asks), Malloy
-ask 2). A refusal because a grant was revoked or a table is no longer visible to the connection
-carries `cause: connection`. For a contract finding the subject is the source and the handle is
+ask 2). A grant revoked is not a refusal since 0.25.1: the read says nothing of the table, so
+it is `load-check-incomplete` and the handle keeps its verdict. For a contract finding the subject is the source and the handle is
 `detail.virtualName`, so a rebind to another broken table keeps the same
 `id`. The `id` hash has a published test vector. Every code is in
 [Appendix A](#appendix-a-codes-and-warnings).
@@ -689,7 +689,7 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 | A column is added to a table or query an inferred contract reads | the information finding `load-input-columns-added`, naming each column in `detail.columnsAdded`. Nothing is refused: the version's contract, fixed at publish, does not hold the column. Publish a new version to serve it. Never for a declared contract (`virtual('h')::T` or `table('t')::T`), whose type names its columns on purpose |
 | A field is added inside a record the contract covers | refused, until Malloy compares records by subset |
 | A column a gate compares loses its deterministic collation | `load-gate-collation-unsafe`, at once; collation is read per column where the warehouse exposes it (Postgres, Snowflake) and from the dataset's catalog on BigQuery, and an unreadable catalog is `load-table-unreadable` |
-| A grant is revoked, or a table is no longer visible to the connection | the handles read through it are refused, with `cause: connection`; if that is every part, the version is degraded, serving nothing |
+| A grant is revoked, or a table is no longer visible to the connection | `load-check-incomplete` (0.25.1): the handles keep their verdicts, and a query fails at the warehouse until the grant is back. On Postgres, whose schema read answers a missing grant as it does a missing table, it is `load-table-missing` |
 | The database is briefly unreachable | retried; never refused for an outage alone |
 | The upstream of a stored table breaks | the source keeps answering from its stored table, by [§5](#5-serving-and-refusal)'s rule; rebuilds fail |
 | The upstream of a plain source breaks | refused whole, with its dependents |
@@ -983,11 +983,14 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     mode), then stored tables under the contract and the push (I8, I13), with I10 and I11 as their
     own commits in the second.
 24. **A check that could not finish keeps the previous verdict.** An input the check could not
-    fully read by the load's deadline, or whose read failed without saying the table is gone or not
-    permitted (unreachable, busy, out of sessions, rate-limited, its statement timeout, or an error
-    Publisher does not know), reports the warning `load-check-incomplete`. A failed read refuses only
-    as `load-table-missing` or, on a permission denial, `load-table-unreadable`. It never heals a
-    refused handle and never refuses a bound one; on a first load it is bound, with the warning.
+    fully read by the load's deadline, or whose read failed without saying the table is gone
+    (unreachable, busy, out of sessions, rate-limited, its statement timeout, a permission denied, a
+    schema, dataset, database or catalog missing, a credential, extension or download failure, or an
+    error Publisher does not know), reports the warning `load-check-incomplete`. A failed read
+    refuses only as `load-table-missing`, when the database says that one table is not there
+    (0.25.1; 0.25.0 also refused a permission denial as `load-table-unreadable`, and read any "does
+    not exist" or "not found" as a missing table). It never heals a refused handle and never refuses
+    a bound one; on a first load it is bound, with the warning.
 25. **A `table('t')` and a `virtual('t')::T` of one handle are two inputs,** each held to its own
     contract, with one refused flag per handle: a failure under either refuses every reader of the
     handle.
@@ -1051,9 +1054,9 @@ code upper-cased.
 | `load-type-field-mismatch` | error | a contract field is present with another Malloy type, or, for an inferred contract, a narrower native type or another kind | the same |
 | `load-type-field-widened` | warn | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
-| `load-table-missing` | error | the bound table does not exist | the sources on the handle, with dependents |
-| `load-table-unreadable` | error | the database refuses to read the bound table: permission denied (a grant revoked, or the table no longer visible to the connection) | the same |
-| `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone or not permitted, an unreachable connection included, is `load-check-incomplete` | the same |
+| `load-table-missing` | error | the bound table does not exist: the database's own error for that one table (DuckDB's `Table with name … does not exist`, Postgres's `relation "…" does not exist` or db-postgres's empty schema read, BigQuery's `Not found: Table`, MySQL's `doesn't exist`, SQL Server's `Invalid object name`, Databricks's `TABLE_OR_VIEW_NOT_FOUND`, Trino's `Table '…' does not exist`, a local file not found), still missing on a second read a few seconds later (0.25.1) | the sources on the handle, with dependents |
+| `load-table-unreadable` | error | an extract the binder refused with no code of its own. Since 0.25.1 the binding check no longer reports it: a read the database refused (permission denied, or Snowflake's `does not exist or not authorized`) is `load-check-incomplete` | the same |
+| `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone, an unreachable connection included, is `load-check-incomplete` | the same |
 | `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, so no stored table satisfies its source's contract | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-withdrawn` | error | a stored table whose `freshness.fallback` is `refuse` was built here but taken out of serving for drift or an incompatibility (its table no longer holds what its contract records, or could not be read) | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check, or a read finds it unchanged: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | an extract or ingest source, with dependents, until a new build lands and passes the check; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal)) |
@@ -1068,7 +1071,7 @@ code upper-cased.
 | `load-contract-unreadable` | warn | the version's contract (a recorded location, a stored contract, the store) could not be read; cause `contract`. The version compiles live, unchecked, and is never captured again on its own | nothing |
 | `load-virtual-type-conflict` (name pending: Kyle) | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
 | `load-input-type-unchecked` | warn | a stored or captured contract is refused because a declared input's type holds a column the binding check cannot declare (a `json` column, say); names the input and the columns. The version compiles live and runs with no input checks. Remove the column from the declared type, or cast it to a type a `type:` can declare. A host's placement naming such a contract is refused with 400 | nothing |
-| `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the load's deadline, or its read failed without saying the table is gone or not permitted: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), or the error is one Publisher does not know | nothing: the handle keeps the verdict it had |
+| `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the load's deadline, or its read failed without saying that one table is gone: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), the read was refused (permission denied, or Snowflake's `does not exist or not authorized`, at any level), a schema, dataset, database or catalog is missing, a credential, extension, download or HTTP read failed, a missing table read again a few seconds later was there (0.25.1), or the error is one Publisher does not know | nothing: the handle keeps the verdict it had |
 | `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, and a gate's own 403. Since 0.25.0 an

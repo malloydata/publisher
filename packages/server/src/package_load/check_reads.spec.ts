@@ -95,66 +95,58 @@ describe("a check read the database turned away", () => {
       }
    });
 
-   it("stays a failed read when the table is gone or the read was refused", () => {
+   it("stays a failed read when the table is gone", () => {
       for (const error of [
          'relation "public.t" does not exist',
-         "permission denied for table t",
-         "Access Denied: Table p:d.t: User does not have permission",
-         "SQL access control error: Insufficient privileges to operate on table 'T'",
-         "SELECT command denied to user 'u'@'h' for table 't'",
-         "The SELECT permission was denied on the object 't'",
-         "[INSUFFICIENT_PERMISSIONS] User does not have permission SELECT on table",
-         "PERMISSION_DENIED: User does not have SELECT on table",
+         "Catalog Error: Table with name t does not exist!",
       ]) {
          expect(unreadForNow({ error })).toEqual({ error });
       }
    });
 
    it("refuses each dialect's missing table, in the driver's own words", () => {
-      for (const [error, code] of [
+      for (const error of [
          // db-postgres: postgres_connection.js:291 throws it when
          // information_schema has no rows, and :336 prefixes it.
-         [
-            "Error fetching schema for public.t: Unable to read schema.",
-            "load-table-missing",
-         ],
+         "Error fetching schema for public.t: Unable to read schema.",
          // Databricks: as database_swap.spec.ts:374 records it.
-         [
-            "Error fetching schema for main.s.orders: [TABLE_OR_VIEW_NOT_FOUND] The table or view `orders` cannot be found.",
-            "load-table-missing",
-         ],
+         "Error fetching schema for main.s.orders: [TABLE_OR_VIEW_NOT_FOUND] The table or view `orders` cannot be found.",
          // SQL Server: as sqlserver_describe.spec.ts:155 records it.
-         ["Invalid object name 'dbo.missing'.", "load-table-missing"],
+         "Invalid object name 'dbo.missing'.",
          // BigQuery: as errors.spec.ts:1197 records it.
-         [
-            "Not found: Table proj:dataset.table was not found in location US",
-            "load-table-missing",
-         ],
-         // Snowflake: as errors.spec.ts:1076 records it.
-         [
-            "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
-            "load-table-missing",
-         ],
-         // Snowflake, a table's own: never read as the connection's.
-         [
-            "SQL compilation error:\nTable 'SALES_DB.FINANCE.ORDERS' does not exist or not authorized.",
-            "load-table-missing",
-         ],
-         // SQL Server: as connection.controller.spec.ts:2825 records it.
-         [
-            "Error fetching schema for table dbo.t: 229: The SELECT permission was denied",
-            "load-table-unreadable",
-         ],
-         // BigQuery: as bigquery_describe.spec.ts:45 records it.
-         ["Access Denied: Table p:d.t", "load-table-unreadable"],
-         // Snowflake: as upstream_unread_plan.spec.ts:67 records it.
-         [
-            "SQL access control error: Insufficient privileges to operate on schema 'ANALYTICS'",
-            "load-table-unreadable",
-         ],
-      ] as const) {
+         "Not found: Table proj:dataset.table was not found in location US",
+      ]) {
          expect(unreadForNow({ error })).toEqual({ error });
-         expect(affirmativeUnreadCode(error)).toBe(code);
+         expect(affirmativeUnreadCode(error)).toBe("load-table-missing");
+      }
+   });
+
+   // A shared role's revoke, a container gone, or a credential, extension
+   // or download failure says nothing of one table: incomplete, keeping the
+   // verdict the input had, never a refusal that sticks after it recovers.
+   it("is incomplete when the read was refused or names no one table", () => {
+      for (const error of [
+         "permission denied for table t",
+         "permission denied for schema analytics",
+         "Access Denied: Table p:d.t: User does not have permission",
+         "SQL access control error: Insufficient privileges to operate on table 'T'",
+         "SELECT command denied to user 'u'@'h' for table 't'",
+         "The SELECT permission was denied on the object 't'",
+         "[INSUFFICIENT_PERMISSIONS] User does not have permission SELECT on table",
+         "PERMISSION_DENIED: User does not have SELECT on table",
+         // Snowflake: as errors.spec.ts:1076 records it.
+         "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
+         "SQL compilation error:\nTable 'SALES_DB.FINANCE.ORDERS' does not exist or not authorized.",
+         "Not found: Dataset proj:analytics was not found in location US",
+         "IO Error: Credentials not found for s3://bucket/x.parquet",
+         'IO Error: Extension "x" not found.',
+         "HTTP Error: HTTP GET error on 'https://x/y.parquet' (HTTP 404 Not Found)",
+      ]) {
+         expect(unreadForNow({ error })).toEqual({
+            incomplete: ["structure"],
+            error,
+         });
+         expect(affirmativeUnreadCode(error)).toBeUndefined();
       }
    });
 
