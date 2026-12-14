@@ -323,3 +323,26 @@ before its first candidate.
   command that names one of those places without opening it.
 - **On a remote machine**, run the audit there, in the same turn as `R end`,
   where the session's files are whole.
+
+## One path, one writer
+
+A decision is asked for four ways: `box.py decide`, `R` (`R decide`, `R measure --confirm`,
+`R measure --search`), `eval.py optimize` (which drives R) and the scheduled routine (`improve_mode.py`).
+All four go one way. Compare makes a Comparison. `boxes/decide.py` (`decide`) applies the instrument's
+rule to it: `answer_rule`, `confirm_rule`, `SEARCH_RULE` or `replay_rule`. `boxes/store.py`
+(`write_decision`) stores the Decision, and it is the only writer of a `decision` row.
+`boxes/chain.py` (`confirm_replay`) is the whole latency path in one function, which `R measure
+--confirm` and the routine both call.
+
+No caller reads a rule's result its own way. The reason code is `decide.reason_code`. What only a
+workflow knows rides in the rule as data: the earlier kept edits the flip trigger reads, and the edits
+kept at search that a candidate's answer check also measured. With no Comparison to read, the Decision is
+undecided and says what is missing (`decide.without_comparison`). A candidate a person or the conductor
+dropped with no rule applied (`R reject`) is a Decision too (`decide.stated`), and it is never a kept one.
+
+The routine stores its decisions in its own record, `<workdir>/routines/<label>.record`, in these same
+rows. Nothing pushes that record to the history store yet.
+
+`scripts/entry_points_test.py` sends the same evidence through all four entry points and holds the
+decision, the reason code and the stored row equal. An entry point that cannot express a case is named
+there with why.

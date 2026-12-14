@@ -96,10 +96,8 @@ back by id.
   the sides), and the totals side by side. A pooled one
   (several scorecards a side) lists them in `base_scorecard_ids` and
   `candidate_scorecard_ids`.
-- **Decision**: kept, dropped or undecided, the rule, and the reason. Every Decision is made in one
-  place (`decide.decide`) and stored by one function (`store.write_decision`), whoever asked: see "One
-  path, one writer". A candidate with no Comparison to read gets an undecided Decision that names no
-  Comparison (`decide.without_comparison`).
+- **Decision**: kept, dropped or undecided, the rule, and the reason. One function makes it and one
+  stores it, whoever asked (`recording.md`, "One path, one writer").
 - **Agreement**: how far two Scorecards of the same items agree, where the
   scorer or the instrument differs. It decides nothing.
 
@@ -292,15 +290,8 @@ python3 box.py decide  --record <dir> --comparison <id> --candidate <id> [--fina
 python3 box.py decide  --record <dir> --comparison <id> --candidate <id> --confirm [--search-kept]
 ```
 
-`--confirm` decides by the confirm check's rule (`decide.confirm_rule`): the kept edits together, on every
-question, against the baseline check. The workflow carries what only it knows as data in the rule:
-the earlier kept edits the flip trigger reads (`earlier`), and the edits kept at search that a
-candidate's answer check also measured (`covers`, one more condition: those edits lost no question).
-
-accept.py reads the Comparison and nothing else, so its reading is the one Decide makes of the same
-Comparison (`keep_answer.read`). Decide's lost items include held-out ones, where the score's own `lost`
-counts working questions only. `boxes/referee_answer_test.py` runs one fixture both ways (accept's
-Comparison and reading, and Measure, Score and Compare through the boxes) and holds every condition equal.
+`--confirm` applies the confirm check's rule (`decide.confirm_rule`). accept.py reads only the Comparison,
+so its reading is Decide's (`boxes/referee_answer_test.py`). Decide's lost items include held-out ones.
 
 ## The replay and the simulation, the latency instruments
 
@@ -350,12 +341,8 @@ python3 box.py score     --instrument simulation --record <dir> --measurement <b
 python3 box.py compare   --record <dir> --base <base sc> --candidate <after sc> [--noise <sc> ...]
 ```
 
-A replay Comparison carries each query's noise: what it moved with nothing changed, across the timed
-calls of the two replays and across the other replays of the base's unchanged model (`--noise`, each
-scored against its own rows). The instrument declares it (`SPEC`'s `noise`), `box.py compare` and
-`R measure --confirm` attach it the same way, and the keep rule holds a move to it. `box.py score` keys a
-base replay as R does, each query by its id (`chain.replay_keys`), so a confirm R recorded can be scored
-again from the record.
+A replay Comparison carries each query's noise (`SPEC`'s `noise`; `--noise` names the other replays of
+the unchanged model), as `R measure --confirm` attaches it. Score keys a base by query id, as R does.
 
 ## How each box was run
 
@@ -409,38 +396,11 @@ share that agree over the items decided on both sides. It decides nothing.
 `box.py agree` stores it in `agreement` and `agreement_item`. It refuses two
 Scorecards of different items.
 
-## One path, one writer
-
-A decision is asked for four ways: `box.py decide`, `R` (`R decide`, `R measure --confirm`,
-`R measure --search`), `eval.py optimize` (which drives R) and the scheduled routine
-(`improve_mode.py`). All four go one way:
-
-| Loop | Compare | Decide | Store |
-| --- | --- | --- | --- |
-| quality, full | `compare.pool` (accept.py's `check` for R and the routine) | `decide.decide` with `answer_rule` or `confirm_rule` | `store.write_decision` |
-| quality, quick | `compare.compare` | `decide.decide` with `SEARCH_RULE` | `store.write_decision` |
-| latency, full | `chain.replay_comparison` | `decide.decide` with `replay_rule` | `store.write_decision` |
-
-`chain.confirm_replay` is the whole latency path in one function: `R measure --confirm` and the routine
-both call it. No caller reads a rule's result its own way: the reason code is `decide.reason_code`, and
-the routine's rule over its two replays (`decide_rules.replays_agree`) reads their stored Decisions.
-`scripts/entry_points_test.py` sends the same evidence through all four and holds the decision, the
-reason code and the stored row equal. An entry point that cannot express a case is named there with why.
-
-`store.write_decision` is the only writer of a `decision` row. Every row holds what it takes to make the
-decision again: the Decision's id, its Comparison (which names both lists of Scorecards) and its
-Candidate, the rule whole with its version, the aims, every condition and its outcome, the reason code,
-the rule's own words, and the reason a person wrote when the rule asked. What an instrument adds comes
-from its `SPEC` (`decision_columns`: the answer run's score and each question's role). What only a
-workflow knows (the round of reruns a decision asks for, a flip's title) is written beside it by the
-same call.
-
 ## Redo
 
 The store's `lineage(id)` lists every value made from a value, read from the
 columns each row names its parents in. A Decision's parents are its Comparison
-and its Candidate, so the lineage of a candidate reaches every decision made
-on it.
+and its Candidate.
 
 `box.py redo --scorecard <id>` takes a changed Scorer setting (`--tally`, `--no-veto`, or any
 `--scorer-setting key=<json>`) or a changed
@@ -450,9 +410,7 @@ keep rule (the decide flags), and:
    Comparison that used this one, so both sides are scored the same way;
 2. makes a new Comparison of them;
 3. makes a new Decision for each Decision on the old Comparison, under the
-   new keep rule or the one the old Decision stored. That includes the
-   decisions R recorded: every one has an id and its rule. A replay
-   Comparison is made again with the noise the old one was decided with.
+   new keep rule or the one the old Decision stored, R's decisions included.
 
 Nothing is measured again and nothing is overwritten. The new values have
 new ids, and a new Decision is the candidate's next round. A change that
@@ -540,9 +498,8 @@ nothing else. It takes:
    file), `scorer`, `context` and `context_of` (what Score needs beyond the
    Measurement, from the command or from a stored Scorecard), `score`,
    `line` and `headline` (what `box.py` prints), `keep_rule`, and where it
-   applies: `pooled`, `rest_totals`, `extra_rows`, `diagnose`, `noise` (what
-   each item moved with nothing changed, attached to a Comparison),
-   `decision_columns` (what its decisions store beside the Decision), and
+   applies: `pooled`, `rest_totals`, `extra_rows`, `diagnose`, `noise`,
+   `decision_columns`, and
    `detail_out` and `detail_in` (how a verdict is written to
    `verdict.detail_json` and read back; the verdict whole by default).
 5. Its name in `instruments.NAMES` and in `record.BOX_INSTRUMENTS`. Its
@@ -557,10 +514,7 @@ nothing else. It takes:
 - The answer run's Measure reads a run `run_baseline.py` finished, and its Score reads the judge replies that
   run saved. Starting the answerer and the judge, the server checks, recovering voided cases and the cost cap
   stay in `run_baseline.py`.
-- `R measure` (an answer run, a replay, `--search`, `--confirm`) and `R decide` run on the boxes, and so does
-  the scheduled routine's improve mode; `R check` does not yet. `query_replay.py` and `simulate.py` call the
-  boxes' code for their timing and forecast.
-- The routine's decisions are stored in its own record (`<workdir>/routines/<label>.record`), which nothing
-  pushes to the history store yet.
+- `R measure`, `R decide` and the routine's improve mode run on the boxes; `R check` does not yet.
+  `query_replay.py` and `simulate.py` call the boxes' code for their timing and forecast.
 - Diagnose: the search check's, and the answer run's stale routes (`diagnose_answer.py`); an answer's
   causes are eval-diagnose's agent. The model reader is `read_model.py`.
