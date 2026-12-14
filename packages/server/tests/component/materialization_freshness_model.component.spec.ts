@@ -260,7 +260,7 @@ describe("one freshness model for every mechanism, on a standalone server", () =
             setSystemTime();
          });
 
-         it("stamps each table's declared window, fallback and anchor on its entry", async () => {
+         it("stamps each table's anchor on its entry, and nothing else about its freshness", async () => {
             const before = Date.now();
             first = await build(p.name);
             expect([first.status, first.error]).toEqual([
@@ -269,10 +269,9 @@ describe("one freshness model for every mechanism, on a standalone server", () =
             ]);
             expect(first.metadata).toMatchObject({ sourcesBuilt: 3 });
             for (const entry of Object.values(entriesOf(first))) {
-               expect(entry).toMatchObject({
-                  freshnessWindowSeconds: WINDOW_SECONDS,
-                  freshnessFallback: p.fallback,
-               });
+               // The declaration alone decides the window and fallback.
+               expect(entry.freshnessWindowSeconds).toBeUndefined();
+               expect(entry.freshnessFallback).toBeUndefined();
                const anchor = Date.parse(entry.dataAsOf!);
                expect(anchor).toBeGreaterThanOrEqual(before - 1000);
                expect(anchor).toBeLessThanOrEqual(Date.now());
@@ -361,7 +360,7 @@ describe("one freshness model for every mechanism, on a standalone server", () =
       });
    }
 
-   it("stamps nothing on a host's run: the host's manifest decides", async () => {
+   it("stamps only the anchor on a host's run too: the declaration decides", async () => {
       const pkg = await env.getPackage(
          parsePackageName("database_live"),
          false,
@@ -380,34 +379,34 @@ describe("one freshness model for every mechanism, on a standalone server", () =
       expect(m.metadata).toMatchObject({ mode: "orchestrated" });
       for (const entry of Object.values(entriesOf(m))) {
          // Its anchor, which an extract over the table reads its age from;
-         // the window and fallback are the host's to stamp.
+         // the window and fallback are the declaration's alone.
          expect(entry.dataAsOf).toBeDefined();
          expect(entry.freshnessWindowSeconds).toBeUndefined();
          expect(entry.freshnessFallback).toBeUndefined();
       }
    });
 
-   // Both declare: the model a window, the host its own facts on the
-   // manifest it binds (`manifestLocation`). The host's window is bound as
-   // written, whichever way it disagrees with the model's, but the bound
-   // never passes twice the model's declared window: a host only tightens.
+   // The model declares a window; the host still sends its own window and
+   // max on the manifest it binds (`manifestLocation`), as before 0.25.0.
+   // Neither is read: the table is held to the model's declaration alone,
+   // its bound twice the declared window.
    for (const [what, hostWindow, declared, ageMs, expected] of [
       [
-         "the host's window has passed while the model's has not",
+         "the host's window and max have passed while the model's window has not",
          3600,
          "1d",
          7200_000,
-         "live",
-      ],
-      [
-         "the model's window has passed while the host's has not",
-         86_400,
-         "1h",
-         5400_000,
          "table",
       ],
+      [
+         "the model's bound has passed while the host's window has not",
+         86_400,
+         "1h",
+         10_800_000,
+         "live",
+      ],
    ] as const) {
-      it(`binds a host's freshness as the host wrote it: ${what}`, async () => {
+      it(`holds a host-bound table to the model's declaration alone: ${what}`, async () => {
          const name = `host_${hostWindow}`;
          const dir = path.join(env.getEnvironmentPath(), name);
          const model = `##! experimental.persistence
@@ -441,6 +440,7 @@ source: daily is duckdb.sql("""
                      ...entry,
                      dataAsOf: new Date(Date.now() - ageMs).toISOString(),
                      freshnessWindowSeconds: hostWindow,
+                     freshnessMaxSeconds: hostWindow,
                      freshnessFallback: "live",
                   },
                },

@@ -5251,7 +5251,13 @@ components:
             and `load-table-expired` past its bound; `detail.legacyReason`
             carries the reason 0.24.x answered (EXTRACT_AWAITING_BUILD,
             EXTRACT_REFUSED, EXTRACT_EXPIRED) for one minor, and `extract`
-            names the extract.
+            names the extract. Not retried on another replica, with one
+            exception: `finding.code` `load-table-unbuilt` with an `extract`
+            object (an extract with no generation bound or visible here) is
+            worth one retry on another replica, which may hold a newer
+            generation. Branch on those two, not on `detail.legacyReason`;
+            `load-table-expired` is never retried. Over MCP the same fields
+            are a tool error's `details.finding` and `details.extract`.
           * MODEL_REFUSED: a query read a model file of a published version
             that its load refused (docs/inputs.md, §5): the file, or a file it
             imports (`load-import-refused`), did not compile on a load with no
@@ -15054,9 +15060,8 @@ components:
             view or named query, and an extract, each on its own declaration
             only, never inherited; a table shared by several sources takes
             the narrowest bound, counting twice the window of a source that
-            declares no max. The declaration owns it: a host may tighten it, never loosen it
-            (a manifest entry's `freshnessMaxSeconds`; a looser value is
-            clamped to this one). Absent when no declaration
+            declares no max. The declaration alone decides it: no manifest
+            entry changes it. Absent when no declaration
             sets one: the bound is then twice the freshness window, and with
             no window the table never expires. Past the bound a
             warehouse-backed source answers per its `freshness.fallback`, and
@@ -15083,9 +15088,9 @@ components:
             rollup that declares nothing therefore goes stale with its base,
             and a stale rollup is answered from the base, the same answer.
 
-            A standalone run stamps this resolution on the manifest entries it
-            commits (`freshnessWindowSeconds`, `freshnessFallback`, `dataAsOf`),
-            as a control plane does on the manifest it distributes.
+            This resolution alone decides the table's freshness: the
+            manifest entries a run commits, or a host binds, carry only its
+            `dataAsOf`, and a window or fallback one carries is ignored.
         queryMetadata:
           oneOf:
             - $ref: "#/components/schemas/QueryMetadata"
@@ -16586,37 +16591,26 @@ components:
             never newer than its data: it reads as past any window, and a
             `refuse` table refuses until it is built again. A standalone run
             rebuilds such a table rather than carry it.
-        freshnessMaxSeconds:
-          type: integer
-          format: int64
-          minimum: 1
-          description: >-
-            A host's tightening of the table's freshness bound, in seconds.
-            The declaration owns the bound (`PersistSourcePlan.freshnessMaxSeconds`,
-            or twice the window when it declares none): a host may send a
-            smaller value, never a larger one, and a larger value is clamped
-            to the declaration's. A value that is not a whole number greater
-            than zero is refused as `freshnessWindowSeconds` is.
         freshnessWindowSeconds:
           type: integer
           format: int64
+          deprecated: true
           description: >-
-            Effective freshness window (SLO). Absent => un-gated (never stale).
-            A value that is not a whole number greater than zero is refused: a
-            manifest at a `manifestLocation` carrying one answers 422
-            MANIFEST_UNAVAILABLE, and nothing of it is applied.
+            Ignored. A table's freshness window, fallback and `freshness.max`
+            are its declaration's alone (`PersistSourcePlan.freshness`,
+            `PersistSourcePlan.freshnessMaxSeconds`); an entry carries only
+            its `dataAsOf`. A value a host still sends is neither read nor
+            refused, and no run writes one. Before 0.25.0 it was the table's
+            window.
         freshnessFallback:
           type: string
           enum: [live, refuse, stale_ok]
+          deprecated: true
           description: >-
-            What the entry's source answers past its freshness bound (`live`,
-            the default, or `refuse`; the retired `stale_ok` is read as
-            `refuse`). Within the bound the entry serves, marked stale past its
-            window. Never combined
-            across versions; each version's entries carry its own declared fallback.
-            `fail` is retired: a manifest at a `manifestLocation` with an entry
-            carrying it is refused (422 MANIFEST_UNAVAILABLE), and nothing of it is
-            applied.
+            Ignored, as `freshnessWindowSeconds` is: a table answers past its
+            bound per its declaration's `freshness.fallback`. A value a host
+            still sends, `fail` included, is neither read nor refused, and no
+            run writes one. Before 0.25.0 it was the table's fallback.
         ledger:
           $ref: "#/components/schemas/LedgerEntry"
           description: >-
@@ -17012,14 +17006,12 @@ components:
         which an extract's entry always carries and from which its age is
         measured. A host echoes `dataAsOf` with `extract`, unchanged, on
         every manifest it binds, an external one included: it is required on
-        an extract's entry. A standalone run stamps it by the one freshness
-        rule every kind's entry follows: its declared window, its fallback,
-        `refuse`, fixed, and its declared max (v0
+        an extract's entry. Its freshness is decided by the one rule every
+        kind follows, from its declaration alone: its declared window, its
+        fallback, `refuse`, fixed, and its declared max (v0
         `PersistSourcePlan.freshnessMaxSeconds`, v1
-        `BuildPlanEntry.freshness.maxSeconds`). The declaration owns the
-        bound: a max a host sends only tightens it, and a looser one is
-        clamped to the declaration's. A generation's echo is read without
-        its freshness fields. The entry carries no `neverLive` (Publisher
+        `BuildPlanEntry.freshness.maxSeconds`), aged from the entry's
+        `dataAsOf`. A window, fallback or max an entry carries is ignored. The entry carries no `neverLive` (Publisher
         derives it from the resolved fallback).
 
 
@@ -17862,10 +17854,16 @@ components:
         or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
-        source), never a physical table. A router may retry a refusal whose
-        `detail.legacyReason` is `EXTRACT_AWAITING_BUILD` once on another
-        replica, which may hold a newer generation; one whose legacy reason
-        is `EXTRACT_REFUSED` is the version's own and is not retried, nor are
+        source), never a physical table. A `SOURCE_REFUSED` is not retried on
+        another replica, with one exception: a router may retry once, on
+        another replica, which may hold a newer generation, a refusal whose
+        finding's code is `load-table-unbuilt` and that carries this object
+        (an extract with no generation bound or visible here). Branch on
+        those two, not on `detail.legacyReason`, which is kept for one minor
+        only. Nothing else is retried: one past its bound
+        (`load-table-expired`) is not retried, since every replica computes
+        the same instant; one refused when the package loaded (an `extract-*`
+        finding) is the version's own and is not retried, nor are
         `EXTRACT_REFINEMENT_REFUSED`
         and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
         refinement of the target that the stored copy cannot answer, and a
