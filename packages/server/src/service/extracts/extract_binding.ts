@@ -147,7 +147,6 @@ import {
 } from "../materialization/domain/extract_generation";
 import {
    freshnessBoundSeconds,
-   freshnessOf,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import type { RelationEntry } from "../materialization/domain/binding";
@@ -270,6 +269,21 @@ import { runSQLBounded } from "../bounded_sql";
 import { quoteIdentifier, sqlString, TablePath } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
+
+/** An extract's declared window and max in seconds, which its expiry is judged by. */
+function freshnessSecondsOf(
+   declaration: Pick<ExtractDeclaration, "freshnessWindow" | "freshnessMax">,
+): { windowSeconds?: number; maxSeconds?: number } {
+   const facts = extractFreshnessFacts(declaration, undefined);
+   return {
+      ...(facts.freshnessWindowSeconds !== undefined
+         ? { windowSeconds: facts.freshnessWindowSeconds }
+         : {}),
+      ...(facts.freshnessMaxSeconds !== undefined
+         ? { maxSeconds: facts.freshnessMaxSeconds }
+         : {}),
+   };
+}
 
 /**
  * An extract generation's freshness facts, by the one rule every stored
@@ -677,6 +691,9 @@ type TargetState = ExtractResolution<ExtractRefusal>;
  * at its snapshot, or refused (not built, refused, or unreadable).
  */
 function relationEntryOf(state: TargetState): RelationEntry {
+   if (state.state === "bound" && state.expired) {
+      return { kind: "refused", code: "load-table-expired" };
+   }
    return state.state === "bound"
       ? {
            kind: "table@snapshot",
@@ -1324,6 +1341,7 @@ export class ExtractBoundConnection implements Connection {
          ? await this.targetStates(
               targets.map((t) => t.target),
               destination,
+              now,
            ).catch((error: unknown) => {
               logger.warn("Extract statuses could not be read", {
                  destination: d?.name,
@@ -1443,7 +1461,7 @@ export class ExtractBoundConnection implements Connection {
          const served = state.served;
          const asOf = dateOf(served.dataAsOf)!.getTime();
          const facts = extractFreshnessFacts(declaration, served.dataAsOf);
-         const expired = freshnessOf(facts, new Date(now)) === "expired";
+         const expired = state.expired === true;
          const bound = freshnessBoundSeconds(facts);
          const lagging =
             manifestGeneration !== undefined &&
@@ -2035,7 +2053,7 @@ export class ExtractBoundConnection implements Connection {
       );
       const fresh =
          undecided.length > 0
-            ? await this.targetStates(undecided, destination)
+            ? await this.targetStates(undecided, destination, at.getTime())
             : new Map<string, TargetState>();
       const states = new Map<string, TargetState>();
       for (const t of named) {
@@ -2072,12 +2090,7 @@ export class ExtractBoundConnection implements Connection {
          // Past its bound, the one rule every stored table follows
          // (domain/freshness.ts): an extract has no warehouse to fall back
          // to, so its readers are refused (docs/inputs.md, §5).
-         if (
-            freshnessOf(
-               extractFreshnessFacts(target.declaration, state.served.dataAsOf),
-               at,
-            ) === "expired"
-         ) {
+         if (state.expired) {
             throw extractUnavailable(
                "EXTRACT_EXPIRED",
                target.declared,
@@ -2166,6 +2179,8 @@ export class ExtractBoundConnection implements Connection {
    private async targetStates(
       targets: readonly BoundTarget[],
       destination: Connection,
+      /** The instant a bound generation's expiry is judged at: the pin's. */
+      expiresAt?: number,
    ): Promise<Map<string, TargetState>> {
       const d = this.args.destination;
       const byAddress = new Map(targets.map((t) => [t.address, t]));
@@ -2196,10 +2211,12 @@ export class ExtractBoundConnection implements Connection {
                ...(target.declaration.decisionDigest !== undefined
                   ? { decisionDigest: target.declaration.decisionDigest }
                   : {}),
+               freshness: freshnessSecondsOf(target.declaration),
             };
          }),
          {
             now: Date.now(),
+            ...(expiresAt !== undefined ? { expiresAt } : {}),
             entries: d ? this.args.manifestEntries() : [],
             destination: d?.name,
             served: this.lastServed,

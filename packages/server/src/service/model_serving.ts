@@ -93,8 +93,6 @@ import {
 import {
    manifestUnderCompilerKey,
    pin,
-   refusedCode,
-   refusingAt,
    pinNothing,
    type Pinned,
    readsByAddress,
@@ -980,12 +978,12 @@ export class ModelServing {
       pinned: Pinned,
       answer: Answer = LIVE_ANSWER,
    ): Promise<void> {
-      const { snapshot, asOf } = pinned;
+      const { asOf } = pinned;
       // A rollup, persisted view or persisted query that covers the query
       // but has no table to read (not built, or past its bound): a live
       // answer stands in for it, so its fallback decides, not its base's.
       if (answer.leg === "live") {
-         const covered = refusingCoveringTable(answer, snapshot);
+         const covered = refusingCoveringTable(answer, pinned.store);
          if (covered !== undefined) this.throwUnserved(ctx, covered, asOf);
       }
       // The store's refused stored handles: admission enforces them, since
@@ -2460,7 +2458,7 @@ const COVERING_DECLINES = new Set([
  */
 function refusingCoveringTable(
    answer: Answer,
-   snapshot: Pinned["snapshot"],
+   store: Pinned["store"],
 ): { sourceName: string; code: UnservedTableCode } | undefined {
    for (const c of answer.considered) {
       const declines = [
@@ -2476,25 +2474,11 @@ function refusingCoveringTable(
       for (const d of declines) {
          if (!COVERING_DECLINES.has(d.code)) continue;
          for (const id of d.tableIds ?? []) {
-            const entry = snapshot.entries[id];
-            const binding = snapshot.bindings.find(
-               (b) => b.virtualHandle === id,
-            );
-            const planned = refusingAt(snapshot, id);
-            const fallback =
-               entry?.freshnessFallback ?? binding?.freshnessFallback;
-            if (planned || refusesPastBound(fallback)) {
+            const refusal = store.refusalAt(id);
+            if (refusal) {
                return {
-                  sourceName:
-                     planned?.sourceName ??
-                     binding?.sourceName ??
-                     ("name" in d ? d.name : id),
-                  code: planned
-                     ? refusedCode(
-                          planned,
-                          entry !== undefined || binding !== undefined,
-                       )
-                     : "load-table-expired",
+                  sourceName: refusal.sourceName ?? ("name" in d ? d.name : id),
+                  code: refusal.code,
                };
             }
          }
