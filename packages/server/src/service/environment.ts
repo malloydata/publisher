@@ -3814,9 +3814,6 @@ export class Environment {
                // A version published again under this id starts unmarked,
                // with no binding record applied.
                this.forgetHostMark(packageName, versionId);
-               this.lastBoundVersionManifests.delete(
-                  `${packageName}@${versionId}`,
-               );
                this.forgetBindingRecord(packageName, versionId);
                this.queryRecheckAt.delete(
                   versionInputsKey(packageName, versionId),
@@ -5886,6 +5883,9 @@ export class Environment {
    /** Forget that a host owns `versionId`: a version published again starts unmarked. */
    private forgetHostMark(packageName: string, versionId: string): void {
       this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
+      // Only a host-owned version falls back: with its mark goes the
+      // manifest it would fall back to.
+      this.lastBoundVersionManifests.delete(`${packageName}@${versionId}`);
    }
 
    /**
