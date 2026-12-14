@@ -747,11 +747,13 @@ function historyBlock(kind, { overview = false } = {}) {
   const quality = kind === 'quality'
   return block({
     kicker: quality ? 'Answers right' : 'Query time', key: `history-${kind}`, span: 12, period: false, allowEmpty: true, reserve: 380, headline: null,
-    queries: () => (quality ? [Q.qualityHistory, Q.qualityNotKept, Q.keptChanges, Q.setEvents, Q.candidates, Q.latencyHistory, Q.everyTry] : [Q.latencyHistory, Q.latencyNotKept, Q.keptChanges, Q.candidates, Q.qualityHistory]),
+    queries: () => (quality ? [Q.qualityHistory, Q.qualityNotKept, Q.keptChanges, Q.setEvents, Q.candidates, Q.latencyHistory, Q.everyTry, Q.runs] : [Q.latencyHistory, Q.latencyNotKept, Q.keptChanges, Q.candidates, Q.qualityHistory, Q.runs]),
     what: quality ? 'Before is the first full measurement in this record, after the latest, both of the model people use. A full measurement answers every question, twice (two tries); its number is the average of the tries. Working and holdout questions add up to every question. Each point opens its measurement; each marked line opens a change the loop kept. A change that was not kept is a hollow dot off the line.'
       : 'Before is the first replay of the workload in this record, after the latest, both of the model people use. The typical query and the slowest 5% count each query as often as people ran it. Each point opens its replay; each marked line opens a change the loop kept. A change that was not kept is a hollow dot off the line. The scale is logarithmic.',
-    draw: ([rows, notKept, markers, a, b, c, everyTry], body) => {
+    draw: ([rows, notKept, markers, a, b, c, everyTry, qualityRuns], body) => {
       const points = sortAt(rows)
+      // The runs table's rows, so an improve run that tried no change is listed too (improveRuns).
+      const runs = quality ? qualityRuns : c
       if (overview) kickerTo(body, kind)
       body.closest('.block').dataset.guide = `${kind}-section`
       if (!points.length) return overview ? hide(body) : put(body, state(quality ? NO_QUALITY : NO_REPLAY))
@@ -763,9 +765,9 @@ function historyBlock(kind, { overview = false } = {}) {
       const repairs = quality ? placeRepairs(points.map((p) => ({ at: p.started_at, workflow_run_id: p.workflow_run_id })), repairMarks(a)) : []
       if (points.length + arr(notKept).length > 1) put(body, historyChart(kind, points, { notKept: sortAt(notKept), markers: arr(markers), repairs }))
       const cands = quality ? b : a
-      const qh = quality ? points : sortAt(c), lh = quality ? sortAt(c) : points
+      const qh = quality ? points : sortAt(b), lh = quality ? sortAt(c) : points
       if (overview) return put(body, h('p', { class: 'lead2__say' }, link(kind, null, quality ? 'The Quality page: the questions, why answers failed, and every change' : 'The Latency page: the workload, the stored tables, and every change')))
-      put(body, h('p', { class: 'kicker kicker--runs', text: 'Each improve run, newest first' }), improveRuns(cands, kind, qh, lh))
+      put(body, h('p', { class: 'kicker kicker--runs', text: 'Each improve run, newest first' }), improveRuns(cands, kind, qh, lh, runs))
     },
   })
 }

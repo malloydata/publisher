@@ -2182,6 +2182,9 @@ class TakeOverTest(AuditFixtures, Base):
         self.assertEqual(row["task"], "improve-quality")
         # The fresh session's transcript is clean, so the run goes on: the check stands, a candidate opens.
         t = self.fresh()
+        msg = self.refused("check", "--transcript", t)
+        self.assertIn("no check is open: check 1 is VALID and stands", msg)
+        self.assertIn("R measure would start a new check, which is paid", msg)
         out = self.R("show", "--transcript", t)[1]
         self.assertIn("check 1 (baseline, the base): VALID", out)
         self.assertNotIn("VOID", out)
@@ -2673,6 +2676,20 @@ class SearchFirstTest(Base):
         run("R reject", "reject", "--reason", "other")
         run("R end", "end")
         return said
+
+    def test_a_void_run_in_the_search_phase_offers_no_candidate(self):
+        # Paid run 9, item 2: after the refusal R show still printed "next: go on: try candidate 1 of up to 10".
+        self.baseline()
+        self.judged()
+        self.R("measure", "--search")
+        self.assertIn("next: go on: try candidate 1", self.R("show")[1])
+        st = self.state()
+        st["void"] = {"reason": "golden_read", "found": "a Bash call of the conductor named the sealed folder"}
+        (self.out / "state.json").write_text(json.dumps(st))
+        out = self.R("show")[1]
+        self.assertNotIn("try candidate", out)
+        self.assertNotIn("waiting for:", out)
+        self.assertEqual(out.splitlines()[-1][:5], "VOID:")
 
     def test_no_command_the_conductor_runs_prints_a_sealed_question_s_searches_or_answer(self):
         said = self.sealed_run()

@@ -233,6 +233,31 @@ class Copies(unittest.TestCase):
         self.assertEqual((g["found"], g["hazard"]), ([], ["a"]))
 
 
+class WhatTheConductorIsShown(unittest.TestCase):
+    """Paid run 9, item 7: `box.py diagnose` is a command R show prints, so it names no held-out question:
+    not with its status, not with its searches, and not in what the record knows of the field."""
+
+    def test_a_hidden_question_is_counted_and_named_nowhere(self):
+        from boxes import values
+        f = values.Finding(
+            instrument="search", scorecard_id="sc-1", measurement_id="ms-1", need="measure:s:total",
+            cause="not returned", code="NOT-RETURNED", owner="model",
+            items=[{"qid": "q-dev", "status": "miss", "siblings": [],
+                    "searches": [{"target_type": "measure", "search_text": "total sales", "first_hits": []}]},
+                   {"qid": "q-held", "status": "miss", "siblings": ["measure:t:total"],
+                    "searches": [{"target_type": "measure", "search_text": "the sealed words", "first_hits": []}]}],
+            model={"published": "yes: search returned it for q-held, q-dev and 2 more"})
+        shown = "\n".join(diagnose_search.lines(f, {"q-held"}))
+        self.assertIn("q-dev (miss)", shown)
+        self.assertIn('measure "total sales"', shown)
+        self.assertIn("and 1 held-out question(s), not shown", shown)
+        self.assertIn("published: yes: search returned it for a held-out question, q-dev and 2 more", shown)
+        for secret in ("q-held", "the sealed words", "measure:t:total"):
+            self.assertNotIn(secret, shown)
+        # With nobody hidden it is the whole finding, as a person reads it.
+        self.assertIn("q-held (miss)", "\n".join(diagnose_search.lines(f)))
+
+
 class WhatMovesACopy(unittest.TestCase):
     def test_the_package_s_finding_is_aimed_at_first_and_moved_by_one_curate_edit(self):
         from boxes import diagnose_rules as dr

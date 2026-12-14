@@ -171,6 +171,10 @@ python3 box.py subject   --record <dir> --subject <id> --diff-out change.diff
 python3 box.py measure   --instrument search --record <dir> --workload <id> --subject <id> --finish <id>
 ```
 
+`box.py diagnose` is a command `R show` gives the conductor, so it counts a held-out question on a
+finding and never names it, its searches or what came back.
+
+
 ## The search loop
 
 `boxes/diagnose_search.py` reads a Scorecard and its stored Measurement, and

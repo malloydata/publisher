@@ -359,5 +359,9 @@ def lines(f: values.Finding, hidden: frozenset[str] | set[str] = frozenset()) ->
     if held:
         out.append(f"  and {held} held-out question(s), not shown")
     for k, v in f.model.items():
-        out.append(f"  {k.replace('_', ' ')}: {v}")
+        # What the record knows of the field may name the questions a search returned it for.
+        said = str(v)
+        for q in sorted(hidden, key=len, reverse=True):
+            said = said.replace(q, "a held-out question")
+        out.append(f"  {k.replace('_', ' ')}: {said}")
     return out

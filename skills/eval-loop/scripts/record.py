@@ -1989,6 +1989,8 @@ def show_report(a, st: State) -> dict:
                                f"{void.get('found')}, and {AUDIT_COUNTS}. Next, and only this: {nxt}"}
         rep["phase"] = {**rep["phase"], "next": nxt}
         rep["waiting_for"] = [nxt]
+        # The search loop's own "next: go on: try candidate N" is no next step of a void run either.
+        rep["search"] = [x for x in rep["search"] if not x.startswith("next:")]
     jc = judge_checks(a, st) if base else []
     rep["judge_check"] = judge_check_words(st, jc[-1]) if jc else ""
     return rep
@@ -2885,7 +2887,8 @@ def take_over(a) -> int:
                           f"{scored_on[:12]} then, {(set_now or 'unknown')[:12]} now), so the check is not of "
                           f"this set.", fresh)
     seq = st.next_seq()
-    before = st.pop("void", None)
+    before = void_of(a, st)   # read before the new step opens: what stopped the session before, if the audit did
+    st.pop("void", None)
     st["taken_over"] = [*st.get("taken_over", []), {"at": now(), "seq": seq, "void": before,
                                                      "marks": st.get("audit_marks") or []}]
     st["audit_marks"] = []
@@ -7432,6 +7435,11 @@ def cmd_check(a) -> int:
         raise Refused(f"check {st['check_n']} was a quick measurement (one run), so it is already stored as "
                       f"unverified (quick); there is no run b to compare it with.",
                       "for a verified check, R measure (without --quick) twice, then R check")
+    if not p and last and last.get("verdict") == "VALID" and not st.open_candidate():
+        # Nothing is half measured, and the newest check stands (a run taken over keeps its paid check:
+        # take_over). "R measure until both are measured" here would send the conductor to pay for it again.
+        raise Refused(f"no check is open: check {st['check_n']} is VALID and stands, so there is nothing to "
+                      f"check.", "R show says what comes next. R measure would start a new check, which is paid")
     if not p or not p["a"] or not side_complete(p["a"], slices) or not side_complete(p["b"], slices):
         raise Refused("a check needs run a and run b of one model.", "R measure until both are measured")
     sliced = lambda side: sorted(r.get("slice") or "" for r in side)  # noqa: E731
