@@ -32,9 +32,9 @@
  *
  * A string derived from a column (`lower`, `concat`, `pick`, a dimension)
  * compares under that column's collation, so the derived value's use is
- * read as a use of every column it reads. A condition (a `where:` or
- * `having:` term, a source's `where:`, a join's `on`) is judged by the gate
- * walk's rule (`string_uses.ts`) as well: one that compares a string by
+ * read as a use of every column it reads. A condition (a query's `where:`
+ * or `having:` term, a join's `on`) is judged by the gate walk's rule
+ * (`string_uses.ts`) as well: one that compares a string by
  * anything but equality (`length(c) > 3`, `lower(c) = 'x'`, `c ~ 'b%'`,
  * `amt > 1 and c = 'x'`), or through a value computed from it, orders every
  * string it reads. A filtered measure's filter is judged by the query-filter
@@ -838,6 +838,9 @@ class ResultReadWalk {
    }
 
    /**
+    * Nothing calls this: a source's own `where:`s are judged by the gate
+    * walk's scope, not here.
+    *
     * The `where:`s of `source` and of every source joined to it, however
     * deep, each judged in its own scope, used by the query or not: a chained
     * build applies them over the stored tables, and a join a measure counts
