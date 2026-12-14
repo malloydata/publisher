@@ -761,7 +761,9 @@ export class VersionService<P = unknown> {
     * publishingVersions); undefined when none is.
     */
    publishingSince(packageName: string, versionId: string): number | undefined {
-      return this.versionsPublishing.get(`${packageName}@${versionId}`)?.since;
+      return this.versionsPublishing.get(
+         publishingKeyOf(packageName, versionId),
+      )?.since;
    }
 
    /** Publish a staged version; the stage is consumed. */
@@ -779,7 +781,7 @@ export class VersionService<P = unknown> {
          packageName,
          (this.publishesInFlight.get(packageName) ?? 0) + 1,
       );
-      const publishingKey = `${packageName}@${staged.versionId}`;
+      const publishingKey = publishingKeyOf(packageName, staged.versionId);
       const publishing = this.versionsPublishing.get(publishingKey);
       this.versionsPublishing.set(publishingKey, {
          packageName,
@@ -2597,4 +2599,9 @@ function loadTimeoutOf(error: unknown): PackageLoadTimeoutError | undefined {
       if (current instanceof PackageLoadTimeoutError) return current;
    }
    return undefined;
+}
+
+/** A publish in flight's key in {@link VersionService} (`package@version`). */
+function publishingKeyOf(packageName: string, versionId: string): string {
+   return `${packageName}@${versionId}`;
 }
