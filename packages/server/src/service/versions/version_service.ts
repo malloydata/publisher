@@ -1919,7 +1919,7 @@ export class VersionService<P = unknown> {
          // the location just written, while the copy loaded serves on until
          // the new one takes its place.
          if (reload) {
-            fresh = await this.loadFromRegistry(packageName, versionId);
+            fresh = await this.loadOffCache(packageName, versionId);
             loaded = fresh;
          }
          loaded ??= await this.loadOrRefuse(packageName, versionId);
@@ -2057,7 +2057,10 @@ export class VersionService<P = unknown> {
                   ),
                );
          }
-         throw error;
+         // A load within the bind (its copy's, or a recompile the manifest
+         // needed) that ran out of time answers as a load does: 504, now
+         // that everything it changed is put back.
+         throw loadTimeoutOf(error) ?? error;
       }
    }
 
@@ -2074,6 +2077,44 @@ export class VersionService<P = unknown> {
       versionId: string,
    ): void {
       this.cache.evict(packageName, versionId);
+   }
+
+   /**
+    * {@link loadFromRegistry} as one package load, under a deadline of its
+    * own from its start, as a load through the cache is (VersionCache.get):
+    * a bind's copy loaded off the cache, whose waits, compile and binds the
+    * deadline bounds together. A copy produced though the deadline then
+    * refused it (it passed during the binds after the compile) is released:
+    * nothing serves it.
+    */
+   private async loadOffCache(
+      packageName: string,
+      versionId: string,
+   ): Promise<P> {
+      let produced: { value: P } | undefined;
+      try {
+         return await withPackageLoadDeadline(
+            packageName,
+            async () => {
+               const loaded = await this.loadFromRegistry(
+                  packageName,
+                  versionId,
+               );
+               produced = { value: loaded };
+               return loaded;
+            },
+            { startedAt: performance.now() },
+         );
+      } catch (error) {
+         if (produced) {
+            this.requireHost().releaseVersion(
+               packageName,
+               versionId,
+               produced.value,
+            );
+         }
+         throw error;
+      }
    }
 
    /**
@@ -2450,4 +2491,19 @@ function versionArchived(packageName: string, versionId: string) {
       "VERSION_ARCHIVED",
       `Version ${versionId} of package ${packageName} is archived. Unarchive it first.`,
    );
+}
+
+/**
+ * The {@link PackageLoadTimeoutError} that `error` is, or that it wraps (a
+ * manifest bind refused because its recompile ran out of time).
+ */
+function loadTimeoutOf(error: unknown): PackageLoadTimeoutError | undefined {
+   for (
+      let current: unknown = error, depth = 0;
+      current instanceof Error && depth < 8;
+      current = current.cause, depth++
+   ) {
+      if (current instanceof PackageLoadTimeoutError) return current;
+   }
+   return undefined;
 }

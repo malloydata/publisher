@@ -1247,9 +1247,7 @@ paths:
             (`PACKAGE_LOAD_TIMEOUT`): it was cancelled with nothing committed, the version keeps serving the model it
             served before, and the message names the phase it was in. A reload waiting on the first load of a version
             not loaded yet only stops waiting: that load is shared, keeps its own deadline from its own start, and
-            serves later requests if it finishes. One exception: when the reload found an upstream
-            table changed before it was cancelled, the stored tables built from it stay withdrawn, answering live,
-            until a reload or a rebuild. A client that disconnects cancels it the same way."
+            serves later requests if it finishes. A client that disconnects cancels it the same way."
       parameters:
         - $ref: "#/components/parameters/requestId"
 

@@ -2207,9 +2207,7 @@ paths:
             PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
             `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). It was cancelled with
             nothing committed: a reloaded package keeps serving the model it
-            served before, save that a stored table it found built from a
-            changed upstream before the cancel stays withdrawn, answering live
-            until a reload or a rebuild. A reload that timed out while it
+            served before. A reload that timed out while it
             recompiled reports
             the package stale in `/status` `loadErrors`; one that timed out
             before (fetching from its location, waiting for the package's
@@ -2834,8 +2832,8 @@ paths:
         "500":
           description: >-
             The manifest could not be fetched or bound (`reason`
-            `MANIFEST_UNAVAILABLE`; nothing of it was applied), a bind whose
-            recompile ran out of time included, or another internal error.
+            `MANIFEST_UNAVAILABLE`; nothing of it was applied), or another
+            internal error.
           content:
             application/json:
               schema:
@@ -2844,13 +2842,15 @@ paths:
           $ref: "#/components/responses/ServiceUnavailable"
         "504":
           description: |
-            The version was not loaded, and its load did not finish within
+            A load within the bind did not finish within
             PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, counted from that load's own
             start, or its compile ran past twice
             PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
-            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). The manifest row is put
-            back. A bind of a loaded version that runs out of time is a failed
-            bind (`MANIFEST_UNAVAILABLE`, above), not this.
+            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`): the version's load when
+            it was not loaded, the copy a bind naming another contract location
+            loads in place of the one served, or the recompile the manifest
+            needed. The manifest row and the contract location are put back,
+            and a copy loaded before keeps serving.
           content:
             application/json:
               schema:

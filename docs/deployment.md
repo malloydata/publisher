@@ -207,7 +207,9 @@ its job, such a load's fetch and lock wait are not bounded. The first load of a 
 needing that version shares it, and it counts from its own start, so restoring its files and its waits
 for the files lock and for a worker count against it. A request that runs out of time waiting on it
 answers 504 and stops waiting; the shared load keeps its own deadline and, if it finishes, serves later
-requests.
+requests. So is the copy a manifest bind loads beside the one served (a bind naming another contract
+location): it counts from its own start, and when it runs out of time the bind answers 504, the copy
+served keeps serving, and the version's manifest and contract location are put back.
 Either way it covers the compile and its schema reads, and the work after it.
 Separately, a compile still running at twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` has its worker
 stopped.
@@ -223,17 +225,12 @@ Some work is not cancelled, and is only no longer waited on, or still waited on:
   takes no cancel.
 - **A `.zip` archive's extraction** (from S3, GCS or a local path) and **a local directory's copy** run
   to the end, and the load answers once they have finished.
-- **Work a failed load does to keep what serves safe** runs to the end before the load answers: reading
-  the upstream tables a refresh found changed, and a published version reclaiming what a deleted
-  predecessor of the same id owed.
+- **A published version reclaiming what a deleted predecessor of the same id owed** runs to the end
+  before the load answers.
 - **A statement on a database other than Postgres** (DuckDB, BigQuery, Snowflake and the rest) is not
   cancelled: it runs to its end on the database. The load still answers promptly, because a schema
   read the worker sent ends with the worker, which is terminated, and a main-thread phase stops being
   waited on at its next phase check, so the answer can overshoot the deadline by that one step.
-- **A changed upstream withdrawn before the cancel stays withdrawn.** A reload that has already found an
-  upstream table changed, and stopped serving the stored tables built from it, keeps that withdrawal
-  when it is cancelled before it installs its models. The old models keep serving, answering those
-  sources live until a reload or a rebuild, because serving the stale stored tables would be wrong.
 
 None of these commits anything. A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
 the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
