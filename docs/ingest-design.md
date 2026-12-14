@@ -103,7 +103,8 @@ describes for dbt: an option beside the Publisher-run path, writing the same tab
 **`#(pipeline) dlt="<sync>.<stream>"` sits on a source rooted at `<connection>.virtual('<sync>.<stream>')::<T>`,**
 the injection point inputs' provider row names, and `dlt=` must equal the root's handle. The handle goes through the
 package-provider step: it counts as answered elsewhere, as an extract target does, so publish never needs the table,
-and it reports `load-table-unbuilt` until the first build. A `table()` root under the note is
+and it reports `load-table-unbuilt` until the first build; the column check at the bound snapshot replaces the head
+check it skips. A `table()` root under the note is
 `pipeline-invalid`; a plain `lake.table('<sync>.<stream>')::T` with no note is how any other package reads the table.
 The root's connection is the landing: a `managed` DuckLake connection that
 lists `<sync>` in `readableSchemas`, with a storage destination over the same catalog, whose credentials the build
@@ -124,7 +125,8 @@ exact money are declared `string` (item 5).
 
 **One stable table per stream, in the sync's schema.** The environment layer owns `<sync>`: when an environment's
 `syncs` names a sync, it creates the schema before connections attach, on every replica, and reopens the connections
-when a push changes `syncs`, so the landing connection's file access covers it ([what the storage credential
+when a push changes `syncs`, so the landing connection's file access covers it; a lost concurrent `CREATE SCHEMA IF
+NOT EXISTS` counts as success ([what the storage credential
 reaches](ducklake.md#what-the-storage-credential-reaches)). Behind a host, the host creates the schema first, with its
 own owner, and Publisher never alters an existing schema. The builder only writes tables. The first commit creates the
 table, and the build's owner comment marks it for the package that declares the pipeline, as an extract's names its
@@ -144,18 +146,19 @@ with binding reason `provider`, and inputs' column check runs at the bound snaps
 host's push sends no `target` for it ([the binding record](inputs.md#the-binding-record)).
 
 **Ownership is per sync;** the owner is the package whose mark is on any of the sync's tables. A declaration naming a
-sync any of whose tables another package's mark names is refused alone at load, `pipeline-not-built`: it is not built
-here, and its queries answer at head, reading the table live and unpinned like a by-path read, with no `neverLive`; a
-stream not yet created is judged by any marked table in `<sync>`. DuckLake refuses only commits that conflict on one
-table, so alone it would let first builds of two streams both commit; to prevent that, the builder takes an advisory
-lock keyed on the sync's schema, the mechanism the admin table lock uses, which holds across processes. It takes it
-before the table lock and holds it across the ownership check and the commit. Like the table lock it is refused when
-held, never waited on, so a build that meets it fails `LOAD_BUSY` (retryable) and its next attempt finds the owner's
+sync whose tables carry a mark naming another package of the environment is refused alone at load,
+`pipeline-not-built`: it is not built here, and its queries answer at head, reading the table live and unpinned like a
+by-path read, with no `neverLive`. A mark naming a package the environment does not have is no refusal: the build
+adopts it under the sync lock. A stream not yet created is judged by any marked table in `<sync>`. DuckLake refuses
+only commits that conflict on one table, so alone it would let first builds of two streams both commit; to prevent
+that, the builder takes an advisory lock keyed on the sync's schema, the mechanism the admin table lock uses, which
+holds across processes. It takes it before the table lock and holds it across the ownership check and the commit. Like
+the table lock it is refused when held, never waited on, so a build that meets it fails `ingest-table-busy`
+(retryable); its next attempt wins if the holder's build failed before it committed, and otherwise finds the owner's
 mark: the loser fails `pipeline-not-built`, `retryable: false`, the code its package's next load refuses the source
-alone under; from then its declaration answers at head. The sync lock also adopts a mark naming a package the environment
-does not have, with no route of its own. A refused source has a `refusedSources` record and the package loads. Any
-package may still read the table by path, as a plain `lake.table('<sync>.<stream>')::T` with no note: it reads the
-head, unpinned, like any table.
+alone under; from then its declaration answers at head. A refused source has a `refusedSources` record and the package
+loads. Any package may still read the table by path, as a plain `lake.table('<sync>.<stream>')::T` with no note: it
+reads the head, unpinned, like any table.
 
 ## 4. Building a stream
 
@@ -196,7 +199,8 @@ sequenceDiagram
 - **The stop signal is `retryable: false`** (G2): on a failure, or as `dlt.retryable` beside `dlt.failureCode` on a
   partially committed entry. A scheduler's stop key is (environment, package, source), never the handle; it stops
   until a new package version, a sync change, a credential replace, or a run naming the source. Every code a retry
-  cannot fix is `retryable: false`, load-primitive codes included (Appendix G).
+  cannot fix is `retryable: false`, load-primitive codes included (Appendix G). The builder sets no `maxReplacedRows`
+  and no scope, so `LOAD_REPLACE_LIMIT_EXCEEDED` and the scope violations cannot occur.
 - **Cadence** is `freshness.window` ([freshness](freshness.md#5-open-decisions), Decision 3). Standalone,
   Publisher's scheduler fires a pipeline only when its note sets a window; a note with no window builds on demand.
   Behind a host, the host triggers runs.
@@ -304,10 +308,10 @@ unset, ingests fail `ingest-child-unavailable`. Behind a host, a build runner is
 | D9 | The row-drop guard | The load's `maxDeletedRows`, enforced in the load's transaction; the run's `maxDroppedRows` overrides it. One guard, one counting |
 | D10 | Reader pinning | The per-statement rename to `AT (VERSION => n)`, until binding unification's P2 |
 | D11 | Runs and records | A plan entry of its package's run; a host records the manifest entry, with no second write path |
-| D12 | Stop and cadence | §5: `retryable: false` stops a scheduler; `freshness.window` is the cadence in windows mode |
+| D12 | Stop and cadence | §5: `retryable: false` stops a scheduler; standalone, Publisher's scheduler fires a pipeline only when its note sets `freshness.window`; behind a host, the host triggers runs |
 | D13 | Execution | Publisher starts the child by `sync.command`, as an external-pipelines child; whether it runs only in a build runner is [build runner](build-runner.md#9-open-decisions) Decision 4 |
 | D15 | Where a sync lives | A field of its environment, pushed with it; no routes, no revision counter |
-| D17 | One owning package per sync | Ownership is per sync; the owner is the package whose mark is on any of the sync's tables. A declaration naming a sync any of whose tables another package's mark names is refused alone at load, `pipeline-not-built`: it is not built here, and its queries answer at head, reading the table live and unpinned like a by-path read, with no `neverLive`; a stream not yet created is judged by any marked table in `<sync>`. DuckLake refuses only commits that conflict on one table, so alone it would let first builds of two streams both commit; to prevent that, the builder takes an advisory lock keyed on the sync's schema, the mechanism the admin table lock uses, which holds across processes. It takes it before the table lock and holds it across the ownership check and the commit. The loser's build fails `pipeline-not-built`, `retryable: false`, the code its package's next load refuses the source alone under; from then its declaration answers at head. The sync lock also adopts a mark naming a package the environment does not have, with no route of its own. Any package reads the table by path, at its head |
+| D17 | One owning package per sync | Ownership is per sync; the owner is the package whose mark is on any of the sync's tables. A declaration naming a sync whose tables carry a mark naming another package of the environment is refused alone at load, `pipeline-not-built`: it is not built here, and its queries answer at head, reading the table live and unpinned like a by-path read, with no `neverLive`. A mark naming a package the environment does not have is no refusal: the build adopts it under the sync lock. A stream not yet created is judged by any marked table in `<sync>`. DuckLake refuses only commits that conflict on one table, so alone it would let first builds of two streams both commit; to prevent that, the builder takes an advisory lock keyed on the sync's schema, the mechanism the admin table lock uses, which holds across processes. It takes it before the table lock and holds it across the ownership check and the commit. The loser's build fails `pipeline-not-built`, `retryable: false`, the code its package's next load refuses the source alone under; from then its declaration answers at head.. Any package reads the table by path, at its head |
 | D19 | What inputs needs | The handle goes through the package-provider step, as an extract target does: it counts as answered elsewhere, reports `load-table-unbuilt` until the first build, then gets inputs' column check at the bound snapshot; its binding reason is `provider`, and it is pinned through the existing extract-bound rename. Main's inputs check, which resolves a `virtual()` handle at head and reports a missing table as `load-table-missing`, changes to take that step |
 
 ## Appendix B. The skill's `run` driver
@@ -342,7 +346,7 @@ root and type, its handle within the package and the sync's ownership take the r
 | Tool key | exactly one: no `dlt=`, or `dbt=` too, is `pipeline-invalid` ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)); so is a `dlt=` that is not `<sync>.<stream>`, names a stream outside `^[a-z_][a-z0-9_]{0,62}$`, or differs from the root's handle |
 | Root | `virtual('<sync>.<stream>')::<T>`; a `table()` root, another root, or one with no `::<T>` is `pipeline-invalid` |
 | One declaration per handle | a second source of one package declaring the same handle fails the load, `pipeline-invalid` |
-| Sync ownership | The owner is the package whose mark is on any of the sync's tables. A declaration naming a sync any of whose tables another package's mark names is refused alone at load, `pipeline-not-built`: it is not built here, and its queries answer at head, reading the table live and unpinned like a by-path read, with no `neverLive`; a stream not yet created is judged by any marked table in `<sync>`. DuckLake refuses only commits that conflict on one table, so alone it would let first builds of two streams both commit; to prevent that, the builder takes an advisory lock keyed on the sync's schema, the mechanism the admin table lock uses, which holds across processes. It takes it before the table lock and holds it across the ownership check and the commit. The loser's build fails `pipeline-not-built`, `retryable: false`, the code its package's next load refuses the source alone under; from then its declaration answers at head. The sync lock also adopts a mark naming a package the environment does not have, with no route of its own; a refused source has a `refusedSources` record |
+| Sync ownership | The owner is the package whose mark is on any of the sync's tables. A declaration naming a sync whose tables carry a mark naming another package of the environment is refused alone at load, `pipeline-not-built`: it is not built here, and its queries answer at head, reading the table live and unpinned like a by-path read, with no `neverLive`. A mark naming a package the environment does not have is no refusal: the build adopts it under the sync lock. A stream not yet created is judged by any marked table in `<sync>`. DuckLake refuses only commits that conflict on one table, so alone it would let first builds of two streams both commit; to prevent that, the builder takes an advisory lock keyed on the sync's schema, the mechanism the admin table lock uses, which holds across processes. It takes it before the table lock and holds it across the ownership check and the commit. The loser's build fails `pipeline-not-built`, `retryable: false`, the code its package's next load refuses the source alone under; from then its declaration answers at head.; a refused source has a `refusedSources` record |
 | Landing | a `managed` DuckLake connection listing `<sync>` in `readableSchemas`, with a storage destination over the same catalog; otherwise `ingest-landing-invalid`, naming what is missing |
 | Keys | `freshness.window=` and `freshness.max=` (§2); one that is not a duration is `pipeline-invalid`; any other key, `freshness.fallback` included, is `pipeline-unknown-key` |
 | The sync | a sync the environment lacks is `ingest-sync-unknown`; a sync's name is `^[a-z][a-z0-9_]{0,62}$`, not a schema name the catalog reserves, and checked when the sync is written |
@@ -369,7 +373,8 @@ Every name below is pending.
 `extract` means the `#(extract)` build spec on a plan entry, an instruction and a manifest entry, which a pipeline
 entry lacks; on a status row it is the generational binding state, which it carries. v0 requires `sql` today, so `sql`
 leaves `required`, which changes v0 clients' generated code. A dlt row is never a reuse candidate, and a host's
-collector of replaced tables skips `runner: "dlt"` rows: a dlt table is never dropped.
+collector of replaced tables skips `runner: "dlt"` rows: a dlt table is dropped only by an operator recovering from
+`ingest-files-lost` (Appendix G).
 
 **The commit's tag** is `publisherPipeline {handle, sourceAccount?}`. A later commit whose account differs from the
 newest tag's is refused, `ingest-source-account-changed`; a reseed accepts a new account.
@@ -451,8 +456,9 @@ what is dlt's own. `sync.command` set on Windows refuses startup; one child runs
 | a range breaks the type, or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null` or `missing_column` | `ingest-type-mismatch` | false |
 | a load's `LOAD_COLUMN_MISMATCH` names `reserved_name`, `case_collision` or `no_columns` | `ingest-type-invalid` | false |
 | a load outgrows the session's memory or spill cap (`LOAD_TOO_LARGE`) | `ingest-stream-too-large` | false |
-| a load's files are lost from storage (`LOAD_FILES_LOST`) | `ingest-files-lost` (name pending) | false |
-| a staged object is missing or unreadable (`OBJECT_UNREADABLE`) | `ingest-source-error` | true |
+| a load's files are lost from storage (`LOAD_FILES_LOST`) | `ingest-files-lost` (name pending). The operator exports the table from `lastGoodSnapshotId` and rebuilds it, or, with none, deletes the table and reloads: the one case where a dlt table is dropped | false |
+| a staged value doesn't fit its column (`OBJECT_UNREADABLE`) | `ingest-type-mismatch` | false |
+| a staged object is missing or malformed (`OBJECT_UNREADABLE`), the host's own staging fault | `ingest-staging-unreadable` (name pending); a rerun re-stages | true |
 | a NULL key (a load's `null_key`) | `ingest-merge-key-null` | false |
 | a replace past `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`) | `ingest-row-drop-guard`, with the counts | false |
 | another `sourceAccount` than the newest tag's | `ingest-source-account-changed` | false |
@@ -460,13 +466,15 @@ what is dlt's own. `sync.command` set on Windows refuses startup; one child runs
 | the sync missing at run start | `ingest-sync-unknown` | false |
 | the run's version is not the package's latest | `ingest-version-not-latest` | false |
 | `sync.sourcesDir` unset, or no such source file in it | `ingest-source-unavailable` | false |
-| another package holds the sync, found under the sync's lock, or a load refuses `TABLE_OWNED_ELSEWHERE` or `SCHEMA_IS_DESTINATION` | `pipeline-not-built`, the code its package's next load refuses the source alone under; it then answers at head | false |
+| another package holds the sync, found under the sync's lock, or a load refuses `TABLE_OWNED_ELSEWHERE` | `pipeline-not-built`, the code its package's next load refuses the source alone under; it then answers at head | false |
+| a load refuses `SCHEMA_IS_DESTINATION` | `ingest-landing-invalid` | false |
 | the sync's record could not be read | `ingest-sync-unreadable` | true |
 | staging past `sync.stagingMaxBytes` | `ingest-staging-full` | false when the stream's own bytes overflowed, else true |
 | the command missing or speaking another protocol; the child exits without `finished` | `ingest-child-unavailable`; `ingest-child-lost` | true |
 | a line that is not a known event | `pipeline-protocol-error` | true |
 | an API error | `ingest-source-error` | true |
-| another write changed the table (`LOAD_CONFLICT`), or holds its lock or the load slot (`LOAD_BUSY`) | `extract-build-conflict` | true |
+| another write changed the table (`LOAD_CONFLICT`) | `ingest-build-conflict` (name pending) | true |
+| another write holds the table's or the sync's lock, or the load slot (`LOAD_BUSY`) | `ingest-table-busy` (name pending) | true |
 | a cancel | the run settles cancelled and commits nothing | n/a |
 
 ## Appendix H. The worked example and its test
@@ -522,7 +530,7 @@ from binding ([testing design](testing-design.md#decided), D8).
 asserts that `revenue` is 42.5 and `daily_revenue` has two rows. It also asserts: the environment layer creates the schema
 and the first build the table; a merge resumes at `max(cursor)` after a snapshot expiry; a replace past `maxDeletedRows` is refused and
 a run with `maxDroppedRows` commits it; a prefix commit carries `dlt.retryable`; a second package's declaration is refused
-alone, `pipeline-not-built`, and answers at head; a cancel commits nothing; an admin load waits for a running build's lock; `load-table-unbuilt` before
+alone, `pipeline-not-built`, and answers at head; a cancel commits nothing; an admin load is refused `LOAD_BUSY` while a build holds the lock; `load-table-unbuilt` before
 the first build and `load-table-expired` two hours after it.
 
 ## Appendix I. Test tiers
@@ -533,7 +541,7 @@ the first build and `load-table-expired` two hours after it.
 | Unit | range and boundary rules; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
 | Load | each Appendix C finding; binding and pinning; a stored reader's refusal |
-| Integration (Postgres 16) | Appendix H; adoption of a skill-made table; a fresh setup where the environment layer creates the schema and a pinned read succeeds with no restart; a second package reading the marked table by path, unpinned, with no read-scope refusal; the race: two packages declare two streams of one fresh sync, and exactly one first build commits; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of one turns that version `awaiting_build`, never "No snapshot found", and a commit that lands after the host computed its expiry list survives it |
+| Integration (Postgres 16) | Appendix H; adoption of a skill-made table; a fresh setup where the environment layer creates the schema and a pinned read succeeds with no restart; a second package reading the marked table by path, unpinned, with no read-scope refusal; the race: two packages declare two streams of one fresh sync, and exactly one first build commits; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of a snapshot another replica bound turns that version `awaiting_build` there, never "No snapshot found"; Publisher skips a listed snapshot its own server stored or bound; and a commit that lands after the host computed its expiry list survives it |
 | Image | the relay and the supervisor across a real socket |
 
 ## Appendix J. Pins and sources
