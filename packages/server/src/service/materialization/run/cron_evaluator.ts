@@ -45,6 +45,11 @@ const UNIX_CRON_NAMES = new Set([
    "SAT",
 ]);
 
+/** How many firings {@link CronEvaluator.longestGapSeconds} scans at most. */
+const LONGEST_GAP_FIRINGS = 50_000;
+/** How many years it scans at most: two leap days apart. */
+const LONGEST_GAP_YEARS = 9;
+
 export class CronEvaluator {
    /** True when `expr` is a syntactically valid 5-field UNIX cron. */
    isValid(expr: string): boolean {
@@ -77,6 +82,37 @@ export class CronEvaluator {
       })
          .next()
          .toDate();
+   }
+
+   /**
+    * The longest gap, in seconds, between consecutive firings of `expr`,
+    * scanned from a fixed instant over at most `LONGEST_GAP_FIRINGS` firings
+    * or `LONGEST_GAP_YEARS` years, whichever ends first (so a cron that fires
+    * on February 29th is seen twice). Scanning stops early at the first gap
+    * longer than `stopAbove`, since that gap already answers the caller.
+    * Undefined when `expr` is not valid or fires fewer than twice.
+    */
+   longestGapSeconds(expr: string, stopAbove?: number): number | undefined {
+      if (!this.isValid(expr)) return undefined;
+      const start = new Date(Date.UTC(2027, 0, 1));
+      const end = new Date(Date.UTC(2027 + LONGEST_GAP_YEARS, 0, 1));
+      const it = CronExpressionParser.parse(expr, {
+         currentDate: start,
+         endDate: end,
+         tz: "UTC",
+      });
+      let previous: number | undefined;
+      let longest: number | undefined;
+      for (let i = 0; i < LONGEST_GAP_FIRINGS && it.hasNext(); i++) {
+         const at = it.next().toDate().getTime();
+         if (previous !== undefined) {
+            const gap = (at - previous) / 1000;
+            if (longest === undefined || gap > longest) longest = gap;
+            if (stopAbove !== undefined && gap > stopAbove) break;
+         }
+         previous = at;
+      }
+      return longest;
    }
 
    /** Whitespace-split field count is exactly 5. */

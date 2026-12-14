@@ -80,3 +80,18 @@ describe("CronEvaluator", () => {
       });
    });
 });
+
+describe("longestGapSeconds", () => {
+   const cron = new CronEvaluator();
+   it("reads a daily, a weekly and an uneven schedule", () => {
+      expect(cron.longestGapSeconds("0 2 * * *")).toBe(86_400);
+      expect(cron.longestGapSeconds("0 0 * * 0")).toBe(604_800);
+      // 02:00 and 06:00: the long gap is overnight, 20h.
+      expect(cron.longestGapSeconds("0 2,6 * * *")).toBe(20 * 3600);
+      expect(cron.longestGapSeconds("not a cron")).toBeUndefined();
+   });
+
+   it("stops at the first gap past stopAbove", () => {
+      expect(cron.longestGapSeconds("0 0 * * 0", 3600)).toBe(604_800);
+   });
+});
