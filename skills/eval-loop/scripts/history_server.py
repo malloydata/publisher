@@ -36,12 +36,18 @@ def free_port() -> int:
 
 
 def need_server(case: type[unittest.TestCase] | unittest.TestCase) -> None:
-    """Skip when the server is not built, unless the run says it must be there."""
-    if SERVER.is_file():
+    """Skip when the server is not built, or when nothing here can write the Parquet store it reads
+    (neither the `duckdb` command nor `uv`), unless the run says it must be there."""
+    missing = (None if SERVER.is_file() else f"Publisher is not built at {SERVER}. Fix: bun run build, or set "
+               f"HISTORY_SERVER.")
+    if missing is None and not (shutil.which("duckdb") or shutil.which("uv")):
+        missing = ("neither the `duckdb` command nor `uv` is on PATH, and the store the server reads is Parquet. "
+                   "Fix: install the DuckDB CLI.")
+    if missing is None:
         return
     if os.environ.get("HISTORY_SERVER_REQUIRED") == "1":
-        raise AssertionError(f"Publisher is not built at {SERVER}. Fix: bun run build, or set HISTORY_SERVER.")
-    raise unittest.SkipTest(f"Publisher is not built at {SERVER} (bun run build)")
+        raise AssertionError(missing)
+    raise unittest.SkipTest(missing)
 
 
 class Served:
