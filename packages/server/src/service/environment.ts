@@ -5747,6 +5747,9 @@ export class Environment {
                attemptRebind,
                { versionId },
             );
+            // Not loaded: nothing was rebound, so a failure kept for the
+            // version stands until it loads or binds again.
+            if (outcome === undefined) return false;
             if (outcome !== "retry") {
                this.transientRetries.succeeded(retryKey);
                return false;

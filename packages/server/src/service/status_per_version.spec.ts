@@ -509,6 +509,29 @@ describe("/status: a version's loadErrors entry ends only with a copy served", (
       await copy.releaseConnections();
    });
 
+   it("keeps it when a rebind skips the version because it is not loaded", async () => {
+      const environment = await boot();
+      await publish(environment, "1.0.0");
+      await publish(environment, "2.0.0");
+      setTransientRetryPolicyForTesting({ windowMs: 0 });
+      failRebind(environment);
+      environment.unloadVersionForMemory("sales", "1.0.0");
+      expect(await errorsOf()).toHaveLength(1);
+      // A build's rebind of its own version finds no copy to rebind.
+      await (
+         environment as unknown as {
+            rebindVersionFromStore(
+               p: string,
+               v: string,
+               read: () => Promise<Record<string, never>>,
+            ): Promise<boolean>;
+         }
+      ).rebindVersionFromStore("sales", "1.0.0", async () => ({}));
+      expect(await errorsOf()).toEqual([
+         expect.objectContaining({ versionId: "1.0.0" }),
+      ]);
+   });
+
    it("drops it when the version is archived", async () => {
       const environment = await boot();
       await publish(environment, "1.0.0");
