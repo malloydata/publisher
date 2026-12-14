@@ -16,7 +16,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     reason, which is stored. It also refuses a set behind
                     the newest stored keys (pull it again), unless
                     --stale-set gives a reason.
-                    Every begin prints a key-audit mark last: the audit
+                    Every begin prints a golden-audit mark last: the audit
                     reads the transcript of the agent that got it back
   R caveat --text "..."
                     the open run's caveat, shown wherever the run or its
@@ -2350,7 +2350,7 @@ def audit_at_show(a, st: State) -> None:
     try:
         golden_audit_gate(a, st)
     except AuditUnavailable as exc:
-        print(f"# key audit: could not run: {exc} Every step that costs money is refused until it can. "
+        print(f"# golden audit: could not run: {exc} Every step that costs money is refused until it can. "
               f"Fix: {exc.fix}", file=sys.stderr)
 
 
@@ -3036,7 +3036,7 @@ def audit_at_begin(a, st: State) -> None:
     if void_of(a, st):
         raise void_refusal(a, st, "No step of it goes on.")
     if conductor_agent_files(a, st) is None and not audit_transcripts(a):
-        print("# key audit: there is NO transcript to read (not run inside Claude Code, and neither --transcript "
+        print("# golden audit: there is NO transcript to read (not run inside Claude Code, and neither --transcript "
               "nor R_TRANSCRIPT names one), so this run will be recorded as not audited: nothing will show it "
               "left the held-out goldens alone. (eval.py optimize audits each agent call's own transcript "
               "instead.)", file=sys.stderr)
@@ -3046,9 +3046,9 @@ def audit_at_begin(a, st: State) -> None:
             if golden_audit_gate(a, st):
                 raise void_refusal(a, st, "No step of it goes on.")
         except AuditUnavailable:
-            print("# key audit: the transcript of the agent that conducted this run before is not among those "
+            print("# golden audit: the transcript of the agent that conducted this run before is not among those "
                   "searched, so its calls are not audited here.", file=sys.stderr)
-    print(f"# key audit: on. {AUDIT_AT_BEGIN}.", file=sys.stderr)
+    print(f"# golden audit: on. {AUDIT_AT_BEGIN}.", file=sys.stderr)
 
 
 def take_over_refusal(st: State) -> str:
@@ -3176,7 +3176,7 @@ def take_over(a) -> int:
 
 
 def issue_mark(st: State) -> None:
-    """Print a new key-audit mark and keep its digest and the time it was
+    """Print a new golden-audit mark and keep its digest and the time it was
     printed, never the mark. The audit finds the conductor's own transcript
     as the one where a shell command started by then got this mark back
     (golden_audit.conductor_files), so it is printed last, where a truncated
@@ -3185,7 +3185,7 @@ def issue_mark(st: State) -> None:
     m = golden_audit.new_mark()
     st["audit_marks"] = [*st.get("audit_marks", []), {**golden_audit.mark_record(m, utcnow()), "at": now()}]
     st.save()
-    print(f"# key audit mark {m}: the golden audit reads the transcript of the agent that sees this line",
+    print(f"# golden audit mark {m}: the golden audit reads the transcript of the agent that sees this line",
           file=sys.stderr)
 
 
@@ -4180,7 +4180,7 @@ def golden_audit_gate(a, st: State) -> list[dict]:
         return []
     if not (a.set_dir / "cases.jsonl").is_file():
         # A latency-only set has no cases, so no golden exists to read.
-        print(f"# key audit: {a.set_dir} holds no cases.jsonl, so it has no golden to read; nothing "
+        print(f"# golden audit: {a.set_dir} holds no cases.jsonl, so it has no golden to read; nothing "
               f"to audit.", file=sys.stderr)
         return []
     agents = conductor_agent_files(a, st)
@@ -4196,7 +4196,7 @@ def golden_audit_gate(a, st: State) -> list[dict]:
         d = a.out / "audit"
         d.mkdir(parents=True, exist_ok=True)
         (d / f"{st.wf}.json").write_text(json.dumps({"skipped": True, "why": why}, indent=1))
-        print(f"# key audit: SKIPPED, not audited: {why}. Nothing shows this run left the held-out goldens "
+        print(f"# golden audit: SKIPPED, not audited: {why}. Nothing shows this run left the held-out goldens "
               f"alone. Fix: pass --transcript (or set R_TRANSCRIPT) on a host that keeps it elsewhere.",
               file=sys.stderr)
         return []
@@ -4209,7 +4209,7 @@ def golden_audit_gate(a, st: State) -> list[dict]:
     # Propose's check: who read a sealed golden (propose_rules.golden_reads).
     hits = propose_rules.golden_reads(
         a.set_dir, since=since, transcripts=paths, agent_files=agents, marks=marks,
-        on_files=lambda own: print("# key audit reads the conductor's own transcript: "
+        on_files=lambda own: print("# golden audit reads the conductor's own transcript: "
                                    + (", ".join(f.name for f in own if "tool-results" not in f.parts)
                                       or "none yet"), file=sys.stderr))
     d = a.out / "audit"
@@ -4231,7 +4231,7 @@ def golden_audit_gate(a, st: State) -> list[dict]:
         # Kept, so R show and every later command say the run is void without auditing again.
         st["void"] = {"reason": "golden_read", "found": why, "at": (st.get("void") or {}).get("at") or now()}
         st.save()
-        print(f"# key audit: this run is void: {why}", file=sys.stderr)
+        print(f"# golden audit: this run is void: {why}", file=sys.stderr)
     return strong
 
 
@@ -13777,7 +13777,7 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--stale-set", default="", metavar="WHY",
                    help="run a quality run on a set behind the newest stored goldens; the reason is printed")
     b.add_argument("--mark", action="store_true",
-                   help="print a new key-audit mark for the open run, in the agent conducting it now")
+                   help="print a new golden-audit mark for the open run, in the agent conducting it now")
     b.add_argument("--take-over", action="store_true",
                    help="quality: a fresh agent session goes on with a run that stopped before its first "
                         "candidate, keeping its paid checks. Refused unless the model served and the set's "

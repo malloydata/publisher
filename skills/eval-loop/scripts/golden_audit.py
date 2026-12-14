@@ -886,7 +886,7 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
 
 
 def summary(hits: list[dict]) -> str:
-    out = [f"key audit: {len(hits)} read{'' if len(hits) == 1 else 's'} of a held-out golden"]
+    out = [f"golden audit: {len(hits)} read{'' if len(hits) == 1 else 's'} of a held-out golden"]
     for h in hits[:20]:
         where = f"{pathlib.Path(h['file']).name}:{h['line']}"
         out.append(f"  {', '.join(h['what'])} ({h['agent']}, {where} {h['tool']} {h['tool_use_id']})")
@@ -907,22 +907,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if not a.transcript and not a.mark:
-        print("key audit: say whose transcript: --mark <the mark R begin printed>, or --transcript <file>.",
+        print("golden audit: say whose transcript: --mark <the mark R begin printed>, or --transcript <file>.",
               file=sys.stderr)
         return 2
     paths = a.transcript or [str(p) for p in [session_transcript()] if p]
     if not paths:
-        print("key audit: could not audit: no transcript. Pass --transcript, or run inside Claude Code.",
+        print("golden audit: could not audit: no transcript. Pass --transcript, or run inside Claude Code.",
               file=sys.stderr)
         return 3
     try:
         hits = audit(a.set_dir, transcript_files(paths), parse_time(a.since), parse_time(a.until),
                      a.mark or None)
     except NotFound as exc:
-        print(f"key audit: could not audit: {exc}", file=sys.stderr)
+        print(f"golden audit: could not audit: {exc}", file=sys.stderr)
         return 3
     except (OSError, ValueError) as exc:
-        print(f"key audit: {exc}", file=sys.stderr)
+        print(f"golden audit: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(hits, indent=1) if a.json else summary(hits))
     return 3 if any(h["strength"] == "strong" for h in hits) else 0

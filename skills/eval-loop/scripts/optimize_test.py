@@ -811,7 +811,7 @@ class SafetyStopTest(OptimizeBase):
 
     def test_an_audit_that_cannot_run_when_the_run_ends_is_a_safety_stop(self):
         """The reviewer's case: only the final audit fails. The run matched words R no longer printed
-        ("key audit could not run"), so it exited 0."""
+        ("golden audit could not run"), so it exited 0."""
         self.seen = set()
         with self.no_audit(("end",)):
             self.rc = self.optimize()

@@ -364,7 +364,7 @@ class Base(unittest.TestCase):
         finally:
             self.err = err.getvalue()
             # The marks R begin printed: R keeps only their digests.
-            self.marks = [*getattr(self, "marks", []), *re.findall(r"key audit mark (ka-[0-9a-f]{12})", self.err)]
+            self.marks = [*getattr(self, "marks", []), *re.findall(r"golden audit mark (ka-[0-9a-f]{12})", self.err)]
         return rc, out.getvalue()
 
     def refused(self, *argv) -> str:
@@ -2026,7 +2026,7 @@ class AuditFixtures:
                 {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_b", "name": "Bash",
                                                                "input": {"command": "R begin --task x"}}]}},
                 {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_b",
-                                                          "content": f"# key audit mark {m}: ..."}]}},
+                                                          "content": f"# golden audit mark {m}: ..."}]}},
                 *entries)
         f.write_text("".join(json.dumps(e) + "\n" for e in entries))
         return str(f)
@@ -2103,7 +2103,7 @@ class GoldenAuditTest(AuditFixtures, Base):
         import golden_audit
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
         [m] = self.state()["audit_marks"]
-        self.assertIn(f"key audit mark {self.marks[-1]}", self.err.splitlines()[-1])
+        self.assertIn(f"golden audit mark {self.marks[-1]}", self.err.splitlines()[-1])
         # Never the mark itself: an agent that reads the state cannot print it into another transcript.
         self.assertEqual(m["sha256"], golden_audit.mark_digest(self.marks[-1]))
         self.assertNotIn(self.marks[-1], (self.out / "state.json").read_text())
@@ -2176,7 +2176,7 @@ class GoldenAuditTest(AuditFixtures, Base):
         t = self.transcript()
         for verb in (("measure",), ("measure",), ("check",), ("show",)):
             self.R(*verb, "--transcript", t)
-            self.assertIn("key audit: 0 reads of a held-out golden", self.err, verb)
+            self.assertIn("golden audit: 0 reads of a held-out golden", self.err, verb)
         self.assertNotIn("void", self.state())
 
     def test_a_hit_found_after_the_base_check_is_said_by_show_with_one_next_step(self):
@@ -2218,11 +2218,11 @@ class GoldenAuditTest(AuditFixtures, Base):
     def test_begin_says_what_the_audit_counts_before_anything_is_paid(self):
         self.transcript(mark=False)
         self.R("begin", "--task", "improve-quality", "--target", TARGET, "--transcript", str(self.tmp / "session.jsonl"))
-        self.assertIn("key audit: on.", self.err)
+        self.assertIn("golden audit: on.", self.err)
         self.assertIn("names a place a held-out golden is kept voids the run", self.err)
         self.assertIn("Write notes with a file tool, never with a shell command", self.err)
         # The mark stays the last line: a cut output still shows it.
-        self.assertIn("key audit mark", self.err.splitlines()[-1])
+        self.assertIn("golden audit mark", self.err.splitlines()[-1])
 
     def test_begin_with_no_transcript_says_the_run_will_not_be_audited(self):
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
@@ -2267,7 +2267,7 @@ class TakeOverTest(AuditFixtures, Base):
         e = ({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_f", "name": "Bash",
                                                             "input": {"command": "R begin --take-over"}}]}},
              {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_f",
-                                                       "content": f"# key audit mark {self.marks[-1]}: ..."}]}},
+                                                       "content": f"# golden audit mark {self.marks[-1]}: ..."}]}},
              *entries)
         f.write_text("".join(json.dumps(x) + "\n" for x in e))
         return str(f)
@@ -2286,7 +2286,7 @@ class TakeOverTest(AuditFixtures, Base):
         [kept] = (self.out / "audit").glob(f"{wf}.before-step-*.json")
         self.assertEqual(json.loads(kept.read_text())[0]["tool_use_id"], "toolu_9")
         self.assertIn("2 run(s) of its VALID checks stand", self.err)
-        self.assertIn("key audit mark", self.err.splitlines()[-1])
+        self.assertIn("golden audit mark", self.err.splitlines()[-1])
         [row] = [r for r in self.rows("opt_step__") if r["event"] == "started" and "taken over" in r["why"]]
         self.assertEqual(row["task"], "improve-quality")
         # The fresh session's transcript is clean, so the run goes on: the check stands, a candidate opens.
@@ -2335,7 +2335,7 @@ class TakeOverTest(AuditFixtures, Base):
             self.R("begin", "--take-over")
         # Both transcripts are searched: only the one that got the new mark is the conductor's.
         self.R("show", "--transcript", str(self.tmp / "session.jsonl"), "--transcript", self.fresh())
-        self.assertIn("key audit: 0 reads of a held-out golden", self.err)
+        self.assertIn("golden audit: 0 reads of a held-out golden", self.err)
         self.assertNotIn("void", self.state())
 
     def test_a_hit_in_the_fresh_session_voids_the_run_again(self):

@@ -316,7 +316,7 @@ MARK = "ka-0123456789ab"
 def begin(i="b", mark=MARK, cmd="R begin --task improve-quality --target t"):
     """R begin, run by this agent's own shell, and the mark it printed."""
     return [tool_use(i, "Bash", {"command": cmd}),
-            tool_result(i, f"# workflow w: step 1 started\n# key audit mark {mark}: ...")]
+            tool_result(i, f"# workflow w: step 1 started\n# golden audit mark {mark}: ...")]
 
 
 class ConductorScopeTest(unittest.TestCase):
@@ -432,13 +432,22 @@ class ConductorScopeTest(unittest.TestCase):
         # A mark R keeps (a digest and a time) is never the mark: the state gives nothing to print.
         self.assertNotIn(MARK, json.dumps(self.timed()))
 
+    def test_a_transcript_written_before_the_line_said_golden_is_still_the_conductors(self):
+        """R's line was "# key audit mark ka-..." until it said golden. The audit finds the mark itself
+        (`ka-` and twelve hex digits), whatever words stand around it, so an older transcript still counts."""
+        old = [tool_use("b", "Bash", {"command": "R begin --task improve-quality --target t"}),
+               tool_result("b", f"# workflow w: step 1 started\n# key audit mark {MARK}: the key audit reads ...")]
+        self.write(self.main, old)
+        self.assertEqual(golden_audit.conductor_files(golden_audit.transcript_files([str(self.main)]),
+                                                      [self.timed()]), [self.main])
+
     def test_a_mark_printed_after_r_printed_it_is_not_the_conductors(self):
         # Printing the mark later forges nothing: an echo, a cat of a log, even R exec running echo, all
         # start after the mark existed. A sub-agent's reply is an Agent result, never a shell command's.
         for entries in (begin(cmd=f"echo {MARK}"), begin(cmd=f"R exec -- echo {MARK}"),
                         begin(cmd=f"cat {self.subs}/agent-c.jsonl")):
             later = [tool_use("b", "Bash", entries[0]["message"]["content"][0]["input"], ts="2026-12-06T10:09:00Z"),
-                     tool_result("b", f"# key audit mark {MARK}: ...", ts="2026-12-06T10:09:01Z")]
+                     tool_result("b", f"# golden audit mark {MARK}: ...", ts="2026-12-06T10:09:01Z")]
             self.write(self.main, later)
             with self.assertRaises(golden_audit.NotFound) as e:
                 golden_audit.conductor_files(golden_audit.transcript_files([str(self.main)]), [self.timed()])

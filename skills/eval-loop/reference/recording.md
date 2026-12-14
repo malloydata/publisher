@@ -253,7 +253,7 @@ over. The same command takes over a run that stopped for any other reason
 before its first candidate.
 
 - **Whose transcript.** Only the agent that ran `R begin`. Every `R begin`
-  prints a new mark as its last line (`# key audit mark ka-<hex>`) and keeps
+  prints a new mark as its last line (`# golden audit mark ka-<hex>`) and keeps
   only its digest and the time it printed it. The audit reads the transcript
   where a shell command that had started by then got the newest mark back:
   only a command running `R` can, however `R` was called (by its path,
