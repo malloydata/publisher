@@ -1978,14 +1978,15 @@ def show_report(a, st: State) -> dict:
     rep["phase"] = {"phase": ph["phase"], "why": ph["why"], "next": steps[0] if ph["phase"] and steps else "",
                     "open": [f.id for f in ph["open"]], "waiting": ph["waiting"], "reconfirm": ph["reconfirm"]}
     rep["waiting_for"] = waiting_for(st, steps, ph["phase"])
-    if not st.get("step") and (st.get("ended") or {}).get("status") == "stopped" and not st.get("void"):
+    void = void_of(a, st)
+    if not st.get("step") and last_end(a, st).get("status") == "stopped" and not void:
         rep["waiting_for"] = [w + take_over_words(a, st).replace(". Its check", ". A fresh agent session can go "
                               "on with this run: its check", 1) for w in rep["waiting_for"]]
-    if st.get("void"):
+    if void:
         nxt = void_next(a, st)
-        rep["void"] = {**st["void"], "next": nxt,
+        rep["void"] = {**void, "next": nxt,
                        "line": f"VOID: this run is void, and nothing more of it is measured or decided: "
-                               f"{st['void'].get('found')}, and {AUDIT_COUNTS}. Next, and only this: {nxt}"}
+                               f"{void.get('found')}, and {AUDIT_COUNTS}. Next, and only this: {nxt}"}
         rep["phase"] = {**rep["phase"], "next": nxt}
         rep["waiting_for"] = [nxt]
     jc = judge_checks(a, st) if base else []
@@ -2504,6 +2505,8 @@ def begin(a) -> int:
     same = (st.get("workflow") and (not a.target or slug(a.target) == slug(st.get("target", "")))
             and not a.new and (not a.target or a.task in LEADS_INTO.get(st.get("last_task", ""), ())))
     if same:
+        if void_of(a, st):
+            raise void_refusal(a, st, "No step of it goes on.")
         open_step = st.get("step")
         if open_step:
             # The workflow moved on to its next step: the one it leaves ended.
@@ -2775,7 +2778,7 @@ def audit_at_begin(a, st: State) -> None:
     says what the audit will count and whether it has a transcript to read at all."""
     if TASK_KIND.get(st.get("last_task") or "") not in QUALITY_TASK_KINDS or not (a.set_dir / "cases.jsonl").is_file():
         return
-    if st.get("void"):
+    if void_of(a, st):
         raise void_refusal(a, st, "No step of it goes on.")
     if conductor_agent_files(a, st) is None and not audit_transcripts(a):
         print("# key audit: there is NO transcript to read (not run inside Claude Code, and neither --transcript "
@@ -3431,7 +3434,7 @@ def cmd_end(a) -> int:
                why=(st.get("void") or {}).get("found", "") if strong else "")
     st["step"] = None
     st["after_end"] = []
-    st["ended"] = {"status": status, "reason": reason}
+    st["ended"] = {"status": status, "reason": reason, "why": (st.get("void") or {}).get("found", "") if strong else ""}
     st.save()
     record_commits(a, st)
     release_lock(a)
@@ -3766,10 +3769,46 @@ AUDIT_COUNTS = ("the golden audit counts a tool call that names a place a held-o
                 "held-out golden, whether or not it opened one")
 
 
+def last_end(a, st: State) -> dict:
+    """How the run's last workflow step ended: {"status", "reason", "why"}, from the state, else from its
+    stored step rows (a state written before R end kept it). Empty while a step is open or none ended."""
+    if st.get("step"):
+        return {}
+    if st.get("ended"):
+        return dict(st["ended"])
+    ended = [r for r in stored_rows(a, "step") if r.get("workflow_run_id") == st.get("workflow")
+             and r.get("event") == "ended" and not truthy(r.get("command"))]
+    if not ended:
+        return {}
+    r = max(ended, key=lambda r: int(r.get("seq") or 0))
+    return {"status": r.get("status") or "", "reason": r.get("reason") or "", "why": r.get("why") or ""}
+
+
+def void_of(a, st: State) -> dict | None:
+    """Why the run is void, or None: what the audit found (the state's `void`), or, for a run whose last
+    step a script ended as golden_read before the state kept that, what its step row or its audit file
+    says. A run taken over (take_over) has an open step and is not void."""
+    if st.get("void"):
+        return st["void"]
+    end = last_end(a, st)
+    if end.get("reason") != "golden_read":
+        return None
+    found = end.get("why") or ""
+    if not found:
+        try:
+            hits = json.loads((a.out / "audit" / f"{st.wf}.json").read_text())
+            strong = [h for h in hits if isinstance(h, dict) and h.get("strength") == "strong"] \
+                if isinstance(hits, list) else []
+            found = audit_found(strong[0]) if strong else ""
+        except (OSError, ValueError, KeyError):
+            found = ""
+    return {"reason": "golden_read", "found": found or "its last step ended as golden_read"}
+
+
 def void_refusal(a, st: State, then: str) -> Refused:
     """The one refusal of a void run, from every command that audits first: what the audit found, that
     the run is void, and what does not happen (`then`). Its fix is the one thing to do next."""
-    v = st.get("void") or {}
+    v = void_of(a, st) or {}
     return Refused(f"this run is void: {v.get('found') or 'the golden audit found a hit'}, and {AUDIT_COUNTS}. "
                    f"{then}", void_next(a, st))
 

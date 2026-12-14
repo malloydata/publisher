@@ -2191,6 +2191,32 @@ class TakeOverTest(AuditFixtures, Base):
         # No answer, judge or agent ran for any of it.
         self.assertEqual([w[:2] for w in self.fake.calls if w[:2] in (["EVAL", "run"], ["EVAL", "diagnose"])], [])
 
+    def test_a_run_stopped_by_an_older_script_is_read_from_its_rows_and_its_audit_file(self):
+        # Paid run 9's own record: its state was written before R kept how a run ended, so what is known of
+        # the stop is the step's row (stopped, golden_read) and the audit's file.
+        self.stopped()
+        st = self.state()
+        for key in ("void", "ended"):
+            st.pop(key)
+        (self.out / "state.json").write_text(json.dumps(st))
+        for f in self.out.glob("opt_step__*_e.csv"):   # and its step row held no `why`
+            with f.open() as h:
+                rows = list(csv.DictReader(h))
+            with f.open("w", newline="") as h:
+                w = csv.DictWriter(h, fieldnames=list(rows[0]))
+                w.writeheader()
+                w.writerows({**r, "why": ""} for r in rows)
+        out = self.R("show")[1]
+        [void] = {x for x in out.splitlines() if x.startswith("VOID:")}
+        self.assertIn("a Read call of the conductor named the sealed held-out goldens (held-out/) (session.jsonl "
+                      "line 3, call toolu_9)", void)
+        self.assertIn("R begin --take-over", void)
+        self.assertIn("this run is void", self.refused("begin", "--task", "improve-quality"))
+        with self.served():
+            self.R("begin", "--take-over")
+        self.assertEqual(self.state()["step"]["task"], "improve-quality")
+        self.assertNotIn("VOID", self.R("show", "--transcript", self.fresh())[1])
+
     def test_the_stopped_sessions_hit_is_not_the_fresh_sessions(self):
         self.stopped()
         with self.served():
