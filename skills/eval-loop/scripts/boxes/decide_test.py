@@ -129,6 +129,23 @@ class NoComparison(unittest.TestCase):
         self.assertEqual(decide.reason_code(d), "every_item_judged")
 
 
+class Stated(unittest.TestCase):
+    """A candidate dropped or left undecided with no rule applied is a Decision too, and never a kept one."""
+
+    def test_a_drop_by_hand_and_an_undecided_one_carry_their_reason_code(self):
+        d = decide.stated("dropped", "trade", "it only traded which questions pass", "cd-1", "answer", ["q1"])
+        self.assertEqual((d.result, decide.reason_code(d), d.comparison_id, d.aims), ("dropped", "trade", "", ["q1"]))
+        self.assertEqual((d.rule["name"], [x["held"] for x in d.conditions]), (decide.STATED_RULE_NAME, [False]))
+        u = decide.stated("undecided", "reruns_not_served", "nobody could serve each model", "cd-1", "answer")
+        self.assertEqual((u.result, decide.reason_code(u), [x["held"] for x in u.conditions]),
+                         ("undecided", "reruns_not_served", [None]))
+
+    def test_nothing_is_kept_without_a_rule(self):
+        with self.assertRaises(ValueError) as e:
+            decide.stated("kept", "other", "because", "cd-1", "answer")
+        self.assertIn("kept only by a keep rule", str(e.exception))
+
+
 class Moves(unittest.TestCase):
     def test_each_item_timed_on_both_sides_gets_the_rules_word_and_the_rest_none(self):
         def card(ms, mid):

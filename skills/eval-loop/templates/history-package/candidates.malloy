@@ -79,9 +79,9 @@ source: candidate_events is candidate_event extend {
   }
 }
 
-#(doc) Each time the keep rule read a quality candidate's runs (`R decide`), or the search check decided on one: its result, reason, the statistic it decided on, the failures on each side, the questions gained and lost, and the conductor's explanation. Every decision is stored by one writer, so each row also holds the rule that decided it (`rule`, `rule_version`), the rule's own words (`detail`) and the items it counted lost (`lost_json`). A latency confirm's decisions are read through its Comparison (query_pairs), and the confirm check's are `confirm_decisions`. The app reads these, never working the rule out again.
+#(doc) Each time the keep rule read a quality candidate's runs (`R decide`), or the search check decided on one: its result, reason, the statistic it decided on, the failures on each side, the questions gained and lost, and the conductor's explanation. Every decision is stored by one writer, so each row also holds the rule that decided it (`rule`, `rule_version`), the rule's own words (`detail`) and the items it counted lost (`lost_json`). A latency confirm's decisions are read through its Comparison (query_pairs), the confirm check's are `confirm_decisions`, and one no rule made (`R reject`) is in `stated_decisions`. The app reads these, never working the rule out again.
 source: decisions is decision extend {
-  where: (instrument = 'answer' | 'search') and rule != 'confirm_check'
+  where: (instrument = 'answer' | 'search') and rule != 'confirm_check' and rule != 'stated'
   primary_key: `key`
   #(doc) One candidate's rounds, filtered by candidate_id.
   view: by_round is {
@@ -103,6 +103,17 @@ source: confirm_decisions is decision extend {
   #(doc) One candidate's confirm decisions, oldest first, filtered by candidate_id.
   view: by_candidate is {
     select: `round`, `at`, rule_version, result, reason, detail, gained, lost, net, comparison_id
+    order_by: `round`
+  }
+}
+
+#(doc) Each time a candidate was dropped or left undecided with no keep rule applied: a person or the agent running the loop dropped it (`R reject`), nobody could serve each model for its reruns, or a held-out golden was read. One row each, with the reason code and its words. Never kept: nothing is kept without a rule.
+source: stated_decisions is decision extend {
+  where: rule = 'stated'
+  primary_key: `key`
+  #(doc) One candidate's stated decisions, oldest first, filtered by candidate_id.
+  view: by_candidate is {
+    select: `round`, `at`, instrument, result, reason, detail
     order_by: `round`
   }
 }

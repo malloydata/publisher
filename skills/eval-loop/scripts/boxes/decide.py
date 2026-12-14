@@ -68,8 +68,10 @@ ONE PATH. Every caller makes its Decision here: `box.py decide`, `R decide`,
 and the scheduled routine (improve_mode.py). No caller reads a rule's result
 its own way. When there is no Comparison to read (the base is not here, or
 Compare refused the pair), `without_comparison` makes the Decision: it is
-undecided, never kept, and its reason says what is missing. `reason_code` is
-the one reading of a Decision's reason code.
+undecided, never kept, and its reason says what is missing. A candidate a
+person or the conductor dropped, or the workflow left undecided, with no rule
+applied (`R reject`) is a Decision too (`stated`). `reason_code` is the one
+reading of a Decision's reason code.
 """
 from __future__ import annotations
 
@@ -355,6 +357,29 @@ def without_comparison(rule: dict[str, Any], candidate_totals: dict[str, Any] | 
             conds.append({"name": cond["name"], "held": None, "detail": why, **({"code": code} if code else {})})
     return values.Decision(comparison_id="", candidate_id=candidate_id, result="undecided", rule=rule, aims=aims,
                            conditions=conds, lost=[], reason="undecided: " + conds[0]["detail"], at=at)
+
+
+STATED_RULE_NAME = "stated"
+
+
+def stated(result: str, code: str, why: str, candidate_id: str, instrument: str, aims: list[str] | None = None,
+           at: str = "") -> values.Decision:
+    """A Decision no keep rule made. A person or the agent running the loop
+    dropped the candidate (`R reject`), or the workflow could not go on and
+    left it undecided (nobody could serve each model for its reruns; a
+    held-out golden was read). There is no Comparison. It is still a decision,
+    so it is stored like every other, by the one writer: its rule is one
+    condition, named by the reason code (decide_rules.REASONS), which failed
+    (dropped) or could not be read (undecided), with the code's own words.
+    Never kept: nothing is kept without a rule that read a Comparison."""
+    if result not in ("dropped", "undecided"):
+        raise ValueError(f"Invalid result {result!r} on a stated decision: expected dropped or undecided. "
+                         f"Fix: a candidate is kept only by a keep rule (decide.decide).")
+    rule = {"name": STATED_RULE_NAME, "instrument": instrument,
+            "conditions": [{"name": code, "check": "stated"}]}
+    cond = {"name": code, "held": False if result == "dropped" else None, "detail": why, "code": code}
+    return values.Decision(comparison_id="", candidate_id=candidate_id, result=result, rule=rule,
+                           aims=list(aims or []), conditions=[cond], lost=[], reason=f"{result}: {why}", at=at)
 
 
 def reason_code(d: values.Decision) -> str:

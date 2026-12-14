@@ -80,7 +80,8 @@ not what decides.
 | `comparison.base_totals_json` `noise` | each query's noise, in ms (`decide_rules.query_noise`): `runs` (the replays of the unchanged model it was measured over, the base last), `across` (the range of its typical time over them), `base_calls` and `confirm_calls` (the range of its timed calls within the base and the confirm replay), `moves` (the largest of the three), `allowed` (the allowance the rule gave: only a query answered live), `control` (each query the change cannot have touched, `decide_rules.untouched`, and how far it moved, after minus before), `typical_ms` (the range of the workload's typical time over those replays: the noise the typical query's gain must pass when the candidate names no query), and `refused` (a replay left out, and why) |
 | `comparison_item.move` | `faster`, `slower` or `within`, by the run's band, floor and its noise (`decide_rules.query_move`: slower past its noise only for a query answered live, faster past its noise whatever answered it); `within` for a query the change cannot have touched. Null: either side did not time the query |
 | `decision.result`, `reason` | kept, dropped or undecided, and the reason code (`latency_rule_held` when kept; `no_measured_gain` when every answer held, nothing got slower and nothing it aimed at got faster). `rule_json` holds the rule's version |
-| `decision.explanation`, `regressions` | the rule's words with each query it counted, and those queries |
+| `decision.detail`, `regressions` | the rule's words with each query it counted, and those queries |
+| `decision.rule_version`, `conditions_json`, `aims_json`, `lost_json` | the version of the rule that decided, each condition and its outcome, the queries the candidate aimed at, and the queries it counted lost. Every confirm stores a decision, an undecided one too (aborted, simulated, or no Comparison to read) |
 
 ## Per build: `build`
 

@@ -11168,6 +11168,25 @@ class OneDecisionWriterTest(Base):
         self.resume()
         self.assertEqual(self.state()["candidates"]["1"]["rule_version"], accept_py.KEEP_RULE_VERSION)
 
+    def test_a_candidate_dropped_by_hand_is_a_stored_decision_with_its_reason_and_no_private_note(self):
+        # R reject applies no rule: a person or the conductor drops the candidate. It is a decision all the
+        # same, written by the one writer, never kept, and the note written beside it stays out of the rows.
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("reject", "--reason", "trade", "--note", "a private note about a customer")
+        (d,) = self.rows("opt_decision__")
+        self.assertEqual((d["rule"], d["result"], d["reason"], d["instrument"], d["comparison_id"]),
+                         ("stated", "dropped", "trade", "answer", ""))
+        self.assertTrue(d["decision_id"] and d["rule_json"] and json.loads(d["conditions_json"])[0]["held"] is False)
+        self.assertEqual(json.loads(d["aims_json"]), ["q1"])
+        for f in self.out.glob("opt_*.csv"):
+            self.assertNotIn("a private note", f.read_text(), f.name)
+        from boxes.store import Store
+        wf = self.state()["workflow"]
+        self.assertIn(("decision", d["decision_id"]), Store(self.out, TARGET).lineage(f"{wf}_c1"))
+        (ev,) = [e for e in self.rows("opt_candidate_event__") if e["event"] == "dropped"]
+        self.assertEqual(ev["reason"], d["reason"])
+
     def test_the_lineage_of_a_candidate_reaches_its_decisions(self):
         from boxes.store import Store
         wf, d = self.kept()

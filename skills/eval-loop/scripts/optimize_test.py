@@ -623,6 +623,28 @@ class OptimizeTest(OptimizeBase):
         self.assertEqual((ended["status"], ended["reason"]), ("stopped", "budget_reached"))
 
 
+    def test_a_candidate_whose_check_is_not_valid_is_undecided_never_dropped(self):
+        # A measurement that is not valid decides nothing. The scheduled routine recorded such an edit as
+        # undecided (check_invalid) and this command dropped it (other): one evidence, two outcomes.
+        world = self.fake
+
+        def call(words, env_file, capture=False):
+            rc, out = world(words, env_file, capture)
+            if words[:2] == ["SCRIPT", "flip_triage.py"]:
+                b = pathlib.Path(words[words.index("--b") + 1])
+                if not b.name.endswith("-1b"):  # every check but the baseline's: its flips cannot be classified
+                    (b / "flips.jsonl").write_text(json.dumps({
+                        "run_a": "x", "run_b": "y", "qid": "q2", "split": "dev", "verdict_a": "match",
+                        "verdict_b": "no_match", "class": ""}) + "\n")
+            return rc, out
+        record.call = call
+        self.optimize()
+        events = [(e["event"], e["reason"]) for e in self.rows("opt_candidate_event__") if e["event"] != "open"]
+        self.assertIn(("undecided", "check_invalid"), events, self.err[-2000:])
+        self.assertNotIn(("dropped", "other"), events)
+        stated = [(d["result"], d["reason"]) for d in self.rows("opt_decision__") if d["rule"] == "stated"]
+        self.assertIn(("undecided", "check_invalid"), stated)
+
     def test_an_unverified_baseline_check_ends_the_run_and_gives_back_the_lock(self):
         # The flip classifier answered nothing usable: the check is unverified.
         world = self.fake

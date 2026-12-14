@@ -4379,6 +4379,7 @@ def golden_audit_gate(a, st: State) -> list[dict]:
             if c.get("voided"):
                 continue
             # The event's reason is the code; why (which agent, which file) goes in the notes.
+            state_decision(a, st, {**c, "id": c.get("id") or f"{st.wf}_c{n}"}, "undecided", "golden_read")
             event(a, st, c.get("id") or f"{st.wf}_c{n}", "undecided", reason="golden_read")
             notes(a, c.get("id") or f"{st.wf}_c{n}", f"Undecided: {decide_rules.REASON_WORDS['golden_read']}: {why}.")
             c["last"], c["voided"] = "undecided", True
@@ -11331,10 +11332,24 @@ def cmd_predict(a) -> int:
     return 0
 
 
+def state_decision(a, st: State, c: dict, result: str, reason: str) -> None:
+    """A candidate dropped or left undecided with no keep rule applied (R
+    reject; reruns nobody could serve; a held-out golden read), stored as a
+    Decision by the one writer (decide.stated): every outcome of a candidate
+    is a decision row with its reason. The row holds the reason code and that
+    code's words; what a person wrote beside it stays in the candidate's
+    notes, as before."""
+    from boxes import decide as decide_box
+    d = decide_box.stated(result, reason, decide_rules.REASON_WORDS.get(reason, reason), c["id"],
+                          "replay" if c.get("kind") == "latency" else "answer", aims=c.get("targets") or [], at=now())
+    record_store(a, st).write_decision(d, None)
+
+
 def leave_undecided(a, st: State, c: dict, reason: str) -> None:
     """Record candidate c as undecided for `reason` (decide_rules.REASONS),
     not dropped, so it can be decided again."""
     words = decide_rules.REASON_WORDS[reason]
+    state_decision(a, st, c, "undecided", reason)
     event(a, st, c["id"], "undecided", reason=reason)
     c["last"] = "undecided"
     record_change(a, st, c)
@@ -11349,6 +11364,7 @@ def cmd_reject(a) -> int:
     oc = st.open_candidate()
     if not oc:
         raise Refused("no open candidate.", "nothing to drop")
+    state_decision(a, st, oc[1], "dropped", a.reason)
     event(a, st, oc[1]["id"], "dropped", reason=a.reason)
     oc[1]["last"] = "dropped"
     record_change(a, st, oc[1])

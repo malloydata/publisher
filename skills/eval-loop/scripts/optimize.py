@@ -447,7 +447,12 @@ def candidates(run: Run, why_gate: list[str]) -> None:
             except Stop as stop:
                 if stop.reason not in ("check_invalid", "check_unverified"):
                     raise
-                run.R("reject", "--reason", "other", "--note", str(stop))
+                # A measurement that is not valid decides nothing: the candidate is undecided, as the
+                # scheduled routine records the same case, never dropped. An error carries no evidence.
+                st = run.st()
+                record.notes(run.ns, cid, f"Undecided: {stop}")
+                record.leave_undecided(run.ns, st, next(x for x in st.cands().values() if x["id"] == cid),
+                                       "check_invalid")
                 continue
             last = decide(run, cid)
             run.say(f"{cid}: {last}")

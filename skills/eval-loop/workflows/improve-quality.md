@@ -360,8 +360,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    kept edit. A define or structure edit is checked: a sibling question
    shares a `patterns` name with a target, sits in another family, and rests
    on what the edit changed, which is a field it added or a convention of
-   the set its targets rest on (`rests_on_edit` in
-   `scripts/boxes/compare_rules.py`). The note says what the siblings asked
+   the set the edit itself attests (`--attested-by`) and one of its targets
+   rests on (`edit_touched` and `rests_on_edit` in
+   `scripts/boxes/compare_rules.py`). A convention its targets rest on that
+   the edit does not attest is not counted. The note says what the siblings asked
    at the final check showed, or "not checked for overfit" with none. A
    describe, index or curate edit gets no overfit check, and the note says
    so. A note, never a rule; it is stored with the edit, so the app says the
