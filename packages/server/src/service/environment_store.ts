@@ -229,11 +229,9 @@ export function unrecoverableEntries(
  *   carries `transient`, `attempts` and `lastError`.
  * - A package that serves, but not from the current state (`stale: true`):
  *   its latest reload failed to compile, or a recompile kept a file's last
- *   good model; a version's rebind or a manifest bind a transient error
- *   stopped for the whole window (`transient`, `attempts`, `lastError`); or
- *   its stored tables serve over an upstream a transient error left unread
- *   (`transient`, `sources`, `lastError`), until a read succeeds. One entry
- *   per package: its messages joined, `transient` when any part is.
+ *   good model; or a version's rebind or a manifest bind a transient error
+ *   stopped for the whole window (`transient`, `attempts`, `lastError`). One
+ *   entry per package: its messages joined, `transient` when any part is.
  */
 export function packageLoadProblems(
    environmentName: string,
@@ -243,7 +241,6 @@ export function packageLoadProblems(
       | "getFailedExtractFindings"
       | "getStaleCompileErrors"
       | "getExhaustedTransientFailures"
-      | "getKeptUnreadUpstreams"
    >,
 ): LoadError[] {
    const loadErrors: LoadError[] = [];
@@ -290,11 +287,6 @@ export function packageLoadProblems(
          if (part.attempts !== undefined) {
             entry.attempts = Math.max(entry.attempts ?? 0, part.attempts);
          }
-         if (part.sources !== undefined) {
-            entry.sources = [
-               ...new Set([...(entry.sources ?? []), ...part.sources]),
-            ].sort();
-         }
       }
       entry.failedAt ??= part.failedAt;
    };
@@ -322,19 +314,6 @@ export function packageLoadProblems(
          message,
          failedAt: t.failure.failedAt,
          ...transientFields(t.failure),
-      });
-   }
-   for (const kept of environment.getKeptUnreadUpstreams()) {
-      add(kept.packageName, {
-         message:
-            `${kept.versionId !== undefined ? `Version ${kept.versionId}: ` : ""}` +
-            `an upstream table of ${kept.sources.join(", ")} could not be read for a transient reason (upstream_unread), so ` +
-            `${kept.sources.length === 1 ? "it keeps" : "they keep"} serving the stored tables built before, ` +
-            `unchecked against the warehouse, until a read succeeds.`,
-         failedAt: kept.since,
-         transient: true,
-         sources: kept.sources,
-         ...(kept.lastError !== undefined ? { lastError: kept.lastError } : {}),
       });
    }
    loadErrors.push(...serving.values());

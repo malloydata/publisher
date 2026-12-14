@@ -171,7 +171,6 @@ export interface PersistedViewRefusal {
    spelling?: "materialize";
 }
 
-/** The generated build source's name for `source -> view`. */
 function persistedViewBuildName(source: string, view: string): string {
    return `${source}__${view}__view`;
 }
@@ -445,7 +444,6 @@ export function persistedViewRefusalSourceID(
 export const READS_A_GIVEN =
    "its result reads a given, so it differs per caller and a table holds one caller's result";
 
-/** The refusal of a planned persisted view whose result reads a given. */
 export function persistedViewReadsGivenRefusal(
    plan: Pick<
       PersistedViewPlan,
@@ -479,7 +477,6 @@ export function persistedQueryReadsGivenRefusal(
    };
 }
 
-/** A persisted result's generated build source's `sourceID`. */
 function resultSourceID(buildSourceName: string, declaringURL: string): string {
    return mkSourceID(buildSourceName, persistedViewCompanionHref(declaringURL));
 }
@@ -521,7 +518,6 @@ export function persistedQueryRefusalSourceID(
    );
 }
 
-/** The generated build source's name for query `q`. */
 function persistedQueryBuildName(query: string): string {
    return `${query}__query`;
 }
@@ -566,7 +562,7 @@ export function planModelPersistedQueries(
       }
       // The run target: a source declared by name in the query's own file, or
       // one written inline. A name declared in another file needs an overlay
-      // of two files to serve, which comes later.
+      // of two files to serve.
       let runTarget: { sourceID: string; sourceName: string } | undefined;
       const ref = query.def.structRef;
       if (typeof ref === "string") {
@@ -649,7 +645,6 @@ export function persistedQueryRefusalFinding(
    );
 }
 
-/** {@link resultRefusalKey} for the named query `queryName`. */
 function persistedQueryRefusalKey(
    queryName: string,
    declaringURL: string,

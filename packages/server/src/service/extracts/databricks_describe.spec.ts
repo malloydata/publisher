@@ -2,14 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The Databricks describe, driven by `DESCRIBE QUERY` answers in the shape
- * Databricks documents (`col_name`, `data_type`, `comment`, the type in
- * Spark's catalog text). The same mappings run against a live workspace in
+ * The Databricks describe's conformance table, driven by `DESCRIBE QUERY`
+ * answers in the shape Databricks documents (`col_name`, `data_type`,
+ * `comment`, the type in Spark's catalog text). The same mappings run
+ * against a live workspace in
  * tests/integration/extracts/databricks_origin.integration.spec.ts.
  */
 
 import type { Connection } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
+import {
+   bytewise,
+   describeSessionConformance,
+   type FakeOrigin,
+   typeTable,
+} from "../../test_helpers/conformance/dialect_describe";
 import { databricksCollationComparison } from "./databricks_describe";
 import { parseDatabricksType } from "./databricks_type";
 import {
@@ -21,7 +28,7 @@ import {
 function databricks(
    rows: Record<string, unknown>[] | Error,
    delayMs = 0,
-): { connection: Connection; sent: string[]; aborted: () => boolean } {
+): FakeOrigin {
    const sent: string[] = [];
    let aborted = false;
    const connection = {
@@ -37,7 +44,7 @@ function databricks(
          return { rows, totalRows: rows.length };
       },
    } as unknown as Connection;
-   return { connection, sent, aborted: () => aborted };
+   return { connection, sent: () => sent, cancelled: () => aborted };
 }
 
 const row = (col_name: string, data_type: string) => ({
@@ -48,64 +55,108 @@ const row = (col_name: string, data_type: string) => ({
 
 const target = { queryName: "q" } as const;
 
+const unmapped = (type: string, fix: string[]) => ({
+   native: type,
+   refused: {
+      message: `q.{} is ${type} on dbx; no DuckDB type holds it exactly`,
+      fix,
+   },
+});
+
+typeTable(
+   "Databricks types as an extract stores them",
+   [
+      ["tinyint", "TINYINT"],
+      ["smallint", "SMALLINT"],
+      ["int", "INTEGER"],
+      ["bigint", "BIGINT"],
+      ["float", "FLOAT"],
+      ["double", "DOUBLE"],
+      ["boolean", "BOOLEAN"],
+      ["date", "DATE"],
+      ["timestamp", "TIMESTAMP"],
+      ["timestamp_ntz", "TIMESTAMP"],
+      ["decimal(12,2)", "DECIMAL(12,2)"],
+      ["decimal(38,0)", "DECIMAL(38,0)"],
+      ["decimal", "DECIMAL(10,0)"],
+      { native: "string", stored: "VARCHAR", text: bytewise },
+      ["varchar(10)", "VARCHAR"],
+      ["array<string>", "VARCHAR[]"],
+      unmapped("binary", ["hex!string({})"]),
+      unmapped("map<string,int>", ["to_json!string({})"]),
+      unmapped("variant", ["to_json!string({})"]),
+      unmapped("geography(4326)", ["st_aswkt!string({})"]),
+      unmapped("interval day to second", ['{}::"STRING"']),
+      unmapped("void", ['{}::"STRING"']),
+      // A type it cannot read.
+      unmapped("struct<a:int", ['{}::"STRING"']),
+      {
+         native: "array<binary>",
+         refused: {
+            at: "{}[]",
+            fix: [],
+            why: "no edit can cast a member inside an array: cast it in the origin's SQL (hex!string({}))",
+         },
+      },
+      {
+         native: "string collate UTF8_LCASE",
+         refused: {
+            code: "extract-collation-unacknowledged",
+            message:
+               "q.{} compares under the collation UTF8_LCASE (case-insensitive) on dbx, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare=\"exact\" on {} to accept that",
+            fix: ["compare=exact"],
+            confirm: true,
+         },
+      },
+      {
+         // char(n) ignores trailing spaces: compare="exact" is the one fix.
+         native: "char(4)",
+         refused: {
+            code: "extract-collation-unacknowledged",
+            says: "is char(4), which ignores trailing spaces when it compares",
+            fix: ["compare=exact"],
+         },
+      },
+   ],
+   (native, column) =>
+      describeExtractColumns(
+         databricks([row(column, native)]).connection,
+         { sql: "SELECT …", columns: [{ name: column }] },
+         { target },
+      ),
+);
+
+describeSessionConformance("Databricks", {
+   // One DESCRIBE QUERY request, closed on its own line, and nothing else.
+   sends: {
+      origin: databricks([row("id", "bigint")]),
+      sql: "SELECT 1 AS `id` -- trailing",
+      statements: ["DESCRIBE QUERY SELECT 1 AS `id` -- trailing\n"],
+   },
+   // Databricks refuses the request, a second statement included.
+   driverError: {
+      origin: databricks(
+         new Error(
+            "Databricks SQL error: [PARSE_SYNTAX_ERROR] Syntax error at or near ';'",
+         ),
+      ),
+      sql: "SELECT 1; DROP TABLE t",
+      message:
+         "dbx could not describe q: Databricks SQL error: [PARSE_SYNTAX_ERROR] Syntax error at or near ';'",
+      exact: true,
+   },
+   deadlines: [
+      {
+         title: "a request that answers late",
+         origin: () => databricks([row("id", "bigint")], 200),
+         timeoutMs: 20,
+         message: /did not answer within/,
+         cancels: true,
+      },
+   ],
+});
+
 describe("the Databricks describe", () => {
-   it("sends the extract query as one DESCRIBE QUERY request, closed on its own line, and nothing else", async () => {
-      const { connection, sent } = databricks([row("id", "bigint")]);
-      await describeExtractColumns(connection, {
-         sql: "SELECT 1 AS `id` -- trailing",
-         columns: [{ name: "id" }],
-      });
-      expect(sent).toEqual(["DESCRIBE QUERY SELECT 1 AS `id` -- trailing\n"]);
-   });
-
-   it("maps each scalar type to the DuckDB type that holds it exactly", async () => {
-      const { connection } = databricks([
-         row("a", "tinyint"),
-         row("b", "smallint"),
-         row("c", "int"),
-         row("d", "bigint"),
-         row("e", "float"),
-         row("f", "double"),
-         row("g", "boolean"),
-         row("h", "date"),
-         row("i", "timestamp"),
-         row("j", "timestamp_ntz"),
-         row("k", "decimal(12,2)"),
-         row("l", "decimal(38,0)"),
-         row("m", "decimal"),
-         row("n", "string"),
-         row("o", "varchar(10)"),
-      ]);
-      const d = await describeExtractColumns(connection, {
-         sql: "SELECT …",
-         columns: [],
-      });
-      expect(d.findings).toEqual([]);
-      expect(d.notices).toEqual([]);
-      expect(
-         Object.fromEntries(d.columns.map((c) => [c.name, c.duckdbType])),
-      ).toEqual({
-         a: "TINYINT",
-         b: "SMALLINT",
-         c: "INTEGER",
-         d: "BIGINT",
-         e: "FLOAT",
-         f: "DOUBLE",
-         g: "BOOLEAN",
-         h: "DATE",
-         i: "TIMESTAMP",
-         j: "TIMESTAMP",
-         k: "DECIMAL(12,2)",
-         l: "DECIMAL(38,0)",
-         m: "DECIMAL(10,0)",
-         n: "VARCHAR",
-         o: "VARCHAR",
-      });
-      expect(d.columns.find((c) => c.name === "n")?.strings).toEqual([
-         { path: "n", comparison: { kind: "bytewise" }, acknowledged: false },
-      ]);
-   });
-
    it("maps arrays and structs member by member, and judges every text leaf", async () => {
       const { connection } = databricks([
          row("tags", "array<string>"),
@@ -137,36 +188,9 @@ describe("the Databricks describe", () => {
       ]);
    });
 
-   it('refuses a case-insensitive column until it is declared compare="exact"', async () => {
-      const { connection } = databricks([
-         row("region", "string collate UTF8_LCASE"),
-      ]);
-      const d = await describeExtractColumns(
-         connection,
-         { sql: "SELECT …", columns: [{ name: "region" }] },
-         { target },
-      );
-      expect(d.findings).toMatchObject([
-         {
-            code: "extract-collation-unacknowledged",
-            message:
-               "q.region compares under the collation UTF8_LCASE (case-insensitive) on dbx, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare=\"exact\" on region to accept that",
-            fix: [
-               {
-                  requiresConfirmation: true,
-                  edits: [
-                     {
-                        kind: "set_column_compare",
-                        column: "region",
-                        value: "exact",
-                     },
-                  ],
-               },
-            ],
-         },
-      ]);
+   it('binds a case-insensitive column once it is declared compare="exact"', async () => {
       const declared = await describeExtractColumns(
-         connection,
+         databricks([row("region", "string collate UTF8_LCASE")]).connection,
          { sql: "SELECT …", columns: [{ name: "region" }] },
          { target, exactCompare: ["region"] },
       );
@@ -192,141 +216,6 @@ describe("the Databricks describe", () => {
             path: "name",
          },
       ]);
-   });
-
-   it('refuses char(n), which ignores trailing spaces, with compare="exact" as the one fix', async () => {
-      const { connection } = databricks([row("code", "char(4)")]);
-      const d = await describeExtractColumns(
-         connection,
-         { sql: "SELECT …", columns: [{ name: "code" }] },
-         { target },
-      );
-      expect(d.findings).toHaveLength(1);
-      expect(d.findings[0]).toMatchObject({
-         code: "extract-collation-unacknowledged",
-         fix: [{ edits: [{ kind: "set_column_compare", column: "code" }] }],
-      });
-      expect(d.findings[0].fix[0].edits).toHaveLength(1);
-      expect(d.findings[0].message).toContain(
-         "is char(4), which ignores trailing spaces when it compares",
-      );
-   });
-
-   it("refuses each type no DuckDB type holds, with the expression that maps it", async () => {
-      const { connection } = databricks([
-         row("b", "binary"),
-         row("m", "map<string,int>"),
-         row("v", "variant"),
-         row("g", "geography(4326)"),
-         row("i", "interval day to second"),
-         row("n", "void"),
-      ]);
-      const d = await describeExtractColumns(
-         connection,
-         {
-            sql: "SELECT …",
-            columns: ["b", "m", "v", "g", "i", "n"].map((name) => ({ name })),
-         },
-         { target },
-      );
-      expect(d.columns.every((c) => c.duckdbType === undefined)).toBe(true);
-      expect(
-         d.findings.map((f) => [
-            f.message,
-            f.fix[0]?.edits[0] && "expression" in f.fix[0].edits[0]
-               ? f.fix[0].edits[0].expression
-               : undefined,
-         ]),
-      ).toEqual([
-         [
-            "q.b is binary on dbx; no DuckDB type holds it exactly",
-            "hex!string(b)",
-         ],
-         [
-            "q.m is map<string,int> on dbx; no DuckDB type holds it exactly",
-            "to_json!string(m)",
-         ],
-         [
-            "q.v is variant on dbx; no DuckDB type holds it exactly",
-            "to_json!string(v)",
-         ],
-         [
-            "q.g is geography(4326) on dbx; no DuckDB type holds it exactly",
-            "st_aswkt!string(g)",
-         ],
-         [
-            "q.i is interval day to second on dbx; no DuckDB type holds it exactly",
-            'i::"STRING"',
-         ],
-         ["q.n is void on dbx; no DuckDB type holds it exactly", 'n::"STRING"'],
-      ]);
-   });
-
-   it("refuses an unmapped member under an array with no edit, and the advice in its why", async () => {
-      const { connection } = databricks([row("blobs", "array<binary>")]);
-      const d = await describeExtractColumns(
-         connection,
-         { sql: "SELECT …", columns: [{ name: "blobs" }] },
-         { target },
-      );
-      expect(d.findings).toMatchObject([
-         {
-            code: "extract-type-unmapped",
-            location: { column: "blobs[]" },
-            fix: [],
-         },
-      ]);
-      expect(d.findings[0].why).toContain(
-         "no edit can cast a member inside an array: cast it in the origin's SQL (hex!string({}))",
-      );
-   });
-
-   it("refuses a type it cannot read as unmapped, with a cast to STRING", async () => {
-      const { connection } = databricks([row("x", "struct<a:int")]);
-      const d = await describeExtractColumns(
-         connection,
-         { sql: "SELECT …", columns: [{ name: "x" }] },
-         { target },
-      );
-      expect(d.findings).toMatchObject([
-         {
-            code: "extract-type-unmapped",
-            message:
-               "q.x is struct<a:int on dbx; no DuckDB type holds it exactly",
-         },
-      ]);
-   });
-
-   it("is an unreachable origin when Databricks refuses the request, a second statement included", async () => {
-      const { connection } = databricks(
-         new Error(
-            "Databricks SQL error: [PARSE_SYNTAX_ERROR] Syntax error at or near ';'",
-         ),
-      );
-      const d = await describeExtractColumns(
-         connection,
-         { sql: "SELECT 1; DROP TABLE t", columns: [] },
-         { target },
-      );
-      expect(d.findings).toMatchObject([
-         {
-            code: "extract-origin-unreachable",
-            message:
-               "dbx could not describe q: Databricks SQL error: [PARSE_SYNTAX_ERROR] Syntax error at or near ';'",
-         },
-      ]);
-   });
-
-   it("cancels the request at the describe's deadline", async () => {
-      const { connection, aborted } = databricks([row("id", "bigint")], 200);
-      const d = await describeExtractColumns(
-         connection,
-         { sql: "SELECT 1", columns: [] },
-         { target, timeoutMs: 20 },
-      );
-      expect(d.findings[0]?.code).toBe("extract-origin-unreachable");
-      expect(d.findings[0]?.message).toContain("did not answer within");
-      expect(aborted()).toBe(true);
    });
 
    it("lets a proxy relay exactly the expressions its fixes write", () => {

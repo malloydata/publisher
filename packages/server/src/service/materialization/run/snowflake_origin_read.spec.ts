@@ -18,6 +18,7 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { originReadConformance } from "../../../test_helpers/conformance/dialect_origin_read";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import type { PlannedExtract } from "../domain/extract_generation";
@@ -25,7 +26,6 @@ import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
 import { type ExtractBuildContext } from "./extract_build";
 import { buildExtracts } from "../../../test_helpers/extract_builds";
-import { originReadFor } from "./extract_origin_read";
 import type { BuildSessionDeps } from "./materialization_build_session";
 import { snowflakeOriginRead } from "./snowflake_origin_read";
 
@@ -75,6 +75,59 @@ const DESCRIBED = [
    column("big", "NUMBER(38,0)", "BIGINT"),
 ];
 
+originReadConformance("snowflake", {
+   planned: planned(),
+   described: DESCRIBED,
+   read: snowflakeOriginRead,
+   describedAtBuild: true,
+   checks: [
+      "__publisher_sub_us_0",
+      "__publisher_sub_us_1",
+      "__publisher_range_1",
+      "__publisher_bigint_3",
+   ],
+   witnesses: {
+      __publisher_sub_us_0: "__publisher_sub_us_value_0",
+      __publisher_sub_us_1: "__publisher_sub_us_value_1",
+      __publisher_range_1: "__publisher_range_value_1",
+      __publisher_bigint_3: "__publisher_bigint_value_3",
+   },
+   flagged: [
+      {
+         // A digit past the microsecond, with a cast of its kind, or an
+         // instant outside years 1 to 9999.
+         row: {
+            __publisher_sub_us_0: 0,
+            __publisher_sub_us_value_0:
+               "TIMESTAMP_LTZ(9)[SB16] 2026-01-01 00:00:00.000000001 +00:00",
+            __publisher_sub_us_1: 1,
+            __publisher_sub_us_value_1: null,
+            __publisher_range_1: 0,
+            __publisher_range_value_1:
+               "TIMESTAMP_TZ(9)[SB16] 9999-12-31 23:00:00.000000000 -05:00",
+         },
+         findings: [
+            {
+               column: "created_at",
+               message:
+                  "events_extract.created_at holds 2026-01-01 00:00:00.000000001 +00:00 on sf, a TIMESTAMP_LTZ(9) with a digit past the microsecond; the extract stores timestamps to the microsecond",
+               why: "an extract must hold every value exactly, and its timestamps hold microseconds",
+               cast: {
+                  expression: 'created_at::"TIMESTAMP_LTZ(6)"',
+                  note: "truncates to the microsecond at the origin",
+               },
+            },
+            {
+               column: "seen_at",
+               message:
+                  "events_extract.seen_at holds 9999-12-31 23:00:00.000000000 -05:00 on sf, a TIMESTAMP_TZ(9) whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999",
+               why: "an extract must hold every value exactly, and its timestamps hold years 1 to 9999",
+            },
+         ],
+      },
+   ],
+});
+
 describe("the Snowflake read's SQL", () => {
    const read = snowflakeOriginRead(planned(), DESCRIBED);
    const sql = read.wrap(planned().sql);
@@ -90,19 +143,7 @@ describe("the Snowflake read's SQL", () => {
       expect(sql).not.toContain("EPOCH_MICROSECOND");
    });
 
-   it("adds an integer check and a witness per timestamp, and a range check for a TZ", () => {
-      expect(read.checks).toEqual([
-         "__publisher_sub_us_0",
-         "__publisher_sub_us_1",
-         "__publisher_range_1",
-         "__publisher_bigint_3",
-      ]);
-      expect(read.witnesses).toEqual({
-         __publisher_sub_us_0: "__publisher_sub_us_value_0",
-         __publisher_sub_us_1: "__publisher_sub_us_value_1",
-         __publisher_range_1: "__publisher_range_value_1",
-         __publisher_bigint_3: "__publisher_bigint_value_3",
-      });
+   it("writes an integer check and a witness per timestamp, a range check for a TZ, and a range check for a wide integer", () => {
       // An integer of more than 18 digits, stored as BIGINT: its range.
       expect(sql).toContain(
          `IFF((q."big" < -9223372036854775808 OR q."big" > 9223372036854775807), 0, 1) AS "__publisher_bigint_3", ` +
@@ -125,15 +166,6 @@ describe("the Snowflake read's SQL", () => {
    it("wraps a delta's bounded SQL as it wraps the plan's, so the bound compares the origin's timestamp", () => {
       const bounded = `SELECT * FROM (${planned().sql}) d WHERE d."created_at" > X`;
       expect(read.wrap(bounded)).toBe(sql.replace(planned().sql, bounded));
-   });
-
-   it("is production's read for snowflake, and refused without the columns described at build", () => {
-      expect(
-         originReadFor("snowflake", planned(), undefined, DESCRIBED).checks,
-      ).toHaveLength(4);
-      expect(() => originReadFor("snowflake", planned())).toThrow(
-         "its origin sf is described at build, which this run cannot",
-      );
    });
 
    it("casts every column to its described type, passing every other column through", async () => {
@@ -235,58 +267,6 @@ describe("the Snowflake read's SQL", () => {
       } finally {
          await session.close();
       }
-   });
-
-   it("reads a flagged check's witness into extract-precision-lost: a digit past the microsecond, with a cast of its kind, or an instant outside years 1 to 9999", () => {
-      const findings = read.findings({
-         __publisher_sub_us_0: 0,
-         __publisher_sub_us_value_0:
-            "TIMESTAMP_LTZ(9)[SB16] 2026-01-01 00:00:00.000000001 +00:00",
-         __publisher_sub_us_1: 1,
-         __publisher_sub_us_value_1: null,
-         __publisher_range_1: 0,
-         __publisher_range_value_1:
-            "TIMESTAMP_TZ(9)[SB16] 9999-12-31 23:00:00.000000000 -05:00",
-      });
-      const location = (c: string) => ({
-         file: "a.malloy",
-         line: 3,
-         queryName: "events_extract",
-         column: c,
-      });
-      expect(findings).toEqual([
-         {
-            code: "extract-precision-lost",
-            severity: "error",
-            location: location("created_at"),
-            message:
-               "events_extract.created_at holds 2026-01-01 00:00:00.000000001 +00:00 on sf, a TIMESTAMP_LTZ(9) with a digit past the microsecond; the extract stores timestamps to the microsecond",
-            why: "an extract must hold every value exactly, and its timestamps hold microseconds",
-            fix: [
-               {
-                  requiresConfirmation: true,
-                  note: "truncates to the microsecond at the origin",
-                  edits: [
-                     {
-                        kind: "set_query_column",
-                        queryName: "events_extract",
-                        column: "created_at",
-                        expression: 'created_at::"TIMESTAMP_LTZ(6)"',
-                     },
-                  ],
-               },
-            ],
-         },
-         {
-            code: "extract-precision-lost",
-            severity: "error",
-            location: location("seen_at"),
-            message:
-               "events_extract.seen_at holds 9999-12-31 23:00:00.000000000 -05:00 on sf, a TIMESTAMP_TZ(9) whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999",
-            why: "an extract must hold every value exactly, and its timestamps hold years 1 to 9999",
-            fix: [],
-         },
-      ]);
    });
 });
 

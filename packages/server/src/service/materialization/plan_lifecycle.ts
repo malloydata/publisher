@@ -114,14 +114,6 @@ interface PlanRecord {
    asOfBuild: Readonly<Record<string, AsOfBuildSource>>;
    /** See PackagePlan.upstreamSchemas. */
    upstreamSchemas: UpstreamSchemaReadings;
-   /** Addresses not served while this record serves (see withdraw). */
-   withdrawn: ReadonlySet<string>;
-   /**
-    * The addresses in `withdrawn` taken out because a read of an upstream
-    * they are built from failed, so whether it changed is not known (see
-    * withdraw).
-    */
-   withdrawnUnread: ReadonlySet<string>;
    /** See PackagePlan.missingContainers. */
    missingContainers: Readonly<Record<string, TargetContainer>>;
    /** See PackagePlan.connectionDigests: the connections the plan resolved. */
@@ -155,8 +147,6 @@ const EMPTY_RECORD: PlanRecord = {
    buildConnectionNames: new Set(),
    asOfBuild: {},
    upstreamSchemas: {},
-   withdrawn: new Set(),
-   withdrawnUnread: new Set(),
    missingContainers: {},
    connectionDigests: {},
    rollupBases: {},
@@ -209,10 +199,6 @@ export class PlanLifecycle {
    private refreshFailedTransiently = false;
    /** Why the last derivation failed; undefined after one that succeeded. */
    private lastFailure: string | undefined;
-   /** Addresses every derived record starts withdrawn (see {@link holdWithdrawn}). */
-   private heldWithdrawn: ReadonlySet<string> = new Set();
-   /** The held addresses withdrawn as unread (see {@link holdWithdrawn}). */
-   private heldWithdrawnUnread: ReadonlySet<string> = new Set();
    /**
     * Set when a connection edit makes the plan stale, and resolved once a
     * re-derivation started after the latest edit has finished.
@@ -441,98 +427,6 @@ export class PlanLifecycle {
       this.patch({ databaseSourceEligibility });
    }
 
-   /**
-    * Record the stored tables of `sourceIDs` (the addresses they are at) as
-    * built from an upstream that changed since, while this record keeps
-    * serving. For a failed reload whose refetch found these sources'
-    * upstream columns changed (`Package.withdrawChangedUpstreams`); the next
-    * derivation replaces the record, unless {@link holdWithdrawn} carries
-    * them into it. Since 0.25.0 serving does not read the record: a stored
-    * table keeps serving within its freshness bound whatever its upstream
-    * did (docs/inputs.md, §5). It names the tables in the package's
-    * warnings, and drives the background read of an unread upstream.
-    *
-    * `unread` are the sources whose upstream that refetch could not read,
-    * so whether it changed is not known: withdrawn too, and recorded as
-    * unread ({@link withdrawnUnread}). They REPLACE the unread set the
-    * record held, so a later refetch that reads an upstream and finds it
-    * unchanged returns its tables to serving; an address withdrawn as
-    * changed stays withdrawn as changed, and a source in both is withdrawn
-    * as changed.
-    */
-   withdraw(
-      sourceIDs: readonly string[],
-      unread: readonly string[] = [],
-   ): void {
-      const record = this.state.serving;
-      if (!record) return;
-      if (
-         sourceIDs.length === 0 &&
-         unread.length === 0 &&
-         record.withdrawnUnread.size === 0
-      ) {
-         return;
-      }
-      const addresses = (ids: readonly string[]) =>
-         ids.flatMap((id) => {
-            const address = record.plan?.sources[id]?.sourceEntityId;
-            return address ? [address] : [];
-         });
-      // Withdrawn as changed, before or now: stays so, whatever is unread.
-      const changed = new Set([
-         ...[...record.withdrawn].filter((a) => !record.withdrawnUnread.has(a)),
-         ...addresses(sourceIDs),
-      ]);
-      const withdrawnUnread = new Set(
-         addresses(unread).filter((a) => !changed.has(a)),
-      );
-      const withdrawn = new Set([...changed, ...withdrawnUnread]);
-      const serving: PlanRecord = { ...record, withdrawn, withdrawnUnread };
-      this.state = {
-         ...this.state,
-         serving,
-         ...(this.state.current === record ? { current: serving } : {}),
-         ...(this.state.lastGood === record ? { lastGood: serving } : {}),
-      };
-   }
-
-   /** The addresses {@link withdraw} took out of serving. */
-   get withdrawn(): ReadonlySet<string> {
-      return this.serving().withdrawn;
-   }
-
-   /**
-    * The addresses in {@link withdrawn} taken out because their upstream
-    * could not be read, so whether it changed is not known.
-    */
-   get withdrawnUnread(): ReadonlySet<string> {
-      return this.serving().withdrawnUnread;
-   }
-
-   /** Whether {@link holdWithdrawn} holds anything now. */
-   get holdingWithdrawn(): boolean {
-      return this.heldWithdrawn.size > 0;
-   }
-
-   /**
-    * Carry the addresses withdrawn now into every record derived from here
-    * on (`hold` true), or stop carrying them (`hold` false). A package that
-    * serves a model kept over an upstream table that changed
-    * (`Package.keepLastGoodModels`) holds them, so a derivation in the
-    * meantime (a connection edit, a rebind's incompatibility) cannot hand
-    * the stored tables built from that upstream back to serving while it is
-    * still changed (or, for one withdrawn as unread, still not known to be
-    * unchanged). Released only once nothing it protects remains: every
-    * file compiles again and a read of the upstream succeeds
-    * (`Package.reloadAllModels`).
-    */
-   holdWithdrawn(hold: boolean): void {
-      this.heldWithdrawn = hold ? new Set(this.withdrawn) : new Set();
-      this.heldWithdrawnUnread = hold
-         ? new Set(this.withdrawnUnread)
-         : new Set();
-   }
-
    /** The plan bindings are matched against: the current one, else the last good one. */
    servingPlan(): BuildPlan | null {
       return this.state.serving?.plan ?? null;
@@ -636,8 +530,6 @@ export class PlanLifecycle {
          buildConnectionNames: new Set(outcome.buildConnectionNames),
          asOfBuild: outcome.asOfBuild ?? {},
          upstreamSchemas: outcome.upstreamSchemas ?? {},
-         withdrawn: new Set(this.heldWithdrawn),
-         withdrawnUnread: new Set(this.heldWithdrawnUnread),
          missingContainers: outcome.missingContainers ?? {},
          connectionDigests: outcome.connectionDigests,
          rollupBases: rollupBasesOf(outcome.tables),

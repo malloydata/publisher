@@ -88,7 +88,7 @@ export async function readUpstreamSchemas(args: {
    /**
     * False reads a table whose read still fails as failed even when
     * an earlier reading of it is known, for a caller that must tell a table
-    * it read from one it could not (`Package.withdrawChangedUpstreams`).
+    * it read from one it could not (the binding check's read).
     * Default true: the last reading stands in, so no address moves.
     */
    keepLastOnFailure?: boolean;

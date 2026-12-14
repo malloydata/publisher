@@ -8,8 +8,8 @@
 // agent did: which tools it called, what it searched for, which Malloy it ran, and how each call ended. They open it
 // after a session, or while one is running, and read the newest calls first.
 // Pages: Calls (every call, newest first: the page that leads), Summary (calls by tool, queries by source, the slowest
-// calls), About. A page for each call, reached by clicking it anywhere it appears: what it asked for, in readable form,
-// and the queries it ran (the rows of `queries` that share its span_id).
+// calls), About. A page for each call, reached by clicking it anywhere it appears: what it asked for, as the JSON request
+// and in readable form, and the queries it ran (the rows of `queries` that share its span_id).
 // The environment is read-only: the app only reads, through views logs.malloy names.
 import { dataApp, rank, share, dataTable, pageHead, aboutPage, blocks, block, h, store, S, F } from './kit/kit.js'
 
@@ -105,6 +105,22 @@ function executeQueryArgs(a) {
 /** Any other tool: each argument with its value. */
 const otherArgs = (a) => (Object.keys(a).length ? [section('What it sent', facts(Object.entries(a).map(([k, v]) => [k, asText(v)])))] : [section('What it sent', h('p', { text: 'No arguments.' }))])
 
+/** The request as the agent sent it: the stored arguments as formatted JSON, the same text the block's (i) shows in
+ *  its rows. Null when there are none, or when they are not JSON, which argumentsView already shows as stored. A long
+ *  request starts folded, so the readable sections under it stay in reach. */
+const REQUEST_OPEN_LINES = 60
+function requestView(row) {
+  const a = parseArgs(row.arguments)
+  if (!a) return null
+  const json = JSON.stringify(a, null, 2)
+  const lines = json.split('\n').length
+  const note = json.includes('"?"') ? h('p', { class: 'muted', text: 'Given and filter values are stored as ?, so they show as ? here.' }) : null
+  const body = lines > REQUEST_OPEN_LINES
+    ? h('details', { class: 'request' }, h('summary', { text: `Show all ${F.format('number', lines)} lines` }), code(json))
+    : code(json)
+  return section('The request, as sent', note, body)
+}
+
 function argumentsView(row) {
   if (row.arguments === null || row.arguments === undefined) {
     return [section('What it sent', h('p', { text: 'Not kept: this server stores tool calls without their arguments (PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED is off).' }))]
@@ -134,7 +150,7 @@ function callHead() {
 function theCall() {
   return block({
     key: 'call', kicker: 'What the agent asked for', span: 12, reserve: 320, period: false, allowEmpty: true,
-    what: 'One MCP tool call as it was stored: when, which tool, who called, how long it took, how it ended, and what it sent. Given and filter values are stored as ?.',
+    what: 'One MCP tool call as it was stored: when, which tool, who called, how long it took, how it ended, and what it sent, first as the JSON request and then in readable form. Given and filter values are stored as ?.',
     queries: (s) => [callQuery(s.id)],
     draw: ([[row]], body) => {
       if (!row) {
@@ -151,7 +167,7 @@ function theCall() {
           ['Answer length', row.result_chars === null || row.result_chars === undefined ? null : `${F.format('number', row.result_chars)} characters`],
           ['Client tool-use id', row.client_tool_use_id],
         ]),
-        h('div', { class: 'args' }, ...argumentsView(row)),
+        h('div', { class: 'args' }, requestView(row), ...argumentsView(row)),
       )
     },
     headline: ([[row]]) => !row ? null : [{ b: String(row.tool) }, hasCaller(row.caller) ? ` by ${row.caller}` : '', `, ${when(row.recorded_at)}: `, row.outcome === 'ok' ? 'answered ok' : { b: `ended ${outcomeWords(row.outcome)}` }, ` in ${ms(row.duration_ms)}.`],

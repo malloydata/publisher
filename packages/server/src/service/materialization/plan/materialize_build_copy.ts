@@ -41,10 +41,6 @@ import { leftOutWindowTerms } from "./rolling_window";
 import { pairRerootBase, pairRerootJoins } from "../text/pair_reroot";
 import { dropJoinDefinition } from "../text/inlined_join_text";
 
-/**
- * Ends the name of a build copy: the author's file with one materialized
- * source's given-reading `where:` terms taken out.
- */
 const MATERIALIZE_BUILD_COPY_SUFFIX = ".materialize-build.malloy";
 
 /**
@@ -109,7 +105,6 @@ export interface JoinedCopySide {
 interface CopyOptions {
    /** Lift the plan's access modifiers (see {@link buildCopyText}). */
    liftAccess?: boolean;
-   /** The joined stored sides to re-root on their build sources. */
    joined?: readonly JoinedCopySide[];
 }
 
@@ -275,15 +270,9 @@ const ACCESS_NOT_LIFTED =
    "modifiers for the build";
 
 /**
- * The edits {@link buildCopyText} makes to `text`: the plan's given-reading
- * terms and its current-time terms that hold an upper bound (Rolling
- * windows), its own or inherited, replaced by `true`; with `parent`, the parent's declaration
- * re-rooted on its build source; and with `liftAccess`, the plan's own
- * declaration's access modifiers lifted and the declaration wrapped in
- * `include { public: * }`, with the flag `include` needs as the copy's
- * first line. The lift edits only the plan's own declaration, so a chained
- * extension's build sees its hidden fields lifted over its parent's re-root
- * exactly as over the raw chain.
+ * The edits {@link buildCopyText} makes to `text`. The lift edits only the
+ * plan's own declaration, so a chained extension's build sees its hidden
+ * fields lifted over its parent's re-root exactly as over the raw chain.
  */
 function copyEdits(
    text: string,
@@ -408,7 +397,7 @@ function parentRerootEdit(
    const declaration = applyEdits(text.slice(from, to), leftOut);
    if (declaration === undefined) return undefined;
    // A pair parent is re-rooted on its join put back, so the extension
-   // reads one row per parent (case 3), as a view over it does.
+   // reads one row per parent, as a view over it does.
    const pair = parent.pair !== undefined || parent.pairBlocks !== undefined;
    const pairBase = pair ? pairRerootBase(parent) : undefined;
    if (pair && pairBase === undefined) return undefined;
@@ -446,7 +435,6 @@ const JOINED_NOT_REROOTED =
    "a joined stored source's declaration could not be re-rooted on its " +
    "build source";
 
-/** Ends the name of a parent's file re-rooted for another file's build copy. */
 const CHAIN_COPY_SUFFIX = ".materialize-chain.malloy";
 
 /**
