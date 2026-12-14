@@ -7,8 +7,6 @@
  * when it is next due, and why its last refresh was skipped. Reported on
  * every serve verdict and materialization summary item of a planned table.
  *
- * Every field name here is a placeholder: (name pending: Kyle).
- *
  * The window is the plan entry's resolved `freshness.window`.
  * `freshnessOrigin` reads `package` when that window is the package
  * default's, and `table` otherwise.

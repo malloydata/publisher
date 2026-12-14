@@ -123,7 +123,7 @@ describe("a package's materialization summary", () => {
       expect(after?.counts.failed).toBe(1);
    });
 
-   it("reports each table's freshness window, origin and last skip reason (names pending: Kyle)", async () => {
+   it("reports each table's freshness window, origin and last skip reason", async () => {
       loaded = await loadTempPackage(
          {
             "orders.malloy": `##! experimental.persistence

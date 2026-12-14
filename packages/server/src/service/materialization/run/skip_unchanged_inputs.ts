@@ -26,7 +26,7 @@ import type { BuildInstruction, ManifestEntry } from "../domain/types";
 /**
  * Why a due table's refresh was skipped. `inputs_unchanged`: it is built
  * only from the package's stored tables, and none has new data since its
- * build. Reported as a table's `lastSkipReason` (name pending: Kyle).
+ * build. Reported as a table's `lastSkipReason`.
  */
 export type SkipReason = "inputs_unchanged";
 

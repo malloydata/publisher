@@ -4,7 +4,7 @@
 /**
  * What status reports of each stored table's freshness (freshness design
  * v1): its window and origin, its state, when it is next due, and why its
- * last refresh was skipped. Field names pending Kyle.
+ * last refresh was skipped.
  */
 
 import { describe, expect, it } from "bun:test";
