@@ -175,11 +175,12 @@ how you follow it.
 
 ### The curate edit: publish only what people should query
 
-Make it when `R show` names the package's finding, "copies of a published
-source". The package publishes a source built on another published source (a
-report's or a data app's `source: tiles is orders extend { ... }`), so search
-returns its copy of every field of `orders`. One edit moves every question on
-that finding, so it comes before an edit for one question. The edit is an
+Make it when `R show` names a search finding "only on a copy that gives
+another answer". The package publishes a source built on another published
+source (a report's or a data app's `source: tiles is orders extend { ... }`),
+search returns its copy of a field of `orders`, and the same query gives
+another value there. A copy that gives the same value is no finding: it is
+another way to answer the question. The edit is an
 `index.malloy` at the package root. That file is the package's published
 surface: it imports the model files and exports the sources people should
 query. `examples/feederwatch/index.malloy` is the worked example, with a
@@ -193,12 +194,11 @@ import "feederwatch.malloy"
 export { observations, checklists, species, sites }
 ```
 
-A package that already has an `index.malloy` gets no such finding, and none
-asks you to add the file. It may still export a source built on another one
-it exports, as this one does: `checklists` is a query over `observations`,
-published on purpose for questions about whole checklists. `R show` says so
-in one line. Leave it, unless people should not query that source: then the
-edit takes it out of the `export`.
+A package that already has an `index.malloy` may still export a source built
+on another one it exports, as this one does: `checklists` is a query over
+`observations`, published on purpose for questions about whole checklists.
+Leave it, unless people should not query that source: then the edit takes it
+out of the `export`.
 
 What it can break is in Publisher's `docs/discovery-and-access.md`. A
 report's own source built on a published one still works. A plain model

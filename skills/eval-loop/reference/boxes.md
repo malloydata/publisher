@@ -13,7 +13,7 @@ a full one. Pin, Compare, Decide and the record are the same for all four.
 
 | Instrument | Loop | Measure | Score | Keep rule | Reuses |
 | --- | --- | --- | --- | --- | --- |
-| search check | quality, quick | one `get_context` per item (`measure_search.py`) | a route's needs found, by rule (`score_search.py`) | `decide.SEARCH_RULE` | `retrieval_replay.py`'s request |
+| search check | quality, quick | each stored try's `get_context` calls, sent again as they were (`measure_search.py`) | how each try got the fields of one route, by rule (`score_search.py`) | `decide.SEARCH_RULE` | `retrieval_replay.py`'s request |
 | answer run | quality, full | reads a run `run_baseline.py` finished (`measure_answer.py`) | the judge's saved replies (`score_answer.py`) | `decide.answer_rule()`, accept.py's | `run_baseline`'s rebuild and judge code, `accept.py`'s rule |
 | simulation | latency, quick | none: reads the base replay's Measurement | `simulate.score` over a Candidate's tables (`score_simulation.py`) | `decide.simulation_rule()` | `simulate.py`'s forecast |
 | replay | latency, full | times each query (`measure_replay.py`) | each answer against the base's rows (`score_replay.py`) | `decide.replay_rule()`, `confirm_outcome`'s | `query_replay.py`'s timing and answer check |
@@ -85,7 +85,7 @@ back by id.
   workload's items and goldens versions as Score read them, and each verdict
   carries its item's two hashes. A Scorecard with no Measurement of its own (the
   simulation's) names the Candidate it scores in `candidate_id`.
-- **Finding**: items that miss or are shaky on one needed field for one
+- **Finding**: items whose first search fell short on one needed field for one
   cause, with eval-diagnose's code and owner, what each search returned
   instead, and what the record can tell about the field.
 - **Candidate**: one change to the model: its diff, the items it aims at,
@@ -120,43 +120,48 @@ The table is in `reference/roles.md`, with what each agent role reads.
 
 ## The search check, the first instrument
 
-Measure sends one `get_context` per item, as `retrieval_replay.py` does: the
-request, the call and its event were moved into `boxes/measure_search.py`,
-and that script now calls them there. It refuses an item that carries a golden.
+One measure of search is read by the search check and by the answer run alike
+(`score_rules.search_ladder`; `reference/framework.md`, "What search did for one try"). `get_context` returns
+sources, each with the fields that matched, and a query reads one source. So a try has what it needs when
+one source holds every field of one route.
 
-Score reads each item's routes for the Subject's model version (`pin.routes_for`) and gives it a status
-(`score_rules.route_search`): `ready` (every need of one route returned on that route's source, and every
-target's first hit one of them), `shaky` (the same, but a first hit was not), `copy` (found on a copy:
-see below), `nothing_to_find` (the routes say the model lacks a definition the question rests on), `miss`
-(a need of every route did not come back), or `undecided` (the request failed, or this model version has
-no routes: the golden agent writes them). The same name on another source, or a name only in a
-description, is not found. One exception: a published source built on the route's source (`overview is
-order_items extend {...}`). Golden runs each route's query on each such source and keeps what it gives (a
-route's `copies`, `golden_routes.py copies`; the states are `golden_rules.COPY_STATES`). The query goes
-through the file the package publishes: its `index.malloy` when it has one. A need that came back only on a
-copy that gives the golden's value is found on a copy; on a copy that gives another value it is a miss and
-a hazard; on a source the route's query does not run on it is a plain miss; on a copy the server could not
-be asked about, the question is undecided, never a miss. An undecided item still
-counts in `items`. `recall_exact` is the share of the closest route's needs returned.
+Measure sends each stored try's calls again, each as it was sent: a search under its own scope, a listing
+as a listing (`chain.searched_workload`, `boxes/measure_search.py`). Nothing is merged. It refuses an item
+that carries a golden. An item no run searched for keeps the set's own `searchTargets`, as one try of one call.
 
-The keep rule is `decide.SEARCH_RULE`, written as data: every item is judged on
-both sides or neither (else the decision is undecided); no aimed item got
-worse and at least one improved, as Compare moved them (with none named,
-exact recall rises); no found item stops being found; and exact
-recall does not fall. Found is `ready`, `shaky` or `copy`, and every other status is not found
-(`score_rules.SEARCH_FOUND`, `SEARCH_NOT_FOUND`). So a found item that has nothing to find with the
-edit is lost, like one that is missed. A status of `nothing_to_find` comes only from the routes
-written for that model version, so the decision says that the edited model lost a definition. An item
-that is missed on one side and has nothing to find on the other is neither better nor worse. An aimed
-item that stays the same, because it needs a
-second field the candidate did not address, does not block a real gain.
+Score reads each try against the item's routes for the Subject's model version (`pin.routes_for`), and says
+how the try got its fields: `first_search`, `later_search` (a later search, or the searches together),
+`listing` (only a listing or an enumeration returned a field), or `never`. A question whose routes name
+something lacking has `no_route`, with what it lacks: a definition (a gap in the model) or data. A try that
+cannot be read is `undecided`: a request failed, a response was not recorded, there are no routes for this
+model version, or a field came back only on a source where the route's query could not be run. An item's
+status is the lowest rung of its tries, and its score the mean height of them. Each try keeps the source
+that held everything and its rank among the sources that call returned, the fields still missing, and how
+the searches were ranked. An undecided item still counts in `items`.
+
+A route is a source and the fields read on it, and a question has several (`golden_routes.py`): the golden
+agent's, each published source built on a route's source where the route's query gives the golden's value
+(a copy is just another route), and the source and fields a right answer's final query read, once a script
+found the golden's value in that query's rows. The same name on another source, or a name only in a
+description, is not the field.
+
+The number is said in one sentence, in questions, per stored try (`score_rules.search_sentence`). The
+answer run's Score reads the same measure off the calls its own agent made (`score_search.reading`), so on
+one model the check's try and the answer run's own reading agree.
+
+The keep rule is `decide.SEARCH_RULE`, written as data, version 3: every item is judged on both sides or
+neither (else the decision is undecided); no aimed item moved down the ladder and at least one moved up
+(with none named, the `ladder` total rises); and no item moved down. An item moved when its status did, or
+its score on the same status. An item with no route on one side and `never` on the other is neither better
+nor worse: what there is to find changed with the model. Compare refuses two Scorecards whose searches were
+ranked differently (lexical against embeddings).
 
 The same Measure and Score also run on an answer candidate's edit before its
 answer run is paid for, when the edit changed the model's fields (`R
 measure`), or when the conductor asks (`R measure --search` once the search
 phase is over). That check is stored under the candidate's id with no
 Comparison and no Decision. Propose's rule reads it: each stored try's
-searches must return every field of a route written for the edit, or a
+calls must return every field of a route written for the edit, or a
 description that comes back must name it (`propose_rules.unreached`).
 
 ```
@@ -183,21 +188,19 @@ finding and never names it, its searches or what came back.
 ## The search loop
 
 `boxes/diagnose_search.py` reads a Scorecard and its stored Measurement, and
-makes no call. For each `miss` or `shaky` item it names each cause in Score's
-words, one cause per needed field, and groups the items that share a needed
-field and a cause into one Finding:
+makes no call. A Finding is about a first search that fell short. For each try that needed a later search
+or a listing, or never got its fields, it names the cause of each field the first search lacked, and groups
+the items that share a field and a cause into one Finding:
 
 | Cause | Code | Owner |
 | --- | --- | --- |
 | not returned | NOT-RETURNED | model |
-| never asked (the workload sends no search of its kind) | NEVER-ASKED | agent-skill when the searches are an answer run's; dataset when the set's |
+| never asked (the first search sent no target of its kind) | NEVER-ASKED | agent-skill when the searches are an answer run's; dataset when the set's |
 | only under a sibling source | SCOPE | model |
 | only on a copy that gives another answer | SCOPE | model |
-| copies of a published source (one Finding for the package, listed first: its fix is one curate edit that adds an `index.malloy`, so a package that has one gets none, and `R show` says what is true of it in a line) | REACHABLE-WRONG-ROUTE | model |
-| first hit not needed (the field came back, with no other cause) | LOW-RANK | model |
 
-Per item it gives the searches that could return the field, the first three
-hits of each, and the same field on another source. About the field itself:
+Per item it gives the searches of the first call that could return the field, the first three
+hits of each, the same field on another source, and how the try got the field in the end. About the field itself:
 whether it is published, known only as yes (some search in the Measurement
 returned it); and from the fields Pin stored for the Subject, whether it has
 its own `#(doc)` and whether it is tagged `#(index)`. A doc it inherits from
@@ -208,8 +211,9 @@ before Pin kept the fields says "unknown".
 `boxes/search_loop.py` is the loop's accounting, as the owner decided it:
 
 - up to 10 candidates tried, stopping early at three dropped in a row;
-- `ready`, `shaky` or `copy` is found;
-- the bar: the found share of working items (not held out) rose by at
+- an item is found when the first search of every stored try found it
+  (`score_rules.SEARCH_FOUND`);
+- the bar: the found share of the working items that have a route rose by at
   least 5 points and 2 items, with none lost. It is reported; the search
   phase runs on while a finding search can test is open;
 - what is still missed is reported for a person.
@@ -222,8 +226,8 @@ still open, and `--json` writes the same as `recommendations.json`.
 
 **In the standard loop.** An improve-quality run runs this loop with `R
 measure --search` (`workflows/improve-quality.md`, step 2). With no open
-candidate it measures the base: each question sends the searches the blind
-answerer sent in the base check's runs, under the scope it sent them
+candidate it measures the base: each question sends every call each blind answerer made
+in the base check's runs, each under the scope it was sent with
 (`chain.searched_workload`), or the
 set's own `searchTargets` when those runs hold none for it. With one open, it
 measures the served edit with the same searches, compares it with the loop's
@@ -234,7 +238,8 @@ its answer check too (`loop_rules.search_phase`). R stores each value with its r
 id, and a search decision's `candidate_id` is R's candidate.
 
 Box rows are not quality or latency numbers: the history pages read only R's measurements, and a box
-candidate shows there only once R has measured it. The boxes' own sources are `search_scorecards`,
+candidate shows there only once R has measured it. The search measure, try by try, is `search_tries`, `search_try_pairs`, `try_fields`, `search_cards`, `search_calls`
+and `question_routes` (`reference/querying-the-record.md`). The boxes' own sources are `search_scorecards`,
 `search_comparisons`, `findings`, `search_needs`, `verdicts`, `scorers`, `agreements`, `agreement_items`
 and `subject_fields`.
 
@@ -373,7 +378,7 @@ side to pass, fail or undecided by a reading its instrument declares:
 
 | Instrument | Reading | Pass | Fail |
 | --- | --- | --- | --- |
-| search | `found` (default) | ready, shaky, copy | miss |
+| search | `found` (default) | first_search | later_search, listing, never |
 | answer | `passed` (default) | pass | unsure, fail |
 | replay | `answer_held` (default) | same | changed, failed, missing |
 | replay | `stored` | a stored table answered it | it ran live |

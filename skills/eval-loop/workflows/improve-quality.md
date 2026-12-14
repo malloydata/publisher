@@ -100,16 +100,20 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    candidate --why "..."`, which leaves those questions out of its targets
    (`../reference/checking-the-judge.md`). To target one anyway,
    `--target-ok <qid> --why "..."`. Then `R measure --search`: the free search
-   check of the base, sending the searches its check's answerer sent, under
-   the scope it sent them (`../reference/boxes.md`, "The search loop").
-   Its number and an answer run's own search number count different things,
-   so they can move apart. The search check sends each question the
-   searches of the first base run that searched for it, in one request, and
-   reads what comes back against the routes. An answer run's number counts
-   what that run's answerers got back over all their calls, listings
-   included, and after an edit they may search in other words. The first
-   says whether words already used reach a field. The second says what
-   answerers saw.
+   check of the base. It sends every call each answerer of the base check
+   made, each as it was sent: a search under its own scope, a listing as a
+   listing (`../reference/boxes.md`, "The search check").
+   The search check and an answer run read one measure, so their numbers
+   are the same kind of number (`../reference/framework.md`, "What search
+   did for one try"). Each says, per try and in questions, how the agent
+   got the fields a right answer reads: by its first search, by a later
+   search, only by listing a source, or never. An answer run reads it from
+   the calls its own agent made. The search check reads it from those
+   calls sent again on the model now served, so it says, for free, what an
+   answer run on that model would read if the agent searched the same way.
+   On the base the two agree. After an edit an agent may search in other
+   words, which only an answer run shows. The number says how much work
+   search saved the agent. It is not a count of right answers.
 
 2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),
    every working question is right on every try of the newest check of the
@@ -118,25 +122,27 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
 
    **The order.** `R show` names the phase and what comes next.
    1. Search: only edits for findings a search edit can act on, each
-      checked by `R measure --search`. The rule is Diagnose's
+      checked by `R measure --search`. The phase aims at the questions
+      whose first search fell short: a try needed a second search or a
+      listing, or never got a field. `R show` names them, with the search
+      that fell short just before a listing and what it returned. A
+      question that needed a listing is the plainest sign of a search
+      failure worth fixing: the agent read a source's whole field list
+      because no search returned the field, and that does not scale to a
+      large package. A change is kept when a question it aimed at moved up
+      the ladder (never, a listing, a later search, the first search) and
+      no question moved down. The rule is Diagnose's
       (`search_fixable` in `scripts/boxes/diagnose_rules.py`): not returned,
-      low rank, only under a sibling source or only in a description, for a
-      field some answerer searched for. `R show` lists any other search
-      finding as "search cannot fix this", with what would, and says of
-      every finding how many questions it still covers, what moves it and
-      which is next: one a description can move comes before one it cannot.
-      One finding is about the package, not a question, and comes before
-      every other: "copies of a published source". The package has no
-      `index.malloy`, publishes a source built on another published source,
-      and search returned its copies. The fix is one `curate` edit
-      (`eval-improve`, "The curate edit"). A package that already publishes
-      through an `index.malloy` gets no such finding: `R show` says in one
-      line which source is built on which, and how. Either way, a field
-      that came back only on such a source is read by what the route's own
-      query gives there: the golden's value is "found on a copy", which
-      counts as found; another value is a miss and a hazard; a query that
-      does not run there is a plain miss; and a query the server could not
-      be asked is "not judged", never a miss. A joined
+      only under a sibling source, or only on a copy that gives another
+      answer, for a field some answerer searched for. `R show` lists any
+      other search finding as "search cannot fix this", with what would,
+      and says of every finding how many questions it still covers, what
+      moves it and which is next: one a description can move comes before
+      one it cannot. A published source built on another published source
+      is just another way to answer when the same query gives the golden's
+      value there: a field found on it is found. When it gives another
+      value, the field is a hazard and has its own finding. A query the
+      server could not be asked there is "not judged", never a miss. A joined
       field that search returns only under its own source (`customers`, not
       the source people query) is not moved by a description: declare a
       dimension for it on the source people query. A column the model reads

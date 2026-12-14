@@ -36,8 +36,8 @@ counted.
   merged, plus what the question's answer needs: the needs of its closest
   route on the served model version, when the set holds routes for it
   (`golden_routes.py`, `reference/framework.md`). The row's `route_search`
-  says what search returned of them (`found`, `miss`, `nothing_to_find`,
-  `no_routes`), and the summary counts each. A case's own `expectedEntities`
+  says what this one search did for them (`first_search`, `never`, `no_route`,
+  `undecided`), and the summary counts each. A case's own `expectedEntities`
   is not read. For a verdict on a question's search, use the search check
   (`R measure --search`), which scores the routes alone.
 - `"absent": true` on a target labels it as not in the model; `closest` lists

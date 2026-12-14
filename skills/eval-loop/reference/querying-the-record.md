@@ -100,6 +100,58 @@ of `<target>` and a run's id in place of `<run>`.
 it. The app's own source for example 6 is `search_answers`, which pairs a
 search check with the answers on the same model version.
 
+## Search, try by try
+
+The search check and the answer run read one measure of search
+(`framework.md`, "What search did for one try"). Each try of each question
+is a row of `search_tries`. `instrument` says whose calls it read: `answer`
+for an answer run's own, `search` for a search check, which sends a stored
+answer run's calls again (`run` names that run). `ladder` is how the try
+got its fields: `first_search`, `later_search`, `listing`, `never`,
+`no_route` or `undecided`.
+
+| Source | One row is | Read it for |
+|---|---|---|
+| `search_tries` | one try of one question, at one check or run | the rung, the source that held everything and its rank, the fields still missing, the search that fell short, how the searches were ranked |
+| `search_try_pairs` | a search check's try beside the answer run's own reading of the same calls | where the check and the answer run differ, and why |
+| `try_fields` | one field an answer's final query read | which call first returned it: the first search, a later one, a listing, or none |
+| `search_cards` | one source of one call's response | the source's rank among the sources returned, and the fields it held |
+| `search_calls` | one `get_context` call | the scope it was sent under, and whether it was a search or a listing |
+| `question_routes` | one route of one question on one model version | the source and fields, where the route came from, and whether it gives the golden's value there |
+
+7. The one sentence, as numbers, for every check and every answer run:
+
+       run: search_tries -> sentence
+
+8. Which tries needed a listing, or never got a field, and what the search
+   just before returned:
+
+       run: search_tries -> fell_short_tries + { where: check_run = '<run>' }
+
+9. Which fields answers had to list a source for, or search for again:
+
+       run: try_fields -> rescued
+
+10. How many second searches named one source:
+
+        run: search_calls -> by_run + { where: run_id = '<run>' }
+
+11. Did one source hold everything, and how high was it ranked:
+
+        run: search_tries -> {
+          where: check_run = '<run>' and working
+          group_by: ladder, source_rank
+          aggregate: tries is count()
+        }
+
+12. Where a search check and the answer run it replayed disagree:
+
+        run: search_try_pairs -> differences + { where: check_run = '<run>' }
+
+13. By which routes a question can be answered on a model version:
+
+        run: question_routes -> of_question + { where: qid = '<qid>' }
+
 ## Writing a source of the model
 
 One rule keeps every pair of sources joinable. A `where:` is never written
