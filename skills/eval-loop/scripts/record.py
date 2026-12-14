@@ -464,6 +464,9 @@ from ledger import ISSUE_STATUSES as _ISSUE_STATUSES  # noqa: E402
 ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 
 
+# What a `spend` row is for (spend).
+SPEND_KINDS = ("judge_check", "golden_routes", "agent_call")
+
 # table -> (key columns, [(column, type, allowed values or None)])
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
     "workflow": (("workflow_run_id",), [
@@ -486,7 +489,13 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The model's files when an improve-latency run began, as a git tree
         # (snapshot_tree): the model the run keeps until a candidate is kept
         # (kept_tree). Empty with no model repository, and on another task.
-        ("start_tree", "varchar", V)]),
+        ("start_tree", "varchar", V),
+        # What the whole run may spend (`R begin --budget-usd`): every step
+        # that spends is refused once it would pass it (budget_refusal). And
+        # who conducts when it is not an agent session: `optimize` for
+        # `eval.py optimize`, whose conductor calls are the transcripts the
+        # golden audit reads. Both empty when not set. A resume reads them.
+        ("budget_usd", "double", V), ("conductor", "varchar", ("optimize", ""))]),
     "step": (("workflow_run_id", "seq", "event"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("seq", "integer", V),
         ("task", "varchar", tuple(TASK_KIND)), ("kind", "varchar", KINDS),
@@ -580,6 +589,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
         ("copy_run_id", "varchar", V), ("why", "varchar", ("cleared", "rejudged", "reopened", "reanswered")),
         ("qids", "varchar", V), ("at", "timestamp", V)]),
+    # What a run paid for that no run folder holds (spend): the judge check,
+    # the golden agent's routes on an edit, and each agent call of `eval.py
+    # optimize`. One row a payment, written when it is charged. A resume
+    # adds them up again, so the run's spend and its budget do not undercount.
+    "spend": (("workflow_run_id", "n"), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("n", "integer", V),
+        ("what", "varchar", SPEND_KINDS), ("candidate_id", "varchar", V), ("usd", "double", V),
+        ("at", "timestamp", V)]),
     # A person's correction of one answer's verdict (`R override`). The
     # judge's answer row stays as it was; the history reads this outcome
     # over it, with `scorer` read as `person`.
@@ -2782,7 +2799,12 @@ def begin(a) -> int:
            "harness_commit": harness.removesuffix("-dirty") or None,
            "harness_dirty": harness.endswith("-dirty") if harness else None, "caveat": a.caveat or None,
            "signoff_by": st["signoff"]["by"], "signoff_turned_on_by": st["signoff"].get("turnedOnBy") or None,
-           "start_tree": st.get("start_tree") or None}
+           "start_tree": st.get("start_tree") or None,
+           "budget_usd": getattr(a, "budget_usd", None), "conductor": getattr(a, "conductor", None) or None}
+    if getattr(a, "budget_usd", None) is not None:
+        st["budget_usd"] = float(a.budget_usd)
+    if getattr(a, "conductor", None) == "optimize":
+        st["optimize"] = True
     write(a.out, "workflow", wf, [row])
     st["workflow_row"] = row  # `R caveat` writes it again, with its caveat
     if a.task == "improve-quality":
@@ -3243,6 +3265,7 @@ def truthy(v) -> bool:
 # The tables resume reads, and the history package's source for each: the
 # model `history_model.py` writes, which only modelers can read.
 RESUME_TABLES = {"workflow": "workflows", "golden_pin": "golden_pins", "run_copy": "run_copies",
+                 "spend": "spends",
                  "step": "steps", "measurement": "measurements", "check": "checks",
                  "candidate": "candidates", "candidate_run": "candidate_runs", "candidate_event": "candidate_events",
                  "decision": "decisions",
@@ -3289,7 +3312,11 @@ def resume(a) -> int:
               check_n=0, replay_n=0, option_n=0, resumed=True, tag=random_hex()[:4],
               started_at=wfrow.get("started_at") or "", rows_dir=str(rows_dir),
               # The model an improve-latency run started from (kept_tree).
-              **({"start_tree": wfrow["start_tree"]} if wfrow.get("start_tree") else {}))
+              **({"start_tree": wfrow["start_tree"]} if wfrow.get("start_tree") else {}),
+              # What the run may spend, and whether eval.py optimize conducts it (the golden audit then
+              # reads its conductor calls, golden_audit_gate).
+              **({"budget_usd": float(wfrow["budget_usd"])} if wfrow.get("budget_usd") else {}),
+              **({"optimize": True} if wfrow.get("conductor") == "optimize" else {}))
     # Steps: the highest number used, the workflow steps begun, those ended.
     seq_max, started, ended = 0, {}, set()
     for r in R["step"]:
@@ -3470,6 +3497,7 @@ def resume(a) -> int:
         st["baseline_check"], st["base_labels"] = n, list(ck["a"]) + list(ck["b"])
     rebuild_candidates(st, R, events)
     restore_copies(a, st, R["run_copy"])
+    restore_spend(st, R["spend"], R["candidate"])
     if kind == "latency":
         rebuild_replays(st, R, events, voided)
     # A confirm check measured before a later candidate's check confirms
@@ -5533,6 +5561,46 @@ def budget_line(a, st: State) -> str:
     return f"${sp:.2f} spent of ${float(b):.2f}, ${max(float(b) - sp, 0):.2f} left"
 
 
+def spend(a, st: State, what: str, usd, cid: str = "") -> None:
+    """Charge the run for something it paid for that no run folder holds (SPEND_KINDS): added to the
+    state's total (`agent_usd` for an agent call of eval.py optimize, else `extra_usd`), which
+    spend_by_step reads, and written as a `spend` row, which is all a resume has of it."""
+    usd = float(usd or 0)
+    if usd <= 0:
+        return
+    key = "agent_usd" if what == "agent_call" else "extra_usd"
+    st[key] = round(float(st.get(key) or 0) + usd, 4)
+    if st.get("workflow"):
+        n = int(st.get("spend_n") or 0) + 1
+        st["spend_n"] = n
+        write(a.out, "spend", f"{st.wf}_sp{n}{resumed_tag(st)}", [{
+            **base_row(st), "n": n, "what": what, "candidate_id": cid or None, "usd": round(usd, 4), "at": now()}])
+    st.save()
+
+
+def restore_spend(st: State, rows: list[dict], candidates: list[dict]) -> None:
+    """Add up again, on resume, what the run paid for that no run folder holds (its `spend` rows), and
+    give each candidate back the routes the golden agent wrote for it and what they cost."""
+    by_id = {c["id"]: c for c in st.cands().values()}
+    routes: dict[str, float] = {}
+    for r in rows:
+        try:
+            usd = float(r.get("usd") or 0)
+        except ValueError:
+            continue
+        key = "agent_usd" if r.get("what") == "agent_call" else "extra_usd"
+        st[key] = round(float(st.get(key) or 0) + usd, 4)
+        st["spend_n"] = max(int(st.get("spend_n") or 0), int(r.get("n") or 0))
+        if r.get("what") == "golden_routes" and r.get("candidate_id"):
+            routes[r["candidate_id"]] = routes.get(r["candidate_id"], 0.0) + usd
+    for r in candidates:
+        c = by_id.get(r.get("candidate_id") or "")
+        written = [q for q in str(r.get("routes_written") or "").split(",") if q]
+        if c is not None and (written or routes.get(c["id"])):
+            c["routes"] = {"asked": written, "written": dict.fromkeys(written, True), "not_written": [],
+                           "cost_usd": round(routes.get(c["id"], 0.0), 4)}
+
+
 def budget_refusal(a, st: State, need: float, what: str) -> None:
     """Refuse a step whose estimate would pass the run's budget. The
     conductor ends the run as stopped, budget_reached."""
@@ -7190,9 +7258,8 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
         except (SystemExit, OSError, ValueError) as exc:
             got = {"asked": res["ask"], "written": {}, "not_written": res["ask"], "flagged": [],
                    "cost_usd": None, "transcript": "", "error": str(exc).splitlines()[0]}
-        if got.get("cost_usd"):
-            # No run holds this spend, so the run's total adds it from here (spent_usd).
-            st["extra_usd"] = round(float(st.get("extra_usd") or 0) + float(got["cost_usd"]), 4)
+        # No run holds this spend, so the run's total adds it from here (spent_usd).
+        spend(a, st, "golden_routes", got.get("cost_usd"), (cand or {}).get("id") or "")
         res["rewrite"] = got
         if cand:
             earlier = (cand.get("routes") or {}).get("cost_usd") or 0
@@ -10608,8 +10675,7 @@ def agent_call(a, st: State, role: str, request: dict, name: str) -> dict | None
     except (OSError, ValueError):
         got = {}
     st2 = State.load(a.out)
-    st2["agent_usd"] = round(float(st2.get("agent_usd") or 0) + float(got.get("cost_usd") or 0), 4)
-    st2.save()
+    spend(a, st2, "agent_call", got.get("cost_usd") if isinstance(got, dict) else 0)
     if rc != 0 and not got:
         print(f"# the {role} agent exited {rc} with no response ({stem.name})", file=sys.stderr)
     return got if isinstance(got, dict) else {}
@@ -12116,8 +12182,7 @@ def cmd_judge_check(a) -> int:
     capped = json.loads(report.read_text()) if rc != 0 and report.is_file() else {}
     if capped.get("notJudged"):
         # Paid for, so charged, though nothing is stored: a part of a check is no check.
-        st["extra_usd"] = round(float(st.get("extra_usd") or 0) + float(capped.get("costUsd") or 0), 4)
-        st.save()
+        spend(a, st, "judge_check", capped.get("costUsd"))
         left = capped["notJudged"]
         raise Refused(f"the judge check stopped at its cost cap (${float(capped.get('costUsd') or 0):.2f} spent, "
                       f"--max-cost-usd {float(capped.get('maxCostUsd') or 0):g}): {len(left)} answer(s) not judged "
@@ -12135,8 +12200,7 @@ def cmd_judge_check(a) -> int:
     if r.get("costUsd"):
         # The judge check writes no run of its own, so spent_usd cannot find
         # its spend in runs/: it is charged here, once per check.
-        st["extra_usd"] = round(float(st.get("extra_usd") or 0) + float(r["costUsd"]), 4)
-        st.save()
+        spend(a, st, "judge_check", r["costUsd"])
     print(f"# judge check on {label}: {r.get('sureChanged')} of {r.get('sure')} sure verdicts changed, "
           f"{r.get('unstable')} of {r.get('sampled')} split across {r.get('repeat')} judgements"
           + ("" if r.get("costUsd") is None else f", judge spend ${r['costUsd']:.2f}") + ".",
@@ -13655,6 +13719,10 @@ def parser() -> argparse.ArgumentParser:
                    help="hosted: loads wait for R flush, once a turn (also with --resume)")
     b.add_argument("--base-version", default="")
     b.add_argument("--request", default="")
+    b.add_argument("--budget-usd", type=float, default=None,
+                   help="what the whole workflow run may spend: a step that would pass it is refused")
+    b.add_argument("--conductor", choices=("optimize",), default=None,
+                   help="set by eval.py optimize: the golden audit then reads its conductor calls' transcripts")
     b.add_argument("--agents-version", default="")
     b.add_argument("--caveat", default="",
                    help="a caveat shown wherever the run or its candidates appear, such as that the flaw it "

@@ -596,6 +596,25 @@ class OptimizeTest(OptimizeBase):
         self.assertIn("# optimize: the model was not read (", self.err)
         self.assertIn("the run goes on without the reader's findings", self.err)
 
+    def test_a_resume_of_an_unattended_run_keeps_its_budget_its_agent_spend_and_whose_calls_to_audit(self):
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        before = self.state()
+        self.assertTrue(before["agent_usd"] > 0 and before["optimize"] and before["budget_usd"] == 100)
+        (wf,) = self.rows("opt_workflow__")[-1:]
+        self.assertEqual((wf["conductor"], wf["budget_usd"]), ("optimize", "100.0"))
+        self.assertAlmostEqual(sum(float(r["usd"]) for r in self.rows("opt_spend__") if r["what"] == "agent_call"),
+                               before["agent_usd"])
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", before["workflow"], "--rows", str(self.out), "--target", TARGET)
+        after = self.state()
+        for k in ("agent_usd", "optimize", "budget_usd"):
+            self.assertEqual(after.get(k), before.get(k), k)
+        a = record_test.argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)),
+                               json.loads((self.out / "optimize.json").read_text())["spent_usd"])
+        # The golden audit still reads the conductor's own calls, one file a call.
+        self.assertTrue(record.conductor_agent_files(a, record.State.load(self.out)))
+
     def test_the_budget_stops_the_run_before_it_spends(self):
         self.assertEqual(self.optimize("--budget-usd", "0.5"), optimize.EXIT_BUDGET)
         self.assertFalse([w for w in self.fake.calls if w[:2] == ["EVAL", "run"]])

@@ -7878,6 +7878,7 @@ class NamesTest(unittest.TestCase):
         names.append(record.table_name("set_audit", wf))
         names += [record.table_name("golden_pin", wf), record.table_name("golden_pin", f"{wf}_p99_r0a1b")]
         names.append(record.table_name("run_copy", f"{wf}_cp99_r0a1b"))
+        names.append(record.table_name("spend", f"{wf}_sp999_r0a1b"))
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
         names.append(record.table_name("target", record.target_batch("e" * 128, "p" * 128, 9_999_999_999)))
         # The boxes name each batch by its value's id (boxes/store.py).
@@ -9759,6 +9760,35 @@ class JudgeCheckTest(Base):
         before = record.spent_usd(a, record.State.load(self.out))
         self.R("judge-check")
         self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)) - before, 1.25)
+        # It is a row of the run, so a resume still counts it and the budget does not undercount.
+        (row,) = self.rows("opt_spend__")
+        self.assertEqual((row["what"], row["usd"]), ("judge_check", "1.25"))
+        spent = record.spent_usd(a, record.State.load(self.out))
+        self.resume()
+        self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)), spent)
+
+    def test_a_runs_budget_and_what_it_spent_survive_a_resume(self):
+        self.checked = []
+
+        def costed(words, env_file, capture=False):
+            rc, out = self.fake_check(words, env_file, capture)
+            if words[:2] == ["SCRIPT", "check_judge.py"]:
+                out_ = pathlib.Path(words[words.index("--out") + 1])
+                out_.write_text(json.dumps({**json.loads(out_.read_text()), "costUsd": 2.0}))
+            return rc, out
+        record.call = costed
+        self.R("begin", "--task", "improve-quality", "--target", TARGET, "--budget-usd", "3")
+        (wf,) = self.rows("opt_workflow__")
+        self.assertEqual((self.state()["budget_usd"], wf["budget_usd"]), (3.0, "3.0"))
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("judge-check")
+        self.resume()
+        st = self.state()
+        self.assertEqual((st["budget_usd"], st["extra_usd"]), (3.0, 2.0))
+        # $2 of $3 is spent: a check of ten answers at the default cost would pass the budget.
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        said = self.refused("measure")
+        self.assertIn("the run's budget has $1.00 left", said)
+        self.assertTrue(said.endswith("Reason code: budget_reached"), said[-60:])
 
     def test_its_cost_cap_is_passed_on_and_a_capped_check_is_charged_and_refused(self):
         seen = []

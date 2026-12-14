@@ -189,6 +189,10 @@ copies judged again after a repair (`run_copy` rows), and the confirm check
 as the base once it kept the edits of a search run. A latency run gets back
 the model it keeps (the git trees on its workflow and candidate rows), the
 replays of that model, and each candidate's base and noise replays.
+The run's budget (`R begin --budget-usd`) and what it paid for that no run
+folder holds (`spend` rows) come back too, so the budget does not undercount.
+What the run folders hold is read from them: on another machine, where they
+are gone, their answers are not in the total.
 
 What the run pinned when it began comes back from its rows too: each golden's
 hash (`golden_pin` rows, written when its improve-quality step began) and who

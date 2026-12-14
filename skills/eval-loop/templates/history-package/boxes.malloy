@@ -19,6 +19,11 @@ source: run_copies is run_copy extend {
   primary_key: `key`
 }
 
+#(doc) What a run paid for that no run folder holds: the judge check, the golden agent's routes on an edit, and each agent call of eval.py optimize. One row a payment. R begin --resume adds them up again.
+source: spends is spend extend {
+  primary_key: `key`
+}
+
 #(doc) The questions each candidate aimed at (R candidate --targets).
 source: candidate_targets is candidate_target extend {
   primary_key: `key`

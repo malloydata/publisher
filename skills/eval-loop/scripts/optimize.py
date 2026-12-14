@@ -656,16 +656,15 @@ def optimize(a) -> int:
         print("optimize: no target: --target <package>, or [model] package in eval.toml", file=sys.stderr)
         return EXIT_CANNOT
     try:
-        run.R("begin", "--task", "improve-quality", "--target", target, "--new")
+        # The budget and who conducts go on the run's own row, so a resume still has them.
+        run.R("begin", "--task", "improve-quality", "--target", target, "--new",
+              "--budget-usd", str(a.budget_usd), "--conductor", "optimize")
     except Stop as stop:
         print(f"optimize: could not start: {stop}", file=sys.stderr)
         return EXIT_SAFETY
     except record.Refused as exc:
         print(f"optimize: could not start: {exc}", file=sys.stderr)
         return EXIT_CANNOT
-    st = run.st()
-    st.update(optimize=True, budget_usd=a.budget_usd)
-    st.save()
     status, reason, code = "done", "", EXIT_DONE
     try:
         read_the_model(run)

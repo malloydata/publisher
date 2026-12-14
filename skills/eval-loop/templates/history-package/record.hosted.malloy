@@ -29,6 +29,11 @@ source: run_copy is eval_data.table('opt.run_copy') extend {
   primary_key: `key`
 }
 
+#(doc) Every stored spend row: one per workflow_run_id and n.
+source: spend is eval_data.table('opt.spend') extend {
+  primary_key: `key`
+}
+
 #(doc) Every stored answer_override row: one per run_id, qid and attempt.
 source: answer_override is eval_data.table('opt.answer_override') extend {
   primary_key: `key`
