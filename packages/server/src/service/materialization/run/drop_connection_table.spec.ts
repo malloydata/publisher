@@ -102,6 +102,8 @@ function harness(
       runs?: Materialization[];
       bound?: string[];
       versionBound?: string[];
+      /** What the loaded package is bound to in a storage destination. */
+      storageBound?: string[];
       /** The loaded package's host lacks boundTableNames (old types, plain JS). */
       unboundHost?: boolean;
       /** What the warehouse throws for the table's DROP. */
@@ -139,10 +141,12 @@ function harness(
       : {
            getPackageName: () => PKG,
            boundTableNames: () => options.bound ?? [],
+           boundStorageTableNames: () => options.storageBound ?? [],
         };
    const version = {
       getPackageName: () => "pv",
       boundTableNames: () => options.versionBound ?? [],
+      boundStorageTableNames: () => [],
    };
    const environment = {
       getEnvironmentName: () => ENV,
@@ -591,6 +595,12 @@ describe("in use", () => {
          "TABLE_IN_USE",
          `package '${PKG}' cannot say which tables it is bound to (its host does not implement boundTableNames)`,
       );
+      expect(h.statements).toEqual([]);
+   });
+
+   it("refuses a table a loaded package is bound to in a storage destination, as every reclaim keeps it", async () => {
+      const h = harness(table(OWN), { storageBound: ["ORDERS_T"] });
+      await expectReason(h.drop(), "TABLE_IN_USE", `package '${PKG}'`);
       expect(h.statements).toEqual([]);
    });
 

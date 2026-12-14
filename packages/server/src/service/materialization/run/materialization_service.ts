@@ -2794,11 +2794,10 @@ export class MaterializationService {
     * (Reclaimer.dropConnectionTable). "absent" when the table is already
     * gone and a run record of the package still names it there.
     *
-    * Resolved here, before any lock: the version (404 unknown, 410
-    * archived), the run `materializationId` names (404 unless it is the
-    * package's), the table name (400 unless every dialect parses it and the
-    * connection's quotes it), the package (which may load it) and the
-    * connection it reaches by that name (404 otherwise).
+    * Resolved here, before any lock ({@link resolveDrop}), then the table
+    * name (400 unless every dialect parses it and the connection's quotes
+    * it), the package (which may load it) and the connection it reaches by
+    * that name (404 otherwise).
     */
    async dropMaterializedTable(
       environmentName: string,
@@ -2807,22 +2806,11 @@ export class MaterializationService {
       tableName: string,
       options: { materializationId?: string; versionId?: VersionRef } = {},
    ): Promise<"dropped" | "absent"> {
-      refuseUnderSimulation("dropping a materialized table");
-      const versionId = options.versionId ?? VersionRef.LATEST;
-      const environmentId = await this.resolveEnvironmentId(environmentName);
-      const environment = await this.host.getEnvironment(
-         parseEnvironmentName(environmentName),
-         false,
+      const { environment, versionId, request } = await this.resolveDrop(
+         environmentName,
+         packageName,
+         options,
       );
-      await this.resolveRunVersion(environmentName, packageName, versionId);
-      if (options.materializationId !== undefined) {
-         await this.getMaterialization(
-            environmentName,
-            packageName,
-            options.materializationId,
-            versionId,
-         );
-      }
       if (!isUsableTableName(tableName)) {
          throw new InvalidArgumentError(
             `tableName '${tableName}' must be a table path with no empty part, no backslash or control character, and only whole quoted parts`,
@@ -2853,16 +2841,11 @@ export class MaterializationService {
          throw error;
       }
       return this.reclaimer.dropConnectionTable({
-         environment,
+         ...request,
          environmentName,
-         environmentId,
-         packageName,
          connectionName,
          connection,
          physicalTableName: tableName,
-         ...(options.materializationId !== undefined
-            ? { materializationId: options.materializationId }
-            : {}),
       });
    }
 
@@ -2871,9 +2854,8 @@ export class MaterializationService {
     * `destinationName` (`drop-storage-materialized-table`), when the
     * package's run records and this server's loaded copies prove it is the
     * package's and unused (Reclaimer.dropDestinationTable). Resolved here,
-    * before any lock: the version (404 unknown, 410 archived), the run
-    * `materializationId` names, the table name (400 unless a bare
-    * identifier) and the destination (404 unless configured).
+    * before any lock ({@link resolveDrop}), then the table name (400 unless
+    * a bare identifier) and the destination (404 unless configured).
     */
    async dropStorageMaterializedTable(
       environmentName: string,
@@ -2881,7 +2863,41 @@ export class MaterializationService {
       destinationName: string,
       tableName: string,
       options: { materializationId?: string; versionId?: VersionRef } = {},
-   ): Promise<void> {
+   ): Promise<"dropped" | "absent"> {
+      const { environment, request } = await this.resolveDrop(
+         environmentName,
+         packageName,
+         options,
+      );
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tableName)) {
+         throw new InvalidArgumentError(
+            `tableName '${tableName}' must be a bare table name, as the run's manifest records it (physicalTableName)`,
+         );
+      }
+      try {
+         environment.getStorageDestination(destinationName);
+      } catch {
+         throw new ConnectionNotFoundError(
+            `Environment ${environmentName} has no storage destination ${destinationName}`,
+         );
+      }
+      return this.reclaimer.dropDestinationTable({
+         ...request,
+         destinationName,
+         physicalTableName: tableName,
+      });
+   }
+
+   /**
+    * What both caller drops resolve before any lock: the environment, the
+    * version (404 unknown, 410 archived) and the run `materializationId`
+    * names (404 unless it is the package's).
+    */
+   private async resolveDrop(
+      environmentName: string,
+      packageName: string,
+      options: { materializationId?: string; versionId?: VersionRef },
+   ) {
       refuseUnderSimulation("dropping a materialized table");
       const versionId = options.versionId ?? VersionRef.LATEST;
       const environmentId = await this.resolveEnvironmentId(environmentName);
@@ -2898,28 +2914,18 @@ export class MaterializationService {
             versionId,
          );
       }
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tableName)) {
-         throw new InvalidArgumentError(
-            `tableName '${tableName}' must be a bare table name, as the run's manifest records it (physicalTableName)`,
-         );
-      }
-      try {
-         environment.getStorageDestination(destinationName);
-      } catch {
-         throw new ConnectionNotFoundError(
-            `Environment ${environmentName} has no storage destination ${destinationName}`,
-         );
-      }
-      return this.reclaimer.dropDestinationTable({
+      return {
          environment,
-         environmentId,
-         packageName,
-         destinationName,
-         physicalTableName: tableName,
-         ...(options.materializationId !== undefined
-            ? { materializationId: options.materializationId }
-            : {}),
-      });
+         versionId,
+         request: {
+            environment,
+            environmentId,
+            packageName,
+            ...(options.materializationId !== undefined
+               ? { materializationId: options.materializationId }
+               : {}),
+         },
+      };
    }
 
    private resolveEnvironmentId(environmentName: string): Promise<string> {

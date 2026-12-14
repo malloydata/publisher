@@ -4853,7 +4853,7 @@ paths:
             table with this name in any place; the run `materializationId`
             names is the one a version or the package serves; or a loaded
             copy of any package in the environment is bound to a table with
-            this name; or the warehouse refused the drop because other
+            this name, in a database or a storage destination; or the warehouse refused the drop because other
             objects depend on the table (Postgres 2BP01). Delete or replace
             that run, or those objects, first.
           * 409 `TABLE_OWNED_ELSEWHERE`: the table carries another package's
@@ -4975,7 +4975,10 @@ paths:
 
         A table that is already gone answers 204 when a run record of this
         package still records it in this destination, so a retried drop
-        succeeds. For a DuckLake destination the drop retires the table in
+        succeeds. A record is a terminal run's manifest entry, or the tables
+        a run recorded writing before it failed, as on
+        `drop-materialized-table`. A loaded copy's binding refuses the drop
+        in either kind, a database's or a storage destination's. For a DuckLake destination the drop retires the table in
         the catalog; its data files stay until the snapshots that reference
         them are expired and a file cleanup runs.
       parameters:
@@ -5005,7 +5008,8 @@ paths:
         "204":
           description: |
             The table was dropped, or is already gone and a run record of
-            this package records it in this destination.
+            this package (a manifest entry, or a failed run's recorded writes)
+            records it in this destination.
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
