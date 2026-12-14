@@ -2014,8 +2014,12 @@ paths:
             fail their binding check (a version published with a host's
             `contractLocation`) is refused 424 `INPUTS_REFUSED` with every
             finding; a warning never refuses. A dry run (`dryRun=true`)
-            answers the same 424. The `strictPublish` setting (on by default)
-            when absent.
+            answers the same 424. When absent: the `strictPublish` setting
+            (on by default) for a request with no `contractLocation`, and
+            not strict for one with a `contractLocation`, which places a
+            version its host already accepted, so a drifted input degrades
+            its sources there rather than refusing the version. A host that
+            wants such a request refused on drift sends `strict=true`.
           schema:
             type: boolean
       requestBody:
@@ -5669,6 +5673,23 @@ components:
             permission denial or a timeout, is a 500), is refused with 400
             `CONTRACT_UNREADABLE` and binds nothing; the version's next load reads it in
             place of capturing its own.
+
+            A copy of the version already loaded against another location (or
+            none) is never left unloaded by the bind. When the contract there
+            equals the copy's own, compared on its inputs alone (when each was
+            captured and the format it was written in do not count), the copy
+            adopts the location in place and serves on, with no load.
+            Otherwise the bind loads a new copy against the new contract
+            within the request, beside the old one, which serves until the
+            new copy takes its place once it has loaded and bound (a
+            placement, by contrast, unloads the old copy before it loads).
+            A load that fails leaves the old copy serving and answers the
+            load's error, with nothing bound and the row as it was. While it
+            loads, the version holds two copies in memory, so under memory
+            back-pressure the bind answers 503 `ADMISSION_REFUSED`, with the
+            old copy still serving and the row as it was. A bind that a delete or an
+            archive of the version overtakes while it loads answers 404 or
+            410. The 200 body describes the copy serving.
         bindingRecord:
           $ref: "#/components/schemas/BindingRecord"
           description: >-
@@ -6927,8 +6948,12 @@ components:
           description: >-
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
             `load-type-field-widened`, `load-type-field-precision`,
-            `load-table-missing`, `load-table-unreadable` (the read was
-            denied),
+            `load-table-missing` (the database says the bound table is not
+            there, still so on a second read a few seconds later),
+            `load-table-unreadable` (a declared contract's type check failed
+            other than by a missing field or a type mismatch, or an extract
+            was refused with no code of its own; a read the database denies
+            is `load-check-incomplete`),
             `load-table-expired` (a stored table or extract generation is
             past its freshness bound, and its source has no live answer),
             `load-table-withdrawn` (a `refuse` stored table was taken out of
@@ -6945,8 +6970,9 @@ components:
             declare, such as `json`; the version runs with no input checks),
             `load-check-incomplete` (warn: the check could not read all of
             an input by the load's deadline, or its read failed without
-            saying the table is gone or not permitted, such as an
-            unreachable connection; the source keeps the verdict it had), `load-virtual-type-conflict` (warn: two declarations of one
+            saying that one table is gone, such as an unreachable
+            connection, a permission denied, or a missing schema or dataset;
+            the source keeps the verdict it had), `load-virtual-type-conflict` (warn: two declarations of one
             `virtual()` handle type a column differently, and only the first
             type is checked), `load-input-columns-added`, `load-model-refused`
             (a model file of an accepted version did not compile on a load
@@ -7667,10 +7693,14 @@ components:
             one not loaded since the server started) is still held, so it is still
             listed, with `loaded: false` and only its `resource`, name, version,
             `latestVersion`, `archived`, `status`, `notLoadedReason` and
-            `notLoadedMessage`. Whether it loads when a request next names it
-            is what `notLoadedReason` says. A version still being published is
-            listed only under `includeLoading`, with `loaded: false`, no
-            `archived`, no `notLoadedReason`, and `status.loading`.
+            `notLoadedMessage`. It loads when a request that needs its compiled
+            copy (a query, say) next names it, as `notLoadedReason` says;
+            reading the version's own resource does not load it. A version
+            listed with `loaded: false` and `archived: false` is held, not
+            lost, and needs no placement again. A new version still being
+            published (one this server does not hold yet) is listed only under
+            `includeLoading`, with `loaded: false`, no `archived`, no
+            `notLoadedReason`, and `status.loading`.
         archived:
           deprecated: false
           type: boolean
@@ -13786,7 +13816,11 @@ components:
         rowCount:
           type: integer
           format: int64
-          description: Number of rows in the table
+          description: >-
+            Number of rows in the table. Omitted for every data file of a
+            package when any of its models carries an `#(access_filter)` or
+            `#(authorize)` gate, or did not compile: the count is read from the
+            raw file with no model, so no gate applies to it.
         columns:
           type: array
           description: List of columns in the table
@@ -13923,10 +13957,14 @@ components:
         includeSql:
           type: boolean
           default: false
-          description:
+          description: >-
             If true, returns the generated SQL alongside compilation results
             (only available at scope "append"/"file", when compilation succeeds
-            and the source contains a runnable query).
+            and the source contains a runnable query). The SQL is made only
+            from the query as governance admitted it. In a package that serves
+            no model yet there is nothing to govern the query with, so the SQL
+            is withheld and the problems carry a warning with code
+            `compile-sql-withheld`.
         givens:
           $ref: "#/components/schemas/GivenValues"
         files:

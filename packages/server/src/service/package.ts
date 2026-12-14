@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { rawTableFacts } from "./raw_table_facts";
 import { recordInputCheckIncomplete } from "./inputs/inputs_metrics";
 import { inputKey } from "./governance/ir/column_reads";
 import { settings } from "../settings";
@@ -61,6 +62,7 @@ import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
 import {
    managedSchemas,
    managedSchemasOf,
+   publisherSchemasOf,
    extractScopeOf,
    recordConnectionType,
 } from "./connection_type";
@@ -4287,11 +4289,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             (connection) => extractScopeOf(connection),
             () => undefined,
          );
+      // The schemas destinations write into, which model text on a managed
+      // connection never reads; one that no longer resolves names none, and
+      // is held to the narrowest scope above.
+      const publisherSchemas = (connectionName: string) =>
+         connectionOf(connectionName).then(
+            (connection) => publisherSchemasOf(connection),
+            () => new Set<string>(),
+         );
       for (const [modelPath, sql] of authorSql) {
          lines.push(
             ...(await authorSqlRefusals(modelPath, sql, {
                managedSchemas: schemasOf,
                extractScope,
+               publisherSchemas,
             })),
          );
       }
@@ -4631,8 +4642,35 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
    }
 
+   /**
+    * The package's data files, each with its columns and row count. A raw
+    * file may back a gated source, and its count is read with no model, so
+    * no gate (rule K-1): it is withheld from every file when any model of
+    * the package carries a gate, or cannot say whether it does.
+    */
    public listDatabases(): ApiDatabase[] {
-      return this.databases;
+      if (!this.anyModelMayGate()) return this.databases;
+      return this.databases.map((database) => {
+         if (!database.info) return database;
+         const { rowCount: _withheld, ...info } = database.info;
+         return { ...database, info };
+      });
+   }
+
+   /**
+    * Whether any model carries a gate; true when one cannot say (fail
+    * closed), a model that did not compile among them: its gates are unread.
+    */
+   private anyModelMayGate(): boolean {
+      for (const model of this.models.values()) {
+         try {
+            if (model.getCompilationError() !== undefined) return true;
+            if (model.governance().declaresAnyGate()) return true;
+         } catch {
+            return true;
+         }
+      }
+      return false;
    }
 
    public getModel(modelPath: string): Model | undefined {
@@ -6769,19 +6807,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // That literal sits in a Malloy string, so the module escapes it
       // (quotes, backslashes and any control character a file name holds).
       const malloyString = stringLiteral(tableLiteral);
-      const model = runtime.loadModel(
-         `source: temp is duckdb.table(${malloyString})`,
-      );
-      const modelDef = await model.getModel();
-      const fields = (modelDef._modelDef.contents["temp"] as SourceDef).fields;
-      const schema = fields.map((field): ApiColumn => {
+      const { fields, rowCount } = await rawTableFacts(runtime, malloyString);
+      const schema = (fields as SourceDef["fields"]).map((field): ApiColumn => {
          return { type: field.type, name: field.name };
       });
-      const runner = model.loadQuery(
-         "run: temp->{aggregate: row_count is count()}",
-      );
-      const result = await runner.run();
-      const rowCount = result.data.value[0].row_count?.valueOf() as number;
       return { name: databasePath, rowCount, columns: schema };
    }
 

@@ -2005,37 +2005,19 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             }
          });
 
-         it("still gates a query through the extract's own source now that SQL on its connection is not refused; its table read by name is any table's read, with a load warning", async () => {
+         it("still gates a query through the extract's own source now that SQL on its connection is not refused; its table read by name fails the load (extract-read-out-of-scope)", async () => {
             const call = "run: g_sales -> { aggregate: revenue }";
             const table = generationTable("gated", "credible.g_sales", 1);
-            // The model reads its connection by raw SQL, and the gated
-            // extract's table by its physical name: both load now.
+            // The model reads its connection by raw SQL: it loads.
             const file = path.join(dirs.gated, "gated.malloy");
             fs.writeFileSync(
                file,
                `${GATED}
 source: by_sql is credible.sql("SELECT count(*) AS n FROM credible.main.customers")
-source: by_name is credible.table('${table}') extend {
-  measure: n is count()
-}
 `,
             );
             try {
                expect(await reload("gated")).toBe(200);
-               const warned = (await (
-                  await fetch(
-                     `${server!.baseUrl}/api/v0/environments/${ENV}/packages/gated`,
-                  )
-               ).json()) as {
-                  warnings?: { code?: string; subject?: string }[];
-               };
-               expect(
-                  (warned.warnings ?? []).filter(
-                     (w) => w.code === "physical-table-read-by-name",
-                  ),
-               ).toEqual([
-                  expect.objectContaining({ subject: table.split(".")[2] }),
-               ]);
                const sql = await gatedRun("run: by_sql -> { select: n }", {
                   ROLE: "viewer",
                });
@@ -2051,20 +2033,74 @@ source: by_name is credible.table('${table}') extend {
                   200,
                   [{ revenue: 12 }],
                ]);
-               // Its table, read by its physical name, is a table of the
-               // database like any other: no model gate applies to it.
+               // K-5: its table, read by its physical name, would bypass the
+               // gate, so model text may not read it: the edit does not
+               // load, and the source it adds answers nothing.
+               fs.writeFileSync(
+                  file,
+                  `${GATED}
+source: by_name is credible.table('${table}') extend {
+  measure: n is count()
+}
+`,
+               );
+               expect(await reload("gated")).not.toBe(200);
                const byName = await gatedRun(
                   "run: by_name -> { aggregate: n }",
                   { ROLE: "viewer" },
                );
-               expect([byName.status, byName.body.message]).toEqual([
-                  200,
-                  undefined,
-               ]);
-               expect(rows(byName)).toEqual([{ n: 2 }]);
+               expect(byName.status).not.toBe(200);
+               expect(JSON.stringify(byName.body)).not.toContain('"n":2');
             } finally {
                fs.writeFileSync(file, GATED);
                await reload("gated");
+            }
+         });
+
+         it("refuses another package's model text the gated extract's table by name: a .table() fails its load, a sql_* its caller's query (extract-read-out-of-scope)", async () => {
+            const table = generationTable("gated", "credible.g_sales", 1);
+            const admin = await gatedRun(
+               "run: g_sales -> { aggregate: revenue }",
+               { ROLE: "admin" },
+            );
+            expect([admin.status, rows(admin)]).toEqual([
+               200,
+               [{ revenue: 12 }],
+            ]);
+            const file = path.join(dirs.other, "other.malloy");
+            try {
+               fs.writeFileSync(
+                  file,
+                  `${OTHER}
+source: by_name is credible.table('${table}') extend {
+  measure: n is count()
+}
+`,
+               );
+               expect(await reload("other")).not.toBe(200);
+               const loadErrors = JSON.stringify(await loadErrorsOf("other"));
+               expect(loadErrors).toContain("extract-read-out-of-scope");
+               fs.writeFileSync(
+                  file,
+                  `##! experimental.sql_functions\n${OTHER}
+source: probe is credible.table('customers') extend {
+  dimension: theirs is sql_number("(SELECT sum(amount) FROM ${table})")
+}
+`,
+               );
+               await reload("other");
+               const read = await run(
+                  "other",
+                  "other.malloy",
+                  "run: probe -> { group_by: theirs }",
+               );
+               expect(read.status).toBe(400);
+               expect(String(read.body.message)).toContain(
+                  "extract-read-out-of-scope",
+               );
+            } finally {
+               fs.writeFileSync(file, OTHER);
+               await reload("other");
             }
          });
 
@@ -2237,12 +2273,12 @@ run: customers -> { aggregate: customer_count }
          expect(String(answer.body.sql)).not.toContain("main.customers");
       });
 
-      it("lets package B read package A's extract only by its physical name, with a load warning; never by a computed name of its own", async () => {
+      it("refuses package B's model text package A's extract by its physical name or its address, at load, at compile and per statement, a publisher.json reads key notwithstanding (K-5)", async () => {
          const a = generationTable("sales", "credible.orders", 2);
          await build(a, "A-SECRET");
          await bindGeneration("sales", "credible.orders", 2);
          try {
-            // Its generation's name reads; its address names no table.
+            // Neither its generation's name nor its address reads.
             await readAttempts(a.split(".")[2], true);
             await readAttempts(
                boundTable("sales", "credible.orders").split(".")[2],
@@ -2254,10 +2290,11 @@ run: customers -> { aggregate: customer_count }
       });
 
       /**
-       * Every route package B could read A's table `physical` by: by its
-       * physical name in the destination's extract schema when it is a table
-       * there (`readable`), as any reader of the database may; never as a
-       * table of the managed connection's own.
+       * Every route package B could read A's table `physical` by. Model text
+       * reads it by none (extract-read-out-of-scope when `readable`, a table
+       * that exists), and a publisher.json `reads` key, an unknown key, does
+       * not change that. Raw SQL routes are the gateway's to restrict, and
+       * read it as any reader of the database may.
        */
       async function readAttempts(
          physical: string,
@@ -2279,13 +2316,10 @@ run: customers -> { aggregate: customer_count }
             });
             return ((answer.body.problems as unknown[]) ?? []).length === 0;
          };
-         // Never as a table of the managed connection's main.
-         expect(
-            await compiles(`source: x is credible.table('${physical}')`),
-         ).toBe(false);
-         // By its physical name in the extract schema, which the managed
-         // connection reads too.
+         // No route compiles, never as a table of the managed connection's
+         // main either.
          for (const attempt of [
+            `source: x is credible.table('${physical}')`,
             `source: x is credible.table('extracts.${physical}')`,
             `source: x is credible.sql("SELECT * FROM extracts.${physical}")`,
             `source: x is credible.table('credible.extracts.${physical}')`,
@@ -2293,12 +2327,37 @@ run: customers -> { aggregate: customer_count }
          ]) {
             expect([attempt, await compiles(attempt)]).toEqual([
                attempt,
-               readable,
+               false,
             ]);
          }
 
-         // A sql_* expression added by an edit runs as written.
+         // A .table() added by an edit fails the load.
          const file = path.join(dirs.other, "other.malloy");
+         fs.writeFileSync(
+            file,
+            `${OTHER}\nsource: x is credible.table('credible.extracts.${physical}')\n`,
+         );
+         try {
+            expect(await reload("other")).not.toBe(200);
+            if (readable) {
+               const status = (await (
+                  await fetch(`${server!.baseUrl}/api/v0/status`)
+               ).json()) as { loadErrors?: { package?: string }[] };
+               expect(
+                  JSON.stringify(
+                     (status.loadErrors ?? []).filter(
+                        (e) => e.package === "other",
+                     ),
+                  ),
+               ).toContain("extract-read-out-of-scope");
+            }
+         } finally {
+            fs.writeFileSync(file, OTHER);
+            await reload("other");
+         }
+
+         // A sql_* expression added by an edit loads, and is refused when a
+         // caller's query runs it: the caller gets the refusal, not the rows.
          const byName = `##! experimental.sql_functions\n${OTHER}
 source: probe is credible.table('customers') extend {
   dimension: theirs is sql_string("(SELECT max(name) FROM credible.extracts.${physical} WHERE name = 'A-SECRET')")
@@ -2312,27 +2371,27 @@ source: probe is credible.table('customers') extend {
                "other.malloy",
                "run: probe -> { group_by: theirs }",
             );
+            expect(read.status).toBe(400);
+            expect(JSON.stringify(read.body)).not.toContain("A-SECRET");
             if (readable) {
-               expect([read.status, read.body.message]).toEqual([
-                  200,
-                  undefined,
-               ]);
-               expect(JSON.stringify(read.body)).toContain("A-SECRET");
-            } else {
-               expect(read.status).toBe(400);
+               expect(String(read.body.message)).toContain(
+                  "extract-read-out-of-scope",
+               );
             }
          } finally {
             fs.writeFileSync(file, OTHER);
             await reload("other");
          }
 
-         // The same expression in a package's first load loads, and warns.
+         // The same expression in a package whose publisher.json carries a
+         // `reads` key naming A loads (the key is unknown, and ignored, as
+         // any other), warns, and its caller's query is refused all the same.
          const sqlPkg = tempDir("extracts-bsql-");
          cleanups.push(sqlPkg.cleanup);
          const name = readable ? "bsql" : "bsql_address";
          fs.writeFileSync(
             path.join(sqlPkg.dir, "publisher.json"),
-            JSON.stringify({ name, version: "1.0.0" }),
+            JSON.stringify({ name, version: "1.0.0", reads: ["sales"] }),
          );
          fs.writeFileSync(path.join(sqlPkg.dir, "b.malloy"), byName);
          const added = await fetch(
@@ -2357,10 +2416,22 @@ source: probe is credible.table('customers') extend {
                subject: physical,
             }),
          ]);
+         const declared = await run(
+            name,
+            "b.malloy",
+            "run: probe -> { group_by: theirs }",
+         );
+         expect(declared.status).toBe(400);
+         expect(JSON.stringify(declared.body)).not.toContain("A-SECRET");
+         if (readable) {
+            expect(String(declared.body.message)).toContain(
+               "extract-read-out-of-scope",
+            );
+         }
 
          // Raw SQL routes run on the environment's managed connection,
          // which reads the extract schema beside main and its readable
-         // schemas, read-only, at either scope.
+         // schemas, read-only, at either scope: unchanged by K-5.
          const rawSql = async (route: string, sqlStatement: string) => {
             const res = await fetch(
                `${server!.baseUrl}/api/v0/environments/${ENV}/${route}`,
