@@ -33,8 +33,8 @@ Every change below shipped in 0.25.0 unless marked 0.25.1. Each row cites the pu
 made it: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479, #2480, #2482,
 #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506,
 #2507, #2528, #2534 and #2537. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
-0.24.0. One section, #2517, ships in the 0.25.1 patch
-([below](#model-text-reads-only-its-own-packages-extracts-0251)). Until the 0.25.1 release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
+0.24.0. One section ships in the 0.25.1 patch
+([below](#a-placement-is-not-strict-under-strictpublish-0251)). Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
 issue lists every merged change, including those that need no action.
 
 ## 1. Package authors (models)
@@ -297,6 +297,20 @@ a connection away from packages.
 | `GET …/versions/{v}/inputs` and `POST …/versions/{v}/checks` answers | `{inputs}` (0.25.0's first build) | Also `appliedGeneration`: the generation of the binding record applied, or null when none was | Nothing | #2503 |
 | A `PATCH` of a versioned package that echoes a non-empty `storageServeBindings` (a client generated before 0.19) | Ignored | `400`, as for any other field the `PATCH` would change; an empty list is still ignored | Regenerate the client, or leave the field out | #2528 |
 | A `BuildInstructions.ledger` entry whose `storageDestinationName` is empty or not a string | Dropped as malformed; its source seeded | `400 BUILD_INSTRUCTIONS_INVALID`, as for any value of the retired field | Leave the field out | #2528 |
+
+### A placement is not strict under `strictPublish` (0.25.1)
+
+This change ships in 0.25.1, a patch. A versioned publish that carries a `contractLocation` places
+a version its host already accepted (its contract was captured), on a worker that may simply hold
+no row for it yet. 0.25.0 ran it there as a first publish, strict under `strictPublish`, so a
+replacement or scale-out worker refused the whole version over an input that had drifted since,
+while the workers already holding it served it degraded. [inputs.md](inputs.md#4-the-binding-check)
+("Strict loads") already said placement is not strict.
+
+| Request | 0.25.0 | 0.25.1 | What to do |
+| --- | --- | --- | --- |
+| `POST …/packages` with a `contractLocation` and no `strict`, on a worker with no row for the version, when an input has drifted from that contract | `424 INPUTS_REFUSED` under `strictPublish` (on by default) | Placed and served degraded, the drifted input's sources refused (`409 SOURCE_REFUSED`), as on a worker that holds the version | Send `strict=true` on a publish that must be refused over drift |
+| `POST …/packages` with no `contractLocation` | Strict under `strictPublish` | Unchanged | Nothing |
 
 ### Materialization values (#2395)
 
