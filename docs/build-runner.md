@@ -137,8 +137,8 @@ entry point.
 *Proposed (by the ingest design's authors; see [ingest
 §11](ingest-design.md#11-open-questions-and-proposals)):* a Publisher server the host starts for one build
 with a new setting, `role` (`serve` | `runner` | `admin`, default `serve`; env `PUBLISHER_ROLE`),
-which replaces `servingApiEnabled`: a config that sets `servingApiEnabled: false` refuses startup,
-naming `role`, and `true` warns and is ignored. A runner also runs with `adminApiEnabled: false`,
+which replaces `servingApiEnabled`: `false` is read as `role: admin` and `true` as `serve`, each with a
+deprecation warning, and a config that sets both and disagrees refuses startup, naming both. A runner also runs with `adminApiEnabled: false`,
 since the admin API's catalog credential reaches every catalog. The host drives it over today's API:
 it publishes the version from a location the host names and starts the run with `buildInstructions`
 in the run request body. With `role: runner`, an explicit allowlist keeps open every route a host
