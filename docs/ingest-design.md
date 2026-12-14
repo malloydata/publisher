@@ -212,8 +212,15 @@ sequenceDiagram
 - **Retention.** Behind a host, the host names an explicit list of snapshots to expire, those no bound version
   reads, through an extension of the admin snapshot delete; never a keep list or a cut-off, either of which would
   expire a commit that lands after the list was computed. Publisher never expires a table's newest pipeline commit,
-  and always keeps the snapshots its own server has stored or bound. Standalone, Publisher's cleanup spares the
-  pipeline tags. A DuckLake tag alone protects nothing: `ducklake_expire_snapshots` removes a tagged snapshot.
+  and always keeps the snapshots its own server has stored or bound. Both of Publisher's cutoff paths, the catalog
+  file cleanup and the snapshot-delete route's `olderThan`, spare every pipeline-tagged snapshot whatever the cutoff,
+  the newest included, and every pipeline commit carries the tag. Untagged intermediate snapshots may still expire,
+  which is safe because DuckLake keeps every file a remaining snapshot references. So a host's periodic cutoff cleanup
+  stays safe, and pipeline snapshots leave only through the explicit list. Standalone, where a Publisher binds from
+  its own runs with no host manifest, it expires the pipeline snapshots no bound version reads that are not a table's
+  newest commit, on its existing cleanup trigger, with the same explicit-list expiry and a list the server computes;
+  behind a host it never expires one itself. A DuckLake tag alone protects nothing: `ducklake_expire_snapshots`
+  removes a tagged snapshot.
 
 ```mermaid
 flowchart LR
@@ -541,7 +548,7 @@ the first build and `load-table-expired` two hours after it.
 | Unit | range and boundary rules; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
 | Load | each Appendix C finding; binding and pinning; a stored reader's refusal |
-| Integration (Postgres 16) | Appendix H; adoption of a skill-made table; a fresh setup where the environment layer creates the schema and a pinned read succeeds with no restart; a second package reading the marked table by path, unpinned, with no read-scope refusal; the race: two packages declare two streams of one fresh sync, and exactly one first build commits; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of a snapshot another replica bound turns that version `awaiting_build` there, never "No snapshot found"; Publisher skips a listed snapshot its own server stored or bound; and a commit that lands after the host computed its expiry list survives it |
+| Integration (Postgres 16) | Appendix H; adoption of a skill-made table; a fresh setup where the environment layer creates the schema and a pinned read succeeds with no restart; a second package reading the marked table by path, unpinned, with no read-scope refusal; the race: two packages declare two streams of one fresh sync, and exactly one first build commits; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of a snapshot another replica bound turns that version `awaiting_build` there, never "No snapshot found"; Publisher skips a listed snapshot its own server stored or bound; and a commit that lands after the host computed its expiry list survives it; a cutoff newer than every pipeline snapshot expires none of them but expires a keyed admin table's untagged ones; standalone, after three builds and a rebind to the newest, the two unbound older snapshots expire and a still-bound one stays readable |
 | Image | the relay and the supervisor across a real socket |
 
 ## Appendix J. Pins and sources
