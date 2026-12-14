@@ -2900,12 +2900,11 @@ function chainExtensionTables(
       }
       const stray = givenReadTerms(plan).find((t) => t.inherited);
       if (!stray) continue;
+      const reason = givenWhereNotOwnReason(`\`where: ${stray.code}\``);
       refused.push(
-         materializeRefusal(
-            plan,
-            givenWhereNotOwnReason(`\`where: ${stray.code}\``),
-            { refused: "inherited_where_with_given" },
-         ),
+         materializeRefusal(plan, reason, {
+            refused: "inherited_where_with_given",
+         }),
       );
    }
    const ids = new Set(refused.map((r) => r.sourceID));
