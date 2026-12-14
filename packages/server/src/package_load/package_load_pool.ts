@@ -724,8 +724,14 @@ export class PackageLoadPool {
          .finally(() => {
             if (onAbort) signal?.removeEventListener("abort", onAbort);
          });
-      adopt?.();
-      return mapNames ? withDiagnosticNamesMapped(outcome, mapNames) : outcome;
+      const result = mapNames
+         ? withDiagnosticNamesMapped(outcome, mapNames)
+         : outcome;
+      // Adopted by the caller once it accepts the models
+      // (adoptOutcomeExtracts), never here: a reload cancelled before it
+      // installs leaves the binding the served models were compiled under.
+      if (adopt) pendingExtractAdoptions.set(result, adopt);
+      return result;
    }
 
    /**
@@ -2369,13 +2375,32 @@ function buildFetchOptions(options: {
 }
 
 /**
+ * Each outcome's adoption of the extract binding it compiled under (a load
+ * that asked `adoptExtracts`), until its caller accepts the models.
+ */
+const pendingExtractAdoptions = new WeakMap<LoadPackageOutcome, () => void>();
+
+/**
+ * Serve the extract binding `outcome` compiled under, once: its caller calls
+ * it when it accepts the outcome's models (installs them), so a load
+ * cancelled, refused or failed before that leaves the binding the served
+ * models were compiled under. A no-op for an outcome of any other load.
+ */
+export function adoptOutcomeExtracts(outcome: LoadPackageOutcome): void {
+   const adopt = pendingExtractAdoptions.get(outcome);
+   pendingExtractAdoptions.delete(outcome);
+   adopt?.();
+}
+
+/**
  * The connections a load compiles against: the package's own, with the
  * extracts it declares bound as its files say now. Every compile reads the
  * targets again (extracts/extract_binding.ts), so a reload or a what-if after
  * an edit binds the edit's targets, never the first load's. A compile of the
  * files on disk that installs what it compiled (`adoptExtracts`) is what
  * the package then serves, so its binding is adopted for the package's
- * queries once it compiled; any other compile's (a what-if, a build-plan
+ * queries once its caller installs the models ({@link adoptOutcomeExtracts});
+ * any other compile's (a what-if, a build-plan
  * refresh) is its own. A declaration that cannot be bound fails the load.
  */
 async function compileConnections(request: LoadPackageJob): Promise<{

@@ -138,6 +138,7 @@ import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import { splitSourcePath } from "./entities/explore_walk";
 import { components } from "../api";
 import {
+   adoptOutcomeExtracts,
    getPackageLoadPool,
    type LoadPackageOutcome,
 } from "../package_load/package_load_pool";
@@ -2285,6 +2286,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // The bind that follows reports a failed read; this load serves live.
          database?.catch(() => undefined),
       ]);
+      // A first load's copy is its binder's only user: what it compiled
+      // under serves from now, and a cancelled load discards both.
+      adoptOutcomeExtracts(outcome);
       enterLoadPhase("checking the compiled package");
       assertOutcomeStagesAvailable(outcome);
       if (outcome.refused) {
@@ -5159,6 +5163,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // Nothing has changed yet: a cancelled reload stops here, and one that
       // passes installs.
       commit();
+      // The extract binding the new models compiled under serves with them,
+      // and only with them: a reload stopped before here, or one that binds
+      // over the models served (bindOverGatedModels), keeps the binding the
+      // served models were compiled under.
+      adoptOutcomeExtracts(outcome);
       this.models = nextModels;
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);
