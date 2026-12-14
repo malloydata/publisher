@@ -13698,7 +13698,11 @@ components:
         rowCount:
           type: integer
           format: int64
-          description: Number of rows in the table
+          description: >-
+            Number of rows in the table. Omitted for every data file of a
+            package when any of its models carries an `#(access_filter)` or
+            `#(authorize)` gate, or did not compile: the count is read from the
+            raw file with no model, so no gate applies to it.
         columns:
           type: array
           description: List of columns in the table
@@ -13835,10 +13839,14 @@ components:
         includeSql:
           type: boolean
           default: false
-          description:
+          description: >-
             If true, returns the generated SQL alongside compilation results
             (only available at scope "append"/"file", when compilation succeeds
-            and the source contains a runnable query).
+            and the source contains a runnable query). The SQL is made only
+            from the query as governance admitted it. In a package that serves
+            no model yet there is nothing to govern the query with, so the SQL
+            is withheld and the problems carry a warning with code
+            `compile-sql-withheld`.
         givens:
           $ref: "#/components/schemas/GivenValues"
         files:

@@ -24,8 +24,8 @@ import {
    describerRelayTable,
    describeExtractColumns,
    type ExtractQuery,
-   extractQueryOf,
 } from "./describe_extract";
+import { extractQueryOf } from "../../test_helpers/extract_query";
 import { extractDescribeRequestOf } from "./describe_request";
 import { COMPARE_EXACT_NOTE } from "./extract_findings";
 import {

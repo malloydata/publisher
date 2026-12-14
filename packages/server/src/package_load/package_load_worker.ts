@@ -12,6 +12,7 @@
  * Bundled separately by `build.ts` as `dist/package_load_worker.mjs` so
  * `new Worker(...)` does not load the whole server module graph.
  */
+import { compileFacts } from "../service/compile_facts";
 import {
    type CacheManager,
    contextOverlay,
@@ -1740,12 +1741,11 @@ async function prepareForMainThread(
    for (const target of targets) {
       if (load.failed || pastDeadline()) break;
       try {
-         const prepared = await materializer
-            .loadQuery(target.queryString)
-            .getPreparedResult();
          // Without its SQL: the tag check never reads it, and it is about
          // half of each result's size.
-         const { sql: _sql, ...result } = prepared.toStableResult();
+         const result = (
+            await compileFacts(materializer.loadQuery(target.queryString))
+         ).stableResult();
          renderTagResults.push({
             label: target.label,
             result: result as Malloy.Result,

@@ -52,6 +52,8 @@
  * package, so an edit's targets are the ones its compile binds.
  */
 
+import { compileFacts, compileFactsNow, readMetadata } from "../compile_facts";
+import { buildPrepared, buildSQL, declaredBuild } from "../build_statement";
 import { readSqlOn, readTablesOn } from "../inputs/uncached_schema_read";
 import { mkSourceID } from "../source_identity";
 import { runBounded } from "../materialization/domain/bounded_pool";
@@ -68,6 +70,7 @@ import {
    type MalloyQueryData,
    type PersistSQLResults,
    type PooledConnection,
+   type PreparedQuery,
    type QueryRecord,
    type QueryRunStats,
    type RunSQLOptions,
@@ -4605,7 +4608,7 @@ export class ExtractBinder {
             .loadQuery(`run: ${query}`)
             .getPreparedQuery();
          const fields = (
-            prepared.getPreparedResult() as unknown as {
+            compileFactsNow(prepared) as unknown as {
                resultExplore?: { allFields?: unknown[] };
             }
          ).resultExplore?.allFields;
@@ -4687,7 +4690,9 @@ export class ExtractBinder {
       scan: ExtractScan,
    ): Promise<string | undefined> {
       try {
-         return extractNestedOutputs(await this.compileGenerated(d, scan))[0];
+         return extractNestedOutputs(
+            compileFactsNow(await this.compileGenerated(d, scan)),
+         )[0];
       } catch {
          return undefined;
       }
@@ -4778,68 +4783,82 @@ export class ExtractBinder {
          }
       }
       const describe = this.env.describe;
-      /** The query as sent to its origin, once it compiled. */
-      let sent: { connection: string; sql: string } | undefined;
+      // A query that cannot be described: an origin that cannot be reached
+      // refuses it alone; one that answers without what it reads (a table
+      // dropped or renamed there) is incompatible with it. With a generation
+      // bound either keeps serving, warned. `sent`: the query as sent to its
+      // origin, once it compiled.
+      const failed = (
+         error: unknown,
+         sent?: { connection: string; sql: string },
+      ): GeneratedDescription => ({
+         columns: [],
+         notices: [],
+         findings: [
+            {
+               code:
+                  error instanceof DescribeTimeoutError ||
+                  unreachableError(error)
+                     ? "extract-origin-unreachable"
+                     : "extract-origin-incompatible",
+               message: `${d.readsConnections.join(", ")} could not describe ${d.queryName}: ${failureTextOf(error)}`,
+               why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+               detail: describeFailureDetail(
+                  sent?.connection ?? d.readsConnections.join(", "),
+                  sent?.sql,
+                  error,
+               ),
+               location: {},
+               fix: [],
+            },
+         ],
+      });
+      let query: PreparedQuery;
+      let facts: ReturnType<typeof compileFactsNow>;
       try {
-         const query = await this.compileGenerated(d, scan);
-         const connection = query.getPreparedResult().connectionName;
-         sent = { connection, sql: query.getPreparedResult().sql };
-         const asked = {
-            sql: query.getPreparedResult().sql,
-            columns: extractColumnShapes(query),
-         };
-         const options = {
-            file: d.modelPath,
-            target:
-               d.targetKind === "query"
-                  ? { queryName: d.queryName }
-                  : d.viewName !== undefined
-                    ? { sourceName: d.sourceName!, viewName: d.viewName }
-                    : { sourceName: d.sourceName! },
-            exactCompare: d.exactCompare,
-         };
-         const key = describeKey(connection, asked, options);
-         const known =
-            describes.memo.get(key) ??
-            (describes.whatIf ? this.loadDescribes.get(key) : undefined);
-         if (known) return await known;
-         const pending = (async () => {
-            const base = await this.openWithin(connection, deadline, describes);
-            return describe(base, asked, {
-               ...options,
-               timeoutMs: deadline.left(connection),
-            });
-         })();
-         describes.memo.set(key, pending);
-         return await pending;
+         query = await this.compileGenerated(d, scan);
+         facts = compileFactsNow(query);
       } catch (error) {
-         // A query that cannot be described: an origin that cannot be
-         // reached refuses it alone; one that answers without what it reads
-         // (a table dropped or renamed there) is incompatible with it. With
-         // a generation bound either keeps serving, warned.
-         return {
-            columns: [],
-            notices: [],
-            findings: [
-               {
-                  code:
-                     error instanceof DescribeTimeoutError ||
-                     unreachableError(error)
-                        ? "extract-origin-unreachable"
-                        : "extract-origin-incompatible",
-                  message: `${d.readsConnections.join(", ")} could not describe ${d.queryName}: ${failureTextOf(error)}`,
-                  why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
-                  detail: describeFailureDetail(
-                     sent?.connection ?? d.readsConnections.join(", "),
-                     sent?.sql,
-                     error,
-                  ),
-                  location: {},
-                  fix: [],
-               },
-            ],
-         };
+         return failed(error);
       }
+      const connection = facts.connectionName;
+      // An inspection: the origin describes the query's columns (their types
+      // and collations), never a row of it.
+      return readMetadata([facts.probe()], async ([sql]) => {
+         try {
+            const asked = { sql, columns: extractColumnShapes(query) };
+            const options = {
+               file: d.modelPath,
+               target:
+                  d.targetKind === "query"
+                     ? { queryName: d.queryName }
+                     : d.viewName !== undefined
+                       ? { sourceName: d.sourceName!, viewName: d.viewName }
+                       : { sourceName: d.sourceName! },
+               exactCompare: d.exactCompare,
+            };
+            const key = describeKey(connection, asked, options);
+            const known =
+               describes.memo.get(key) ??
+               (describes.whatIf ? this.loadDescribes.get(key) : undefined);
+            if (known) return await known;
+            const pending = (async () => {
+               const base = await this.openWithin(
+                  connection,
+                  deadline,
+                  describes,
+               );
+               return describe(base, asked, {
+                  ...options,
+                  timeoutMs: deadline.left(connection),
+               });
+            })();
+            describes.memo.set(key, pending);
+            return await pending;
+         } catch (error) {
+            return failed(error, { connection, sql });
+         }
+      });
    }
 
    /**
@@ -5721,7 +5740,8 @@ export class ExtractBinder {
       const query = runtime
          .loadModel(d.compileText)
          .loadQueryByName(d.compileQueryName);
-      const prepared = await query.getPreparedResult();
+      // The extract's build query: an author declaration, no caller.
+      const prepared = await buildPrepared(declaredBuild(query));
       const runTargetSource = await runTargetSourceOf(query);
       const structDef = prepared.resultExplore.structDef as {
          fields: readonly FieldDef[];
@@ -5766,10 +5786,14 @@ export class ExtractBinder {
       // malloy-text: the extract's own model, as its declaration's scan wrote it
       const text = `${d.compileText}\nsource: ${EXTRACT_BUILD_SOURCE} is ${identifier(d.compileQueryName)}\n`;
       const model = await runtime.loadModel(text).getModel();
-      return new PersistSource(
-         model.getExploreByName(EXTRACT_BUILD_SOURCE),
-         model,
-      ).getSQL();
+      return buildSQL(
+         declaredBuild(
+            new PersistSource(
+               model.getExploreByName(EXTRACT_BUILD_SOURCE),
+               model,
+            ),
+         ),
+      );
    }
 
    /**
@@ -5878,10 +5902,11 @@ export class ExtractBinder {
          connections: { lookupConnection: (name) => this.base(name) },
       });
       try {
-         const prepared = await runtime
-            .loadModel(pathToFileURL(nodePath.join(root, d.modelPath)))
-            .loadQuery(run)
-            .getPreparedResult();
+         const prepared = await compileFacts(
+            runtime
+               .loadModel(pathToFileURL(nodePath.join(root, d.modelPath)))
+               .loadQuery(run),
+         );
          const fields = (
             prepared.resultExplore.structDef as { fields: readonly FieldDef[] }
          ).fields;

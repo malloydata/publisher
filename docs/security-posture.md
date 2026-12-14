@@ -48,7 +48,10 @@ stands in front of Publisher and does all of the following:
      model gate applies. On a connection whose driver accepts more than one statement, or anything
      but a SELECT, that SQL can modify data or the schema as far as those credentials allow; only a
      DuckDB-backed connection and a managed database hold it to a single SELECT (below). Restrict
-     these routes to callers you would give the connection's credentials. These routes, and the
+     these routes to callers you would give the connection's credentials. They are the one
+     exception to the rule that every query reaching SQL goes through policy first
+     ([policy over data](materialization-architecture.md#policy-over-data-rule-k-1)): they
+     compile no model, so there is no gate for policy to apply. These routes, and the
      table and listing routes below, read whatever the connection reaches: for a managed DuckLake
      connection, its `main` schema, the schemas its `readableSchemas` lists, and the schema each
      storage destination over its catalog writes into (`destinationSchema`), read-only. Publisher's
