@@ -247,6 +247,14 @@ describe("the extracts contract", () => {
                const prop = propertyOf(schemas.ManifestEntry, field);
                expect(prop?.deprecated).toBe(true);
                expect(flat(prop?.description)).toContain("Ignored");
+               // Any value is accepted, so a generated client may send what
+               // a control plane stored: no type, format or enum.
+               expect([field, prop?.type, prop?.format, prop?.enum]).toEqual([
+                  field,
+                  undefined,
+                  undefined,
+                  undefined,
+               ]);
             }
          }
          expect(plan.required ?? []).not.toContain("freshnessMaxSeconds");

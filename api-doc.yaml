@@ -16604,22 +16604,19 @@ components:
             `refuse` table refuses until it is built again. A standalone run
             rebuilds such a table rather than carry it.
         freshnessWindowSeconds:
-          type: integer
-          format: int64
           deprecated: true
           description: >-
-            Ignored. A table's freshness window, fallback and `freshness.max`
+            Ignored, and any value is accepted (any type, or null). A table's freshness window, fallback and `freshness.max`
             are its declaration's alone (`PersistSourcePlan.freshness`,
             `PersistSourcePlan.freshnessMaxSeconds`); an entry carries only
             its `dataAsOf`. A value a host still sends is neither read nor
             refused, and no run writes one. Before 0.25.0 it was the table's
             window.
         freshnessFallback:
-          type: string
-          enum: [live, refuse, stale_ok]
           deprecated: true
           description: >-
-            Ignored, as `freshnessWindowSeconds` is: a table answers past its
+            Ignored, and any value is accepted (`stale_ok`, any other string,
+            any type, or null), as for `freshnessWindowSeconds`: a table answers past its
             bound per its declaration's `freshness.fallback`. A value a host
             still sends, `fail` included, is neither read nor refused, and no
             run writes one. Before 0.25.0 it was the table's fallback.

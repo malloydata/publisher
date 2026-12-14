@@ -47,6 +47,12 @@ import { parsePackageName, VersionRef } from "./identity";
 import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "./package";
 import { setTransientRetryPolicyForTesting } from "./transient_retry";
+import express from "express";
+import request from "supertest";
+import { registerVersionRoutes } from "../routes/versions";
+import { VersionController } from "../controller/version.controller";
+import { fakeOf } from "../test_helpers/store_fakes";
+import type { ConfigFreezeReader, PackageLookup } from "./environment_ports";
 
 const ENV = "testEnv";
 const ENV_ID = "env-1";
@@ -626,6 +632,94 @@ describe("a version's manifestLocation is its registry row's", () => {
       // Not unread: nothing is bound.
       await storeTables(reloaded, false);
       expect(await total(reloaded)).toBe(1);
+   });
+});
+
+describe("a host manifest that still carries retired values", () => {
+   // A host's stored entries, echoed back by a control plane that predates
+   // 0.25.0: the freshness trio with any value (a stored table's freshness is
+   // its declaration's alone, so these are neither read nor refused).
+   const RETIRED: Record<string, unknown>[] = [
+      { freshnessWindowSeconds: 3600, freshnessFallback: "stale_ok" },
+      { freshnessFallback: "bogus", freshnessMaxSeconds: null },
+      { freshnessWindowSeconds: "3600", freshnessMaxSeconds: -1 },
+      { freshnessFallback: 7, freshnessWindowSeconds: null },
+   ];
+
+   function writeRetired(
+      name: string,
+      id: string,
+      table: string,
+      retired: Record<string, unknown>,
+   ): string {
+      const file = path.join(root, name);
+      fs.writeFileSync(
+         file,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {
+               [id]: { ...entryFor(id, table), ...retired },
+            },
+         }),
+      );
+      return file;
+   }
+
+   async function bindOverHttp(location: string) {
+      const store = fakeOf<PackageLookup & ConfigFreezeReader>({
+         publisherConfigIsFrozen: false,
+         getEnvironment: async () => env,
+      });
+      const app = express();
+      app.use(express.json());
+      registerVersionRoutes(
+         app,
+         "/api/v0/environments/:environmentName/packages/:packageName",
+         new VersionController(store),
+      );
+      return request(app)
+         .put(
+            `/api/v0/environments/${ENV}/packages/${PKG}/versions/1.0.0/manifest`,
+         )
+         .send({ manifestLocation: location });
+   }
+
+   it("binds through PUT …/manifest, a publish and a load, and serves the host's table", async () => {
+      const id = await publishLive("1.0.0");
+      const duckdb = await (await loadedVersion("1.0.0"))
+         .getMalloyConfig()
+         .connections.lookupConnection("duckdb");
+      await duckdb.runSQL(
+         `CREATE OR REPLACE TABLE summary_host AS SELECT 1 AS a, 42::BIGINT AS n`,
+      );
+      await duckdb.runSQL(
+         `CREATE OR REPLACE TABLE summary_local AS SELECT 1 AS a, 7::BIGINT AS n`,
+      );
+      for (const [i, retired] of RETIRED.entries()) {
+         const label = JSON.stringify(retired);
+         // The manifest bind route.
+         const put = writeRetired(`put-${i}.json`, id, "summary_host", retired);
+         const answer = await bindOverHttp(put);
+         expect([label, answer.status]).toEqual([label, 200]);
+         let pkg = await loadedVersion("1.0.0");
+         expect([label, tableOf(pkg, id)]).toEqual([label, '"summary_host"']);
+         expect(await total(pkg)).toBe(42);
+         // A placement: a publish that names the manifest.
+         const placed = writeRetired(
+            `publish-${i}.json`,
+            id,
+            "summary_local",
+            retired,
+         );
+         await publish("1.0.0", placed);
+         pkg = await loadedVersion("1.0.0");
+         expect([label, tableOf(pkg, id)]).toEqual([label, '"summary_local"']);
+         // A load that reads the row's manifest.
+         pkg = await loadAfresh("1.0.0");
+         expect([label, pkg.getManifestLocation()]).toEqual([label, placed]);
+         expect(await total(pkg)).toBe(7);
+      }
    });
 });
 
