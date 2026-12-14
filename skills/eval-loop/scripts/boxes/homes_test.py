@@ -74,7 +74,7 @@ HOMES = {
                       "KIND_CHECKS", "MIN_SOURCE_CHARS", "attested_source", "edit_files", "signoff_changed",
                       "edit_refusals", "stated_edit", "SEARCH_REACH_GATE", "FIELD_CHANGING_KINDS", "REACHED_STATUSES",
                       "search_reach", "unreached", "reach_refusal", "UNREACHED_WORDS", "ANSWER_KINDS",
-                      "attested_sources", "attested_how"],
+                      "attested_sources", "attested_how", "attested_conventions", "CONVENTION_SOURCE"],
     "compare_rules": ["STABLE_BASE_TRIES", "REGRESSION_FAILS", "REGRESSION_TRIES", "stable_pass",
                       "passed_every_try", "regression", "went_neither", "set_aside", "SERIES_READINGS", "OVERFIT_WORDS",
                       "series_reading", "NO_READING_WORDS", "series_line", "right_every_try", "question_change",

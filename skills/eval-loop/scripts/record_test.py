@@ -574,19 +574,29 @@ class ImproveQualityTest(Base):
         self.assertIsNone(self.state()["step"])
 
     def overfit_run(self, kind, sibling_rests=True):
-        """A run whose one edit, of `kind`, aims at q1 and is kept. q1 rests on the set's convention
-        `customer`; q2 shares its pattern in another family and, with `sibling_rests`, rests on it too."""
+        """A run whose one edit, of `kind`, aims at q1 and is kept. The edit attests the set's convention
+        `customer`. q1 rests on it and on another, `season`. q2 shares q1's pattern in another family and,
+        with `sibling_rests`, rests on `customer` too. q3 and q4 share the pattern and rest on `season`
+        alone, which the edit does not attest: they are no siblings (the FeederWatch run named 82 such)."""
         attested = [{"term": "customer", "source": "attested", "convention": "customer"}]
+        season = [{"term": "season", "source": "attested", "convention": "season"}]
         golden = {"kind": "rubric", "rubric": "anything", "status": "verified"}
-        extra = {"q1": {"patterns": ["count"], "family": "count", "golden": {**golden, "definitions": attested}},
+        extra = {"q1": {"patterns": ["count"], "family": "count",
+                        "golden": {**golden, "definitions": attested + season}},
                  "q2": {"patterns": ["count"], "family": "by-region",
                         "golden": {**golden, "definitions": attested if sibling_rests else []}},
-                 "q3": {"patterns": ["count"], "family": "ratio"}}
+                 "q3": {"patterns": ["count"], "family": "ratio", "golden": {**golden, "definitions": season}},
+                 "q4": {"patterns": ["count"], "family": "share", "golden": {**golden, "definitions": season}}}
         (self.set / "cases.jsonl").write_text("".join(json.dumps(
             {"qid": q, "split": "dev", "golden": golden, **extra.get(q, {})}) + "\n" for q in QIDS))
+        who = {"by": "the finance lead", "when": "2026-12-01"}
+        (self.set / "set.json").write_text(json.dumps({"name": "s", "conventions": [
+            {"id": "customer", "term": "customer", "means": "an account that placed an order", "source": who,
+             "questions": ["q1"] + (["q2"] if sibling_rests else [])},
+            {"id": "season", "term": "season", "means": "November to April", "source": who,
+             "questions": ["q1", "q3", "q4"]}]}))
         self.baseline()
-        self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", kind,
-               *(["--attested-by", "the finance handbook, section 3"] if kind == "define" else []))
+        self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", kind, "--attested-by", "customer")
         self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
         self.R("end")
         (row,) = self.rows("opt_candidate__")

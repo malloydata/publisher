@@ -4106,7 +4106,8 @@ def overfit_notes(a, st: State) -> list[dict]:
     "note" (a compare_rules.OVERFIT_WORDS key), "siblings", "touched" (what the edit changed, in words)}.
     A define or structure edit, or one whose kind is not stated, is checked: a sibling question shares a
     pattern with a target, sits in another family, and rests on what the edit changed, which is a field it
-    added to the model or a convention its targets rest on (compare_rules.rests_on_edit); the note says
+    added to the model or a convention of the set the edit itself attests (--attested-by) and a target
+    rests on (compare_rules.edit_touched, rests_on_edit); the note says
     what the siblings asked at the final check showed, or "not checked for overfit" with none. Another
     kind gets no check, and the note says so. A note, never a rule: no run is invalid without a sibling.
     Empty when the final check cannot be read."""
@@ -4120,6 +4121,10 @@ def overfit_notes(a, st: State) -> list[dict]:
         cases = set_store.read_cases(a.set_dir)
     except (Refused, OSError, ValueError, KeyError):
         return []
+    try:
+        conventions = json.loads((a.set_dir / "set.json").read_text()).get("conventions") or []
+    except (OSError, ValueError, AttributeError):
+        conventions = []
     store = record_store(a, st)
     final = next((sc for sc in (store.run_scorecard(lab) for lab in reversed(labels)) if sc is not None), None)
     routes = store.routes_of(None, final.subject_id) if final is not None else None
@@ -4132,7 +4137,9 @@ def overfit_notes(a, st: State) -> list[dict]:
             # With no fields stored for the version it stands on, nothing says what it added: none, not all.
             on = version_fields(store, c["stands_on"])
             added = key(version_fields(store, c["subject"])) - key(on) if on is not None else set()
-        touched = compare_rules.edit_touched(added, c.get("targets") or [], cases)
+        # Only the conventions the edit itself attests (--attested-by), never every one its targets rest on.
+        touched = compare_rules.edit_touched(added, c.get("targets") or [], cases, propose_rules.attested_conventions(
+            c.get("attested_source"), conventions))
         # Kept at search: the search rule kept it, and its answer check only showed it lost no question.
         # Kept at an answer check: aimed at a question's answer and kept by the keep rule.
         kept_at = "search" if c.get("selection") == "search" or (c.get("search") or {}).get("result") == "kept" \

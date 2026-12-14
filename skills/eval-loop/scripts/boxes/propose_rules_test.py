@@ -163,6 +163,24 @@ class OptionMatch(unittest.TestCase):
 
 
 class KindsOfEdit(unittest.TestCase):
+    def test_the_conventions_an_edit_attests_are_read_back_from_its_attested_source(self):
+        conventions = [{"id": "season", "source": {"by": "the science lead", "when": "2026-12-01"}},
+                       {"id": "season:winter", "source": {"document": "handbook.md", "when": "2026-12-01"}},
+                       {"id": "species", "source": {"by": "the science lead", "when": "2026-12-01"}}]
+        src, why, _ = pr.attested_sources("define", ["species", "the finance handbook, section 3"], conventions)
+        self.assertIsNone(why)
+        self.assertEqual(pr.attested_conventions(src, conventions), ["species"])
+        # Two of them, and an id that is the start of another.
+        src, _, _ = pr.attested_sources("define", ["season:winter,species"], conventions)
+        self.assertEqual(pr.attested_conventions(src, conventions), ["season:winter", "species"])
+        # A person or a document in words attests no convention of the set; nor does nothing.
+        self.assertEqual(pr.attested_conventions("the finance handbook, section 3", conventions), [])
+        self.assertEqual(pr.attested_conventions("", conventions), [])
+        self.assertEqual(pr.attested_conventions(None, conventions), [])
+        # An edit of a kind that needs no source keeps what it named as said: the id alone.
+        self.assertEqual(pr.attested_conventions(pr.attested_sources("describe", ["species"], conventions)[0],
+                                                 conventions), ["species"])
+
     def test_only_a_define_edit_needs_an_attested_source(self):
         names = [x["name"] for x in pr.KINDS_OF_EDIT.values()]
         self.assertEqual(names, ["describe", "structure", "define", "curate", "index"])

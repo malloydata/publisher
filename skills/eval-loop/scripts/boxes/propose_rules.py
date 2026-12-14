@@ -210,7 +210,7 @@ def attested_source(kind: str, said: str | None, conventions: Any = ()) -> tuple
             if not who:
                 return "", (f"the set's convention {text!r} names no source of its own (who or which document "
                             f"says so), so it attests nothing")
-            return f"the set's convention {text}: {who}" + (f", {src['when']}" if src.get("when") else ""), None
+            return f"{CONVENTION_SOURCE}{text}: {who}" + (f", {src['when']}" if src.get("when") else ""), None
     if len(text) < MIN_SOURCE_CHARS:
         return "", (f"{text!r} names neither a convention of the set nor a person or a document")
     return text, None
@@ -243,6 +243,30 @@ def attested_sources(kind: str, said: Iterable[str] | str | None, conventions: A
     if not out:
         return attested_source(kind, "", conventions) + ([],)
     return "; ".join(out), None, how
+
+
+# How an attested source that is a convention of the set is kept with the edit (attested_source).
+CONVENTION_SOURCE = "the set's convention "
+
+
+def attested_conventions(source: str | None, conventions: Any = ()) -> list[str]:
+    """The ids of the set's conventions an edit attests, read back from the
+    attested source kept with it (`attested_sources`: each source joined by
+    "; ", a convention as "the set's convention <id>: <who>", or its id
+    alone for an edit of a kind that needs no attested source). A person or a
+    document named in words is no convention of the set. The overfit note
+    counts these and no other (compare_rules.edit_touched)."""
+    ids = sorted((str(c.get("id")) for c in conventions or () if isinstance(c, dict) and c.get("id")),
+                 key=len, reverse=True)
+    out: list[str] = []
+    for part in str(source or "").split("; "):
+        # An edit of a kind that needs no attested source keeps what it named as it was said: the id alone.
+        rest = part[len(CONVENTION_SOURCE):] if part.startswith(CONVENTION_SOURCE) else part.strip()
+        hit = next((i for i in ids if rest == i or (part.startswith(CONVENTION_SOURCE) and rest.startswith(i + ":"))),
+                   None)
+        if hit and hit not in out:
+            out.append(hit)
+    return out
 
 
 def attested_how(how: Iterable[tuple[str, str]]) -> str:

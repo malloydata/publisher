@@ -246,19 +246,30 @@ KEPT_AT = ("search", "answer")
 
 
 def edit_touched(added_fields: Iterable[tuple[str, str]], targets: Iterable[str],
-                 cases: Iterable[dict]) -> dict[str, set]:
+                 cases: Iterable[dict], attested: Iterable[str]) -> dict[str, set]:
     """What an edit changed that another question can rest on:
       fields       the fields it added to the model, as (source, name): those
                    in its model version and not in the one it stands on;
-      conventions  the set's conventions its targets rest on by attestation
-                   (a `definitions` entry with `source: attested`), by id:
-                   the business definitions the edit puts into the model.
-    A source the edit added is its fields."""
-    targets = set(targets)
+      conventions  the set's conventions the edit itself attests (`attested`:
+                   the convention ids it named with --attested-by,
+                   propose_rules.attested_conventions) that one of its
+                   targets rests on by attestation (a `definitions` entry
+                   with `source: attested`): the business definitions the
+                   edit puts into the model.
+    A source the edit added is its fields.
+
+    Only what the edit attests counts, not every convention its targets rest
+    on. A target usually rests on several (the FeederWatch run: an edit about
+    species, attested by the `species` convention, had targets that also rest
+    on `season`, which 82 questions rest on, and the note named all 82 as
+    siblings). An edit that attests no convention of the set changed none: a
+    question rests on it only by a field it added."""
+    targets, attested = set(targets), {str(x) for x in attested}
     return {"fields": {(str(s), str(n)) for s, n in added_fields},
             "conventions": {d.get("convention") for c in cases if c.get("qid") in targets
                             for d in (c.get("golden") or {}).get("definitions") or []
-                            if isinstance(d, dict) and d.get("source") == "attested" and d.get("convention")}}
+                            if isinstance(d, dict) and d.get("source") == "attested" and d.get("convention")
+                            and str(d["convention"]) in attested}}
 
 
 def rests_on_edit(case: dict, routes: dict | None, touched: dict[str, set]) -> list[str]:

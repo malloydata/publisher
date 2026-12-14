@@ -106,7 +106,31 @@ class Overfit(unittest.TestCase):
               "per-customer": {"routes": [{"source": "customers", "fields": ["delivered_customer_count"]}]}}
 
     def touched(self):
-        return cr.edit_touched([("order_items", "delivered_customer_count")], ["count"], self.CASES)
+        return cr.edit_touched([("order_items", "delivered_customer_count")], ["count"], self.CASES, ["customer"])
+
+    def test_only_the_convention_the_edit_attests_counts_not_every_one_its_targets_rest_on(self):
+        # The FeederWatch run (paid run 9b): an edit about species, attested by the `species` convention.
+        # Its target also rests on `season`, which 82 other questions rest on, and the note named all 82
+        # as siblings. A question rests on the edit only by what the edit itself attests.
+        both = [{"term": "species", "source": "attested", "convention": "species"},
+                {"term": "season", "source": "attested", "convention": "season"}]
+        season = [both[1]]
+        cases = [{"qid": "target", "family": "t", "patterns": ["by-season"], "golden": {"definitions": both}},
+                 {"qid": "species-sibling", "family": "s", "patterns": ["by-season"],
+                  "golden": {"definitions": [both[0]]}},
+                 *({"qid": f"season-{i:02d}", "family": f"f{i}", "patterns": ["by-season"],
+                    "golden": {"definitions": season}} for i in range(82))]
+        touched = cr.edit_touched([], ["target"], cases, ["species"])
+        self.assertEqual(touched["conventions"], {"species"})
+        self.assertEqual(cr.siblings_of(["target"], cases, touched), ["species-sibling"])
+        # Before, with every convention of its targets counted: all 83.
+        every = {"fields": set(), "conventions": {"species", "season"}}
+        self.assertEqual(len(cr.siblings_of(["target"], cases, every)), 83)
+        # An edit that attests no convention of the set (a person named in words, or nothing) changed none.
+        self.assertEqual(cr.edit_touched([], ["target"], cases, [])["conventions"], set())
+        self.assertEqual(cr.siblings_of(["target"], cases, cr.edit_touched([], ["target"], cases, [])), [])
+        # A convention the edit attests and no target rests on is not what it changed for these questions.
+        self.assertEqual(cr.edit_touched([], ["target"], cases, ["region"])["conventions"], set())
 
     def test_what_an_edit_changed(self):
         self.assertEqual(self.touched(), {"fields": {("order_items", "delivered_customer_count")},
