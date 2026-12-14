@@ -61,6 +61,41 @@ describe("GitPackageSource", () => {
       expect(calls[1]["--branch"]).toBeUndefined();
    });
 
+   it.each([
+      ["https://github.com/o/r/tree/rélease/données", "rélease", "données"],
+      [
+         "https://tok:pw@github.com/o/r/tree/rélease/données",
+         "rélease",
+         "données",
+      ],
+      [
+         "https:///tok:pw@github.com/o/r/tree/feat{1}/my pkg",
+         "feat{1}",
+         "my pkg",
+      ],
+   ])(
+      "hands git the ref and the directory of %s as written, not as the URL parser spells them",
+      async (location, ref, directory) => {
+         const calls: { url: string; options: Record<string, unknown> }[] = [];
+         const git = (() => ({
+            clone(
+               url: string,
+               dir: string,
+               options: Record<string, unknown>,
+               callback: (err: Error | null) => void,
+            ) {
+               calls.push({ url, options });
+               fs.mkdirSync(path.join(dir, directory));
+               callback(null);
+            },
+         })) as unknown as typeof simpleGit;
+         await new GitPackageSource(git).fetch(location, target());
+         expect(calls).toHaveLength(1);
+         expect(calls[0].options["--branch"]).toBe(ref);
+         expect(calls[0].url).not.toContain("pw");
+      },
+   );
+
    it("does not retry any other clone failure", async () => {
       const { git, calls } = fakeGit([
          new Error("fatal: repository not found"),

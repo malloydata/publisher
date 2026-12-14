@@ -799,6 +799,57 @@ export function initFailedLine(message: string): string {
    )}\n`;
 }
 
+/** `userinfoOnly` and `keepGitHubRef` cut the written text, since the parser's serialization percent-encodes a ref or directory that a clone and a restore read. */
+export interface LocationScope {
+   anyScheme?: boolean;
+   userinfoOnly?: boolean;
+   keepGitHubRef?: boolean;
+}
+
+/** A location shown as the URL parser reads it (it skips extra `/` and `\` after a special scheme, and drops tabs and newlines), so a textual cut misses `https:///u:pw@h/`; unparsed text shows its scheme alone. */
+export function redactLocation(
+   location: string,
+   {
+      anyScheme = false,
+      userinfoOnly = false,
+      keepGitHubRef = false,
+   }: LocationScope = {},
+): string {
+   const unspaced = location.replace(/[\t\n\r]/g, "");
+   let lead = 0;
+   // The parser also drops any leading C0 control or space.
+   while (lead < unspaced.length && unspaced.charCodeAt(lead) <= 0x20) lead++;
+   const text = unspaced.slice(lead);
+   const scheme = (
+      anyScheme ? /^[a-z][a-z0-9+.-]*(?=:)/i : /^https?(?=:)/i
+   ).exec(text)?.[0];
+   if (scheme === undefined) return location;
+   let url: URL;
+   try {
+      url = new URL(text);
+   } catch {
+      return `${scheme.toLowerCase()}://<unparsed>`;
+   }
+   const github = url.protocol === "https:" && url.hostname === "github.com";
+   if (
+      /^https?:$/.test(url.protocol) &&
+      (userinfoOnly || (keepGitHubRef && github))
+   ) {
+      // The authority starts after the scheme and the slashes the parser skips; the path onward is kept as written.
+      const open = /^[a-z][a-z0-9+.-]*:[/\\]*/i.exec(text)![0].length;
+      const end = text.slice(open).search(/[/\\?#]/);
+      const rest = end < 0 ? "" : text.slice(open + end);
+      return `${url.protocol}//${url.host}${
+         userinfoOnly ? rest : rest.replace(/^([^?#]*)\?[^#]*/, "$1")
+      }`;
+   }
+   url.username = "";
+   url.password = "";
+   url.search = "";
+   url.hash = "";
+   return url.toString();
+}
+
 /** The passes {@link redactSecrets} composes, for their specs only. */
 export const REDACTION_PASSES_FOR_TESTS = {
    redactPgSecrets,

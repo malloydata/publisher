@@ -8,6 +8,7 @@ import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
 } from "../../path_safety";
+import { redactLocation } from "../../redaction";
 import { extractErrorDataFromError } from "../db_utils";
 import {
    CloneProgressReporter,
@@ -35,10 +36,12 @@ export class GitPackageSource implements PackageSource {
    constructor(private readonly git: typeof simpleGit) {}
 
    async fetch(
-      githubUrl: string,
+      location: string,
       absoluteDirPath: string,
       opts?: Pick<PackageFetchOptions, "progress" | "signal">,
    ): Promise<void> {
+      // git echoes the URL it is given in its errors, and the logs below name it: neither may carry userinfo.
+      const githubUrl = redactLocation(location, { userinfoOnly: true });
       const progressContext = opts?.progress;
       const signal = opts?.signal;
       signal?.throwIfAborted();
@@ -46,7 +49,7 @@ export class GitPackageSource implements PackageSource {
       // Clone the whole repo, then hoist the package subdirectory (if any).
       const githubInfo = parseGitHubUrl(githubUrl);
       if (!githubInfo) {
-         throw new Error(`Invalid GitHub URL: ${githubUrl}`);
+         throw new Error(`Invalid GitHub URL: ${redactLocation(location)}`);
       }
       const { owner, repoName, packagePath } = githubInfo;
       // A `/tree/<ref>` location is cloned at that branch or tag; without one,

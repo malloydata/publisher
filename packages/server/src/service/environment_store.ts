@@ -9,7 +9,7 @@ import {
    throwIfLoadAborted,
 } from "./package_load_deadline";
 import { codesOfLines, joinLoadMessages } from "./annotation_reader";
-import { initFailedLine, redactSecrets } from "../redaction";
+import { initFailedLine, redactLocation, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
 import { Mutex } from "async-mutex";
 import crypto from "crypto";
@@ -3345,7 +3345,7 @@ export class EnvironmentStore
       mountErrors: Map<string, string>,
    ): void {
       logger.error(
-         `Failed to download or mount location "${location}"`,
+         `Failed to download or mount location "${redactLocation(location)}"`,
          extractErrorDataFromError(error),
       );
       const message = redactSecrets(
@@ -3566,14 +3566,14 @@ export class EnvironmentStore
                         !isLocalPath(_package.location)
                      ) {
                         logger.warn(
-                           `Watch mode: package "${packageDir}" has remote location "${_package.location}" — falling back to copy. Source-edit live reload won't work for this package; clone the source locally and use a local-dir location to enable it.`,
+                           `Watch mode: package "${packageDir}" has remote location "${redactLocation(_package.location)}" — falling back to copy. Source-edit live reload won't work for this package; clone the source locally and use a local-dir location to enable it.`,
                         );
                      } else if (
                         this.inPlaceEnvs.has(environmentName) &&
                         isLocalArchive
                      ) {
                         logger.warn(
-                           `Watch mode: package "${packageDir}" is an archive "${_package.location}" — extracted and copied. Source-edit live reload won't work for this package; use an unpacked local-dir location to enable it.`,
+                           `Watch mode: package "${packageDir}" is an archive "${redactLocation(_package.location)}" — extracted and copied. Source-edit live reload won't work for this package; use an unpacked local-dir location to enable it.`,
                         );
                      }
                      // Clear a stale target first (e.g. a symlink from a prior
@@ -3653,8 +3653,9 @@ export class EnvironmentStore
          targetPath,
       );
       if (!selected) {
-         const errorMsg = `Invalid package path: "${location}". Must be an absolute mounted path or a GCS/S3/GitHub URI.`;
-         logger.error(errorMsg, { environmentName, location });
+         const named = redactLocation(location);
+         const errorMsg = `Invalid package path: "${named}". Must be an absolute mounted path or a GCS/S3/GitHub URI.`;
+         logger.error(errorMsg, { environmentName, location: named });
          throw new PackageNotFoundError(errorMsg);
       }
       try {

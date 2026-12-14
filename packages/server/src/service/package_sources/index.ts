@@ -5,6 +5,7 @@ import { S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
 import * as path from "path";
 import { simpleGit } from "simple-git";
+import { redactLocation } from "../../redaction";
 import { GcsPackageSource, isGCSURL } from "./gcs_source";
 import { GitPackageSource, isGitHubURL } from "./git_source";
 import { isLocalPath, LocalPackageSource } from "./local_source";
@@ -87,13 +88,16 @@ export class PackageSources {
       location: string,
       targetPath: string,
    ): SelectedPackageSource | undefined {
+      // `location` itself goes to the source; every log line and error names `named`.
+      const named = redactLocation(location);
+
       if (isGCSURL(location)) {
          return {
             source: this.gcs,
             location,
             action: "download GCS directory",
-            subject: location,
-            starting: `Downloading GCS directory from "${location}" to "${targetPath}"`,
+            subject: named,
+            starting: `Downloading GCS directory from "${named}" to "${targetPath}"`,
          };
       }
 
@@ -102,8 +106,8 @@ export class PackageSources {
             source: this.git,
             location,
             action: "clone GitHub repository",
-            subject: location,
-            starting: `Cloning GitHub repository from "${location}" to "${targetPath}"`,
+            subject: named,
+            starting: `Cloning GitHub repository from "${named}" to "${targetPath}"`,
          };
       }
 
@@ -112,8 +116,8 @@ export class PackageSources {
             source: this.s3,
             location,
             action: "download S3 directory",
-            subject: location,
-            starting: `Downloading S3 directory from "${location}" to "${targetPath}"`,
+            subject: named,
+            starting: `Downloading S3 directory from "${named}" to "${targetPath}"`,
          };
       }
 
