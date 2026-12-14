@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { compileFacts } from "./compile_facts";
+import { surfaceOf, type SurfaceRule } from "./surface_view";
 import type { InputVerdict } from "./inputs/refusal";
 import { parseSourceID } from "./source_identity";
 import {
@@ -129,7 +130,6 @@ import {
 } from "./authorize";
 import { buildFilterClause, FilterValidationError } from "./filter";
 import { compileErrorOf } from "./model_query_compile";
-import { isGenericRefusal, restoredValue } from "./unexported_as_missing";
 import {
    createEventLoopYielder,
    type EventLoopYielder,
@@ -141,8 +141,6 @@ import {
    extractRunTargets,
    lastRunStatementText,
    malloyIdentifiers,
-   respellNames,
-   type Respelling,
    stripMalloyCommentsAndLiterals,
 } from "./query_text";
 import {
@@ -1932,41 +1930,36 @@ export class Model {
    }
 
    /**
-    * Whether `name` is a source or query this model declares that a caller
-    * may not reach: `run:` of it is refused by the boundary. False under an
-    * inert boundary, and for a name this model does not declare.
+    * The rule caller text compiles under (surface_view.ts): a source or query
+    * is in the namespace caller text sees only when `run:` of it would pass
+    * the boundary. Undefined under an inert boundary, where every name is on
+    * the surface. One function per model, so its views are cached with it.
     */
-   public isUnexportedName(name: string): boolean {
-      const contents = this.modelDef?.contents;
-      if (!contents || !Object.hasOwn(contents, name)) return false;
-      try {
-         this.assertQueryBoundaryEarly(
-            undefined,
-            undefined,
-            `run: ${quotedIdentifier(name)}`,
-         );
-         return false;
-      } catch (error) {
-         return error instanceof NotQueryableError;
-      }
+   public surfaceRule(): SurfaceRule | undefined {
+      const { mode, exploresDeclared } = this.queryBoundary;
+      if (mode === "all" || !exploresDeclared) return undefined;
+      this.surfaceRuleMemo ??= (name) => {
+         let onSurface = this.onSurfaceMemo.get(name);
+         if (onSurface === undefined) {
+            try {
+               this.assertQueryBoundaryEarly(
+                  undefined,
+                  undefined,
+                  `run: ${quotedIdentifier(name)}`,
+               );
+               onSurface = true;
+            } catch (error) {
+               if (!(error instanceof NotQueryableError)) throw error;
+               onSurface = false;
+            }
+            this.onSurfaceMemo.set(name, onSurface);
+         }
+         return onSurface;
+      };
+      return this.surfaceRuleMemo;
    }
-
-   /**
-    * Caller `text` with each name it uses that `respell` picks (by default
-    * every {@link isUnexportedName}) spelled as a name this model does not
-    * declare, so its compile answers as for a missing name
-    * (unexported_as_missing.ts). Undefined when there is no such name.
-    */
-   public respellUnexportedNames(
-      text: string,
-      respell: (name: string) => boolean = (name) =>
-         this.isUnexportedName(name),
-   ): Respelling | undefined {
-      const contents = this.modelDef?.contents ?? {};
-      return respellNames(text, respell, (spelling) =>
-         Object.hasOwn(contents, spelling),
-      );
-   }
+   private surfaceRuleMemo: SurfaceRule | undefined;
+   private readonly onSurfaceMemo = new Map<string, boolean>();
 
    /**
     * Query boundary, step 1 of 2 — the PRE-compilation gate for "queryable ==
@@ -2393,8 +2386,9 @@ export class Model {
       }
       const prepared = beforeCompile?.();
       if (prepared !== undefined) return { stage: "prepare", value: prepared };
-      if (shareQueryModel) await this.ensureSharedQueryModel(materializer);
-      const runnable = materializer.loadRestrictedQuery("\n" + query);
+      const surface = await surfaceOf(materializer, this.surfaceRule());
+      if (shareQueryModel) await this.ensureSharedQueryModel(surface);
+      const runnable = surface.loadRestrictedQuery("\n" + query);
       try {
          await runnable.getPreparedQuery();
       } catch (error) {
@@ -2453,6 +2447,8 @@ export class Model {
       if (!this.modelMaterializer) return undefined;
       let compiledSource: string | undefined;
       try {
+         // The whole model, not the surface: this lint explains to the
+         // author which source a tile reads off the surface.
          const runnable = this.modelMaterializer.loadRestrictedQuery(
             "\n" + text,
          );
@@ -2547,7 +2543,6 @@ export class Model {
       query: string,
       declaredNames: () => ReadonlySet<string> = () =>
          this.notebookDeclaredNames(),
-      respelledAgain = false,
    ): Promise<QueryTextRefusal | undefined> {
       const materializer = this.modelMaterializer;
       if (this.compilationError || !materializer || !this.modelDef) {
@@ -2560,23 +2555,6 @@ export class Model {
          false,
       );
       if (outcome.stage === "boundary") {
-         // The query route answers text that reaches an unexported name as
-         // the same text naming a missing name (unexported_as_missing.ts).
-         const respelled = respelledAgain
-            ? undefined
-            : isGenericRefusal(outcome.error)
-              ? this.respellUnexportedNames(query)
-              : undefined;
-         const asMissing =
-            respelled &&
-            (await this.consoleCellRefusal(
-               respelled.text,
-               declaredNames,
-               true,
-            ));
-         if (asMissing && asMissing.status === 400) {
-            return restoredValue(asMissing, respelled);
-         }
          return this.offSurfaceRefusal(
             outcome.error,
             query,
@@ -3244,8 +3222,8 @@ export class Model {
          // The author's compile of a query, reading no table: what a query
          // over a table with a column left out is checked against.
          authorResultShape: async (queryString, givens) => {
-            const materializer = this.modelMaterializer;
-            if (!materializer) return undefined;
+            if (!this.modelMaterializer) return undefined;
+            const materializer = await surfaceOf(this.modelMaterializer);
             return resultShapeOf(
                await compileFacts(
                   materializer.loadRestrictedQuery(queryString),
@@ -3259,8 +3237,9 @@ export class Model {
          // The author's compile of a query: which source it runs against,
          // for a decline that names that source's left-out columns.
          authorPreparedQuery: async (queryString) =>
-            this.modelMaterializer
-               ?.loadRestrictedQuery(queryString)
+            this.modelMaterializer &&
+            (await surfaceOf(this.modelMaterializer))
+               .loadRestrictedQuery(queryString)
                .getPreparedQuery(),
          ensureSharedQueryModel: (materializer) =>
             this.ensureSharedQueryModel(materializer),
@@ -3894,10 +3873,13 @@ export class Model {
                  [],
            )
          : undefined;
-      const query = refined
-         ? // malloy-text: the caller's own refined call, as written, restricted as the query route compiles it
-           this.modelMaterializer?.loadRestrictedQuery(`run: ${refined.call}`)
-         : undefined;
+      const query =
+         refined && this.modelMaterializer
+            ? // malloy-text: the caller's own refined call, as written, restricted as the query route compiles it
+              (await surfaceOf(this.modelMaterializer)).loadRestrictedQuery(
+                 `run: ${refined.call}`,
+              )
+            : undefined;
       if (!refined || !query) return error;
       try {
          await query.getPreparedQuery();
@@ -3993,7 +3975,7 @@ export class Model {
             this.assertQueryBoundaryEarly(sourceName, queryName, query),
          unqueryableTextRefusal: (query, compileError) =>
             this.unqueryableTextRefusal(query, compileError),
-         respellUnexportedNames: (text) => this.respellUnexportedNames(text),
+         surfaceRule: () => this.surfaceRule(),
          resolveQueryMetadata: (input, connectionName, sourceName) =>
             this.resolveQueryMetadata(input, connectionName, sourceName),
       };

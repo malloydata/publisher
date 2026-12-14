@@ -832,57 +832,44 @@ export { customers }
          expect(problems.map((p) => p.code)).toEqual(["query-not-queryable"]);
       });
 
-      it("refuses a tile or cell that reaches a hidden source only through a derivation the document defines", async () => {
-         const tile = await env.compileSource(
-            "pkg",
-            "index.malloy",
+      /**
+       * The document's answer, and the same text's with `helper` spelled as a
+       * name nothing declares: equal but for the name, with problems.
+       */
+      const expectAnswersAsMissing = async (text: string) => {
+         const compile = async (t: string) =>
+            JSON.stringify(
+               await env.compileSource("pkg", "index.malloy", t),
+            ).replace(/internal:\/\/extendModel\/[0-9a-f-]+/g, "ID");
+         const asHidden = await compile(text);
+         const asMissing = await compile(text.split("helper").join("nx_xxx"));
+         expect(asHidden).toBe(asMissing.split("nx_xxx").join("helper"));
+         expect(JSON.parse(asHidden).problems.length).toBeGreaterThan(0);
+      };
+
+      it("answers a tile or cell that reaches a hidden source only through a derivation the document defines as one over a missing name", async () => {
+         await expectAnswersAsMissing(
             `## artifact { tiles=["h2 -> hv"] }\nsource: h2 is helper extend { }\n`,
          );
-         expect(tile.document).toBeUndefined();
-         expect(tile.problems.map((p) => p.code)).toEqual([
-            "query-not-queryable",
-         ]);
-         const cell = await env.compileSource(
-            "pkg",
-            "index.malloy",
+         await expectAnswersAsMissing(
             `## artifact { layout="linear" tiles=[] }\nsource: h2 is helper extend { }\nrun: h2 -> { aggregate: c }\n`,
          );
-         expect(cell.document).toBeUndefined();
-         expect(cell.problems.map((p) => p.code)).toEqual([
-            "query-not-queryable",
-         ]);
       });
 
-      it("refuses a tile or cell whose own definition joins a hidden source, so a compile that passes also runs", async () => {
+      it("answers a tile or cell whose own definition joins a hidden source as one joining a missing name", async () => {
          const definition = `source: j is customers extend { join_one: st is helper on id = st.id }\n`;
-         const tile = await env.compileSource(
-            "pkg",
-            "index.malloy",
+         await expectAnswersAsMissing(
             `## artifact { tiles=["j -> {group_by: st.id; aggregate: n is count()}"] }\n${definition}`,
          );
-         expect(tile.document).toBeUndefined();
-         expect(tile.problems.map((p) => p.code)).toEqual([
-            "query-not-queryable",
-         ]);
-         const cell = await env.compileSource(
-            "pkg",
-            "index.malloy",
+         await expectAnswersAsMissing(
             `## artifact { layout="linear" tiles=[] }\n${definition}run: j -> { group_by: st.id }\n`,
          );
-         expect(cell.document).toBeUndefined();
-         expect(cell.problems.map((p) => p.code)).toEqual([
-            "query-not-queryable",
-         ]);
       });
 
-      it("refuses an inline join to a hidden source in the tile itself", async () => {
-         const { document, problems } = await env.compileSource(
-            "pkg",
-            "index.malloy",
+      it("answers an inline join to a hidden source in the tile itself as one to a missing name", async () => {
+         await expectAnswersAsMissing(
             `## artifact { tiles=["customers extend { join_one: st is helper on id = st.id } -> { group_by: st.id }"] }\n`,
          );
-         expect(document).toBeUndefined();
-         expect(problems.map((p) => p.code)).toEqual(["query-not-queryable"]);
       });
 
       it("admits a definition that joins an exported source", async () => {

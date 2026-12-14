@@ -12,6 +12,7 @@
  * on every read. Driven over a copy of
  * `tests/fixtures/notebooks-malloyyo-surface/`.
  */
+import { surfaceOf } from "./surface_view";
 import type { ModelMaterializer } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
@@ -55,7 +56,11 @@ describe("a .malloynb cell's queryInfo verdict", () => {
       const materializer = (
          model as unknown as { modelMaterializer: ModelMaterializer }
       ).modelMaterializer;
-      const compiles = spyOn(materializer, "loadRestrictedQuery");
+      // Cells compile against the published surface's view of the model.
+      const compiles = spyOn(
+         await surfaceOf(materializer, model.surfaceRule()),
+         "loadRestrictedQuery",
+      );
       const shown = async () =>
          ((await model.getNotebook()).notebookCells ?? []).map(
             (cell) => cell.queryInfo !== undefined,

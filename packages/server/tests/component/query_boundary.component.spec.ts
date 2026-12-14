@@ -644,11 +644,19 @@ source: locked is duckdb.sql("select 1 as id") extend {
          expect(
             await answerFor("run: helper -> { aggregate: c }"),
          ).toBeInstanceOf(NotQueryableError);
-         expect(
-            await answerFor(
-               "source: a is helper extend {}\nrun: a -> { aggregate: c }",
-            ),
-         ).toBeInstanceOf(OffSurfaceError);
+         // An alias of a hidden source compiles against the published
+         // surface, where `helper` names nothing: the answer a missing name
+         // gets.
+         const aliased = await answerFor(
+            "source: a is helper extend {}\nrun: a -> { aggregate: c }",
+         );
+         const aliasedMissing = await answerFor(
+            "source: a is nx_xxx extend {}\nrun: a -> { aggregate: c }",
+         );
+         expect(aliased.constructor).toBe(aliasedMissing.constructor);
+         expect(aliased.message).toBe(
+            aliasedMissing.message.split("nx_xxx").join("helper"),
+         );
 
          // All-curated multi-statement passes the boundary, then is refused as
          // more than one `run:`. The two denials above stay 404s rather than
@@ -1475,11 +1483,20 @@ source: locked is duckdb.sql("select 1 as id") extend {
             `No queryable source "helper". ${INDEX_SURFACE} ` +
                `Fix: name the source in the export { ... } of "index.malloy".`,
          );
+         // Text compiles against the published surface, where helper names
+         // nothing: an alias of it reads as one of a missing name.
          const aliased = await refusal(
             index,
             "source: x is helper extend {}\nrun: x -> hv",
          );
-         expect(aliased).toBeInstanceOf(OffSurfaceError);
+         const aliasedMissing = await refusal(
+            index,
+            "source: x is nx_xxx extend {}\nrun: x -> hv",
+         );
+         expect(aliased).not.toBeInstanceOf(OffSurfaceError);
+         expect(aliased.message).toBe(
+            aliasedMissing.message.split("nx_xxx").join("helper"),
+         );
          const unknown = await refusedBy(
             index.runQuery(unrecordedAudit(), {
                sourceName: "nope",
@@ -1573,13 +1590,14 @@ import { customers } from "../index.malloy"`,
             query: "run: customers -> v",
          });
          expect(customers.result.data).toBeDefined();
-         // A caller join is held to the boundary too, so the hidden import is
-         // no more reachable through a join than through `run:`.
+         // A caller join is held to the surface too, so the hidden import is
+         // no more reachable through a join than through `run:`: it names
+         // nothing there.
          await expect(
             dash.runQuery(unrecordedAudit(), {
                query: "run: customers extend { join_one: s is raw_data on id = s.id } -> { group_by: s.id }",
             }),
-         ).rejects.toThrow(NotQueryableError);
+         ).rejects.toThrow("Reference to undefined object 'raw_data'");
 
          // The fix the warning names works.
          writeIndex("customers, raw_data");

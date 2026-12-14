@@ -21,6 +21,7 @@
  * 6. **report**: the caps, the metrics, the access record and the path report.
  */
 
+import { surfaceOf, type SurfaceRule, withSurface } from "./surface_view";
 import {
    refusalOf,
    sourceIDsReached,
@@ -206,8 +207,6 @@ import {
    type ExtractRead,
 } from "./extracts/extract_binding";
 import { withPinnedExtracts } from "./extracts/extract_pin";
-import type { Respelling } from "./query_text";
-import { isGenericRefusal, restoredError } from "./unexported_as_missing";
 
 type ApiSource = components["schemas"]["Source"];
 type ApiGiven = components["schemas"]["Given"];
@@ -449,11 +448,8 @@ export interface ModelServingHost {
       query: string,
       compileError: MalloyError,
    ): Error | undefined;
-   /**
-    * Caller text with each name the model declares but a caller may not
-    * reach respelled as one it does not declare (`Model.respellUnexportedNames`).
-    */
-   respellUnexportedNames(text: string): Respelling | undefined;
+   /** The rule caller text compiles under (`Model.surfaceRule`). */
+   surfaceRule(): SurfaceRule | undefined;
    resolveQueryMetadata(
       input: ModelQueryMetadataInput | undefined,
       connectionName: string | undefined,
@@ -676,75 +672,29 @@ export class ModelServing {
       trace
          .getActiveSpan()
          ?.setAttributes(queryNameAttributes(request, viewCall));
+      // Caller text, on every leg, compiles against the published surface,
+      // so a name off it reads as one the model does not declare
+      // (surface_view.ts); a request that may reach hidden names sees all.
+      const rule = privileges.includeHiddenFilesAndSources
+         ? undefined
+         : this.host.surfaceRule();
       try {
-         const results = await this.runQuery(
-            audit,
-            request,
-            privileges,
-            viewCall,
+         return await withSurface(rule, () =>
+            this.runQuery(audit, request, privileges, viewCall),
          );
-         if (!results) throw new Error("A query ran to no results.");
-         return results;
-      } catch (thrown) {
-         const error =
-            (await this.unexportedAsMissing(
-               thrown,
-               audit,
-               request,
-               privileges,
-               viewCall,
-            )) ?? thrown;
+      } catch (error) {
          const reason = extractRefusalReasonOf(error);
          if (reason) recordExtractRefusal(reason);
          throw error;
       }
    }
 
-   /**
-    * Caller text the boundary refused with its generic 404 because it reaches
-    * a name the model declares but does not publish answers as the same text
-    * naming a missing name does (unexported_as_missing.ts): the text is
-    * admitted again, up to the gates and never run, with each such name
-    * respelled as one the model does not declare, and that answer, its names
-    * written back, is the answer. Undefined, keeping `error`, when there is
-    * no such name, or when the respelled text is admitted.
-    */
-   private async unexportedAsMissing(
-      error: unknown,
-      audit: QueryAudit,
-      request: QueryRequest,
-      privileges: QueryPrivileges,
-      viewCall?: ViewCall,
-   ): Promise<unknown> {
-      if (!isGenericRefusal(error) || privileges.includeHiddenFilesAndSources) {
-         return undefined;
-      }
-      const { query } = request;
-      if (!query || !isAdHocRequest(request)) return undefined;
-      const respelled = this.host.respellUnexportedNames(query);
-      if (!respelled) return undefined;
-      try {
-         await this.runQuery(
-            audit,
-            { ...request, query: respelled.text },
-            privileges,
-            viewCall,
-            true,
-         );
-      } catch (answer) {
-         return restoredError(answer, respelled);
-      }
-      return undefined;
-   }
-
-   /** With `admitOnly`, stops once the gates pass, before anything runs. */
    private async runQuery(
       audit: QueryAudit,
       request: QueryRequest,
       privileges: QueryPrivileges,
       viewCall?: ViewCall,
-      admitOnly = false,
-   ): Promise<ModelQueryResults | undefined> {
+   ): Promise<ModelQueryResults> {
       // A stored table is read only by a leg that reports it in the path
       // report: the served copy, the rollup leg or the view leg. The live
       // compile reads none (see the run stage's manifests).
@@ -804,7 +754,6 @@ export class ModelServing {
             throw this.preparationError(ctx, error);
          }
          const governed = await this.govern(ctx, admitted, prepared, answer);
-         if (admitOnly) return undefined;
          // After the gates, so a denied caller learns nothing of the target.
          if (ctx.viewCall && "refused" in ctx.viewCall) {
             throw ctx.viewCall.refused;
@@ -910,19 +859,8 @@ export class ModelServing {
             query,
             givens,
             bypassAuthorize,
-            includeHiddenFilesAndSources,
             callerRegion,
          });
-      // A source or query the text declares but does not run is held to the
-      // boundary too, so one over an unexported name is refused as one over
-      // a missing name is (a missing base fails to compile, and is refused).
-      if (
-         query &&
-         !includeHiddenFilesAndSources &&
-         isAdHocRequest(ctx.request)
-      ) {
-         this.host.governor.assertTextNameVisible(query, "");
-      }
       return { boundary, callerRegion, earlySource };
    }
 
@@ -942,7 +880,7 @@ export class ModelServing {
       // rejects `import`, raw `connection.table(...)`/`.sql(...)`, raw-SQL
       // functions, and `##!` flags. Only author text, never a caller's, uses
       // the unrestricted `loadQuery`.
-      const materializer = this.host.modelMaterializer()!;
+      const materializer = await surfaceOf(this.host.modelMaterializer()!);
       await this.host.ensureSharedQueryModel(materializer);
       const runnable = materializer.loadRestrictedQuery(queryString);
       const governor = this.host.governor;

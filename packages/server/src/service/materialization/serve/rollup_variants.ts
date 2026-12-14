@@ -88,6 +88,7 @@
  */
 
 import { compileFacts } from "../../compile_facts";
+import { surfaceOf } from "../../surface_view";
 import { mkSourceID, parseSourceID } from "../../source_identity";
 import type { RollupQuery } from "./rollup_gates";
 import type {
@@ -1082,9 +1083,9 @@ export class RollupVariantServe {
             "the query does not compile against the rollup",
          );
       }
-      const runnable = variant.materializer.loadRestrictedQuery(
-         q.args.queryString,
-      );
+      const runnable = (
+         await surfaceOf(variant.materializer)
+      ).loadRestrictedQuery(q.args.queryString);
       const databaseTable =
          table.sourceEntityId !== undefined
             ? q.args.pinned.compilerManifest.entries[table.sourceEntityId]
@@ -1277,9 +1278,9 @@ export class RollupVariantServe {
             "the query does not compile against the rollup",
          );
       }
-      const runnable = variant.materializer.loadRestrictedQuery(
-         args.queryString,
-      );
+      const runnable = (
+         await surfaceOf(variant.materializer)
+      ).loadRestrictedQuery(args.queryString);
       // A database rollup is read through the build manifest: built and
       // fresh only when the manifest holds its entry.
       const databaseTable =

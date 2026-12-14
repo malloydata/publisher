@@ -120,11 +120,13 @@ locked with `#(authorize) false`, and less any whose `#(authorize)` the caller's
 pass, as `GET …/models/{path}` with the same givens leaves them out. The other plain forms are `No queryable model "…"`, `No queryable query "…"`
 and `Query target is not queryable.`
 
-In a model that carries a gate, text that names a hidden source or query anywhere other than as its
-`run:` target, in a join or as the base of a source or query the text declares, answers exactly as
-the same text naming a name the model does not declare: the same status, message and `problems`,
-with only the name differing. A join to a name that does not exist does not compile, so that answer
-is usually the compiler's **400**, `Reference to undefined object '…'`.
+Query text compiles against the published surface: a source or query the surface does not publish
+is not a name the text can use. Anywhere other than as a `run:` target (in a join, or as the base of
+a source or query the text declares), such a name answers exactly as a name the model does not
+declare: the same status, message and `problems`, with only the name differing. A join to a name
+that does not exist does not compile, so that answer is usually the compiler's **400**,
+`Reference to undefined object '…'`. The text may also declare a source, query, join, field or
+output column under such a name; it is the text's own, as any other name it declares is.
 
 Ad-hoc query text that does not compile follows the same boundary. When every `run:` statement in
 the text targets a source on the surface, or one the text derives only from such sources
@@ -164,19 +166,17 @@ would not already answer. See [authorize.md](authorize.md) for the lock and `#(s
 gate over _who is asking_. Those gates are enforced against the complete source set and are never
 weakened by curation: a hidden source keeps its gate.
 
-The boundary applies to the **query** surface (`POST …/query` and the MCP `execute_query` tool). It does
-**not** gate plain `/compile` (or `compile_model`) text: compile is the authoring loop, so a curated package
-stays authorable. A document compiled at scope `append` (text carrying a model-level `## artifact` tag) is
-the exception, because it is served and run: each cell and tile is held to the surface, so a document that
-compiles also runs. The consequence is that `/compile` can reveal a hidden source's schema, and with
-`includeSql` its SQL. That is by design. Use `#(authorize)` when the contents themselves must be
+The boundary applies to the **query** surface (`POST …/query` and the MCP `execute_query` tool), and
+to `/compile` (and `compile_model`) at scope `append`: appended text compiles against the published
+surface as query text does, so a hidden source is a name it does not know, for every caller. Scopes
+`file` and `package` compile the author's whole file and are not held to the surface: compile is the
+authoring loop, so a curated package stays authorable, and those scopes can reveal a hidden source's
+schema, and with `includeSql` its SQL. Use `#(authorize)` when the contents themselves must be
 protected rather than merely removed from discovery: a lock is truth-evaluated on `/compile`, so a
 refused caller gets a 403 and no SQL. `#(access_filter)` is not,
-because it decides rows and `/compile` returns none. A source that is both hidden and locked still
-answers `/compile` with the boundary's generic 404, so the exemption cannot be used to enumerate
-gated names. In a deployment, admit `/compile` and `compile_model` at the gateway only for the
-role that authors the package, so a caller who may only query cannot use the authoring loop to read a
-hidden source's schema. A compliance review treats the same gap as a finding: an unpublished source
+because it decides rows and `/compile` returns none. In a deployment, admit `/compile` and
+`compile_model` at the gateway only for the role that authors the package, so a caller who may only
+query cannot use the authoring loop to read a hidden source's schema. A compliance review treats the same gap as a finding: an unpublished source
 with no `#(authorize) false` is one export away from open, and the `locked_bases` check in
 [compliance-review.md](compliance-review.md) fails it.
 

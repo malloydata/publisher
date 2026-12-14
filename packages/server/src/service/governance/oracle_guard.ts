@@ -39,16 +39,13 @@ export interface OracleChecks {
    assertCallerJoinBasesEarly(
       query: string,
       givens: Record<string, GivenValue>,
-      phase: "boundary" | "locks",
       decided?: Set<string>,
-      includeHiddenFilesAndSources?: boolean,
    ): Promise<void>;
    assertLocksOnAppearingNames(
       text: string,
       givens: Record<string, GivenValue>,
       bypassAuthorize: boolean,
       decided: Set<string>,
-      includeHiddenFilesAndSources?: boolean,
       /** A run target already admitted: its declared joins' paths are not re-decided. */
       admittedRunTarget?: string,
    ): Promise<void>;
@@ -80,7 +77,6 @@ export class OracleGuard {
       query?: string;
       givens: Record<string, GivenValue> | undefined;
       bypassAuthorize: boolean;
-      includeHiddenFilesAndSources: boolean;
       /** Where caller text sits (ad-hoc text only). */
       callerRegion: CallerRegion | undefined;
    }): Promise<{ earlySource: string | undefined }> {
@@ -90,20 +86,11 @@ export class OracleGuard {
          query,
          givens,
          bypassAuthorize,
-         includeHiddenFilesAndSources,
          callerRegion,
       } = request;
       // Text carrying an annotation is left to the forgery rejecter.
       const readCallerJoinText =
          !!callerRegion && !hasCallerAuthorizeAnnotation(callerRegion.text);
-      // Under `includeHiddenFilesAndSources` there is no boundary to check a join against.
-      if (readCallerJoinText && !includeHiddenFilesAndSources) {
-         await this.checks.assertCallerJoinBasesEarly(
-            callerRegion.text,
-            givens ?? {},
-            "boundary",
-         );
-      }
 
       // Early authorize gate from surface syntax, BEFORE compilation, so a
       // denied caller cannot learn a gated source's columns from "field not
@@ -130,9 +117,7 @@ export class OracleGuard {
          await this.checks.assertCallerJoinBasesEarly(
             callerRegion.text,
             givens ?? {},
-            "locks",
             decided,
-            includeHiddenFilesAndSources,
          );
       }
       // Every other locked name the text mentions, wherever it sits.
@@ -142,7 +127,6 @@ export class OracleGuard {
             givens ?? {},
             bypassAuthorize,
             decided,
-            includeHiddenFilesAndSources,
             earlySource,
          );
       }
@@ -196,18 +180,12 @@ export class OracleGuard {
       }
       // Locks only: `/compile` is exempt from the query boundary.
       const decided = new Set([target, entry].filter((n): n is string => !!n));
-      await this.checks.assertCallerJoinBasesEarly(
-         text,
-         givens,
-         "locks",
-         decided,
-      );
+      await this.checks.assertCallerJoinBasesEarly(text, givens, decided);
       await this.checks.assertLocksOnAppearingNames(
          text,
          givens,
          false,
          decided,
-         false,
          entry,
       );
    }

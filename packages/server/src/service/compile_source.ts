@@ -4,6 +4,7 @@
 import { compileFacts } from "./compile_facts";
 import { compiledSQL } from "./query_execution";
 import type { CheckedRunnable } from "./governance/governed_runnable";
+import { surfaceOf, type SurfaceRule, withSurface } from "./surface_view";
 import {
    assertRefinementWhere,
    assertTimezoneReads,
@@ -110,16 +111,7 @@ import {
    ExtractRerootTextChangedError,
    extractBinderOf,
 } from "./extracts/extract_binding";
-import {
-   formatProblem,
-   lastRunStatementText,
-   type Respelling,
-} from "./query_text";
-import {
-   isGenericRefusal,
-   restoredError,
-   restoredValue,
-} from "./unexported_as_missing";
+import { formatProblem, lastRunStatementText } from "./query_text";
 import {
    refinementRefused,
    rerootViewCall,
@@ -224,33 +216,6 @@ async function denyHiddenAsNotQueryable<T>(
    }
 }
 
-/**
- * Append-scope text refused with the boundary's generic 404 for reaching a
- * name the model declares but does not publish, respelled so that name is
- * missing (unexported_as_missing.ts); undefined when the refusal is another.
- * /compile reads an unexported source's schema by design, so an ordinary
- * compile respells only the unexported names a gate guards, which is where it
- * refuses; a document's tiles run on the query route, so a document respells
- * every unexported name.
- */
-function unexportedRespelling(
-   ctx: CompileContext,
-   error: unknown,
-): Respelling | undefined {
-   const { gateModel, scope, source, documentCandidate } = ctx;
-   if (scope !== "append" || source === undefined || !gateModel) {
-      return undefined;
-   }
-   if (!isGenericRefusal(error, true)) return undefined;
-   const governor = gateModel.governance();
-   return gateModel.respellUnexportedNames(
-      source,
-      (name) =>
-         gateModel.isUnexportedName(name) &&
-         (documentCandidate || governor.sourceIsGated(name)),
-   );
-}
-
 /** What /compile needs from the Environment it runs in. */
 export interface CompileSourceHost {
    environmentName: string;
@@ -325,6 +290,8 @@ interface CompileContext extends CompileRequest {
    /** Append-scope text that may be a document, gated cell by cell. */
    documentCandidate: boolean;
    runEarlyGate: () => Promise<void>;
+   /** The surface append-scope text compiles against; undefined, the whole model. */
+   surfaceRule: SurfaceRule | undefined;
    tagProblems: (problems: LogMessage[]) => TaggedLogMessage[];
    /**
     * The extracts' view targets this compile's text reaches, each at the
@@ -382,43 +349,23 @@ async function compileSourceWork(
       ).catch(async (error: unknown) => {
          throw await refusalForCaller(error, givens);
       });
-   const compileWith = async (
-      versioned: Package | undefined,
-      asked: CompileRequest = request,
-   ): Promise<CompileSourceResult> => {
-      const ctx = await openCompileContext(host, asked, versioned);
-      try {
-         if (!ctx.documentCandidate) await ctx.runEarlyGate();
-         // The diagnostics, and a refusal, name the package's files
-         // package-relative, never where this server keeps them.
-         const result = await withPackageRelativeErrors(ctx.packagePath, () => {
+   const compileWith = async (versioned: Package | undefined) => {
+      const ctx = await openCompileContext(host, request, versioned);
+      // The diagnostics, and a refusal, name the package's files
+      // package-relative, never where this server keeps them.
+      const result = await withSurface(ctx.surfaceRule, () =>
+         withPackageRelativeErrors(ctx.packagePath, () => {
             if (scope === "package") return compilePackageDryRun(ctx);
             if (scope === "file") return compileFile(ctx);
             return compileAppend(ctx);
-         });
-         return {
-            ...result,
-            problems: result.problems.map((problem) =>
-               packageRelativeProblem(problem, ctx.packagePath),
-            ),
-         };
-      } catch (error) {
-         const respelled =
-            asked === request ? unexportedRespelling(ctx, error) : undefined;
-         if (!respelled) throw error;
-         // The text with those names missing, compiled as this one was.
-         let answer: CompileSourceResult;
-         try {
-            answer = await compileWith(versioned, {
-               ...request,
-               source: respelled.text,
-            });
-         } catch (refusal) {
-            throw restoredError(refusal, respelled);
-         }
-         if (!answer.problems.some((p) => p.severity === "error")) throw error;
-         return restoredValue(answer, respelled);
-      }
+         }),
+      );
+      return {
+         ...result,
+         problems: result.problems.map((problem) =>
+            packageRelativeProblem(problem, ctx.packagePath),
+         ),
+      };
    };
    // A published version compiles in its own folder with no lock: its files
    // never change.
@@ -703,7 +650,15 @@ async function openCompileContext(
       (exceedsDocumentBudget(source)
          ? source.includes("artifact")
          : carriesArtifactTag(source));
-   const runEarlyGate = async (): Promise<void> => {
+   // Append-scope text is the caller's, and compiles against the published
+   // surface (surface_view.ts), as on the query route.
+   const surfaceRule =
+      scope === "append" && hasExactGateModel
+         ? gateModel?.surfaceRule()
+         : undefined;
+   const runEarlyGate = (): Promise<void> =>
+      withSurface(surfaceRule, () => earlyGate());
+   const earlyGate = async (): Promise<void> => {
       if (gateModel && hasExactGateModel && source !== undefined) {
          // Only the authorize gate (the *who* axis) applies to /compile, not
          // the query boundary (the *what* axis): gating the authoring loop
@@ -728,6 +683,8 @@ async function openCompileContext(
          );
       }
    };
+   if (!documentCandidate) await runEarlyGate();
+
    // The package's MalloyConfig (borrowed; the package lifecycle releases it)
    // and its freshness-filtered build manifest, so compile sees the same
    // duckdb and the same persist routing as execution: otherwise includeSql
@@ -809,6 +766,7 @@ async function openCompileContext(
       },
       documentCandidate,
       runEarlyGate,
+      surfaceRule,
       tagProblems,
    };
 }
@@ -839,8 +797,11 @@ async function appendToSavedModel(
    } catch {
       // Empty content; a missing model is refused by `loadAppendBase`.
    }
+   // The caller's text, on the lines it would take after the saved model's,
+   // so every problem sits where it would in the saved file with the text
+   // appended; the text extends the saved model rather than repeating it.
    const fullSource = modelContent
-      ? `${modelContent}\n${source}`
+      ? `${"\n".repeat(modelContent.split("\n").length)}${source}`
       : (source ?? "");
    // Checked again in context: a saved model ending in an open block note
    // re-lexes the caller's prose. Both checks are load-bearing.
@@ -1156,7 +1117,10 @@ async function compileAppend(
    // query. "file" and "package" are NOT gated: there the source IS the model
    // file, and `import`/`connection.table(...)` are how a model declares what
    // it reads.
-   const { appendBase, baseModel } = await loadAppendBase(ctx);
+   const { appendBase: savedBase, baseModel } = await loadAppendBase(ctx);
+   // The caller's text extends the saved model as the query route's does:
+   // through its published surface, where a name off it names nothing.
+   const appendBase = await surfaceOf(savedBase, ctx.surfaceRule);
    // The fragment ALONE, against the compiled base model: passing the
    // concatenation would yield `Cannot redefine` for every source and abort
    // before the fragment is classified — a bypass. A continuation fragment
@@ -1179,12 +1143,9 @@ async function compileAppend(
       await ctx.runEarlyGate();
    }
 
-   // A notebook's virtual file holds only the caller's text, so it extends
-   // the notebook's model rather than loading as a model of its own.
-   return compileVirtualFile(
-      ctx,
-      ctx.modelName.endsWith(NOTEBOOK_FILE_SUFFIX) ? appendBase : undefined,
-   );
+   // The virtual file holds only the caller's text, so it extends the
+   // saved model rather than loading as a model of its own.
+   return compileVirtualFile(ctx, appendBase);
 }
 
 /**

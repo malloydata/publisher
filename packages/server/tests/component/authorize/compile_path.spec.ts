@@ -1236,33 +1236,16 @@ export { customers, visible_gated }`,
       expect(String(err!.message)).not.toContain("no_such_field");
    });
 
-   it("ADMITS the hidden source once the gate's given is supplied — denyHiddenAsNotQueryable scrubs a denial, it is not an access check", async () => {
-      // `denyHiddenAsNotQueryable` (environment.ts) runs the gate first and
-      // only converts to `NotQueryableError` when the gate itself threw
-      // `AccessDeniedError`. That is intended: the query boundary
-      // (the surface, the *what* axis) deliberately does NOT apply to
-      // `/compile` — a boundary-enforcing `/compile` made a curated package
-      // un-authorable (QA HANDOFF CR-5 had every per-file compile 404 the
-      // moment the package was curated). Only
-      // `#(authorize)` (the *who* axis) gates `/compile`, and it still
-      // applies here in full. Once the fold-in (model.ts) lets the on-disk
-      // gate's `checkOnly` decidable escape admit on a supplied `$ROLE`, the
-      // gate succeeds, `convert()` never runs, and this resolves — the
-      // caller is authorized, so there is nothing left for the 404 mask to
-      // scrub.
-      const { problems, sql } = await env.compileSource(
-         "pkg",
+   it("answers the hidden source as a missing name for an admitted caller too: append compiles against the published surface", async () => {
+      // A caller the gate admits reads nothing more by name: append-scope
+      // text compiles where only the surface is named, so the hidden source
+      // is a missing name whoever asks.
+      await expectAnswersAsMissing(
          "secret.malloy",
          "run: hidden_gated -> { aggregate: c }",
          false,
          { ROLE: "analyst" },
       );
-      // The disclosure surface: the schema resolved with no diagnostics
-      // (compile succeeded — the caller now knows `hidden_gated` exists and
-      // is queryable), and `sql` stays absent because this call passed
-      // `includeSql: false`, not because the gate blocked it.
-      expect(problems).toEqual([]);
-      expect(sql).toBeUndefined();
    });
 
    it("with includeSql AND a non-satisfying given, returns no SQL, only a missing name's problems", async () => {
