@@ -787,8 +787,8 @@ class ImproveQualityTest(Base):
         self.R("measure"), self.R("measure"), self.R("check")
         got = {x["qid"]: (x["route_check"], x["route_note"]) for x in record.stored_answers(self.out, f"q-{wf}-1a")}
         self.assertEqual(got["q1"], ("no_route", "no route to check: the model lacks summer"))
-        self.assertIn("q1: steady wrong. every try (2): wrong (no route to check: the model lacks summer, search "
-                      "nothing to find)", self.R("show")[1])
+        self.assertIn("q1: steady wrong. every try (2): wrong (no route to check: the model lacks summer, search: "
+                      "no field to search for)", self.R("show")[1])
 
     def test_rejected_stores_rule_names_only(self):
         self.baseline()
@@ -2814,7 +2814,7 @@ class SearchFirstTest(Base):
     def test_the_evidence_command_r_show_prints_names_no_sealed_question(self):
         said = self.sealed_run()
         shown = said["box.py diagnose"]
-        self.assertIn("q1 (miss)", shown)
+        self.assertIn("q1 (never returned: no call returned it)", shown)
         for q in self.SEALED:
             self.assertNotIn(q, shown)
         # Each finding says how many held-out questions it also covers, and no more.
@@ -2833,11 +2833,14 @@ class SearchFirstTest(Base):
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
-        # Every question has one route with one need; the fake run's searches recorded no hit for any.
-        self.assertIn(f"# search, as the record reads q-{wf}-1a: returned 0 of the 10 things the answers to 10 "
-                      f"questions needed (0%), counted against each golden's routes on this model version. R show "
-                      f"and the history app use this number; the run's own \"search\" line above counts against the "
-                      f"needs the set's cases carry, so the two can differ.", self.err)
+        # One sentence, in questions (the fake run recorded no response, so none of its ten could be judged).
+        self.assertIn(f"# search, as the record reads q-{wf}-1a: The first search put everything a right answer "
+                      f"reads on one source for 0 of 0 questions (0 on the first source returned). 0 more needed "
+                      f"a second search, 0 a listing, 0 never got it. 0 questions have no field to search for. 10 "
+                      f"could not be judged. Searches were ranked by: not recorded. R show and the history app say "
+                      f"this sentence; the run's own \"search\" line above counts the needs the set's cases carry, "
+                      f"in things, so the two differ.", self.err)
+        self.assertNotIn("things the answers to", self.err)
         # Paid run 7, bug 3: the Routes value an answer run's Scorecard names is in the record, so the answer
         # page finds the question's route. It was built from the set's files and never stored.
         (card,) = [r for r in self.rows("opt_scorecard__") if r["instrument"] == "answer"]
@@ -2865,10 +2868,12 @@ class SearchFirstTest(Base):
         # Paid run 6, item 3: R show printed only the reading over a question's tries. It now prints each
         # try's outcome, its route check and what search did for it; questions that read alike share a line.
         self.assertIn("each working question on check 1: its reading, then each try (outcome and a wrong "
-                      "answer's tag, route check, search). A try's search is what that answerer's own searches and "
-                      "listings delivered; the search check's status, further down, is the stored searches sent "
-                      "again, against the routes:", shown)
-        self.assertIn("q5: steady right. every try (2): right (route ", shown)
+                      "answer's tag, route check, search). A try's search is how that answerer's own calls got it "
+                      "the fields of one way to answer: by the first search, a later search, a listing, or never. "
+                      "The search check, further down, reads the same thing from those calls sent again:", shown)
+        # Questions that read alike share a line: here the fake run recorded no response, so none was judged.
+        self.assertTrue(any("q5" in x and ": steady right. every try (2): right (route " in x
+                            for x in shown.splitlines()), shown)
         # A question whose routes all still give their value is never listed, whatever route its answers took.
         self.assertNotIn("q4: route", shown)
 
@@ -2991,7 +2996,7 @@ class SearchFirstTest(Base):
             # The check is a search check like any other: its Measurement and Scorecard are stored under the edit.
             reach = st["candidates"]["1"]["reach"]
             self.assertEqual((reach["ran"], reach["run"], [q["status"] for q in reach["questions"]]),
-                             (True, f"s-{wf}-c1", ["miss"]))
+                             (True, f"s-{wf}-c1", ["never"]))
             stored = [r for r in self.rows("opt_measurement__") if r["run_id"] == f"s-{wf}-c1"]
             self.assertEqual([(r["instrument"], r["candidate_id"]) for r in stored], [("search", f"{wf}_c1")])
             # R show says so on the candidate's line, and what waits is still its check.
@@ -3021,20 +3026,18 @@ class SearchFirstTest(Base):
             self.assertIn("the searches answerers already sent return every field of a route written for it (free, "
                           "before its answer run): pass", self.err)
 
-    @unittest.skip("a copy is a route now: this is written again with the search check's new Score")
-    def test_a_field_that_came_back_on_a_copy_is_found_and_the_package_is_the_finding(self):
-        """The owner's ruling, 2026-12-13: search goes through the package's published surface. A field
-        that came back only on a published source built on the route's source, where the route's query
-        gives the golden's value, is found on a copy. The finding is about the package, once, and its fix
-        is one curate edit, which R show names first."""
+    def test_a_field_that_came_back_on_a_copy_that_gives_the_value_is_found_there(self):
+        """A copy is just another route. A field that came back only on a published source built on the
+        route's source, where the route's query gives the golden's value, is found by the first search, on
+        that source, and nothing asks for an edit."""
         import run_baseline
         COPY = "dimension:view:region"
         rows = [json.loads(x) for x in (self.set / "routes.jsonl").read_text().splitlines()]
         for r in rows:
             if r["qid"] in self.MISSING:
-                # As Golden kept them: the route's query, run on `view`, gives the golden's value.
-                r["routes"][0]["copies"] = [{"source": "view", "model_path": "report.malloy",
-                                             "query": "run: view", "state": "reproduces", "note": ""}]
+                # As Golden keeps it: the route's query, run on `view`, gives the golden's value.
+                r["routes"].append({**r["routes"][0], "query": "run: view", "source": "view", "needs": [COPY],
+                                    "origin": "copy", "from": "s", "model_path": "report.malloy", "built": "extend"})
         (self.set / "routes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         answer = run_baseline.mcp_call
         # The base returns the region only as the report source's copy of it.
@@ -3042,47 +3045,20 @@ class SearchFirstTest(Base):
             search_response([self.TOTAL, COPY], args) if self.served == "base" else answer(url, tool, args, timeout))
         self.baseline()
         self.R("measure", "--search")
-        wf = self.state()["workflow"]
-        self.assertIn(f"# s-{wf}-base1: 10 measured, 0 skipped (no search targets), 0 errors; ready 6, shaky 0, "
-                      f"found on a copy 3, nothing to find 0, miss 1, undecided 0 of 10", self.err)
+        # Nine of ten by the first search: six on the first source returned, three on the copy, the second.
+        self.assertIn("for 9 of 10 questions (6 on the first source returned). 0 more needed a second search, 0 a "
+                      "listing, 1 never got it.", self.err)
         (card,) = [r for r in self.rows("opt_scorecard__") if r["instrument"] == "search"]
-        self.assertEqual(json.loads(card["totals_json"])["copy"], 3)
+        self.assertEqual((card["first_search"], card["never"], card["ranked_by"]), ("9", "1", "lexical"))
+        tries = [r for r in self.rows("opt_search_try__") if r["scorecard_id"] == card["scorecard_id"]
+                 and r["qid"] in self.MISSING]
+        self.assertEqual({(r["ladder"], r["source"], r["source_rank"]) for r in tries}, {("first_search", "view", "2")})
+        self.assertEqual(len(tries), 6)   # three questions, two stored tries each
         found = {r["qid"]: r["found"] for r in self.rows("opt_verdict__") if r["scorecard_id"] == card["scorecard_id"]}
         self.assertEqual([found[q] for q in self.MISSING], ["true"] * 3)
-        (pkg,) = [r for r in self.rows("opt_finding__") if r["cause"] == "copies of a published source"]
-        self.assertEqual((pkg["code"], pkg["owner"], pkg["failure_group"], pkg["qids"]),
-                         ("REACHABLE-WRONG-ROUTE", "model", "X9", "q0,q1,q2"))
-        # No question has a miss of its own for the region: the only other finding is the city.
-        self.assertEqual({r["cause"] for r in self.rows("opt_finding__") if r["instrument"] == "search"},
-                         {"copies of a published source", "not returned"})
-        shown = self.R("show")[1]
-        self.assertIn("found on a copy (3): q0, q1, q2", shown)
-        (line,) = [x for x in shown.splitlines() if "copies of a published source" in x and x.startswith("  fd-")]
-        self.assertIn(f"  {pkg['finding_id']}: copies of a published source: these published sources are built on s "
-                      f"and return copies of its fields in search: view; 3 questions' fields came back only as copies "
-                      f"(REACHABLE-WRONG-ROUTE, owner model, X9): q0, q1, q2; still open, 3 questions left; the first "
-                      f"to aim an edit at, because one edit moves every question on this line: a description does not "
-                      f"move it, and no per-question edit does: one curate edit moves every question on this line.",
-                      line)
-        # It is named once, and it is what comes next, before the edit for one question.
-        (nxt,) = [x for x in shown.splitlines() if x.startswith("phase: search; next: ")]
-        self.assertIn(f"next: a curate edit for the package's finding ({pkg['finding_id']}: these published sources "
-                      f"are built on s", nxt)
-        self.assertIn("R candidate --targets q0,q1,q2 --title \"<what the edit does>\" --edit-kind curate", nxt)
-        self.assertNotIn("the next to aim an edit at", line)
-        # The curate edit, served: the region comes back on its own source. The search rule keeps it,
-        # because each aimed question improved (found on a copy, then found).
-        # (The checks of its kind ask the model server, and are tested in EditKindTest.)
-        guard = mock.patch.object(record, "kind_refusals", lambda a, kind, diff, has_repo: ([], None))
-        guard.start()
-        self.addCleanup(guard.stop)
-        self.R("candidate", "--targets", "q0,q1,q2", "--title", "publish only s", "--edit-kind", "curate")
-        self.served = "good"
-        self.R("measure", "--search")
-        self.assertIn("kept", self.rows("opt_decision__")[-1]["result"])
-        self.assertIn("no aimed item got worse, and 3 of 3 improved: q0, q1, q2", self.err)
-        self.assertNotIn("copies of a published source", "\n".join(
-            x for x in self.R("show")[1].splitlines() if "still open" in x))
+        # The only finding is the city, which no source returned.
+        self.assertEqual({(r["cause"], r["need"]) for r in self.rows("opt_finding__") if r["instrument"] == "search"},
+                         {("not returned", self.CITY)})
 
     def test_r_show_says_a_description_can_move_a_finding_only_when_one_can(self):
         """Paid run 8, items 6 and 7. A column the model reads and does not declare has no #(doc) and cannot
@@ -3121,7 +3097,9 @@ class SearchFirstTest(Base):
         shown = self.R("show")[1]
         (city,) = [x for x in shown.splitlines() if "not returned: dimension:s:city" in x]
         (region,) = [x for x in shown.splitlines() if "not returned: dimension:s:region" in x]
-        (per,) = [x for x in shown.splitlines() if f"first hit not needed: {PER}" in x]
+        # q4's measure came back second to the field its search named word for word, on the same source: its
+        # first search put everything on one source, so it is found and no finding is raised for it.
+        self.assertNotIn(PER, "\n".join(x for x in shown.splitlines() if x.startswith("  fd-")))
         # The declared field takes a description, and is the one named as next.
         self.assertIn("the next to aim an edit at: a description can move it: the model declares it with no "
                       "#(doc) of its own yet", city)
@@ -3131,10 +3109,6 @@ class SearchFirstTest(Base):
         self.assertIn("a dimension declared for it", region)
         self.assertNotIn("the next to aim an edit at", region)
         self.assertNotIn("a description can move it", region)
-        # The first hit was the field the words name: said, not open, and never named as next.
-        self.assertIn("search cannot fix this: not a finding to fix: each search that ranked it low named another "
-                      "field word for word and got that field first, which is right", per)
-        self.assertNotIn("a description can move it", per)
         self.assertEqual(len(json.loads(self.R("show", "--json")[1])["phase"]["open"]), 2)
         # With only the column left, the next step is a structure edit or the end of the phase, said as such.
         (repo / "m.malloy").write_text("source: s is t extend {\n  measure: total is amount.sum()\n}\n")
@@ -3414,7 +3388,8 @@ class SearchFirstTest(Base):
         self.served = "base"
         self.R("measure", "--search")
         self.assertIn("10 question(s) from what the answerer sent", self.err)
-        self.assertIn("ready 6", self.err)
+        self.assertIn("for 6 of 10 questions (6 on the first source returned). 0 more needed a second search, 0 a "
+                      "listing, 4 never got it.", self.err)
         sr = self.state()["search"]
         self.assertEqual(set(sr["from"].values()), {"run"})
         self.assertEqual(self.sent[0]["search_targets"], [{"target_type": "measure", "search_text": "total q0"},
@@ -3451,15 +3426,16 @@ class SearchFirstTest(Base):
         self.assertEqual((st["candidates"]["2"]["last"], st["candidates"]["2"]["selection"]), ("kept", "search"))
         # Its change is stored when search keeps it, as an answer-phase edit's is when R decide decides it.
         self.assertEqual(stored, [f"{wf}_c2"])
-        self.assertIn("found 6 of 10 working items (60.0%) before, 9 of 10", self.err)
+        self.assertIn("found by the first search on every try: 6 of 10 working items that have a route (60.0%) "
+                      "before, 9 of 10", self.err)
         self.assertIn("gain reached", self.err)
         # The decision's words and the statuses printed after them agree (paid run 6, item 6): a question
         # gained is one search did not find before and finds now.
         self.assertIn(f"{wf}_c2: kept at the search check (gained 3 (q0, q1, q2), lost 0)", self.err)
-        # Paid run 7, part 7: the line says what "improved" counts against "gained".
-        self.assertIn("Gained and lost count a question search did not find before and finds now, or the reverse. "
-                      "Improved, in the rule's reason, also counts an aimed question that is still missed", self.err)
-        self.assertIn("gained 3 (q0, q1, q2), lost 0\n", self.err.split("working items")[1])
+        # The line says what gained and lost count.
+        self.assertIn("Gained and lost count a question that moved up or down the ladder: never, a listing, a "
+                      "later search, the first search.", self.err)
+        self.assertIn("gained 3 (q0, q1, q2), lost 0\n", self.err.split("working items that have a route")[1])
         # Every decision ends with a reason, a kept search edit too.
         kept = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
         self.assertEqual([(r["rule"], r["reason"]) for r in kept], [("search_check_keep", "search_rule_held")])
@@ -3473,15 +3449,14 @@ class SearchFirstTest(Base):
         # Paid run 6, items 3 and 18: each working question's search status, and which findings are still
         # open and which is next, not only the first.
         sc = self.state()["candidates"]["2"]["search"]["scorecard"]
-        self.assertIn(f"search status of each working question on {sc}: found (6): q4, q5, q6, q7, q8, q9; "
-                      f"shaky (3): q0, q1, q2; missed (1): q3", shown)
-        # Paid run 7, item 4: a finding the latest search check still raises is open, whatever edit aimed at
-        # its questions. c2 closed "not returned" for the region and left it ranked low: that one is still
-        # open, with how many questions are left. What an edit closed is listed with the edit.
-        self.assertIn("(2, 2 still open; ", shown)
-        self.assertIn(f"first hit not needed: dimension:s:region (LOW-RANK, owner model, X1): q0, q1, q2; still "
-                      f"open, 3 questions left after {wf}_c2, kept at search, aimed at it: a description can move "
-                      f"it", shown)
+        self.assertIn(f"search on {sc}, each stored try's calls sent again as they were:", shown)
+        self.assertIn("for 9 of 10 questions (9 on the first source returned). 0 more needed a second search, 0 a "
+                      "listing, 1 never got it.", shown)
+        self.assertIn('  q3 (every try): no call returned dimension:s:city on s; the search "measure: total q3; '
+                      'dimension: city q3" over the package returned measure:s:total', shown)
+        # A finding the latest search check still raises is open. c2 made the first search return the region:
+        # that finding is closed, and listed with the edit that closed it.
+        self.assertIn("(1, 1 still open; ", shown)
         self.assertNotIn("not open: an edit kept at search aimed at it", shown)
         self.assertIn(f"closed by {wf}_c2, kept at search: not returned: dimension:s:region: q0, q1, q2: the "
                       f"search check with that edit raises it for no question", shown)
@@ -3501,7 +3476,7 @@ class SearchFirstTest(Base):
                          f'search findings open>", R measure, R check, R decide', waits[1])
         # Nor does an edit search cannot test go first, unless the conductor says why.
         said = self.refused("candidate", "--targets", "q3", "--title", "x", "--skip-search", "built wrong")
-        self.assertIn("the search phase is open: 2 search finding(s)", said)
+        self.assertIn("the search phase is open: 1 search finding(s)", said)
         self.assertIn('--why "<the reason>"', said)
         # A second wording aimed at the city's finding: no --why, and kept for free.
         self.served = "good"
@@ -3512,7 +3487,7 @@ class SearchFirstTest(Base):
         self.assertEqual(self.state()["candidates"]["3"]["search"]["result"], "kept")
         # The search phase ended, and no paid check of the edits kept there is forced: the answer phase is next,
         # and its answer check covers them. With no answer edit wanted, they get that check alone.
-        self.assertIn("phase: answer (search finds every working item", self.err)
+        self.assertIn("phase: answer (the first search finds every working item that has a route", self.err)
         # Every question passed both runs of the base check: nothing to diagnose and no question to fix, so the
         # edits kept at search get their answer check alone.
         self.assertIn(f"Next: no question is left to fix: the answer check of the edits kept at search alone "
@@ -3630,12 +3605,11 @@ class SearchFirstTest(Base):
         # A field named only in a description is not found (SC2), and no answerer asked for its kind.
         self.assertIn("never asked: dimension:s:home_city", shown)
         self.assertIn("search cannot fix this: never asked is a cause only an answer run tests", shown)
-        # So it does not hold the search phase open. What does is the region, which the kept edit left
-        # ranked low for its three questions (paid run 7, item 4).
+        # So it does not hold the search phase open, and nothing else does: the kept edit made the first
+        # search return the region for its three questions, and a field found is no finding.
         ph = self.phase()
-        self.assertEqual((ph["phase"], len(ph["open"])), ("search", 1))
-        self.assertIn("first hit not needed: dimension:s:region", shown)
-        self.assertIn("q0, q1, q2; still open, 3 questions left after", shown)
+        self.assertEqual((ph["phase"], len(ph["open"])), ("answer", 0))
+        self.assertNotIn("dimension:s:region", "\n".join(x for x in shown.splitlines() if x.startswith("  fd-")))
 
     def test_an_edit_a_confirm_check_of_several_dropped_is_confirmed_again_on_its_own(self):
         self.baseline()
@@ -4096,7 +4070,7 @@ class SearchFirstTest(Base):
         # The answer check would end the search phase with the city's finding open: it asks why, and names it.
         paid = len(self.answer_runs())
         said = self.refused("measure")
-        self.assertIn(f"the answer check of the kept edits ({wf}_c1) ends the search phase, and 2 search "
+        self.assertIn(f"the answer check of the kept edits ({wf}_c1) ends the search phase, and 1 search "
                       f"finding(s) search can test are open", said)
         self.assertIn("not returned", said)
         self.assertIn('try them first: R candidate aimed at one, edit, R measure --search; or, with a strong reason to go '
@@ -7954,7 +7928,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name(t, "xx-0123456789abcdef") for t in (
             "workload", "workload_item", "subject", "measurement_item", "scorecard", "verdict",
             "comparison", "comparison_item", "search_need", "finding", "finding_item", "subject_field", "scorer",
-            "agreement", "agreement_item", "route")]
+            "agreement", "agreement_item", "route", "search_try", "try_field")]
         for n in names:
             self.assertLessEqual(len(n), 63, n)
         self.assertEqual({n.split("__")[0][4:] for n in names}, set(record.SCHEMA))
@@ -8497,7 +8471,7 @@ class UnstableQuestionTest(ModelRepoBase):
                       f"(finding {f['finding_id']}, UNSTABLE-JUDGE, owner dataset); fix: a golden repair whose rubric "
                       f"says what counts", shown)
         self.assertIn("a person signs it off. No model edit", shown)
-        self.assertIn("  q1: right on some tries. try 1: right (route not checked, search not checked); try 2: no "
+        self.assertIn("  q1: right on some tries. try 1: right (route not checked, search: not judged); try 2: no "
                       "verdict, the judges left it for a person (", shown)
         # No line calls it steady right, and its question line and its count agree.
         self.assertNotRegex(shown, r"q1[^\n]*: steady right")

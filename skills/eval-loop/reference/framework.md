@@ -340,7 +340,7 @@ sent with, and says how the try got its fields (`score_rules.search_ladder`):
 | Needed a second search (`later_search`) | The first search did not put every field of one way to answer it on one source. A later search did, or the searches together did |
 | Needed a listing (`listing`) | No search returned a field it needs. The agent got it only by listing a source's fields. Listing does not scale to a large package, so this is a search failure worth fixing |
 | Never returned (`never`) | No search and no listing returned every field of any way to answer it on one source |
-| No field to search for (`no_route`) | The model does not define what the question rests on, so there is no field for search to return. It is left out of the count |
+| No field to search for (`no_route`) | The model does not define a term the question rests on, or the data has no such thing, so there is no field for search to return. It is left out of the count |
 | Not judged (`undecided`) | The search failed, its response was not recorded, nobody has written how to answer the question on this model, or a field came back only on a source where the way to answer it could not be run |
 <!-- end table -->
 

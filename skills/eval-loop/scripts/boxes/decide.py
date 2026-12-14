@@ -20,6 +20,9 @@ one of the checks below, which read only the comparison:
                 names, when the condition names one. `said` gives the words
                 for held and failed, and `why` the reason for each status an
                 item moved to; the detail names each item under its reason.
+  none_lost     no item moved `lost`, as Compare moved it (its status
+                first, then its score). `said` gives the words for held and
+                failed; the detail names each item with its two statuses.
   total         a total compared base to candidate: `rose` (higher) or
                 `held` (not lower).
   answer_keep   one of accept.py's rules for the answer run, read from a
@@ -70,15 +73,26 @@ from boxes.compare import moves
 from boxes import decide_rules, keep_answer
 from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_replay used to import it here)
 
-# The search check's keep rule. Its version is stored with each decision. 2: a
-# question search found before that is not found with the edit is lost,
-# whatever it became (missed, nothing to find, or not judged): the rule reads
-# found and not found from their one definition (score_rules.SEARCH_FOUND,
-# SEARCH_NOT_FOUND). Before, only a move to `miss` counted, so an edit that
-# took a definition away from a found question could be kept. And a question
-# not found on either side whose status changed (nothing to find and missed)
-# is neither better nor worse (compare.score_move).
-SEARCH_RULE_VERSION = 2
+# The search check's keep rule. Its version is stored with each decision.
+#
+# 3 (2026-12-14): an edit kept at the search check improved at least one
+# question it aimed at, and moved no question down. A question's place is the
+# search ladder's (score_rules.SEARCH_LADDER): never, below a listing, below a
+# later search, below the first search. It is read on EVERY stored try of the
+# question: the question stands on the lowest rung any of its tries reached,
+# and between two questions on the same lowest rung the mean height of the
+# tries decides (score_search, `status` and `score`; compare.score_move). So
+# a question moved up when its worst try moved up, or its worst try stayed
+# and another rose; and down when its worst try fell, or stayed while another
+# fell. With no question named, the mean height over every judged question
+# must rise. "Found behind a field the route does not need" (shaky) and
+# exact recall are gone from the rule: neither says the agent had less work.
+# This reading of "moved up on every stored try" is the study's inference and
+# the build's: the owner has not confirmed it.
+#
+# 2: a question search found before that is not found with the edit is lost,
+# whatever it became.
+SEARCH_RULE_VERSION = 3
 SEARCH_RULE: dict[str, Any] = {
     "name": "search_check_keep",
     "instrument": "search",
@@ -86,13 +100,10 @@ SEARCH_RULE: dict[str, Any] = {
     "conditions": [
         {"name": "every_item_judged", "check": "all_judged", "required": True},
         {"name": "aimed_items_improve", "check": "aimed_scores",
-         "otherwise": {"total": "recall_exact", "op": "rose"}},
-        {"name": "no_found_item_lost", "check": "no_move", "from": list(score_rules.SEARCH_FOUND),
-         "to": list(score_rules.SEARCH_NOT_FOUND), "unjudged": "undecided",
-         "said": {"held": "no item search found before is not found with it",
-                  "failed": "item(s) search found before not found with it"},
-         "why": dict(score_rules.SEARCH_LOSS_WORDS)},
-        {"name": "exact_recall_holds", "check": "total", "total": "recall_exact", "op": "held"},
+         "otherwise": {"total": "ladder", "op": "rose"}},
+        {"name": "no_question_moved_down", "check": "none_lost",
+         "said": {"held": "no question moved down the ladder",
+                  "failed": "question(s) moved down the ladder"}},
     ],
 }
 RULES = {"search": SEARCH_RULE}
@@ -207,6 +218,14 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
                               for s in cond["to"] if any(now(i) == s for i in hit))
             return False, f"{len(hit)} {said.get('failed') or f'item(s) went from {frm} to {to}'}: {named}"
         return True, said.get("held") or f"no item went from {frm} to {to}"
+    if check == "none_lost":
+        # No item Compare judged on both sides moved `lost`: by its status first and its score second.
+        hit = [i for i in judged(c) if i["moved"] == "lost"]
+        said = cond.get("said") or {}
+        if hit:
+            named = ", ".join(f"{i['qid']} ({i['base_status']} -> {i['candidate_status']})" for i in hit)
+            return False, f"{len(hit)} {said.get('failed') or 'item(s) got worse'}: {named}"
+        return True, said.get("held") or "no item got worse"
     if check == "total_above":
         x = c.candidate_totals.get(cond["total"])
         name = cond["total"].replace("_", " ")
@@ -241,7 +260,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str]) -> tup
     if check == "latency_keep":
         return latency_condition(cond, c, aims)
     raise ValueError(f"Invalid keep rule condition {cond.get('name')!r}: unknown check {check!r}. "
-                     f"Fix: use all_judged, aimed_gained, aimed_scores, no_move, total, total_above, no_status, "
+                     f"Fix: use all_judged, aimed_gained, aimed_scores, no_move, none_lost, total, total_above, no_status, "
                      f"no_slower, answer_keep or latency_keep.")
 
 

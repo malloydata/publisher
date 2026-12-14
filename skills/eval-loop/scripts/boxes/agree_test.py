@@ -15,13 +15,14 @@ def card(instrument, statuses, items, **over):
     return dataclasses.replace(sc, items=[{"qid": q, "status": s, "score": None, **x} for q, s, x in items])
 
 
-SEARCH = ["ready", "shaky", "miss"]
+SEARCH = ["first_search", "later_search", "listing", "never", "no_route"]
 ANSWER = ["pass", "unsure", "fail"]
 
 
 class Agree(unittest.TestCase):
     def test_the_search_check_against_the_answer_run(self):
-        s = card("search", SEARCH, [("a", "ready", {}), ("b", "shaky", {}), ("c", "miss", {}), ("d", "miss", {}),
+        s = card("search", SEARCH, [("a", "first_search", {}), ("b", "first_search", {}), ("c", "never", {}),
+                                    ("d", "listing", {}),
                                     ("e", "undecided", {})])
         a = card("answer", ANSWER, [("a", "pass", {}), ("b", "unsure", {}), ("c", "fail", {}), ("d", "pass", {}),
                                     ("e", "pass", {})], measurement_id="ms-2")
@@ -51,11 +52,11 @@ class Agree(unittest.TestCase):
         self.assertEqual((g.agree_share, g.counts["only_b"]), (0.5, 1))
 
     def test_refuses_another_workload_and_an_unknown_reading(self):
-        a = card("search", SEARCH, [("a", "ready", {})])
+        a = card("search", SEARCH, [("a", "first_search", {})])
         with self.assertRaises(agree.AgreeRefused) as e:
-            agree.agree(a, card("search", SEARCH, [("a", "ready", {})], items_version="other", measurement_id="x"))
+            agree.agree(a, card("search", SEARCH, [("a", "first_search", {})], items_version="other", measurement_id="x"))
         self.assertEqual(str(e.exception), f"Refused: scorecards {a.id} and "
-                         f"{card('search', SEARCH, [('a', 'ready', {})], items_version='other', measurement_id='x').id}"
+                         f"{card('search', SEARCH, [('a', 'first_search', {})], items_version='other', measurement_id='x').id}"
                          " are of different items (items version iv and other). Fix: agree two scorecards of one "
                          "workload.")
         with self.assertRaises(agree.AgreeRefused) as e:

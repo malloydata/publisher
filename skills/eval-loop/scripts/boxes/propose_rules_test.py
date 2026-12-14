@@ -254,10 +254,11 @@ class EditChecks(unittest.TestCase):
         self.assertIn("A guide or a convention is tested by the answer run", pr.search_reach("describe", None)[1])
 
     def test_a_route_the_stored_searches_do_not_reach_stops_the_edit_unless_a_reason_passes_it(self):
-        summer = {"qid": "summer", "status": "miss", "missing": ["dimension:order_items:is_summer_season"],
+        summer = {"qid": "summer", "status": "never", "missing": ["dimension:order_items:is_summer_season"],
                   "searched": ["total sales revenue", "order date"]}
-        others = [{"qid": "customers", "status": "ready", "missing": [], "searched": ["customer count"]},
-                  {"qid": "best", "status": "nothing_to_find", "missing": [], "searched": ["best customers"]},
+        others = [{"qid": "customers", "status": "first_search", "missing": [], "searched": ["customer count"]},
+                  {"qid": "listed", "status": "listing", "missing": [], "searched": ["customer count"]},
+                  {"qid": "best", "status": "no_route", "missing": [], "searched": ["best customers"]},
                   {"qid": "late", "status": "undecided", "missing": [], "searched": []}]
         self.assertEqual(pr.unreached([summer, *others]),
                          [{**{k: summer[k] for k in ("qid", "missing", "searched")}, "tries": 1, "of": 1}])
@@ -273,13 +274,13 @@ class EditChecks(unittest.TestCase):
         season = "dimension:order_items:is_summer_season"
         total, delivered = "measure:order_items:total_sales", "measure:order_items:delivered_customer_count"
         run7 = [{"qid": "summer", "tries": [
-                    {"status": "miss", "missing": [total], "named": [total],
+                    {"status": "never", "missing": [total], "named": [total],
                      "searched": ["total sales revenue", "order date", "season"]},
-                    {"status": "miss", "missing": [season, total], "named": [total],
+                    {"status": "never", "missing": [season, total], "named": [total],
                      "searched": ["total sales revenue", "order date"]}]},
                 {"qid": "customers", "tries": [
-                    {"status": "miss", "missing": [delivered], "named": [delivered], "searched": ["customer count"]},
-                    {"status": "miss", "missing": [delivered], "named": [delivered], "searched": ["customer count"]}]}]
+                    {"status": "never", "missing": [delivered], "named": [delivered], "searched": ["customer count"]},
+                    {"status": "never", "missing": [delivered], "named": [delivered], "searched": ["customer count"]}]}]
         self.assertEqual(pr.unreached(run7), [{"qid": "summer", "missing": [season], "tries": 1, "of": 2,
                                                "searched": ["total sales revenue", "order date"]}])
         self.assertIn('summer: dimension:order_items:is_summer_season did not come back, and no description that '
@@ -290,13 +291,13 @@ class EditChecks(unittest.TestCase):
         # as it had not for the same searches on the base. Every paid try was right. The edit is held to
         # what it changed: an old field out of reach before it stops nothing.
         run8 = [{"qid": "summer", "tries": [
-            {"status": "miss", "missing": [total], "named": [], "unchanged": [total],
+            {"status": "never", "missing": [total], "named": [], "unchanged": [total],
              "searched": ["total sales revenue", "order date"]}] * 2}]
         self.assertEqual(pr.unreached(run8), [])
         self.assertIsNone(pr.reach_refusal(run8))
         # The field the edit added is held, beside an old one that is not.
         probe = [{"qid": "summer", "tries": [
-            {"status": "miss", "missing": [season, total], "named": [], "unchanged": [total],
+            {"status": "never", "missing": [season, total], "named": [], "unchanged": [total],
              "searched": ["total sales revenue", "order date"]}]}]
         self.assertEqual(pr.unreached(probe), [{"qid": "summer", "missing": [season], "tries": 1, "of": 1,
                                                 "searched": ["total sales revenue", "order date"]}])
@@ -348,6 +349,6 @@ class EditChecks(unittest.TestCase):
             "queries": 1, "failed": [{"qid": "q", "why": "w"}]}, reports={
             "tiles": 1, "failed": [{"report": "r", "tile": "t", "why": "w"}]}, apps={
             "models": ["m"], "failed": [{"model": "m", "why": "w"}]}) + pr.edit_refusals("define", diff=DIFF_GUIDE)
-        got += pr.edit_refusals("define", reach=[{"qid": "q", "status": "miss", "missing": ["dimension:s:f"]}])
+        got += pr.edit_refusals("define", reach=[{"qid": "q", "status": "never", "missing": ["dimension:s:f"]}])
         got += pr.stated_edit("", "")[2] + pr.stated_edit("define", "")[2]
         self.assertEqual({r["check"] for r in got}, set(pr.KIND_CHECKS))

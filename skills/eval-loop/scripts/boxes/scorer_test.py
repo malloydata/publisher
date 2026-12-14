@@ -32,9 +32,9 @@ class TwoRoutes(unittest.TestCase):
             self.assertEqual((a.parents()[-1], b.parents()[-1]), (ra.id, rb.id))
             va = next(v for v in a.items if v["qid"] == "missed")
             vb = next(v for v in b.items if v["qid"] == "missed")
-            # The old scorer called this shaky ("only by a weaker route"); it is a miss (SC2).
-            self.assertEqual((va["status"], va["score"]), ("miss", 0.0))
-            self.assertEqual((vb["status"], vb["score"]), ("ready", 1.0))
+            # The same name on another source is not the field: the try never got it.
+            self.assertEqual((va["status"], va["score"]), ("never", 0.0))
+            self.assertEqual((vb["status"], vb["score"]), ("first_search", 1.0))
             st = Store(root / "record", "p")
             by = score_search.scorer()
             st.write_scorer(by)

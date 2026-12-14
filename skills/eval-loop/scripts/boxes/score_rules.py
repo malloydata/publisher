@@ -194,7 +194,7 @@ def lacks(routes: dict[str, Any] | None) -> list[str]:
     as its authority asks has no route on that model version, whatever else
     its routes line holds. A query that still gives the golden's value there
     is the value's derivation (golden_routes.py), which nothing here reads.
-    `route_check` and `route_search` both ask this, so the two agree."""
+    `route_check` and `search_ladder` both ask this, so the two agree."""
     return [str(m.get("term") if isinstance(m, dict) else m) for m in (routes or {}).get("missing") or []]
 
 
@@ -247,7 +247,11 @@ def route_check(final: dict[str, Any] | None, routes: dict[str, Any] | None,
         return "no_route", None, "no route to check: the model lacks " + "; ".join(terms)
     if not final or not final.get("source"):
         return "unchecked", None, "the final query's fields are unknown: the server sent no report of them"
-    usable = [(i, r) for i, r in enumerate(routes.get("routes") or []) if r.get("state") in ("reproduces", "")]
+    # Only the golden agent's routes say how the question is meant to be answered (golden_rules.own_routes):
+    # a copy, or the source and fields another right answer read, is a way to the value and not the
+    # expected one, so an answer that took it is "right, by another route".
+    usable = [(i, r) for i, r in enumerate(routes.get("routes") or [])
+              if r.get("state") in ("reproduces", "") and golden_rules.origin_of(r) == golden_rules.DEFAULT_ORIGIN]
     if not usable:
         return "other", None, ("no route reproduces on this model version" if routes.get("routes") else
                                "the model publishes no route")
@@ -602,121 +606,14 @@ def delivered(need: str, returned: Iterable[str]) -> str:
     return "exact" if any(same_field(need, r) for r in returned) else "missing"
 
 
-# The search status of one question, read off its routes for this model
-# version (`route_search`): search found every need of one route, found them
-# with some only on a copy (below), missed one of every route, had nothing to
-# find (the routes say the model lacks a definition the question rests on),
-# or there are no routes to read.
-ROUTE_SEARCH = ("found", "copy", "miss", "unchecked", "nothing_to_find", "no_routes")
-# A need that came back only on a COPY: the same field on a published source
-# built on the route's source (`overview is order_items extend {...}`), where
-# Golden ran the route's own query and kept what it gave (a route's `copies`,
-# golden_rules.COPY_STATES). On a copy that reproduces the golden's
-# value the need is found on a copy: an answer that queries the copy is
-# right, so calling it a miss is too strict (the owner's ruling, 2026-12-13).
-# On a copy that gives another value it is a miss, and the copy is a hazard:
-# the same field gives another answer there. On a copy the route's query does
-# not run on (`fails`: the copy does not hold every field the route reads) it
-# is a plain miss with no hazard: that source is no copy of this route. On a
-# copy that could not be checked (`unchecked`, or a state nobody stored) it is
-# neither: nothing says which it is, so the question is not judged, and says
-# so (paid run 9: an HTTP 404 read as "gives another answer" for 59
-# questions). A sibling source that is not built on the route's source is
-# never a copy: the same name on another source is still not delivered
-# (`delivered`).
-COPY_FOUND_STATE = "reproduces"
-COPY_HAZARD_STATE = "differs"
-COPY_NOT_A_COPY_STATE = "fails"
-
-
-def on_copy(need: str, returned: Iterable[str], copies: Iterable[dict[str, Any]] | None) -> dict[str, Any] | None:
-    """The copy search returned a need on: {"id": the copy's entity id,
-    "source", "state": what the route's query gives there}, or None when it
-    came back on none of the route's copies. A copy that reproduces is taken
-    before one that does not."""
-    kind, _, name = split_id(need)
-    got = list(returned)
-    hits = [{"id": r, "source": c.get("source"), "state": c.get("state") or "", "note": c.get("note") or ""}
-            for c in copies or [] for r in got
-            if same_field(f"{kind}:{c.get('source')}:{name}", r)]
-    # The best a copy says first: it reproduces; then that it gives another value; then one not checked.
-    order = (COPY_FOUND_STATE, COPY_HAZARD_STATE)
-    return min(hits, key=lambda h: order.index(h["state"]) if h["state"] in order else
-               len(order) + (h["state"] == COPY_NOT_A_COPY_STATE), default=None)
-
-
-def route_search(routes: dict[str, Any] | None, returned: Iterable[str]) -> dict[str, Any]:
-    """What search returned of a question's routes. `routes` is the question's
-    item of the Routes value (None when this model version has none);
-    `returned` is every entity id the searches returned.
-
-    `status` is ROUTE_SEARCH. `route` is the route search found whole (its
-    index), else the one found with the fewest needs on a copy, else the one
-    with the fewest needs missed; `needs` and `missing` are that route's.
-    `on_copy` maps each need found only on a copy that reproduces to the
-    copy's entity id; `hazards` each missing need that came back on a copy
-    that gives another value, to that copy and its state; `unchecked` each
-    need that came back only on a copy nobody could check, to that copy and
-    why; `copies` names every published source built on that route's source,
-    and `copy_facts` says of each how it is built and through which file it
-    was asked. A route with no need missed and one unchecked is `unchecked`:
-    not a miss. Only a route that reproduces
-    the golden's value is read. A question the model lacks a definition for
-    (`lacks`) has no route, so no needs: search has nothing to find."""
-    got = list(returned)
-    empty = {"route": None, "needs": [], "missing": [], "on_copy": {}, "hazards": {}, "unchecked": {},
-             "copies": [], "copy_facts": []}
-    if routes is None:
-        return {**empty, "status": "no_routes", "note": NO_ROUTES}
-    terms = lacks(routes)
-    if terms:
-        return {**empty, "status": "nothing_to_find",
-                "note": NOTHING_TO_FIND_WHY["data" if lacks_data(routes) else "definition"] + ": " + "; ".join(terms)}
-    # A route is read when it gives the golden's value, or runs where the golden holds no value because the
-    # data does not cover all that was asked (golden_rules.ROUTE_STATES_READ).
-    usable = [(i, r) for i, r in enumerate(routes.get("routes") or [])
-              if r.get("state") in ("reproduces", "runs", "")]
-    best = None
-    for i, r in usable:
-        needs = list(r.get("needs") or [])
-        miss, via, hazards, unchecked = [], {}, {}, {}
-        for n in needs:
-            if delivered(n, got) == "exact":
-                continue
-            c = on_copy(n, got, r.get("copies"))
-            if c and c["state"] == COPY_FOUND_STATE:
-                via[n] = c["id"]
-            elif c and c["state"] not in (COPY_HAZARD_STATE, COPY_NOT_A_COPY_STATE):
-                unchecked[n] = {"copy": c["id"], "source": c["source"], "note": c["note"]}
-            else:
-                miss.append(n)
-                if c and c["state"] == COPY_HAZARD_STATE:
-                    hazards[n] = {"copy": c["id"], "source": c["source"], "state": c["state"]}
-        if best is None or (len(miss), len(unchecked), len(via)) < (len(best[2]), len(best[5]), len(best[3])):
-            best = (i, needs, miss, via, hazards, unchecked)
-    if best is None:
-        return {**empty, "status": "no_routes", "note": "no route reproduces on this model version: " + NO_ROUTES}
-    i, needs, miss, via, hazards, unchecked = best
-    stored = [c for c in routes["routes"][i].get("copies") or [] if c.get("source")]
-    return {"status": "miss" if miss else "unchecked" if unchecked else "copy" if via else "found", "route": i,
-            "needs": needs, "missing": miss, "on_copy": via, "hazards": hazards, "unchecked": unchecked,
-            "note": ("came back only on a source built on the route's source, where the route's query could "
-                     "not be checked: " + "; ".join(f"{n} as {u['copy']}" + (f" ({u['note']})" if u["note"] else "")
-                                                    for n, u in sorted(unchecked.items()))
-                     if unchecked and not miss else ""),
-            # Every published source built on this route's source, as Golden listed them, and what Golden
-            # kept of each: how it is built and the file its query was sent to.
-            "copies": [c["source"] for c in stored],
-            "copy_facts": [{"source": c["source"], "built": c.get("built") or "",
-                            "model_path": c.get("model_path") or ""} for c in stored]}
-
-
-# A stored route is stale when it no longer gives the golden's value on the
+# A route the golden agent wrote is stale when it no longer gives the golden's value on the
 # model version it is kept for (`differs`), or no longer runs there (`fails`:
 # it names a field the model no longer has). Every routes line is made by
 # running its routes on that version, so the stored state says which. A right
 # answer that took another route is "right, by another route": that says
-# nothing against the routes, and is never stale.
+# nothing against the routes, and is never stale. A copy that gives another
+# value is a hazard (golden_rules), and a route taken from an answer that no
+# longer gives the value is dropped: neither is stale.
 STALE_ROUTE_STATES = ("differs", "fails")
 STALE_ROUTE_WORDS = {"differs": "no longer gives the golden's value",
                      "fails": "no longer runs: it names a field the model no longer has"}
@@ -729,17 +626,8 @@ def stale_routes(routes: dict[str, Any] | None) -> list[str]:
     A finding against the set, never a search miss."""
     return [f"route {i + 1} ({r.get('query') or 'no query'}) {STALE_ROUTE_WORDS[r['state']]}"
             + (f" ({r['note']})" if r.get("note") else "")
-            for i, r in enumerate((routes or {}).get("routes") or []) if r.get("state") in STALE_ROUTE_STATES]
-
-
-def found_by_answer(final: dict[str, Any] | None, returned: Iterable[str]) -> bool:
-    """SC3: did search return every field a right answer's final query read,
-    on the source it entered? Then search is found whatever the routes say:
-    the answer took another route, which the try's outcome already says."""
-    if not final or not final.get("source") or not final.get("fields"):
-        return False
-    got = list(returned)
-    return all(delivered(f"field:{final['source']}:{f}", got) == "exact" for f in final["fields"])
+            for i, r in enumerate((routes or {}).get("routes") or [])
+            if r.get("state") in STALE_ROUTE_STATES and golden_rules.origin_of(r) == golden_rules.DEFAULT_ORIGIN]
 
 
 # ------------------------------------------------------------ the search ladder
@@ -788,9 +676,21 @@ SEARCH_LADDER_WORDS = {
                          "fixing"},
     "never": {"label": "never returned",
               "words": "no search and no listing returned every field of any way to answer it on one source"},
+    # Two different findings share this status, and a page that shows it says which (`kinds`, by what the
+    # question's `missing` entries say is lacking: golden_rules.NOT_ANSWERED_IN_FULL). A question the data
+    # does not cover in full (a period it holds no rows for) is neither: it has a route, and a status like
+    # any other question.
     NO_ROUTE: {"label": "no field to search for",
-               "words": "the model does not define what the question rests on, so there is no field for search "
-                        "to return. It is left out of the count"},
+               "words": "the model does not define a term the question rests on, or the data has no such thing, "
+                        "so there is no field for search to return. It is left out of the count",
+               "kinds": {
+                   "definition": {"label": "no field to search for: the model lacks a definition",
+                                  "words": "the model does not define a term the question rests on, so there is "
+                                           "no field for search to return. This is a gap in the model: a change "
+                                           "that defines the term fixes it"},
+                   "data": {"label": "no field to search for: the data has no such thing",
+                            "words": "the question asks for something no table holds, so no field of the model "
+                                     "answers it. A right answer says so; no change to the model fixes it"}}},
     SEARCH_UNDECIDED: {"label": "not judged",
                        "words": "the search failed, its response was not recorded, nobody has written how to "
                                 "answer the question on this model, or a field came back only on a source where "
@@ -814,13 +714,16 @@ SEARCH_SENTENCE_RANKED = " Searches were ranked by: {ranked}."
 
 def usable_routes(routes: dict[str, Any] | None, unchecked: bool = False) -> list[tuple[int, dict[str, Any]]]:
     """(index, route) for each route of a question's routes item that counts:
-    its query gives the golden's value on this model version (`reproduces`).
+    its query gives the golden's value on this model version (`reproduces`),
+    or runs where the golden holds no value because the data does not cover
+    all that was asked (`runs`; golden_rules.ROUTE_STATES_READ).
     With `unchecked`, also the ones whose query nobody could run (a copy the
     server did not answer for): `search_ladder` reads them only to say that a
     try cannot be judged."""
-    ok = ("reproduces", "", "unchecked") if unchecked else ("reproduces", "")
-    return [(i, r) for i, r in enumerate((routes or {}).get("routes") or [])
-            if r.get("state") in ok and r.get("source") and r.get("needs")]
+    ok = (*golden_rules.ROUTE_STATES_READ, "", *(("unchecked",) if unchecked else ()))
+    # A route's source is the one its needs are on (a route kept with no `source` says it there).
+    return [(i, {**r, "source": r.get("source") or split_id(r["needs"][0])[1]})
+            for i, r in enumerate((routes or {}).get("routes") or []) if r.get("state") in ok and r.get("needs")]
 
 
 def source_cards(ids: Iterable[str]) -> dict[str, list[str]]:
@@ -917,19 +820,22 @@ def search_ladder(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | None
     first), `needs` its needs, `missing` the needs no call returned on it,
     `first_missing` the needs the first search did not put on it,
     `by_listing` the needs only a listing returned, `ranked_by` how the
-    searches were ranked, and `searches` and `listings` how many calls of
-    each kind the try made."""
+    searches were ranked, `searches` and `listings` how many calls of each
+    kind the try made, and, for `no_route`, `lacks`: `definition` (a gap in
+    the model, which a define edit fixes) or `data` (no table holds it)."""
     calls = list(calls)
     kinds = {"searches": sum(1 for c in calls if c.get("mode") == RANKED_CALL),
              "listings": sum(1 for c in calls if c.get("mode") != RANKED_CALL)}
     base = {"route": None, "source": "", "rank": None, "call": None, "needs": [], "missing": [],
-            "first_missing": [], "by_listing": [], "ranked_by": ranked_by(calls), **kinds, "note": ""}
+            "first_missing": [], "by_listing": [], "ranked_by": ranked_by(calls), **kinds, "note": "",
+            # For a question with no route: what it lacks, a definition the model could have or data nobody holds.
+            "lacks": ""}
     if routes is None:
         return {**base, "ladder": SEARCH_UNDECIDED, "note": NO_ROUTES}
     terms = lacks(routes)
     if terms:
-        return {**base, "ladder": NO_ROUTE,
-                "note": "the model lacks a definition the question rests on: " + "; ".join(terms)}
+        return {**base, "ladder": NO_ROUTE, "lacks": "data" if lacks_data(routes) else "definition",
+                "note": NOTHING_TO_FIND_WHY["data" if lacks_data(routes) else "definition"] + ": " + "; ".join(terms)}
     usable = usable_routes(routes)
     if not usable:
         return {**base, "ladder": SEARCH_UNDECIDED,
@@ -996,22 +902,30 @@ def search_sentence(counts: dict[str, Any]) -> str:
                                                                              c.get("ranked_by")))
 
 
-def field_delivery(calls: Iterable[dict[str, Any]], source: str, fields: Iterable[str]) -> list[dict[str, Any]]:
-    """Which call first delivered each field a query read on `source`: per
-    field {"field", "delivery": first_search, later_search, listing or
-    no_call, "call": the call's position or None}. The same reading as the
-    ladder, one field at a time."""
+def need_delivery(calls: Iterable[dict[str, Any]], needs: Iterable[str]) -> list[dict[str, Any]]:
+    """Which call first delivered each need (an entity id, `kind:source:path`,
+    on the source its query enters): per need {"need", "delivery":
+    first_search, later_search, listing or no_call, "call": the call's
+    position or None}. The same reading as the ladder, one field at a time."""
     calls = list(calls)
     first = next((k for k, c in enumerate(calls) if c.get("mode") == RANKED_CALL), None)
     out = []
-    for f in fields:
-        need = f"field:{source}:{f}"
+    for need in needs:
+        src = split_id(need)[1]
         hit = next(((k, c) for k, c in enumerate(calls)
-                    if any(same_field(need, x) for x in source_cards(c.get("ids")).get(source, []))), None)
+                    if any(same_field(need, x) for x in source_cards(c.get("ids")).get(src, []))), None)
         how = "no_call" if hit is None else "listing" if hit[1].get("mode") != RANKED_CALL else \
             "first_search" if hit[0] == first else "later_search"
-        out.append({"field": f, "delivery": how, "call": hit[0] if hit else None})
+        out.append({"need": need, "delivery": how, "call": hit[0] if hit else None})
     return out
+
+
+def field_delivery(calls: Iterable[dict[str, Any]], source: str, fields: Iterable[str]) -> list[dict[str, Any]]:
+    """`need_delivery` for the fields a query read on `source`: per field
+    {"field", "delivery", "call"}."""
+    fields = list(fields)
+    got = need_delivery(calls, [f"field:{source}:{f}" for f in fields])
+    return [{"field": f, "delivery": g["delivery"], "call": g["call"]} for f, g in zip(fields, got)]
 
 
 # The search split: each answer with a verdict, by whether search delivered
@@ -1037,65 +951,16 @@ NOT_CHECKABLE = "not_checkable"
 # No verdict, or one whose golden the judge says is wrong: outside the split
 # and outside the search totals.
 NOT_SCORED = "not_scored"
-# FOUND AND NOT FOUND, the one definition. A question's status at the search
-# check (boxes/score_search.py STATUSES and undecided) is found when search
-# returned every need of one route: ready, shaky (found behind a field it does
-# not need) or found on a copy. Every other status is not found: nothing to
-# find, missed, or not judged (undecided: it could not be checked). The search
-# keep rule (boxes/decide.py SEARCH_RULE), Compare's moves, the search loop's
-# account, the record's `found` column and the app read these two lists.
-SEARCH_FOUND = ("ready", "shaky", "copy")
-SEARCH_NOT_FOUND = ("nothing_to_find", "miss", "undecided")
-# Why a question search found before is not found with an edit, by the status
-# it has with the edit. `nothing_to_find` is given only when Golden's routes
-# for that side's model version name a definition the model lacks (`lacks`),
-# and routes belong to a question and a model version: so a question that
-# moves into it had its routes written again for the edited model, which lost
-# the definition, and one that moves out of it gained one. The rule reads
-# that from the status Score stored. It guesses nothing.
-SEARCH_LOSS_WORDS = {
-    "nothing_to_find": "nothing to find, the routes written for the edited model say it lacks a definition "
-                       "the question rests on",
-    "miss": "missed, a field it needs did not come back",
-    "undecided": "not judged, the search failed or the edited model has no routes yet or a field came back only "
-                 "where its route could not be checked",
-}
-# A question's status as the history app names and explains it.
-SEARCH_STATUS_WORDS = {
-    "ready": {"label": "found", "words": "every field of one way to answer it came back on that way's source, "
-                                        "and each search's first result was one of them"},
-    "shaky": {"label": "shaky", "words": "every field of one way to answer it came back on that way's source, but "
-                                        "a search's first result was a field it does not need. It counts as found"},
-    "copy": {"label": "found on a copy", "words": "every field of one way to answer it came back, some only as "
-                                                   "the copy on a source built on that way's source, and the same "
-                                                   "query on that source gives the golden's value. It counts as "
-                                                   "found. The package publishes a source built on another "
-                                                   "published source: a finding about the package when it has "
-                                                   "no index.malloy, and its own choice when it has one"},
-    # Two different findings share this status, and a page that shows it says which (`kinds`, by what the
-    # question's `missing` entries say is lacking: golden_rules.NOT_ANSWERED_IN_FULL). A question the data
-    # does not cover in full (a period it holds no rows for) is neither: it has a route, and a status like
-    # any other question.
-    "nothing_to_find": {"label": "nothing to find", "words": "the model does not define a term the question rests "
-                                                            "on, or the data has no such thing, so there is no "
-                                                            "field for search to return. The question's own "
-                                                            "line says which",
-                        "kinds": {
-                            "definition": {"label": "nothing to find: the model lacks a definition",
-                                           "words": "the model does not define a term the question rests on, so "
-                                                    "there is no field for search to return. A change that "
-                                                    "defines the term fixes it"},
-                            "data": {"label": "nothing to find: the data has no such thing",
-                                     "words": "the question asks for something no table holds, so no field of "
-                                              "the model answers it and there is nothing for search to return. "
-                                              "A right answer says so; no change to the model fixes it"}}},
-    "miss": {"label": "missed", "words": "for every way to answer it, a field it needs did not come back on its "
-                                        "source, nor on a copy of that source that gives the same answer"},
-    "undecided": {"label": "not judged", "words": "the search failed, nobody has written how to answer the "
-                                                  "question on this model, or a field came back only on a source "
-                                                  "where the way to answer it could not be run, so search could "
-                                                  "not be judged"},
-}
+# FOUND AND NOT FOUND, the one definition, for the search loop's account, the
+# record's `found` column and the app: a question is found at the search check
+# (boxes/score_search.py STATUSES and undecided) when the first search of
+# every stored try put every field of one route on one source. Every other
+# status is not found: a try needed a later search or a listing, never got
+# its fields, the question has no route, or it was not judged.
+SEARCH_FOUND = ("first_search",)
+SEARCH_NOT_FOUND = tuple(k for k in (*SEARCH_STATUSES, SEARCH_UNDECIDED) if k not in SEARCH_FOUND)
+# A question's status as the history app names and explains it: the ladder's words.
+SEARCH_STATUS_WORDS = SEARCH_LADDER_WORDS
 # What search did for one answer, as its page says it (AP1): the verdict's
 # `retrieval` (complete, short, nothing_to_find, not_checkable). Nothing to
 # find is said as such, never as a miss. `stale_routes` is not a search
@@ -1106,7 +971,7 @@ ANSWER_SEARCH_WORDS = {
                                             "source"},
     "short": {"label": "missed", "words": "for every way to answer it, search did not return a field it needs on "
                                           "its source"},
-    "nothing_to_find": SEARCH_STATUS_WORDS["nothing_to_find"],
+    "nothing_to_find": SEARCH_LADDER_WORDS[NO_ROUTE],
     "not_checkable": {"label": "not checked", "words": "nobody has written how to answer the question on this "
                                                        "model version, or its searches were not recorded, so what "
                                                        "search returned was not checked"},

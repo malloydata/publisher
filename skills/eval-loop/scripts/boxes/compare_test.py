@@ -23,24 +23,25 @@ class Refuses(unittest.TestCase):
 
 
 class Moves(unittest.TestCase):
-    def test_a_search_item_moved_only_when_it_became_found_or_stopped_being_found(self):
-        # Paid run 6, item 6: the search decision said "gained 3, lost 1" for questions missed on both sides
-        # with more of their fields returned, and one with nothing to find on both sides. Two lines later the
-        # statuses said gained 1, lost 0. A search item's move is now read from found (ready, shaky) alone.
-        base = scorecard([("up", "miss", 0.5), ("down", "ready", 1.0), ("closer", "miss", 0.0),
-                          ("still", "shaky", 1.0), ("unjudged", "undecided", None), ("both", "undecided", None),
-                          ("nothing", "nothing_to_find", 0.5), ("gone", "shaky", 1.0),
-                          ("defined", "nothing_to_find", 0.0)])
-        cand = scorecard([("up", "shaky", 1.0), ("down", "shaky", 1.0), ("closer", "miss", 0.5),
-                          ("still", "shaky", 1.0), ("unjudged", "ready", 1.0), ("both", "undecided", None),
-                          ("nothing", "nothing_to_find", 0.0), ("gone", "miss", 0.5), ("defined", "ready", 1.0)],
+    def test_a_search_item_moves_by_its_rung_then_by_the_mean_of_its_tries(self):
+        # A question's status is the lowest rung of its tries, and its score the mean height of them. It
+        # moved when its status did, or its score on the same status. Never and no route are not ranked
+        # against each other: what there is to find changed with the model.
+        base = scorecard([("up", "never", 0.0), ("down", "first_search", 1.0), ("closer", "listing", 1 / 3),
+                          ("still", "later_search", 2 / 3), ("unjudged", "undecided", None), ("both", "undecided", None),
+                          ("nothing", "no_route", None), ("gone", "listing", 1 / 3), ("defined", "no_route", None),
+                          ("undefined", "never", 0.0)])
+        cand = scorecard([("up", "later_search", 2 / 3), ("down", "later_search", 2 / 3), ("closer", "listing", 2 / 3),
+                          ("still", "later_search", 2 / 3), ("unjudged", "first_search", 1.0), ("both", "undecided", None),
+                          ("nothing", "no_route", None), ("gone", "never", 0.0), ("defined", "first_search", 1.0),
+                          ("undefined", "no_route", None)],
                          subject_id="sb-2", measurement_id="ms-2")
         c = compare.compare(base, cand)
         self.assertEqual({i["qid"]: i["moved"] for i in c.items},
-                         {"up": "gained", "down": "same", "closer": "same", "still": "same",
+                         {"up": "gained", "down": "lost", "closer": "gained", "still": "same",
                           "unjudged": "undecided", "both": "same", "nothing": "same", "gone": "lost",
-                          "defined": "gained"})
-        self.assertEqual((compare.moves(c, "gained"), compare.moves(c, "lost")), (["up", "defined"], ["gone"]))
+                          "defined": "gained", "undefined": "same"})
+        self.assertEqual((compare.moves(c, "gained"), compare.moves(c, "lost")), (["up", "closer", "defined"], ["down", "gone"]))
         self.assertEqual((c.base_subject_id, c.candidate_subject_id), ("sb-1", "sb-2"))
         self.assertEqual(c.parents(), [base.id, cand.id])
 

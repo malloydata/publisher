@@ -102,6 +102,17 @@ def arguments(e: dict[str, Any]) -> str:
     return json.dumps(keep, ensure_ascii=False, sort_keys=True)
 
 
+def scope_columns(e: dict[str, Any]) -> dict[str, Any]:
+    """The scope a get_context call was sent under, as two columns: the one
+    source it named and the model file it named ("" for a call that named
+    neither; None for another tool)."""
+    if e.get("tool") != "get_context":
+        return {"scope_source": None, "scope_model_path": None}
+    scopes = [x for x in e.get("scopes") or [] if isinstance(x, dict)]
+    return {"scope_source": next((str(x["source"]) for x in scopes if x.get("source")), ""),
+            "scope_model_path": next((str(x["model_path"]) for x in scopes if x.get("model_path")), "")}
+
+
 def unmeasured(e: dict[str, Any]) -> bool:
     """A get_context call that succeeded and recorded no response: what it
     delivered is unknown (score_retrieval.unmeasured_calls)."""
@@ -206,7 +217,7 @@ def rows(events: list[dict[str, Any]], cases: dict[str, dict]) -> dict[str, list
             **who, "seq": n, "tool": e.get("tool"), "mode": mode(e), "arguments": arguments(e),
             "error": e.get("error") or None, "retrieval_mode": e.get("retrieval_mode"),
             "entities_returned": len(rs.get("entityIds") or []) if e.get("rankedSummary") is not None else None,
-            "unmeasured": unmeasured(e)})
+            "unmeasured": unmeasured(e), **scope_columns(e)})
         if e.get("tool") != "get_context":
             continue
         case = cases.get(e.get("qid")) or {}

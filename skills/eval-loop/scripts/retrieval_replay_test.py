@@ -100,13 +100,13 @@ class Routes(unittest.TestCase):
 
     def test_a_need_of_the_closest_route_that_did_not_come_back_is_missing(self):
         row = self.score(self.line())
-        self.assertEqual(row["route_search"]["status"], "miss")
+        self.assertEqual(row["route_search"]["status"], "never")
         self.assertEqual(row["route_search"]["missing"], [CAT])
         self.assertEqual((row["n_required"], row["recall_exact"]), (2, 0.5))
 
-    def test_a_definition_the_model_lacks_is_nothing_to_find_and_adds_no_need(self):
+    def test_a_definition_the_model_lacks_has_no_route_and_adds_no_need(self):
         row = self.score(self.line(routes=[], missing=[{"term": "summer", "why": "no field"}]))
-        self.assertEqual(row["route_search"]["status"], "nothing_to_find")
+        self.assertEqual(row["route_search"]["status"], "no_route")
         self.assertEqual((row["n_required"], row["recall_exact"]), (1, 1.0))
 
     def test_no_routes_line_scores_the_targets_own_labels_alone(self):
@@ -116,7 +116,7 @@ class Routes(unittest.TestCase):
 
     def test_the_summary_counts_each_status(self):
         rows = [self.score(self.line()), self.score(None)]
-        self.assertEqual(rr.summarize(rows, 0)["routes"], {"miss": 1})
+        self.assertEqual(rr.summarize(rows, 0)["routes"], {"never": 1})
 
 
 class Request(unittest.TestCase):

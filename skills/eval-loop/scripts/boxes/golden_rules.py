@@ -13,6 +13,7 @@ changes a status by itself.
 from __future__ import annotations
 
 import decimal
+import re
 from typing import Any
 
 from boxes import values
@@ -925,26 +926,46 @@ def route_key(route: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
     return str(route.get("source") or ""), tuple(sorted(str(f) for f in route.get("fields") or []))
 
 
+_ISO_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 def value_held(want: Any, rows: list[dict[str, Any]] | None) -> bool:
     """Whether a query's rows hold the golden's value, whatever the query
     named its columns. An answerer names its columns its own way, so a right
     answer's query is not held to the golden's names (`route_state` is, for a
-    route the golden agent wrote). A value of one row is held when one row
-    holds each of its values in some cell. A value of several rows is held
-    when each of its rows is held by a row of its own. A number is compared
-    to the places the golden states (`close_enough`); anything else as text."""
+    route the golden agent wrote). It is asked only of a query whose answer a
+    judge already called right: this is the script's half of the proof.
+
+    A row of the golden is held by a row of the query that holds each of its
+    FIGURES in some cell, to the places the golden states (`close_enough`).
+    Its labels (a season, a month, a name) are not compared when it has a
+    figure: an answerer writes a season as 2020 or as "2020-21" and a month
+    as a date, and the figures already pin the row. A row with no figure is
+    its text, compared as written; a day (2023-11-04) matches a cell that
+    starts with it. A value of several rows is held when each of its rows is
+    held by a row of its own. A value that is one whole number is also held
+    when the query returns exactly that many rows: the answer counted them."""
     got = [r for r in rows or [] if isinstance(r, dict)]
 
-    def cell(v: Any, x: Any) -> bool:
-        if as_number(v) is not None and not isinstance(v, str):
-            return as_number(x) is not None and close_enough(v, x)
-        return x is not None and str(v).strip() == str(x).strip()
+    def number(v: Any) -> bool:
+        return as_number(v) is not None and not isinstance(v, str)
+
+    def text(v: Any, x: Any) -> bool:
+        a, b = str(v).strip(), str(x).strip()
+        return x is not None and (a == b or bool(_ISO_DAY.match(a)) and b.startswith(a))
 
     def holds(wanted: dict[str, Any], row: dict[str, Any]) -> bool:
         vals = [v for k, v in wanted.items() if v is not None and k not in ("currency", "round")]
-        return bool(vals) and all(any(cell(v, x) for x in row.values()) for v in vals)
+        figures = [v for v in vals if number(v)]
+        if figures:
+            return all(any(as_number(x) is not None and close_enough(v, x) for x in row.values()) for v in figures)
+        return bool(vals) and all(any(text(v, x) for x in row.values()) for v in vals)
     if isinstance(want, dict):
-        return any(holds(want, r) for r in got)
+        if any(holds(want, r) for r in got):
+            return True
+        figures = [v for k, v in want.items() if k not in ("currency", "round") and v is not None]
+        return (len(figures) == 1 and number(figures[0]) and float(figures[0]).is_integer()
+                and float(figures[0]) >= 2 and len(got) == int(figures[0]))
     if isinstance(want, list) and want and all(isinstance(w, dict) for w in want):
         left = list(got)
         for w in want:

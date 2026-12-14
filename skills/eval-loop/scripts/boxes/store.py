@@ -294,7 +294,10 @@ class Store:
         # The rows an answer run writes for what each search returned, with
         # the two columns that read a golden (is_required, required_returned)
         # left empty: Measure has no golden. Score writes the needs.
-        events = [it["event"] for it in m.items if it["event"]]
+        # A search check's item holds several tries of several calls: each call is a row, its `attempt`
+        # the try it belongs to (1 is the first) and its `seq` its place in that try.
+        events = [e for it in m.items for e in measure_search.events_of(it)] \
+            if m.instrument == measure_search.INSTRUMENT else [it["event"] for it in m.items if it["event"]]
         tables = search_rows.rows(events, {})
         for r in tables["search_target"]:
             r["required_returned"] = None
@@ -317,10 +320,11 @@ class Store:
             "workload_version": sc.workload_version,
             "subject_id": sc.subject_id, "instrument": sc.instrument, "search_mode": sc.search_mode,
             "statuses_json": j(sc.statuses), "totals_json": j(t), "items": t.get("items"),
-            "ready": t.get("ready"), "shaky": t.get("shaky"), "miss": t.get("miss"),
-            "undecided": t.get("undecided"), "recall_exact": t.get("recall_exact"), "at": sc.at,
+            "undecided": t.get("undecided"), "at": sc.at,
             "scorer_id": sc.scorer_id, "items_version": sc.items_version, "goldens_version": sc.goldens_version,
-            "routes_id": sc.routes_id}])
+            "routes_id": sc.routes_id,
+            # A search Scorecard's items on each rung (score_rules.SEARCH_STATUSES), and how it was ranked.
+            **{k: t.get(k) for k in (*score_rules.SEARCH_STATUSES, "ladder", "ranked_by")}}])
         self.put("verdict", sc.id, [{
             "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
             "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
@@ -330,7 +334,15 @@ class Store:
             "found": v["status"] in score_rules.SEARCH_FOUND if sc.instrument == measure_search.INSTRUMENT else None,
             **inst.columns(v)}
             for n, v in enumerate(sc.items, 1)])
-        for table, rows in inst.extra_rows(sc).items():
+        extra = inst.extra_rows(sc)
+        if extra.get("search_try"):
+            # An answer run's own try is named for its run, so it pairs with the search check's try of that
+            # run; and each try says whether its question is a working one.
+            own = next((r.get("run_id") for r in self.rows("measurement", measurement_id=sc.measurement_id)), "") \
+                if sc.instrument != measure_search.INSTRUMENT else ""
+            extra["search_try"] = [{**r, "run": r.get("run") or own or "", "working": search_loop.is_working(r)}
+                                   for r in extra["search_try"]]
+        for table, rows in extra.items():
             self.put(table, sc.id, [{**r, "target": self.target} for r in rows])
         return sc.id
 

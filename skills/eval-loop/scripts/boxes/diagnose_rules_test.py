@@ -75,7 +75,8 @@ class Codes(unittest.TestCase):
 
     def test_search_can_test_a_field_asked_for_and_not_found_well_and_nothing_else(self):
         from boxes import diagnose_search
-        self.assertLessEqual(set(dr.SEARCH_TESTABLE_CAUSES), set(diagnose_search.CAUSES))
+        # The search check raises these causes; an older record may hold the two it no longer raises.
+        self.assertLessEqual(set(diagnose_search.CAUSES) - {"never asked"}, set(dr.SEARCH_TESTABLE_CAUSES))
         self.assertEqual({c for c in diagnose_search.CAUSES if not dr.search_testable(c)},
                          {"never asked"})
 

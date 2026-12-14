@@ -82,8 +82,8 @@ class RoundTrip(unittest.TestCase):
             st.write_scorecard(sc2)
             self.assertEqual(st.scorecard(sc.id), sc)
             self.assertEqual(st.scorecard(sc2.id), sc2)
-            self.assertEqual([v["status"] for v in st.scorecard(sc.id).items if v["qid"] == "missed"], ["miss"])
-            self.assertEqual([v["status"] for v in st.scorecard(sc2.id).items if v["qid"] == "missed"], ["ready"])
+            self.assertEqual([v["status"] for v in st.scorecard(sc.id).items if v["qid"] == "missed"], ["never"])
+            self.assertEqual([v["status"] for v in st.scorecard(sc2.id).items if v["qid"] == "missed"], ["first_search"])
 
 
 if __name__ == "__main__":

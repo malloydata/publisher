@@ -96,55 +96,76 @@ def goldens(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
         for c in ledger.read_cases(set_dir)])
 
 
-# What a verdict says of search: the needs of the route search found whole, or
-# of the one it came closest to, and the ones delivered (comma-joined);
-# `complete`, `short`, `nothing_to_find` or `not_checkable`; the recall; and
-# how many needs there were and were found. `stale_routes` is SC3: a route
-# stored for this model version no longer gives the golden's value, or no
-# longer runs (score_rules.stale_routes), with why in `stale_why`. It does
-# not depend on the answer: a right answer by another route is not stale.
+# What a verdict says of search (`search`): the one measure of search
+# (score_rules, "the search ladder"), read off the calls this try's own agent
+# made, by the same function the search check reads it with
+# (score_search.reading). `ladder` is how the try got its fields; `source`
+# the source that held every field of one route and `rank` its place among
+# the sources that call returned; `missing` the fields no call returned;
+# `first_missing` what the first search did not return, `by_listing` what
+# only a listing did, and `fell_short` the search that fell short just
+# before; `ranked_by` how the searches were ranked; `searches` and
+# `listings` how many calls of each kind. `stale_routes` is SC3: a route the
+# golden agent wrote for this model version no longer gives the golden's
+# value, or no longer runs (score_rules.stale_routes), with why in
+# `stale_why`. It does not depend on the answer.
+#
+# The older columns are filled from the same reading, for the pages that
+# still read them: `retrieval` is `complete` when some call delivered every
+# field (any rung but never), `short` for never, `nothing_to_find` for a
+# question with no route and `not_checkable` for one not judged; the needs
+# are those of the route the reading names.
+LADDER_AS_RETRIEVAL = {**{k: "complete" for k in score_rules.SEARCH_GOT_FIELDS}, "never": "short",
+                       score_rules.NO_ROUTE: "nothing_to_find", score_rules.SEARCH_UNDECIDED: "not_checkable"}
 NOT_CHECKABLE = {"entities_required": None, "entities_delivered": None, "retrieval": "not_checkable",
                  "retrieval_recall": None, "retrieval_recall_exact": None, "retrieval_needed": None,
-                 "retrieval_found": None, "stale_routes": False, "stale_why": "", "route_search": None}
+                 "retrieval_found": None, "stale_routes": False, "stale_why": "",
+                 "ladder": score_rules.SEARCH_UNDECIDED, "source": "", "rank": None, "route": None, "missing": [],
+                 "first_missing": [], "by_listing": [], "fell_short": None, "ranked_by": "", "searches": 0,
+                 "listings": 0, "note": "", "first_search": "", "lacks": "", "hazards": {}, "named": []}
+
+
+def call_events(qid: str, att: dict[str, Any]) -> list[dict[str, Any]]:
+    """An answer's tool calls as the events the search measure reads."""
+    return [{**c, "kind": "tool_call", "qid": qid, "sample": None, "phase": None} for c in att.get("calls") or []]
 
 
 def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] | None,
-              final: dict[str, Any] | None, try_out: str | None) -> tuple[dict[str, Any], list[dict]]:
-    """What search returned of the question's routes for this model version
-    (score_rules.route_search), read from the measured item's own calls alone
-    (score_retrieval.retrieved), and each need of that route as a need row."""
-    import score_retrieval
-    import search_rows
-    qid = case["qid"]
-    key = (qid, None, None)
-    events = [{**c, "kind": "tool_call", "qid": qid, "sample": None, "phase": None} for c in att.get("calls") or []]
-    got, _, _, asked = score_retrieval.retrieved(events, key)
-    rs = score_rules.route_search(routes, got)
+              final: dict[str, Any] | None = None, try_out: str | None = None) -> tuple[dict[str, Any], list[dict]]:
+    """What search did for this try (score_search.reading over its own
+    get_context calls and the question's routes for this model version), and
+    each need of the route the reading names as a need row. The answer's
+    outcome plays no part: whether search delivered does not depend on it."""
+    from boxes import score_search
+    events = call_events(case["qid"], att)
+    got = score_search.reading(events, routes)
     stale = score_rules.stale_routes(routes)
-    out = {**NOT_CHECKABLE, "route_search": rs["status"], "stale_routes": bool(stale), "stale_why": "; ".join(stale)}
-    # SC3: a right answer whose final query's fields all came back is found, routes or none. It took
-    # another route, which its outcome says; that alone never makes the routes stale.
-    if try_out in score_rules.RIGHT_OUTCOMES and rs["status"] in ("miss", "no_routes") \
-            and score_rules.found_by_answer(final, got):
-        needs = [f"field:{final['source']}:{f}" for f in final["fields"]]
-        rs = {**rs, "status": "found", "needs": needs, "missing": []}
-    if rs["status"] == "no_routes" or score_retrieval.unmeasured_calls(events, key) and rs["status"] == "miss":
+    out = {**NOT_CHECKABLE, **{k: got[k] for k in NOT_CHECKABLE if k in got},
+           "stale_routes": bool(stale), "stale_why": "; ".join(stale)}
+    out["retrieval"] = LADDER_AS_RETRIEVAL[got["ladder"]]
+    if got["ladder"] not in score_rules.SEARCH_LADDER:
         return out, []
-    needs, missing, via = rs["needs"], set(rs["missing"]), rs.get("on_copy") or {}
+    rows = score_search.need_rows_of(events, got)
+    needs = [r["need"] for r in rows]
+    found = [r["need"] for r in rows if r["found"]]
     out["entities_required"] = ",".join(sorted(needs)) or None
-    out["entities_delivered"] = ",".join(sorted(n for n in needs if n not in missing)) or None
-    out["retrieval_needed"], out["retrieval_found"] = len(needs), len(needs) - len(missing)
-    recall = (len(needs) - len(missing)) / len(needs) if needs else None
-    out["retrieval_recall"] = out["retrieval_recall_exact"] = recall
-    # Found on a copy is found: every need came back, some on a source built on the route's source that
-    # gives the same answer. `route_search` keeps the word, and each such need says so (`delivery`).
-    out["retrieval"] = {"found": "complete", "copy": "complete", "miss": "short"}.get(rs["status"], rs["status"])
-    rows = [{"need": n, "kind": score_rules.split_id(n)[0], "found": n not in missing,
-             "delivery": "missing" if n in missing else "copy" if n in via else "exact",
-             "miss_reason": ("" if n not in missing else "never_asked" if score_rules.split_id(n)[0] not in asked
-                             and score_rules.split_id(n)[0] != "field" else ""),
-             "unmeasured": False} for n in needs]
+    out["entities_delivered"] = ",".join(sorted(found)) or None
+    out["retrieval_needed"], out["retrieval_found"] = len(needs), len(found)
+    out["retrieval_recall"] = out["retrieval_recall_exact"] = len(found) / len(needs) if needs else None
     return out, rows
+
+
+def field_rows(qid: str, att: dict[str, Any], final: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Each field the answer's final query read, with which of its calls
+    first returned it on the source the query entered (score_rules.field_delivery),
+    as `try_field` rows. None for a final query the server sent no report of."""
+    from boxes import score_search
+    if not final or not final.get("source") or not final.get("fields"):
+        return []
+    calls = score_search.calls_of(call_events(qid, att))
+    return [{"source": final["source"], "field": d["field"], "delivery": d["delivery"],
+             "call_seq": None if d["call"] is None else calls[d["call"]]["seq"]}
+            for d in score_rules.field_delivery(calls, final["source"], final["fields"])]
 
 
 def run_pins(m: values.Measurement) -> dict[str, Any]:
@@ -263,7 +284,7 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
             "no_golden": v.get("verdict") is None and str(v.get("reason") or "").startswith("golden_"),
             # The judge's replies the verdict was read from, first vote first.
             "replies": replies,
-            "search": found, "need_rows": needs}
+            "search": found, "need_rows": needs, "field_rows": field_rows(qid, att, final)}
 
 
 def judge_settings(m: values.Measurement) -> dict[str, Any]:
@@ -364,6 +385,9 @@ def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Sco
 # What search delivered, as an answer verdict's columns (record.SCHEMA["verdict"]).
 SEARCH_COLUMNS = ("entities_required", "entities_delivered", "retrieval", "retrieval_recall",
                   "retrieval_recall_exact", "retrieval_needed", "retrieval_found", "stale_routes")
+# The search measure of an answer's own calls, as its verdict's columns: the verdict's `search` key -> the column.
+LADDER_COLUMNS = {"ladder": "search_ladder", "source": "search_source", "rank": "search_rank",
+                  "ranked_by": "search_ranked_by", "searches": "searches", "listings": "listings"}
 
 
 def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
@@ -382,6 +406,8 @@ def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
             "scorer": j.get("scorer") or ("llm" if v.get("verdict") else None),
             "judge_votes": j.get("judge_votes"), "judge_agree": j.get("judge_agree"),
             **{c: found.get(c) for c in SEARCH_COLUMNS}, "search_group": found.get("group"),
+            **{col: found.get(k) for k, col in LADDER_COLUMNS.items()},
+            "search_missing": ",".join(found.get("missing") or found.get("first_missing") or []) or None,
             "try_outcome": v.get("try_outcome"), "wrong_tag": v.get("wrong_tag"),
             "route_check": (v.get("route") or {}).get("check")}
 

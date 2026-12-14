@@ -69,6 +69,9 @@ source: answer is verdict extend {
       else round((i.cost_usd ?? 0) + (judge_cost_usd ?? 0), 6),
     input_tokens is i.input_tokens, output_tokens is i.output_tokens, entities_required, entities_delivered,
     retrieval, retrieval_recall, retrieval_recall_exact, retrieval_needed, retrieval_found, model_gap,
+    // the one search measure, read off this answer's own calls (search.malloy, search_tries)
+    search_ladder is search_ladder ?? '', search_source, search_rank, search_missing, search_ranked_by,
+    searches, listings,
     scorer is pick 'person' when o.outcome is not null else scorer ?? '', judge_votes, judge_agree, counts,
     search_group is o.search_group ?? search_group,
     judge_outcome is outcome, overridden_by is o.reviewer, override_reason is o.reason,
@@ -130,7 +133,7 @@ source: answers is answer extend {
       pick 'wrong' when outcome_code = 'fail'
       pick 'not counted: key judged wrong' when outcome_code = 'not_counted'
       else 'no verdict'
-    #(doc) What search delivered for it: complete, short, nothing_to_find (the model does not define a term the question rests on) or not_checkable (no route is written for this model version, or no search was recorded).
+    #(doc) How this answer's own calls got it the fields of one way to answer (the search ladder, the measure the search check reads too): `search_ladder` is first_search, later_search, listing, never, no_route or undecided; `search_source` the source that held everything and `search_rank` its rank among the sources that call returned; `search_missing` the fields no call returned (for a try that got them late, what the first search lacked); `search_ranked_by` how the searches were ranked. The older reading beside it: complete, short, nothing_to_find (the model does not define a term the question rests on) or not_checkable (no route is written for this model version, or no search was recorded).
     retrieval_state is pick retrieval when (retrieval ?? '') != '' else 'not_checkable'
     #(doc) The share of the needed entities delivered, credited.
     recall is retrieval_recall
@@ -154,7 +157,7 @@ source: answers is answer extend {
     select: `key`, run_id, workflow_run_id, measurement_label, measured_at, measurement_role, measurement_rerun,
       measurement_candidate, split, verdict, passed, outcome, no_golden, flip_cause, `seconds`, turns,
       retrieval_group, retrieval_state, entities_needed, entities_found, try_outcome, wrong_tag, route_check,
-      stale_routes, model_version
+      stale_routes, model_version, search_ladder, search_source, search_rank, search_missing, search_ranked_by
     order_by: measured_at desc, run_id
     limit: 2000
   }
@@ -162,7 +165,8 @@ source: answers is answer extend {
   view: by_question is {
     select: `key`, qid, question, split, verdict, passed, outcome, flip_cause, doubted, no_golden, `seconds`,
       turns, tool_calls, input_tokens, output_tokens, retrieval_group, retrieval_state, recall, entities_needed,
-      entities_found, try_outcome, wrong_tag, route_check, final_query
+      entities_found, try_outcome, wrong_tag, route_check, final_query, search_ladder, search_source,
+      search_rank, search_missing, search_ranked_by, searches, listings
     order_by: split, qid
     limit: 5000
   }
@@ -173,13 +177,14 @@ source: answers is answer extend {
       measurement_role, base_version, draft, final_query, answer_text, judge_reason, `seconds`, turns,
       tool_calls, input_tokens, output_tokens, entities_required, entities_delivered, retrieval_state, recall,
       entities_needed, entities_found, retrieval_group, scorer, judge_votes, judge_agree, try_outcome, wrong_tag,
-      route_check, stale_routes, model_version
+      route_check, stale_routes, model_version, search_ladder, search_source, search_rank, search_missing,
+      search_ranked_by, searches, listings
   }
   #(doc) One measurement's answers that were not right, filtered by run_id, each with the judge's reason: the Quality page's "why not all of them".
   view: misses is {
     where: outcome_code != 'pass'
     select: `key`, qid, question, split, outcome, outcome_code, doubted, no_golden, flip_cause, flip_owner, judge_reason,
-      retrieval_group, retrieval_state, try_outcome, wrong_tag
+      retrieval_group, retrieval_state, try_outcome, wrong_tag, search_ladder, search_missing
     order_by: split, qid
     limit: 1000
   }

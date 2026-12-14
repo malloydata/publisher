@@ -55,6 +55,32 @@ def first_attempt_calls(events: list[dict[str, Any]], qid: str) -> list[dict[str
             if (e.get("sample") is not None, e.get("sample") or 0) == first]
 
 
+def sent_calls(events: list[dict[str, Any]], qid: str) -> list[dict[str, Any]]:
+    """Every get_context call of the case's first attempt, in the order it
+    was made, as it was sent: {"search_targets": the targets, each with the
+    fields a request names, "scopes": the scope it was sent under}. A listing
+    has no target, and a target with no text enumerates its type: both are
+    kept, because the search check sends each call again as it was. A call
+    that errored is left out: it returned nothing, and the agent's next call
+    is the one that did."""
+    out = []
+    for call in first_attempt_calls(events, qid):
+        targets = []
+        for t in call.get("search_targets") or []:
+            if not isinstance(t, dict) or not t.get("target_type"):
+                continue
+            row: dict[str, Any] = {"target_type": t["target_type"]}
+            if t.get("search_text"):
+                row["search_text"] = t["search_text"]
+            if t.get("example_values"):
+                row["example_values"] = list(t["example_values"])
+            targets.append(row)
+        scopes = call.get("scopes")
+        out.append({"search_targets": targets,
+                    "scopes": [dict(x) for x in scopes if isinstance(x, dict)] if isinstance(scopes, list) else None})
+    return out
+
+
 def sent_scopes(events: list[dict[str, Any]], qid: str) -> list[dict[str, Any]] | None:
     """The `scopes` the case's searches were sent under, as the agent sent
     them: those of the first call of its first attempt that carried a target.

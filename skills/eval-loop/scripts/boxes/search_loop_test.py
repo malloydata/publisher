@@ -10,9 +10,11 @@ WORK = set(QIDS)
 
 
 def card(n_found: int, tag: str, lose: str | None = None) -> values.Scorecard:
-    """Ten working items, the first `n_found` shaky and the rest missed; `lose` is missed whatever its place."""
-    return scorecard([(q, "shaky" if i < n_found and q != lose else "miss", 0.5) for i, q in enumerate(QIDS)],
-                     measurement_id=f"ms-{tag}", totals={"recall_exact": 0.5})
+    """Ten working items, the first `n_found` found by the first search and the rest never; `lose` is never
+    whatever its place."""
+    found = lambda i, q: i < n_found and q != lose  # noqa: E731
+    return scorecard([(q, "first_search" if found(i, q) else "never", 1.0 if found(i, q) else 0.0)
+                      for i, q in enumerate(QIDS)], measurement_id=f"ms-{tag}", totals={"ladder": 0.5})
 
 
 def step(base: values.Scorecard, cand: values.Scorecard, result: str, cid: str):
@@ -72,10 +74,10 @@ class Report(unittest.TestCase):
         d, c = step(base, card(5, "c"), "dropped", "cd-1")
         f = values.Finding(instrument="search", scorecard_id=base.id, measurement_id="ms-base",
                            need="measure:s:total", cause="not returned", code="NOT-RETURNED", owner="model",
-                           items=[{"qid": "q9", "status": "miss", "searches": [], "siblings": []}], model={})
+                           items=[{"qid": "q9", "status": "never", "searches": [], "siblings": []}], model={})
         other = values.Finding(instrument="search", scorecard_id=base.id, measurement_id="ms-base",
                                need="dimension:s:state", cause="not returned", code="NOT-RETURNED", owner="model",
-                               items=[{"qid": "q8", "status": "miss", "searches": [], "siblings": []}], model={})
+                               items=[{"qid": "q8", "status": "never", "searches": [], "siblings": []}], model={})
         cand = values.Candidate(base_subject_id="sb-1", diff="", aims=["q9"], title="say total")
         r = search_loop.report(search_loop.account(base, [(d, c)], {}, WORK), base, [f, other], {"cd-1": cand})
         self.assertEqual(r["recommendations"][0]["candidates"],

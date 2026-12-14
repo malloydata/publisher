@@ -40,6 +40,13 @@ def answer(rows, source="order_items", grouped=(), filtered=(), measures=()):
         "sourceName": source, "groupedBy": list(grouped), "filteredBy": list(filtered), "measures": list(measures)}}}
 
 
+
+def searched(item, ids):
+    """The search measure over one ranked call that returned `ids` (score_rules.search_ladder)."""
+    from boxes import score_rules
+    return score_rules.search_ladder([{"mode": "ranked", "ids": list(ids)}], item)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
@@ -136,8 +143,8 @@ class Check(Base):
         final = {"source": "order_items", "fields": ["status", "customers.customer_id"]}
         self.assertEqual(score_rules.route_check(final, item),
                          ("no_route", None, "no route to check: the model lacks customer"))
-        got = score_rules.route_search(item, ["dimension:order_items:status"])
-        self.assertEqual((got["status"], got["needs"]), ("nothing_to_find", []))
+        got = searched(item, ["dimension:order_items:status"])
+        self.assertEqual((got["ladder"], got["needs"]), ("no_route", []))
 
     def test_a_derivation_that_gives_another_value_is_reported_and_no_golden_is_marked(self):
         self.answers[self.HAND_BUILT] = answer([{"n": 974}], measures=["customers.customer_id"])
@@ -228,9 +235,9 @@ class NotAnsweredInFull(Base):
         self.assertEqual(route["needs"], ["dimension:order_items:status", "measure:order_items:order_count"])
         # Search is judged on the route's fields like any other question: found, or missed.
         item = {"routes": line["routes"], "missing": []}
-        self.assertEqual(score_rules.route_search(item, route["needs"])["status"], "found")
-        got = score_rules.route_search(item, ["dimension:order_items:status"])
-        self.assertEqual((got["status"], got["missing"]), ("miss", ["measure:order_items:order_count"]))
+        self.assertEqual(searched(item, route["needs"])["ladder"], "first_search")
+        got = searched(item, ["dimension:order_items:status"])
+        self.assertEqual((got["ladder"], got["missing"]), ("never", ["measure:order_items:order_count"]))
 
     def test_data_holds_needs_a_route_and_a_golden_with_no_value(self):
         res = gr.check(self.set, self.since(dataHolds="the years 2020 to 2024"), self.server)
@@ -257,9 +264,10 @@ class NotAnsweredInFull(Base):
         self.assertEqual(res["flagged"], [])
         [line] = ledger.read_jsonl(self.set / "routes.jsonl")
         self.assertEqual((line["state"], line["missing"][0]["lacks"]), ("nothing_to_find", "data"))
-        data = score_rules.route_search({"routes": [], "missing": line["missing"]}, [])
-        lacked = score_rules.route_search({"routes": [], "missing": [{"term": "customer", "why": "w"}]}, [])
-        self.assertEqual((data["status"], lacked["status"]), ("nothing_to_find", "nothing_to_find"))
+        data = searched({"routes": [], "missing": line["missing"]}, [])
+        lacked = searched({"routes": [], "missing": [{"term": "customer", "why": "w"}]}, [])
+        self.assertEqual((data["ladder"], lacked["ladder"], data["lacks"], lacked["lacks"]),
+                         ("no_route", "no_route", "data", "definition"))
         self.assertEqual(data["note"], "the data has no such thing: sales regions")
         self.assertEqual(lacked["note"], "the model lacks a definition the question rests on: customer")
         self.assertEqual(golden_rules.lacks_of({"term": "customer"}), "definition")
@@ -1026,10 +1034,23 @@ class TheValueWhateverTheColumnsAreNamed(unittest.TestCase):
 
     def test_several_rows_each_with_a_row_of_its_own(self):
         want = [{"season": "2020-21", "n": 10}, {"season": "2021-22", "n": 12}]
-        self.assertTrue(self.held(want, [{"s": "2021-22", "c": 12}, {"s": "2020-21", "c": 10}, {"s": "2022-23", "c": 9}]))
-        # The same figures under the other labels are not the value.
-        self.assertFalse(self.held(want, [{"s": "2021-22", "c": 10}, {"s": "2020-21", "c": 12}]))
+        # The answerer wrote the season its own way: the figures pin each row.
+        self.assertTrue(self.held(want, [{"s": 2021, "c": 12}, {"s": 2020, "c": 10}, {"s": 2022, "c": 9}]))
+        self.assertFalse(self.held(want, [{"s": 2021, "c": 12}, {"s": 2020, "c": 11}]))
         self.assertFalse(self.held([{"n": 10}, {"n": 10}], [{"c": 10}]))
+
+    def test_a_row_with_no_figure_is_its_text(self):
+        self.assertTrue(self.held({"top": "Dark-eyed Junco"}, [{"name": "Dark-eyed Junco", "n": 4}]))
+        self.assertFalse(self.held({"top": "Dark-eyed Junco"}, [{"name": "Junco", "n": 4}]))
+        self.assertTrue(self.held({"first": "2020-11-14", "last": "2024-04-30"},
+                                  [{"a": "2020-11-14T00:00:00.000Z", "b": "2024-04-30T00:00:00.000Z"}]))
+
+    def test_one_whole_number_is_held_by_that_many_rows(self):
+        # The answer listed the provinces and counted them.
+        self.assertTrue(self.held({"value": 3}, [{"p": "ON"}, {"p": "QC"}, {"p": "BC"}]))
+        self.assertFalse(self.held({"value": 3}, [{"p": "ON"}, {"p": "QC"}]))
+        self.assertFalse(self.held({"value": 1}, [{"p": "ON"}]))
+        self.assertFalse(self.held({"value": 2.5}, [{"p": "ON"}, {"p": "QC"}]))
 
 
 if __name__ == "__main__":

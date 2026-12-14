@@ -68,7 +68,7 @@ class KeyRepair(unittest.TestCase):
         self.assertEqual(compare.moves(c, "gained"), [])
         d = decide.decide(c, decide.SEARCH_RULE, ["missed"], "cd-1")
         self.assertEqual(d.conditions[1]["detail"],
-                         "every aimed item is set aside (missed), so recall exact did not rise (1.000 -> 1.000)")
+                         "every aimed item is set aside (missed), so ladder did not rise (1.000 -> 1.000)")
         st = Store(self.root / "record", "p")
         st.write_comparison(c)
         self.assertEqual(st.comparison(c.id), c)

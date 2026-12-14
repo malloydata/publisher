@@ -126,29 +126,28 @@ def rest_totals(sc: values.Scorecard, aside: set[str]) -> dict[str, Any]:
 def moved(a: dict[str, Any] | None, b: dict[str, Any] | None, order: list[str],
           found: tuple[str, ...] = ()) -> str:
     """How one item moved between two scorecards: gained, lost, same or
-    undecided (judged on one side only). With `found` (the instrument's
-    statuses that count as found, instruments.Instrument.found) it moved only
-    when it became found or stopped being found. Otherwise a better status is
-    gained, and within one status a higher score is."""
+    undecided (judged on one side only). A better status is gained, and
+    within one status a higher score is (`score_move`). `found` are the
+    instrument's statuses on which the item got what it needed
+    (instruments.Instrument.found): two different statuses outside them are
+    not ranked against each other."""
     sa = a["status"] if a else None
     sb = b["status"] if b else None
     if sa not in order or sb not in order:
         return "same" if (sa not in order and sb not in order) else "undecided"
-    if found:
-        return "same" if (sa in found) == (sb in found) else ("gained" if sb in found else "lost")
-    return score_move(a, b, order)
+    return score_move(a, b, order, found)
 
 
 def score_move(a: dict[str, Any], b: dict[str, Any], order: list[str] | tuple[str, ...],
                found: tuple[str, ...] = ()) -> str:
     """gained, lost or same by status first and score second: a better status
     is gained, and within one status a higher score is. Both sides judged.
-    With `found` (the instrument's statuses that count as found), two
-    different statuses that are both not found are not ranked against each
-    other: the item is the same. For the search check that is a question with
-    nothing to find on one side and missed on the other. What there is to find
-    changed with the model (score_rules.SEARCH_LOSS_WORDS), so the question
-    is neither better nor worse, and its two scores are of different routes."""
+    With `found` (the instrument's statuses on which the item got what it
+    needed), two different statuses that are both outside them are not
+    ranked against each other: the item is the same. For the search check
+    that is a question with no route on one side and never returned on the
+    other. What there is to find changed with the model, so the question is
+    neither better nor worse, and its two scores are of different routes."""
     sa, sb = a["status"], b["status"]
     if found and sa != sb and sa not in found and sb not in found:
         return "same"

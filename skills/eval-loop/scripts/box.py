@@ -432,7 +432,8 @@ def cmd_report(a: argparse.Namespace) -> int:
     st = store_for(a)
     acc, final = loop_state(a, st)
     found = st.findings(final.id)
-    if not found and any(v["status"] not in score_rules.SEARCH_FOUND for v in final.items):
+    from boxes import diagnose_search
+    if not found and any(v["status"] in diagnose_search.FELL_SHORT for v in final.items):
         print(f"Refused: scorecard {final.id} has no Findings stored, so what is still missed cannot be reported.\n"
               f"Fix: python3 box.py diagnose --record {a.record} --scorecard {final.id}")
         return 1

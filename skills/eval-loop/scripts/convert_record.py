@@ -242,7 +242,9 @@ EVENT = {"confirmed": ("kept", None), "slower": ("dropped", "slower"),
          "answers_changed": ("dropped", "rows_changed"), "key_read": ("undecided", "golden_read")}
 # Reason codes, gates and step reasons that named the golden a golden.
 OLD_REASONS = {"key_read": "golden_read", "doubted_key": "doubted_golden", "key_audit_skipped": "golden_audit_skipped",
-               "key_audit_failed": "golden_audit_failed", "holdout_held": "no_held_out_question_broke"}
+               "key_audit_failed": "golden_audit_failed", "holdout_held": "no_held_out_question_broke",
+               # The search keep rule before version 3 (boxes/decide.py): both said a question was worse off.
+               "no_found_item_lost": "no_question_moved_down", "exact_recall_holds": "no_question_moved_down"}
 OLD_GATES = {"leaked_key": "leaked_golden"}
 OLD_VERDICTS = {"wrong": "no_match", "refused_wrongly": "no_match", "near_match": "no_match"}
 # "Near match" is no outcome now (score_rules.TRY_OUTCOMES): close is wrong. An
@@ -517,7 +519,9 @@ def fill_verdict(r: dict) -> None:
     whether search found a search item, and an answer's search group. An old
     answer verdict that was a near match, or whose status was `near`, is
     read again (from_near_match): no near outcome is stored."""
-    if r.get("instrument") == measure_search.INSTRUMENT and r.get("found") in (None, ""):
+    if r.get("instrument") == measure_search.INSTRUMENT:
+        # An old search verdict is read again by the one search measure (fill_search_ladder); until then
+        # its `found` is what its status says today.
         r["found"] = r.get("status") in score_rules.SEARCH_FOUND
     if r.get("instrument") == "answer":
         d = json.loads(r.get("detail_json") or "{}") or {}
@@ -692,6 +696,143 @@ def fill_route_origins(out: dict[pathlib.Path, tuple[str, list[dict]]]) -> None:
         rows.extend(made)
 
 
+OLD_SEARCH_STATUSES = ("ready", "shaky", "copy", "nothing_to_find", "miss")
+
+
+def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
+                       new_files: dict[pathlib.Path, tuple[str, list[dict]]]) -> None:
+    """A search check stored before the one search measure (score_rules, "the
+    search ladder") is read again by it, from what the record holds. The old
+    check sent ONE request per question: every target of the first try, under
+    the first call's scope. So each old item becomes one try of one call (its
+    `request_json` and `event_json` take the shape Measure writes now), and
+    each old search Scorecard is scored again against its stored routes
+    (score_search.verdict): the verdicts' status, score, detail and columns,
+    the Scorecard's counts, its needs, and a `search_try` row per item. The
+    ids stay as they were, so every row that names one still finds it. A
+    Comparison of two such Scorecards takes their new statuses and how each
+    item moved by them; its Decision keeps what the rule of its day decided.
+    What the old check never sent (a later call under its own scope, a
+    listing, a second try) cannot be recovered: a converted check reads as
+    its one merged request did."""
+    from boxes import compare, score_search
+    rows = lambda t: [r for _, (tt, rs) in [*out.items(), *new_files.items()] if tt == t for r in rs]  # noqa: E731
+    file_of = lambda t: next((f for f, (tt, _) in out.items() if tt == t), None)  # noqa: E731
+    cards = [c for c in rows("scorecard") if c.get("instrument") == "search"]
+    old = {v.get("scorecard_id") for v in rows("verdict") if v.get("instrument") == "search"
+           and v.get("status") in OLD_SEARCH_STATUSES}
+    cards = [c for c in cards if c.get("scorecard_id") in old]
+    runs = {m.get("measurement_id"): m.get("run_id") for m in rows("measurement") if m.get("instrument") == "search"}
+    items: dict[str, dict[str, dict]] = {}
+    for r in rows("measurement_item"):
+        if r.get("run_id") not in runs.values():
+            continue
+        req, ev = json.loads(r.get("request_json") or "null"), json.loads(r.get("event_json") or "null")
+        if isinstance(req, dict) and "tries" not in req:
+            req, ev = {"tries": [{"run": "", "calls": [req]}]}, {"tries": [{"run": "", "calls": [ev] if ev else []}]}
+            r["request_json"] = json.dumps(req, sort_keys=True, ensure_ascii=False)
+            r["event_json"] = json.dumps(ev, sort_keys=True, ensure_ascii=False)
+            r.update(measure_search.item_summary(req, ev))
+        items.setdefault(r["run_id"], {})[r["qid"]] = {"qid": r["qid"], "request": req, "event": ev,
+                                                         "error": r.get("error") or None}
+    routes: dict[str, dict[str, dict]] = {}
+    for r in sorted(rows("route"), key=lambda r: int(r.get("seq") or 0)):
+        it = routes.setdefault(r.get("routes_id"), {}).setdefault(r["qid"], {
+            "qid": r["qid"], "routes": [], "missing": json.loads(r.get("missing_json") or "[]")})
+        if r.get("query"):
+            it["routes"].append({"source": r.get("source"), "fields": json.loads(r.get("fields_json") or "[]"),
+                                 "needs": json.loads(r.get("needs_json") or "[]"), "state": r.get("state"),
+                                 "origin": r.get("origin") or "", "from": r.get("origin_from") or ""})
+    splits = {(w.get("workload_id"), w.get("qid")): w.get("split") for w in rows("workload_item")}
+    status: dict[tuple, tuple] = {}
+    made: dict[str, list[dict]] = {"search_try": [], "search_need": []}
+    for c in cards:
+        sid, run = c["scorecard_id"], runs.get(c.get("measurement_id"))
+        mine = [v for v in rows("verdict") if v.get("scorecard_id") == sid]
+        verdicts = []
+        for v in mine:
+            item = (items.get(run) or {}).get(v["qid"]) or {"qid": v["qid"], "error": "nothing was measured"}
+            got = {**score_search.verdict(item, {"qid": v["qid"]}, (routes.get(c.get("routes_id")) or {}).get(v["qid"])),
+                   "split": splits.get((c.get("workload_id"), v["qid"]))}
+            verdicts.append(got)
+            status[(sid, v["qid"])] = (got["status"], got["score"])
+            v.update(status=got["status"], score=got["score"], found=got["status"] in score_rules.SEARCH_FOUND,
+                     detail_json=json.dumps({k: x for k, x in got.items() if k not in ("qid", "status", "score")},
+                                            sort_keys=True, ensure_ascii=False),
+                     **score_search.verdict_columns(got))
+        t = score_search.totals(verdicts)
+        c.update(statuses_json=json.dumps(score_search.STATUSES), totals_json=json.dumps(t, sort_keys=True),
+                 undecided=t["undecided"], **{k: t.get(k) for k in (*score_rules.SEARCH_STATUSES, "ladder", "ranked_by")})
+        own = {"scorecard_id": sid, "measurement_id": c.get("measurement_id"), "target": c.get("target") or "",
+               "workflow_run_id": c.get("workflow_run_id") or ""}
+        for got in verdicts:
+            for n, tr in enumerate(got.get("tries") or [{"ladder": got["status"], "note": got.get("why")}], 1):
+                made["search_try"].append({**own, "instrument": "search", "qid": got["qid"], "try_n": n,
+                                           "split": got.get("split"), "working": search_loop.is_working(got),
+                                           **score_search.try_row(tr)})
+            made["search_need"] += [{**own, "qid": got["qid"], **n} for n in got.get("need_rows") or []]
+    # An answer run's verdicts stored before the measure: each answer's own calls are in its Measurement's
+    # item, so its search is read again the same way (score_answer.retrieval), with its needs, its try and
+    # each field its final query read. Its outcome and everything else stay as stored.
+    from boxes import measure_rules, score_answer
+    ameas = {m.get("measurement_id"): m.get("run_id") for m in rows("measurement") if m.get("instrument") == "answer"}
+    events: dict[str, dict[str, dict]] = {}
+    acards = []
+    for c in rows("scorecard"):
+        if c.get("instrument") != "answer":
+            continue
+        mine = [v for v in rows("verdict") if v.get("scorecard_id") == c["scorecard_id"]]
+        if not mine or any(v.get("search_ladder") not in (None, "") for v in mine):
+            continue
+        run = ameas.get(c.get("measurement_id"))
+        if run not in events:
+            events[run] = {r["qid"]: json.loads(r.get("event_json") or "null") or {}
+                           for r in rows("measurement_item") if r.get("run_id") == run}
+        own = {"scorecard_id": c["scorecard_id"], "measurement_id": c.get("measurement_id"),
+               "target": c.get("target") or "", "workflow_run_id": c.get("workflow_run_id") or ""}
+        for v in mine:
+            att = events[run].get(v["qid"]) or {}
+            d = json.loads(v.get("detail_json") or "{}") or {}
+            found, needs = score_answer.retrieval({"qid": v["qid"]}, att,
+                                                  (routes.get(c.get("routes_id")) or {}).get(v["qid"]))
+            found["group"] = score_rules.answer_search_group(found.get("retrieval"), d.get("outcome") or v.get("outcome"))
+            final = measure_rules.final_record(att.get("query_records") or [])
+            d.update(search=found, need_rows=needs, field_rows=score_answer.field_rows(v["qid"], att, final))
+            v["detail_json"] = json.dumps(d, sort_keys=True, ensure_ascii=False)
+            v.update({k: found.get(k) for k in score_answer.SEARCH_COLUMNS}, search_group=found["group"],
+                     **{col: found.get(k) for k, col in score_answer.LADDER_COLUMNS.items()},
+                     search_missing=",".join(found.get("missing") or found.get("first_missing") or []) or None)
+            made["search_try"].append({**own, "instrument": "answer", "qid": v["qid"], "try_n": 1,
+                                       "split": v.get("split"), "working": search_loop.is_working(v),
+                                       **{**score_search.try_row(found), "run": run or ""}})
+            made["search_need"] += [{**own, "qid": v["qid"], **n} for n in needs]
+            made.setdefault("try_field", []).extend({**own, "qid": v["qid"], **f} for f in d["field_rows"])
+        acards.append(c)
+    done = {c["scorecard_id"] for c in [*cards, *acards]}
+    for f, (t, rs) in out.items():
+        if t == "search_need":   # the needs of a Scorecard read again are written again
+            rs[:] = [r for r in rs if r.get("scorecard_id") not in done]
+    anchor = file_of("scorecard")
+    for t, new_rows in made.items():
+        if new_rows and anchor is not None:
+            new_files.setdefault(sibling(anchor, t).with_name(f"{sibling(anchor, t).stem}_ladder.csv"), (t, []))[1].extend(new_rows)
+    comps = {c["comparison_id"]: c for c in rows("comparison") if c.get("instrument") == "search"}
+    for i in rows("comparison_item"):
+        c = comps.get(i.get("comparison_id"))
+        if not c:
+            continue
+        a, b = status.get((c.get("base_scorecard_id"), i["qid"])), status.get((c.get("candidate_scorecard_id"), i["qid"]))
+        if a is None or b is None:
+            continue
+        i.update(base_status=a[0], candidate_status=b[0], base_score=a[1], candidate_score=b[1])
+        if i.get("moved") != "set_aside":
+            i["moved"] = compare.moved({"status": a[0], "score": a[1]}, {"status": b[0], "score": b[1]},
+                                       score_search.STATUSES, score_rules.SEARCH_GOT_FIELDS)
+    for c in comps.values():
+        mine = [i for i in rows("comparison_item") if i.get("comparison_id") == c["comparison_id"]]
+        c.update({w: sum(1 for i in mine if i.get("moved") == w) for w in ("gained", "lost", "same", "undecided")})
+
+
 def first_answer_scorecards(meas: list[dict], cards: list[dict]) -> dict[str, str]:
     """Each run R named: the answer Scorecard the workflow made of it, its first (the history model's rule)."""
     named = {m.get("measurement_id"): m.get("run_id") for m in meas
@@ -725,7 +866,8 @@ def fill_search_values(tables: dict[str, list[dict]]) -> None:
     def standing(sid: str) -> tuple[set[str], set[str]]:
         """The working items of a Scorecard, and those search found."""
         wid = (cards.get(sid) or {}).get("workload_id")
-        mine = [v for v in verdicts.get(sid, []) if (work.get((wid, v.get("qid"))) or {}).get("working") not in (False, "false")]
+        mine = [v for v in verdicts.get(sid, []) if (work.get((wid, v.get("qid"))) or {}).get("working") not in (False, "false")
+                and v.get("status") in score_rules.SEARCH_LADDER]
         return {v["qid"] for v in mine}, {v["qid"] for v in mine if v.get("status") in score_rules.SEARCH_FOUND}
 
     for d in rows("decision"):
@@ -1316,6 +1458,7 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool) -> 
         if made:
             new_files.setdefault(sibling(f, "finding_item"), ("finding_item", []))[1].extend(made)
     fill_route_origins(out)
+    fill_search_ladder(out, new_files)
     fill_check_values(out, new_files)
     fill_answer_values(out, new_files)
     fill_replay_values(out, new_files)

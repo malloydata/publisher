@@ -7,42 +7,39 @@
 // (decision.bar_reached). No quality number reads any of it.
 import "record.malloy"
 
-#(doc) Each search Scorecard, with how many of its working items search found. An item the workload does not list counts as working.
+#(doc) Each search Scorecard, with how many of its working items the first search found on every stored try. An item the workload does not list counts as working. Only an item on a rung of the search ladder counts (first_search, later_search, listing, never): one with no route, or not judged, is in neither number.
 source: search_card is scorecard extend {
   where: instrument = 'search'
   join_many: v is verdict on v.scorecard_id = scorecard_id
   join_one: wi is workload_item on wi.workload_id = workload_id and wi.qid = v.qid
-  #(doc) Working items this Scorecard judged.
-  measure: working_items is v.count() { where: wi.working = true or wi.working is null }
-  #(doc) Working items search found: ready, shaky or found on a copy.
+  #(doc) Working items this Scorecard read on a rung of the ladder: the ones that have a route and were judged.
+  measure: working_items is v.count() { where: (wi.working = true or wi.working is null) and (v.status = 'first_search' | 'later_search' | 'listing' | 'never') }
+  #(doc) Working items found: the first search of every stored try put every field of one route on one source.
   measure: working_found is v.count() { where: (wi.working = true or wi.working is null) and v.found = true }
-  #(doc) Items the model has nothing to find for: it does not define a term the question rests on. Neither found nor missed, and counted on their own so the statuses add up to the items.
-  measure: nothing_to_find is v.count() { where: v.status = 'nothing_to_find' }
-  #(doc) Items found on a copy: a field came back only on a published source built on the route's source, where the route's query gives the golden's value. Counted as found.
-  measure: copy is v.count() { where: v.status = 'copy' }
 }
 
 #(doc) Each search Scorecard's counts, one row each.
 source: search_card_counts is search_card -> {
-  group_by: scorecard_id, measurement_id, workload_id, routes_id, `at`, items, ready, shaky, miss, undecided, recall_exact
-  aggregate: working_items, working_found, nothing_to_find, copy
+  group_by: scorecard_id, measurement_id, workload_id, routes_id, `at`, items, first_search, later_search, listing, never,
+    no_route, undecided, ladder, ranked_by
+  aggregate: working_items, working_found
 } extend {
   primary_key: scorecard_id
-  #(doc) Items search found, every item: ready, shaky or found on a copy.
-  dimension: found is ready + shaky + copy
+  #(doc) Items found, every item: the first search of every stored try put every field of one route on one source.
+  dimension: found is first_search
   #(doc) The share of working items search found.
   dimension: working_found_share is pick null when working_items = 0 else working_found / working_items
 }
 
 #(doc) The first search Scorecard made of each Measurement: the one its search check reads.
 source: search_card_first is search_card_counts -> {
-  group_by: scorecard_id, measurement_id, workload_id, routes_id, `at`, items, ready, shaky, miss, undecided, recall_exact,
-    working_items, working_found, nothing_to_find, copy, found, working_found_share
+  group_by: scorecard_id, measurement_id, workload_id, routes_id, `at`, items, first_search, later_search, listing, never,
+    no_route, undecided, ladder, ranked_by, working_items, working_found, found, working_found_share
   calculate: nth is row_number() { partition_by: measurement_id; order_by: `at` asc }
 } -> {
   where: nth = 1
-  select: scorecard_id, measurement_id, workload_id, routes_id, items, ready, shaky, miss, undecided, recall_exact, working_items,
-    working_found, nothing_to_find, copy, found, working_found_share
+  select: scorecard_id, measurement_id, workload_id, routes_id, items, first_search, later_search, listing, never, no_route,
+    undecided, ladder, ranked_by, working_items, working_found, found, working_found_share
 }
 
 #(doc) The newest search Decision made on each Comparison. A search decision and an answer decision share a candidate id, so only decisions of the search instrument are read.
@@ -95,13 +92,14 @@ source: search_check_facts is search_check_rows -> {
     run_id, workflow_run_id, target, started_at, candidate_id is change_id, is_base is change_id is null,
     // the model version it read: the package's content hash, else its version (answers.malloy model_version)
     model_key is pick content_hash when (content_hash ?? '') != '' else base_version ?? '',
-    s.scorecard_id, s.workload_id, s.routes_id, s.items, s.ready, s.shaky, s.miss, s.undecided, s.nothing_to_find, s.copy, s.found,
+    s.scorecard_id, s.workload_id, s.routes_id, s.items, s.first_search, s.later_search, s.listing, s.never, s.no_route,
+    s.undecided, s.found, s.ranked_by,
     s.working_items,
-    s.working_found, s.working_found_share, s.recall_exact,
+    s.working_found, s.working_found_share, s.ladder,
     c.comparison_id, c.base_scorecard_id, items_gained is c.gained, items_lost is c.lost,
-    base_working_found is b.working_found, base_working_items is b.working_items, base_ready is b.ready,
-    base_shaky is b.shaky, base_miss is b.miss, base_undecided is b.undecided,
-    base_nothing_to_find is b.nothing_to_find, base_copy is b.copy,
+    base_working_found is b.working_found, base_working_items is b.working_items, base_first_search is b.first_search,
+    base_later_search is b.later_search, base_listing is b.listing, base_never is b.never, base_undecided is b.undecided,
+    base_no_route is b.no_route, base_ranked_by is b.ranked_by,
     base_working_found_share is b.working_found_share,
     d.decision_id, decided_at is d.`at`, d.result, reason_code is d.reason, d.explanation, d.failed_rules,
     items_lost_list is d.regressions, d.loop_base_found, d.loop_base_items, d.loop_lost,
@@ -155,7 +153,7 @@ source: search_check_ends is search_check_compared -> {
   aggregate: first_order is min(check_order), latest_order is max(check_order)
 }
 
-#(doc) Each search check a workflow measured, the base's or a change's: how many working questions search found, and for a change the check it was compared with and the search rule's decision.
+#(doc) Each search check a workflow measured, the base's or a change's: how many working questions the first search found on every stored try, how the searches were ranked (`ranked_by`: lexical, semantic or mixed; two checks ranked differently are never compared), and for a change the check it was compared with and the search rule's decision. The headline of a check is said per stored try: `search_tries`, view `sentence`.
 source: search_checks is search_check_compared extend {
   primary_key: run_id
   join_one: n is search_check_newest on n.target = target
@@ -180,10 +178,10 @@ source: search_checks is search_check_compared extend {
   view: over_time is {
     select: run_id, workflow_run_id, started_at, candidate_id, is_base, state, is_current, in_use, last_event,
       replaced, compared, is_first_compared, is_latest_compared, model_key,
-      scorecard_id, items, ready, shaky, miss, undecided, nothing_to_find, copy, found, working_items,
-      working_found, working_found_share, recall_exact,
-      base_scorecard_id, base_working_found, base_working_items, base_ready, base_shaky, base_miss, base_undecided,
-      base_nothing_to_find, base_copy,
+      scorecard_id, items, first_search, later_search, listing, never, no_route, undecided, found, ranked_by, working_items,
+      working_found, working_found_share, ladder,
+      base_scorecard_id, base_working_found, base_working_items, base_first_search, base_later_search, base_listing,
+      base_never, base_undecided, base_no_route, base_ranked_by,
       items_gained, items_lost, items_lost_list, result, reason_code, explanation, failed_rules,
       decided_at, answer_checked, answer_reason_code, bar_reached, loop_base_found, loop_base_items, loop_lost
     order_by: started_at, run_id
@@ -240,7 +238,7 @@ source: route_lacks is route -> {
   dimension: lacks_key is concat(routes_id, '|', qid)
 }
 
-#(doc) Each question at each search check: found, shaky or missed, the searches sent, what came back first, and for one not found the causes and owners Diagnose named. `model_key` is the model version the check read and `working` whether the question is a working one (one the workload does not list counts as working). `lacks` tells the two kinds of nothing to find apart: `data` (the data has no such thing) or `definition` (the model lacks one it could have); empty for any other status, and for a line stored before its entries said which. `defined_by` names a kept change whose model version defines the term a question with nothing to find rested on at this check.
+#(doc) Each question at each search check: its status is the lowest rung of the search ladder any of its stored tries reached (first_search, later_search, listing, never; or no_route, undecided), with the searches its first try sent, what came back first, and for one not found the causes and owners Diagnose named. `model_key` is the model version the check read and `working` whether the question is a working one (one the workload does not list counts as working). `lacks` tells the two kinds of question with no route apart: `data` (the data has no such thing) or `definition` (the model lacks one it could have, a gap a define edit fixes); empty for any other status, and for a line stored before its entries said which. `defined_by` names a kept change whose model version defines the term a question with no route rested on at this check. Each try of a question is a row of `search_tries`.
 source: search_items is verdict extend {
   join_one: k is search_checks on k.scorecard_id = scorecard_id
   join_one: mi is measurement_item on mi.run_id = k.run_id and mi.qid = qid
@@ -254,16 +252,16 @@ source: search_items is verdict extend {
     `key` is concat(k.run_id, '|', qid), k.run_id, k.workflow_run_id, k.target, k.started_at, k.candidate_id,
     k.is_base, k.scorecard_id, k.is_current, k.model_key, working is (wi.working = true or wi.working is null) ?? true,
     qid, status, found is found = true,
-    // what a question with nothing to find lacks: the data has no such thing, or the model lacks a definition
+    // what a question with no route lacks: the data has no such thing, or the model lacks a definition
     lacks is
-      pick '' when status != 'nothing_to_find'
+      pick '' when status != 'no_route'
       pick 'data' when (rl.data_entries ?? 0) > 0 and (rl.definition_entries ?? 0) = 0
       pick 'definition' when (rl.definition_entries ?? 0) > 0
       else '',
     mi.searches,
     searches_sent is coalesce(mi.searches_sent, 0), mi.first_hits,
     error is pick null when mi.error = '' else mi.error, fc.causes, fc.owners,
-    defined_by is pick db.defined_by when status = 'nothing_to_find' and db.defined_by != coalesce(k.candidate_id, '') else null
+    defined_by is pick db.defined_by when status = 'no_route' and db.defined_by != coalesce(k.candidate_id, '') else null
 } extend {
   primary_key: `key`
   #(doc) Each question at the newest search check of the model in use, missed first.
@@ -304,6 +302,191 @@ source: search_moves is comparison_item extend {
   view: of_candidate is {
     select: qid, base_status, candidate_status, moved, run_id, seq
     order_by: moved, seq
+    limit: 5000
+  }
+}
+
+// ---- the one search measure, try by try (boxes/score_rules.py, "the search ladder") ----
+// A try is one answerer's calls for one question. The search check reads each stored try's calls sent again
+// on the model it checks; an answer run reads its own. Both are rows of `search_try`, in the same words.
+
+#(doc) The run each Scorecard measured, and the model version it read.
+source: scorecard_run is scorecard extend {
+  join_one: m is measurement on m.measurement_id = measurement_id
+  join_one: sb is subject on sb.subject_id = subject_id
+} -> {
+  group_by: scorecard_id, instrument, routes_id, run_id is m.run_id, workflow_run_id is m.workflow_run_id,
+    target is m.target, started_at is m.started_at, candidate_id is m.candidate_id, model_version is sb.content_hash,
+    ranked_by
+} extend {
+  primary_key: scorecard_id
+}
+
+#(doc) One try of one question, as the search measure read it: how the try got the fields of one way to answer (`ladder`: first_search, later_search, listing, never; no_route for a question with no field to search for, with `lacks` saying a definition or data; undecided for one not judged), the source that held everything and its rank among the sources that call returned (1 is first), the fields no call returned (`missing`; `named_in_docs` are those of them a description that came back names, which an agent can read without any call returning the field), what the first search lacked (`first_missing`), what only a listing returned (`by_listing`), the search that fell short just before, and how the searches were ranked. `instrument` says whose calls: `search` for a search check (each stored try sent again; `run` names the answer run whose calls they were) or `answer` for an answer run's own. `check_run` is the run that made the row.
+source: search_tries is search_try extend {
+  join_one: k is scorecard_run on k.scorecard_id = scorecard_id
+  dimension:
+    check_run is k.run_id
+    model_version is k.model_version
+    started_at is k.started_at
+    candidate_id is k.candidate_id
+    on_ladder is ladder = 'first_search' | 'later_search' | 'listing' | 'never'
+  #(doc) Questions that have a route and were judged: what the first number of the headline is over.
+  measure: questions is count() { where: on_ladder }
+  #(doc) Questions whose first search put everything a right answer reads on one source.
+  measure: by_first_search is count() { where: ladder = 'first_search' }
+  #(doc) Of those, the ones found on the first source returned.
+  measure: on_first_source is count() { where: ladder = 'first_search' and source_rank = 1 }
+  #(doc) Questions that needed a second search, or their searches together.
+  measure: by_later_search is count() { where: ladder = 'later_search' }
+  #(doc) Questions that got a field only by listing a source: the sign of a search failure worth fixing.
+  measure: by_listing_only is count() { where: ladder = 'listing' }
+  #(doc) Questions no call ever returned a field for.
+  measure: never_returned is count() { where: ladder = 'never' }
+  #(doc) Questions with no field to search for.
+  measure: no_route is count() { where: ladder = 'no_route' }
+  #(doc) Of those, the ones the model lacks a definition for: a gap in the model, which a define edit fixes.
+  measure: model_gap is count() { where: ladder = 'no_route' and lacks = 'definition' }
+  #(doc) Questions that could not be judged.
+  measure: not_judged is count() { where: ladder = 'undecided' }
+  #(doc) The numbers of the one sentence a search number is said in, per Scorecard and try, over the working questions: "The first search put everything a right answer reads on one source for `by_first_search` of `questions` questions (`on_first_source` on the first source returned). `by_later_search` more needed a second search, `by_listing_only` a listing, `never_returned` never got it. `no_route` questions have no field to search for." with how the searches were ranked.
+  view: sentence is {
+    where: working
+    group_by: scorecard_id, instrument, check_run, workflow_run_id, try_n, run, model_version, started_at
+    aggregate: questions, by_first_search, on_first_source, by_later_search, by_listing_only, never_returned, no_route,
+      model_gap, not_judged, ranked is string_agg_distinct(ranked_by, ',')
+    order_by: started_at, check_run, try_n
+    limit: 5000
+  }
+  #(doc) The working tries that needed a listing or never got a field, with the search that fell short just before: which questions, which field, which search.
+  view: fell_short_tries is {
+    where: working and (ladder = 'listing' or ladder = 'never')
+    select: check_run, instrument, run, try_n, qid, ladder, `source`, missing, named_in_docs, by_listing, fell_short,
+      fell_short_scope, fell_short_returned, model_version
+    order_by: check_run, qid, try_n
+    limit: 5000
+  }
+  #(doc) Every try of one question (filter by qid), oldest check first.
+  view: of_question is {
+    select: check_run, instrument, run, try_n, qid, ladder, lacks, `source`, source_rank, missing, first_missing,
+      by_listing, first_search, fell_short, fell_short_scope, fell_short_returned, ranked_by, searches, listings,
+      model_version, started_at, working
+    order_by: started_at, check_run, try_n
+    limit: 5000
+  }
+}
+
+#(doc) An answer run's own try of each question, to set beside a search check's try of the same run.
+source: answer_try is search_try -> {
+  where: instrument = 'answer'
+  select: pair_key is concat(run, '|', qid), answer_scorecard_id is scorecard_id, answer_ladder is ladder,
+    answer_source is `source`, answer_source_rank is source_rank, answer_missing is missing
+} extend {
+  primary_key: pair_key
+}
+
+#(doc) The answer run's reading and the search check's on one row per question and try. A search check sends the calls of a stored answer run again (`run`) on the model it checks; `answer_ladder` is what that run's own calls read on the model it was measured on, and `check_ladder` what the same calls read on the model the check read. On the base model the two agree. Where they differ, the model changed between them (`agree` is false), or the routes did.
+source: search_try_pairs is search_try extend {
+  join_one: own is answer_try on own.pair_key = concat(run, '|', qid)
+  join_one: k is scorecard_run on k.scorecard_id = scorecard_id
+} -> {
+  where: instrument = 'search' and run != ''
+  select:
+    `key` is concat(scorecard_id, '|', qid, '|', try_n::string), check_run is k.run_id, check_model is k.model_version,
+    candidate_id is k.candidate_id, run, try_n, qid, working, check_ladder is ladder, check_source is `source`,
+    check_source_rank is source_rank, check_missing is missing, own.answer_ladder, own.answer_source,
+    own.answer_source_rank, own.answer_missing, agree is (ladder = own.answer_ladder) ?? false
+} extend {
+  primary_key: `key`
+  #(doc) Where the search check and the answer run's own reading differ, for one check (filter by check_run).
+  view: differences is {
+    where: not agree and answer_ladder is not null
+    select: check_run, run, try_n, qid, answer_ladder, check_ladder, answer_missing, check_missing, check_source
+    order_by: check_run, qid, try_n
+    limit: 5000
+  }
+}
+
+#(doc) Each field the final query of an answer read, with which of its calls first returned it on the source the query entered: the first search, a later search, a listing, or no call (`delivery`). `call_seq` is that call's place among the answer's tool calls. Ask it which tries needed a listing or a second search, and for which field.
+source: try_fields is try_field extend {
+  join_one: k is scorecard_run on k.scorecard_id = scorecard_id
+  dimension:
+    run_id is k.run_id
+    model_version is k.model_version
+  measure: fields is count()
+  #(doc) Fields a listing delivered and no search did.
+  measure: by_listing is count() { where: delivery = 'listing' }
+  #(doc) Fields a later search delivered and the first did not.
+  measure: by_later_search is count() { where: delivery = 'later_search' }
+  #(doc) Fields the final query read that no call returned: read off a description, or known another way.
+  measure: by_no_call is count() { where: delivery = 'no_call' }
+  #(doc) Per run: how many fields of the final queries each kind of call delivered.
+  view: by_run is {
+    group_by: run_id, model_version
+    aggregate: fields, by_first_search is count() { where: delivery = 'first_search' }, by_later_search, by_listing, by_no_call
+    order_by: run_id
+    limit: 5000
+  }
+  #(doc) The fields a search did not deliver, by field: which fields answers had to list for, search for again, or read without any call returning them.
+  view: rescued is {
+    where: delivery != 'first_search'
+    group_by: `source`, field, delivery
+    aggregate: tries is count()
+    order_by: tries desc
+    limit: 5000
+  }
+}
+
+#(doc) One source card of one get_context call: the source, its rank among the sources that call returned (1 is first), and the fields it held. For a search check the call is one stored try's call sent again (`attempt` is the try, `seq` its place in the try); `scope_source` on `search_calls` says the scope it was sent under.
+source: search_cards is search_hit -> {
+  where: entity_kind != 'source'
+  group_by: run_id, qid, attempt, seq, `source`, source_rank
+  aggregate: fields is count(), field_list is string_agg_distinct(entity_id, ', ')
+} extend {
+  primary_key: card_key
+  dimension: card_key is concat(run_id, '|', qid, '|', attempt::string, '|', seq::string, '|', `source`)
+  #(doc) One call's cards, best first (filter by run_id and qid).
+  view: of_call is {
+    select: run_id, qid, attempt, seq, `source`, source_rank, fields, field_list
+    order_by: run_id, qid, attempt, seq, source_rank
+    limit: 5000
+  }
+}
+
+#(doc) Each get_context call with the scope it was sent under as columns: `scope_source` is the one source it named ("" when it searched the package), `how` whether it was a ranked search, an enumeration of a kind, or a listing. Ask it how many second searches were scoped to one source.
+source: search_calls is tool_call extend {
+  where: tool = 'get_context'
+  dimension:
+    how is `mode`
+    scoped is (scope_source ?? '') != ''
+  measure: calls is count()
+  measure: scoped_calls is count() { where: scoped }
+  #(doc) Per run: ranked searches, listings and enumerations, and how many named one source.
+  view: by_run is {
+    group_by: run_id, how
+    aggregate: calls, scoped_calls
+    order_by: run_id, how
+    limit: 5000
+  }
+}
+
+#(doc) Every route of every question on every model version: the source and the fields read on it (`fields_json`), what its query gave there (`state`: reproduces, runs, differs, fails, or unchecked for a copy), where it came from (`origin`: golden_agent, copy, answer; `origin_from` names the source a copy is built on or the run an answer came from) and the model version the state holds for (`content_hash`). Ask it by which routes a question can be answered on a model version.
+source: question_routes is route extend {
+  where: (query ?? '') != ''
+  dimension: usable is state = 'reproduces' | 'runs'
+  measure: routes is count()
+  measure: usable_routes is count() { where: usable }
+  #(doc) One question's routes (filter by qid), newest model version first.
+  view: of_question is {
+    select: qid, content_hash, seq, origin, origin_from, `source`, fields_json, state, why_state, sent_to, built, routes_id
+    order_by: content_hash, seq
+    limit: 5000
+  }
+  #(doc) Per model version and origin: how many routes, and how many give the golden's value.
+  view: by_origin is {
+    group_by: content_hash, origin
+    aggregate: routes, usable_routes, questions is count(qid)
+    order_by: content_hash, origin
     limit: 5000
   }
 }

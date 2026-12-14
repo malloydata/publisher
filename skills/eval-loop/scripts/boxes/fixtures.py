@@ -96,6 +96,6 @@ def scorecard(items: list[tuple[str, str, float | None]], **over: Any) -> values
                   workload_version="v1", subject_id="sb-1", search_mode="lexical",
                   statuses=list(score_search.STATUSES),
                   items=[{"qid": q, "status": s, "score": x} for q, s, x in items],
-                  totals={"recall_exact": None})
+                  totals={"ladder": None})
     fields.update(over)
     return values.Scorecard(**fields)

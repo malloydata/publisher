@@ -371,6 +371,61 @@ class RouteOrigins(unittest.TestCase):
                          ('["measure:o2:total"]', "index.malloy", "total differ", "extend"))
 
 
+class SearchLadder(unittest.TestCase):
+    """A search check stored before the one search measure is read again by it, from what the record holds."""
+    TOTAL, REGION = "measure:s:total", "dimension:s:region"
+
+    def tables(self):
+        P = pathlib.Path
+        event = lambda ids: {"tool": "get_context", "retrieval_mode": "lexical", "rankedSummary": {"entityIds": ids},  # noqa: E731
+                             "search_targets": [{"target_type": "measure", "search_text": "total"}]}
+        item = lambda q, ids: {"run_id": "s-1", "qid": q, "error": "", "request_json": json.dumps(  # noqa: E731
+            {"search_targets": [{"target_type": "measure", "search_text": "total"}]}), "event_json": json.dumps(event(ids))}
+        route = lambda q, need, missing="[]": {"routes_id": "rt-1", "qid": q, "seq": "1" if need else "0",  # noqa: E731
+                                              "query": "run: s" if need else "", "source": "s" if need else "",
+                                              "fields_json": json.dumps([need.split(":")[2]] if need else []),
+                                              "needs_json": json.dumps([need] if need else []),
+                                              "state": "reproduces" if need else "", "missing_json": missing}
+        verdict = lambda sid, q, status: {"scorecard_id": sid, "measurement_id": "ms-1", "instrument": "search",  # noqa: E731
+                                          "qid": q, "status": status, "detail_json": "{}"}
+        return {
+            P("measurement/a.csv"): ("measurement", [{"run_id": "s-1", "measurement_id": "ms-1", "instrument": "search"}]),
+            P("measurement_item/a.csv"): ("measurement_item", [item("a", [self.TOTAL]), item("b", [self.TOTAL]), item("c", [])]),
+            P("route/a.csv"): ("route", [route("a", self.TOTAL), route("b", self.REGION),
+                                         route("c", "", json.dumps([{"term": "family", "lacks": "data"}]))]),
+            P("workload_item/a.csv"): ("workload_item", [{"workload_id": "wl-1", "qid": q, "split": "dev"} for q in "abc"]),
+            P("scorecard/a.csv"): ("scorecard", [{"scorecard_id": "sc-1", "measurement_id": "ms-1", "instrument": "search",
+                                                  "routes_id": "rt-1", "workload_id": "wl-1"}]),
+            P("verdict/a.csv"): ("verdict", [verdict("sc-1", "a", "shaky"), verdict("sc-1", "b", "miss"),
+                                             verdict("sc-1", "c", "nothing_to_find")]),
+            P("search_need/a.csv"): ("search_need", [{"scorecard_id": "sc-1", "qid": "a", "need": self.TOTAL, "delivery": "exact"}]),
+        }
+
+    def test_an_old_check_becomes_one_try_of_one_call_and_its_verdicts_the_ladder_s(self):
+        out, new = self.tables(), {}
+        convert_record.fill_search_ladder(out, new)
+        rows = lambda t: [r for _, (tt, rs) in [*out.items(), *new.items()] if tt == t for r in rs]  # noqa: E731
+        self.assertEqual([(v["qid"], v["status"], v["found"], v["search_ladder"]) for v in rows("verdict")],
+                         [("a", "first_search", True, "first_search"), ("b", "never", False, "never"),
+                          ("c", "no_route", False, "no_route")])
+        (card,) = rows("scorecard")
+        self.assertEqual((card["first_search"], card["never"], card["no_route"], card["ranked_by"]), (1, 1, 1, "lexical"))
+        self.assertEqual([(t["qid"], t["try_n"], t["ladder"], t["source_rank"], t["working"], t["lacks"]) for t in rows("search_try")],
+                         [("a", 1, "first_search", 1, True, ""), ("b", 1, "never", None, True, ""),
+                          ("c", 1, "no_route", None, True, "data")])
+        # The stored request and event take the shape Measure writes now: one try of one call.
+        item = rows("measurement_item")[0]
+        self.assertEqual(len(json.loads(item["request_json"])["tries"][0]["calls"]), 1)
+        self.assertEqual(json.loads(item["event_json"])["tries"][0]["calls"][0]["rankedSummary"]["entityIds"], [self.TOTAL])
+        # The needs are written again, each with the call that delivered it; the old word is gone.
+        self.assertEqual({(n["qid"], n["need"], n["delivery"]) for n in rows("search_need")},
+                         {("a", self.TOTAL, "first_search"), ("b", self.REGION, "missing")})
+        # A record already read by the measure is left as it is.
+        again = {}
+        convert_record.fill_search_ladder(out, again)
+        self.assertEqual(again, {})
+
+
 class ConvertSet(unittest.TestCase):
     def test_only_a_stamp_that_changed_is_written_again(self):
         d = pathlib.Path(tempfile.mkdtemp())

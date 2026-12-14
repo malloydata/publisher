@@ -17,8 +17,11 @@ from typing import Any, ClassVar
 # else on a case (expectedEntities, coverage, a golden) is a golden.
 # `searchesFrom` is not on a case: the search check sets it to where an item's
 # searches came from ("run": an answerer sent them; "set": the set's own).
+# `tries` is not on a case either: the search check's items carry, per stored
+# try, the get_context calls its answerer made, each as it was sent
+# ({"run", "calls": [{"search_targets", "scopes"}]}, chain.searched_workload).
 ITEM_FIELDS = ("qid", "question", "split", "tags", "scope", "scopes", "givens", "filter_params", "context",
-               "searchesFrom")
+               "searchesFrom", "tries")
 TARGET_FIELDS = ("target_type", "search_text", "example_values", "tags")
 # The part of an item's `context` Measure may see: the earlier questions a
 # follow-up depends on, which the answer run puts to the answerer first

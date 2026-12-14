@@ -492,7 +492,7 @@ BOX_PARTS = {"measurement", "candidate", "workload", "workload_item", "subject",
              "comparison", "comparison_item", "finding", "scorer", "decision",
              "candidate_target", "model_edit", "measurement_stored", "candidate_stored", "box_runs",
              "tool_call_stored", "search_target_stored", "search_hit_stored", "search_scorecards",
-             "search_comparisons", "finding_item"}
+             "search_comparisons", "finding_item", "search_try", "try_field"}
 
 
 def every_part(d: pathlib.Path) -> dict[str, str]:
@@ -551,13 +551,14 @@ class SearchLoop(unittest.TestCase):
     def test_the_search_loop_sources_read_found_share_and_each_decision(self):
         with contextlib.redirect_stdout(io.StringIO()):
             sc, c, dec = search_loop_rows(self.d)
-        # One of four items is found (ready); the other three are a miss and two undecided.
+        # One of four items is found by the first search; one never got its field; two were not judged. The
+        # share is over the two on a rung of the ladder.
         self.assertEqual(run_sql(self.d, "search_scorecards", "select scorecard_id, found, items, found_share, "
-                                 "working_found, working_items, recall_exact from {x}"),
-                         f"{sc.id},1,4,0.25,1,4,0.5")
+                                 "working_found, working_items, ladder, ranked_by from {x}"),
+                         f"{sc.id},1,4,0.5,1,2,0.5,lexical")
         self.assertEqual(run_sql(self.d, "search_comparisons", "select comparison_id, candidate_title, result, "
                                  "base_found_share, candidate_found_share, items_same from {x}"),
-                         f"{c.id},say spend,dropped,0.25,0.25,4")
+                         f"{c.id},say spend,dropped,0.5,0.5,4")
         self.assertEqual(run_sql(self.d, "finding", "select cause, need, owner, qids from {x} order by cause"),
                          "not returned,measure:customers:total_spend,model,missed")
 

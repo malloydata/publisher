@@ -251,26 +251,27 @@ FROM_RUN, FROM_SET, FROM_NONE = "run", "set", "none"
 
 def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
                       ) -> tuple[values.Workload, values.Golden, dict[str, str]]:
-    """The set's questions with the searches an answerer really sent, for
-    the search check. Each question takes the get_context targets of the
-    first of `runs` that searched for it (its first try,
-    targets_from_run.sent_targets): what this agent asks today, not what a
-    golden's author would ask. It takes the scope that answerer sent them
-    under too (targets_from_run.sent_scopes), as the item's `scopes`: the
-    same words return other fields inside one model file than across the
-    package, where every source that extends another competes for the same
-    places (paid run 8, item 5: the check added the set's model file to the
-    scope, and read a field as returned that no answerer got back). A run
-    that recorded no scope leaves the item's own. A question no run searched
-    for keeps the set's own `searchTargets` and scope; one with neither has
-    none, and Measure skips it. Returns the Workload (its own id: its items
-    differ from the set's), its goldens (a run's target has no golden of its own: the question's
-    `expectedEntities` score it) and qid -> FROM_RUN, FROM_SET or FROM_NONE.
-    Reads files only: no model and no server."""
+    """The set's questions with the calls answerers really made, for the
+    search check. Each question gets one TRY per run of `runs` that searched
+    for it: every get_context call of that run's first attempt, in order,
+    each as it was sent, with its own targets and its own scope
+    (targets_from_run.sent_calls). Ranked searches, listings and enumerations
+    alike: the check sends each again on its own, so it reads what an answer
+    run on the served model would read if the agent searched the same way.
+    Nothing is merged: a later call the agent scoped to one source is sent
+    under that scope, and a listing is sent as a listing. (Before, every
+    target of the first try went into one request under the first call's
+    scope, and a listing was not sent: the study of 2026-12-14 found that
+    made 7 false misses in 126 tries.) A question no run searched for keeps
+    the set's own `searchTargets` and scope, as one try of one call; one with
+    neither has none, and Measure skips it. Returns the Workload (its own
+    id: its items differ from the set's), its goldens (one entry per
+    question: Score reads the routes) and qid -> FROM_RUN, FROM_SET or
+    FROM_NONE. Reads files only: no model and no server."""
     import sys
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "eval-import" / "scripts"))
-    from targets_from_run import sent_scopes, sent_targets  # noqa: E402
-    events = [ledger.read_jsonl(r / "events.jsonl") if (r / "events.jsonl").is_file() else [] for r in runs]
+    from targets_from_run import sent_calls  # noqa: E402
+    events = [(r.name, ledger.read_jsonl(r / "events.jsonl") if (r / "events.jsonl").is_file() else []) for r in runs]
     cases = ledger.read_jsonl(set_dir / "cases.jsonl")
     set_w = pin.workload(set_dir)
     k = score_search.goldens(set_dir, set_w.id)
@@ -278,16 +279,16 @@ def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
     items, parts, gold, where = [], [], [], {}
     for case in cases:
         qid = case.get("qid")
-        sent, scopes = next(((t, sent_scopes(ev, qid)) for ev in events for t in [sent_targets(ev, qid)] if t),
-                            ([], None))
+        tries = [{"run": name, "calls": calls} for name, ev in events for calls in [sent_calls(ev, qid)] if calls]
         item, part, key = pin.item_of(case), pin.fixed_part_of(set_dir, case), dict(keys.get(qid) or {"qid": qid})
-        if sent:
-            item["searchTargets"] = [{f: t[f] for f in values.TARGET_FIELDS if f in t} for t in sent]
-            if scopes is not None:
-                # As the answerer sent it. The item's own `scope`, when the set gave it one, no longer applies.
-                item["scopes"] = scopes
-                item.pop("scope", None)
-            key["targets"] = [None for _ in sent]
+        if tries:
+            # As the answerers sent them. The item's own targets and scope, when the set gave it any, no longer apply.
+            item["tries"] = [{"run": t["run"], "calls": [
+                {"search_targets": [{f: x[f] for f in values.TARGET_FIELDS if f in x} for x in c["search_targets"]],
+                 **({"scopes": c["scopes"]} if c.get("scopes") is not None else {})} for c in t["calls"]]}
+                for t in tries]
+            for f in ("searchTargets", "scope", "scopes"):
+                item.pop(f, None)
             where[qid] = FROM_RUN
         else:
             where[qid] = FROM_SET if item.get("searchTargets") else FROM_NONE

@@ -7,7 +7,7 @@ run. Each side's verdicts are reduced to `pass`, `fail` or `undecided` by a
 reading its instrument declares (instruments.Instrument.readings; the first
 is the default):
 
-  search      found        ready, shaky or copy pass, miss fails
+  search      found        found by the first search on every try passes; a later search, a listing or never fails
   answer      passed       pass passes, unsure or fail fails
   replay      answer_held  same passes; changed, failed or missing fails
               stored       a stored table answered it passes, live fails

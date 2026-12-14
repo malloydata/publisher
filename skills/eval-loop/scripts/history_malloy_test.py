@@ -1033,7 +1033,7 @@ class SearchFamily(Served):
         self.assertGreaterEqual(len(calls), 6)
         answer = f"q-{self.wf}-2a-k|q0|0"
         ids = {"workflow_run_id": self.wf, "candidate_id": f"{self.wf}_c2", "qid": "q0", "run_id": f"q-{self.wf}-2a-k",
-               "key": answer, "answer_key": answer, "undone_by": f"{self.wf}_c2"}
+               "key": answer, "answer_key": answer, "undone_by": f"{self.wf}_c2", "check_run": f"s-{self.wf}-base1"}
         for source, view, field in calls:
             # a field with no row in this record (a replayed query, an option) still has to run
             where = f"{field} = '{ids.get(field, 'none')}'" if field else ""
@@ -1042,13 +1042,16 @@ class SearchFamily(Served):
                 self.assertTrue(got, f"{source} -> {view} by {field}")
 
     def test_the_statuses_of_a_check_add_up_to_its_questions(self):
-        """Nothing to find is a count of its own, on the check and on the check it was compared with."""
+        """Every rung of the ladder, no route and not judged are each a count of their own, on the check and on
+        the check it was compared with, and each check says how its searches were ranked."""
         rows = self.run_view("done", "search_checks", "over_time")
         self.assertTrue(rows)
         for r in rows:
-            self.assertEqual(r["ready"] + r["shaky"] + r["miss"] + r["nothing_to_find"] + r["undecided"], r["items"], r)
+            self.assertEqual(r["first_search"] + r["later_search"] + r["listing"] + r["never"] + r["no_route"]
+                             + r["undecided"], r["items"], r)
+            self.assertEqual((r["found"], r["ranked_by"]), (r["first_search"], "lexical"), r)
             if not r["is_base"]:
-                self.assertIsNotNone(r["base_nothing_to_find"])
+                self.assertIsNotNone(r["base_no_route"])
 
     def test_the_headline_compares_the_first_and_latest_check_made_the_same_way(self):
         """A base measured twice leaves an earlier check the later one replaces. A check made before an answer
@@ -1087,7 +1090,7 @@ class SearchFamily(Served):
         self.assertEqual(sum(r["answered"] for r in by[f"s-{wf}-c2"]), checks[f"s-{wf}-c2"]["working_items"])
         # The question search missed was right on every try: missed is no verdict on the answer.
         self.assertEqual({r["status"]: (r["questions"], r["right_every"]) for r in by[f"s-{wf}-c2"]},
-                         {"ready": (6, 6), "shaky": (3, 3), "miss": (1, 1)})
+                         {"first_search": (9, 9), "never": (1, 1)})
         # Each question of the newest check carries its own answers, or none.
         for r in self.run_view("done", "search_answers", "current_answered"):
             self.assertIn(r["answers_right"], (None, "every", "some", "none"), r)
@@ -1214,8 +1217,10 @@ class AnswerFamily(Served):
         qid = one["qid"]
         self.assertEqual((one["answer_text"], one["turns"], one["verdict"], one["outcome"]),
                          (f"It is 7 for {qid}.", 3, "match", "right"))
-        needs = self.run_view("done", "retrieval_needs", "of_answer", f"answer_key = '{rows[0]['key']}'")
-        self.assertTrue(needs and all(n["need"] and n["miss_reason"] for n in needs if not n["found"]))
+        # The fake answerer's calls are not in its transcript, so its search could not be judged: said as
+        # that, never as a miss, and no need is listed for it.
+        self.assertEqual((one["search_ladder"], one["retrieval_state"]), ("undecided", "not_checkable"))
+        self.assertEqual(self.run_view("done", "retrieval_needs", "of_answer", f"answer_key = '{rows[0]['key']}'"), [])
 
 
 class AnswerPage(Served):
@@ -1356,11 +1361,11 @@ class PageMore(Served):
         # The Search page reads each question from the kept change's check.
         self.assertEqual([(r["qid"], r["status"], r["candidate_id"])
                           for r in self.run_view("page_later", "search_items", "current", "", "t")],
-                         [("q2", "miss", "w1_c2")])
+                         [("q2", "never", "w1_c2")])
         # A change's page reads the questions of its own check, whatever became of the change.
         (mine,) = self.run_view("page_later", "search_items", "of_change", "candidate_id = 'w1_c3'", "t")
         self.assertEqual((mine["qid"], mine["status"], mine["run_id"], mine["first_hits"]),
-                         ("q2", "miss", "s_c3", "measure:customers:customer_count"))
+                         ("q2", "never", "s_c3", "measure:customers:customer_count"))
         # Neither is a change dropped at search, or one waiting for its answer check.
         (run,) = self.run_view("page_later", "search_checks", "by_run", "workflow_run_id = 'w1'", "t")
         self.assertEqual((run["checks"], run["dropped_free"], run["waiting"]), (2, 0, 0))

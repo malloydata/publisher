@@ -6,7 +6,7 @@ import { setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
 // The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
 const RULES_FILE = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
 setRules(RULES_FILE)
-import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
+import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, searchSentence, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -268,21 +268,26 @@ test('an edit shows its token change beside its effect, and a large rise is said
 test('what search found leads, in the words of score_retrieval.split_line', () => {
   // The same example as score_retrieval_test.py's Split test: the two must say the same sentence.
   const p = { found_right: 37, found_wrong: 4, missed_right: 2, missed_wrong: 7, not_checkable: 0, checked: 50, found: 41, entities_needed: 250, entities_found: 210 }
-  assert.equal(searchLine(p), 'Counting things, not questions: the agent’s searches and listings returned 210 of the 250 things the answers to 50 questions needed (84%). It found every one for 41 questions; 37 of those were answered right. For the other 9 it missed something; 2 of those were right anyway.')
+  // The lead never counts fields or "things": with no sentence row it only points at the breakdown.
+  assert.equal(searchLine(p), 'How the agent’s calls got each of 50 questions its fields is under the toggle. It found every one for 41 questions; 37 of those were answered right. For the other 9 it missed something; 2 of those were right anyway.')
+  assert.doesNotMatch(searchLine(p), /things/)
   assert.equal(searchLine({ found_right: 1, found_wrong: 1, missed_right: 0, missed_wrong: 0, not_checkable: 0, checked: 2, found: 2, entities_needed: 3, entities_found: 3 }, 'case'),
-    'Counting things, not questions: the agent’s searches and listings returned 3 of the 3 things the answers to 2 cases needed (100%). It found every one for 2 cases; 1 of those was answered right.')
+    'How the agent’s calls got each of 2 cases its fields is under the toggle. It found every one for 2 cases; 1 of those was answered right.')
   assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 1, checked: 1, found: 1, entities_needed: 2, entities_found: 2 })
     .endsWith('1 question was not checked: no route is written for this model version, or no search was recorded.'))
   // A question the model has nothing to find for is named as such, apart from one whose search was not checked.
   assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 3, nothing_right: 1, nothing_wrong: 1, checked: 1, found: 1, entities_needed: 2, entities_found: 2 })
-    .endsWith(`2 questions had nothing to find: ${JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')).framework.answer_search.nothing_to_find.words}. 1 of them was wrong. 1 question was not checked: no route is written for this model version, or no search was recorded.`))
+    .endsWith(`2 questions had no field to search for: ${JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')).framework.answer_search.nothing_to_find.words}. 1 of them was wrong. 1 question was not checked: no route is written for this model version, or no search was recorded.`))
   // An unsure answer whose search missed something is one of the other ones: search does not depend on the verdict.
   assert.equal(searchLine({ found_right: 1, found_wrong: 0, found_neither: 0, missed_right: 0, missed_wrong: 0, missed_neither: 1, not_checkable: 0, checked: 2, found: 1, entities_needed: 3, entities_found: 2 }, 'case'),
-    'Counting things, not questions: the agent’s searches and listings returned 2 of the 3 things the answers to 2 cases needed (67%). It found every one for 1 case; 1 of those was answered right. For the other 1 it missed something; 0 of those were right anyway.')
+    'How the agent’s calls got each of 2 cases its fields is under the toggle. It found every one for 1 case; 1 of those was answered right. For the other 1 it missed something; 0 of those were right anyway.')
   assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'What search returned could be counted for no question. 1 question was not checked: no route is written for this model version, or no search was recorded.')
   assert.equal(searchLine({ checked: 0, not_checkable: 0 }), 'Search was not checked: no answer was scored.')
   assert.equal(searchLine(null), null)
-  assert.equal(searchHead(p), 'Counting things, not questions: the agent’s searches and listings returned 210 of the 250 things the answers to 50 questions needed (84%).')
+  assert.equal(searchHead(p), 'How the agent’s calls got each of 50 questions its fields is under the toggle.')
+  // With the measurement's own sentence row, the lead is the one sentence, in questions.
+  assert.equal(searchHead(p, 'question', { questions: 53, by_first_search: 36, on_first_source: 34, by_later_search: 6, by_listing_only: 6, never_returned: 5, no_route: 10, ranked: 'lexical' }),
+    'The first search put everything a right answer reads on one source for 36 of 53 questions (34 on the first source returned). 6 more needed a second search, 6 a listing, 5 never got it. 10 questions have no field to search for. Searches were ranked by: lexical.')
   assert.equal(entitiesFound(2, 3), '2 of 3 things found')
   assert.equal(entitiesFound(1, 1), '1 of 1 thing found')
   assert.equal(entitiesFound(0, 0), null)
@@ -1854,20 +1859,18 @@ test('the search check is said from rules.json and the stored rows, and a record
   const rules = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
   assert.equal(NO_SEARCH_CHECK, 'No search check was recorded for this run.')
   assert.match(LOOPS_LINE, /quick, free check and a full check, and the quick one comes first/)
-  assert.deepEqual(['ready', 'shaky', 'copy', 'miss', 'undecided'].map(searchStatusLabel), ['found', 'shaky', 'found on a copy', 'missed', 'not judged'])
-  assert.equal(searchStatusWords('miss'), rules.search.statuses.miss.words)
-  assert.deepEqual(['ready', 'shaky', 'copy', 'miss', 'undecided'].map(searchFound), [true, true, true, false, false])
+  assert.deepEqual(['first_search', 'later_search', 'listing', 'never', 'no_route', 'undecided'].map(searchStatusLabel),
+    ['found by the first search', 'needed a second search', 'needed a listing', 'never returned', 'no field to search for', 'not judged'])
+  assert.equal(searchStatusWords('never'), rules.search.statuses.never.words)
+  assert.deepEqual(['first_search', 'later_search', 'listing', 'never', 'no_route', 'undecided'].map(searchFound), [true, false, false, false, false, false])
   // The bar's numbers are rules.json's, never retyped.
   assert.ok(searchBarLine().includes(`${rules.search.bar.gain_points} points`))
   assert.ok(searchBarLine().includes(`${rules.search.bar.gain_items} more questions`))
-  const base = { working_found: 9, working_items: 12, ready: 9, shaky: 0, miss: 2, undecided: 1 }
-  assert.equal(searchCountLine(base), 'The first try’s searches returned a whole route for 9 of 12 working questions. Over every question: 9 found, 0 shaky, 0 found on a copy, 2 missed, 0 nothing to find, 1 not judged.')
-  // Every status is counted, so the counts add up to the questions (paid run 6: 2 + 6 + 4 + 3 + 0 = 15).
-  assert.equal(searchCountLine({ working_found: 8, working_items: 15, ready: 2, shaky: 6, miss: 4, nothing_to_find: 3, undecided: 0 }),
-    'The first try’s searches returned a whole route for 8 of 15 working questions. Over every question: 2 found, 6 shaky, 0 found on a copy, 4 missed, 3 nothing to find, 0 not judged.')
-  // A field that came back only on a copy of its source that gives the same answer: counted, and counted as found.
-  assert.equal(searchCountLine({ working_found: 3, working_items: 15, ready: 1, shaky: 0, copy: 2, miss: 9, nothing_to_find: 3, undecided: 0 }),
-    'The first try’s searches returned a whole route for 3 of 15 working questions. Over every question: 1 found, 0 shaky, 2 found on a copy, 9 missed, 3 nothing to find, 0 not judged.')
+  const base = { working_found: 9, working_items: 12, first_search: 9, later_search: 0, listing: 0, never: 2, no_route: 0, undecided: 1 }
+  // Every status is counted, so the counts add up to the questions.
+  assert.equal(searchCountLine(base), 'Every question, by the lowest rung any of its stored tries reached: 9 found by the first search, 0 needed a second search, 0 needed a listing, 2 never returned, 0 no field to search for, 1 not judged.')
+  assert.equal(searchCountLine({ base_first_search: 2, base_later_search: 6, base_listing: 1, base_never: 3, base_no_route: 3, base_undecided: 0 }, 'base_'),
+    'Every question, by the lowest rung any of its stored tries reached: 2 found by the first search, 6 needed a second search, 1 needed a listing, 3 never returned, 3 no field to search for, 0 not judged.')
   assert.equal(searchCountLine({}), null)
   assert.equal(avoidedLine(3), '3 changes were dropped at the search check, so 3 answer checks were not paid for.')
   assert.equal(avoidedLine(1), '1 change was dropped at the search check, so 1 answer check was not paid for.')
@@ -1882,13 +1885,13 @@ test('the search check is said from rules.json and the stored rows, and a record
   assert.match(waiting, /not kept for good until the answer check keeps it/)
   assert.match(WAITING_LABEL, /waiting for its answer check/)
   assert.deepEqual(searchCard(null, null), { numbers: [], say: NO_SEARCH_CHECK })
-  assert.deepEqual(searchCard(base, 3).numbers, [['Whole route found', '9 of 12'], ['Answer checks saved', '3']])
+  assert.deepEqual(searchCard(base, 3).numbers, [['Found by the first search, every try', '9 of 12'], ['Answer checks saved', '3']])
   for (const text of [searchCountLine(base), avoidedLine(3), waiting, searchBarLine()]) assert.doesNotMatch(text, /undefined|NaN|—/)
 })
 test('a change kept at search says whether it reached the bar, from the stored rows', async () => {
   const { searchBarState, runLead } = await import('./words.js')
   const row = { working_found: 10, working_items: 10, loop_base_found: 7, loop_base_items: 10, loop_lost: 0, bar_reached: true }
-  assert.equal(searchBarState(row), 'Search now finds 10 of 10 working questions, against 7 of 10 at the base, with none lost. That reaches the bar: the gain is worth an answer check. Search edits go on while a search finding is open.')
+  assert.equal(searchBarState(row), 'The first search now finds 10 of 10 working questions on every stored try, against 7 of 10 at the base, with none lost. That reaches the bar: the gain is worth an answer check. Search edits go on while a search finding is open.')
   assert.match(searchBarState({ ...row, working_found: 8, bar_reached: false }), /has not reached the bar yet\. The gain is worth an answer check once/)
   assert.match(searchBarState({ ...row, loop_lost: 1, bar_reached: false }), /with 1 question lost\./)
   assert.match(searchBarState({ ...row, state: 'answer_checked' }), /That reached the bar: the gain was worth an answer check\.$/)
@@ -2009,7 +2012,7 @@ test('nothing to find and stale routes are said as such, never as a search miss'
   assert.equal(answerSearch({ retrieval_state: 'complete' }).label, 'found')
   assert.equal(answerSearch({ retrieval_state: 'short' }).label, 'missed')
   const none = answerSearch({ retrieval_state: 'nothing_to_find' })
-  assert.deepEqual([none.key, none.label], ['nothing_to_find', 'nothing to find'])
+  assert.deepEqual([none.key, none.label], ['nothing_to_find', 'no field to search for'])
   assert.equal(none.words, FW.answer_search.nothing_to_find.words)
   // Stale routes are not a search status: the status is said as stored, and the stale routes beside it.
   const { staleRoutes } = await import('./words.js')
@@ -2139,13 +2142,13 @@ test('answers to a question the model has nothing to find for are their own grou
   assert.deepEqual(nothingGroups().map((g) => g.key), ['nothing_right', 'nothing_wrong', 'nothing_neither'])
   assert.equal(nothingGroups()[1].label, `Wrong, with ${FW.answer_search.nothing_to_find.label}`)
   assert.deepEqual([nothingCount(p), notCheckedCount(p)], [3, 0])
-  assert.equal(nothingLine(p), `3 answers had nothing to find: ${FW.answer_search.nothing_to_find.words}. 2 of them were wrong.`)
+  assert.equal(nothingLine(p), `3 answers had no field to search for: ${FW.answer_search.nothing_to_find.words}. 2 of them were wrong.`)
   assert.equal(notCheckedLine(p), '')
   assert.equal(notCheckedLine({ not_checkable: 4, nothing_wrong: 1 }), '3 answers were not checked: no route is written for this model version, or no search was recorded.')
   // The headline counts the wrong answers with nothing to find: before, it said 0 answers were not right.
-  assert.equal(searchNotRightLine(p), '2 answers not right at the latest measurement: 0 where search missed something, 0 where it found everything, 2 where search had nothing to find.')
+  assert.equal(searchNotRightLine(p), '2 answers not right at the latest measurement: 0 where search missed something, 0 where it found everything, 2 where search had no field to search for.')
   assert.equal(searchNotRightLine({ missed_wrong: 1, found_wrong: 2 }, 2), '3 answers not right at the latest measurement, over its two tries: 1 where search missed something, 2 where it found everything.')
-  assert.match(notRightReason({ retrieval_group: 'not_checkable', retrieval_state: 'nothing_to_find' }), /^Search had nothing to find: the model does not define a term/)
+  assert.match(notRightReason({ retrieval_group: 'not_checkable', retrieval_state: 'nothing_to_find' }), /^Search had no field to search for: the model does not define a term/)
   assert.equal(notRightReason({ retrieval_group: 'not_checkable', retrieval_state: 'not_checkable' }), 'Search was not checked for this question')
 })
 
@@ -2376,7 +2379,7 @@ test('an answer that was not right falls on one side of search, and nothing to f
   assert.deepEqual(got.map((g) => [g.key, g.rows.map((r) => r.a.qid)]), [['missed', ['c']], ['found', ['b', 'd']], ['nothing', ['a']]])
   assert.equal(got[0].title, 'Search missed what it needed')
   assert.equal(got[1].title, 'Search found what it needed, and the answer was still wrong')
-  assert.equal(got[2].title, `Nothing to find: ${FW.answer_search.nothing_to_find.words}`)
+  assert.equal(got[2].title, `No field to search for: ${FW.answer_search.nothing_to_find.words}`)
   assert.equal(SEARCH_SIDES.length, 4)
   assert.deepEqual(bySearchSide([]), [])
 })
@@ -2452,20 +2455,35 @@ test('a kept change is marked at the first point that measured its model, never 
 
 test('the search headline compares the first and latest check made the same way, and says what it counts', () => {
   // A base measured twice (the first replaced), two changes kept at search, one dropped, and two checks made before
-  // a change's answer run: the headline is 31 then 34, never 27 then 36.
+  // a change's answer run. The headline is the one sentence of the latest compared check, per stored try; the first
+  // compared check's sentence is beside it, and a check made before an answer run is never either.
   const rows = [
-    { run_id: 'b1', is_base: true, state: 'base', in_use: true, replaced: true, compared: false, working_found: 27, working_items: 63 },
-    { run_id: 'b2', is_base: true, state: 'base', in_use: true, compared: true, is_first_compared: true, working_found: 31, working_items: 63 },
-    { run_id: 'c1', candidate_id: 'c1', state: 'answer_checked', in_use: true, compared: true, working_found: 32, working_items: 63 },
-    { run_id: 'c2', candidate_id: 'c2', state: 'answer_checked', in_use: true, compared: true, is_latest_compared: true, working_found: 34, working_items: 63 },
-    { run_id: 'c3', candidate_id: 'c3', state: 'dropped', working_found: 34, working_items: 63 },
-    { run_id: 'c4', candidate_id: 'c4', state: 'before_answers', in_use: true, replaced: true, working_found: 36, working_items: 63 },
-    { run_id: 'c4b', candidate_id: 'c4', state: 'before_answers', in_use: true, is_current: true, working_found: 36, working_items: 63 }]
-  const head = searchHeadline(rows, (id) => `change ${id}`)
-  assert.equal(head.title, 'The first try’s searches returned a whole route for 31 of 63 working questions at the first search check, and for 34 at the latest.')
-  assert.equal(head.lines[0], `${SEARCH_CHECK_COUNTS} ${SEARCH_NOT_A_LIMIT}`)
-  assert.match(head.lines[0], /lists a source’s fields, reads the package’s guide, or builds the logic from fields it has/)
-  assert.equal(head.lines[2], 'A later check, made before the answer run of change c4, found 36 of 63. It decides nothing and is not compared with the others: the routes of the questions that change aimed at were written again for it.')
+    { run_id: 'b1', is_base: true, state: 'base', in_use: true, replaced: true, compared: false, working_found: 27, working_items: 53, ranked_by: 'lexical' },
+    { run_id: 'b2', is_base: true, state: 'base', in_use: true, compared: true, is_first_compared: true, working_found: 31, working_items: 53, ranked_by: 'lexical' },
+    { run_id: 'c1', candidate_id: 'c1', state: 'answer_checked', in_use: true, compared: true, working_found: 32, working_items: 53, ranked_by: 'lexical' },
+    { run_id: 'c2', candidate_id: 'c2', state: 'answer_checked', in_use: true, compared: true, is_latest_compared: true, working_found: 34, working_items: 53, ranked_by: 'lexical' },
+    { run_id: 'c3', candidate_id: 'c3', state: 'dropped', working_found: 34, working_items: 53, ranked_by: 'lexical' },
+    { run_id: 'c4', candidate_id: 'c4', state: 'before_answers', in_use: true, replaced: true, working_found: 36, working_items: 53, ranked_by: 'lexical' },
+    { run_id: 'c4b', candidate_id: 'c4', state: 'before_answers', in_use: true, is_current: true, working_found: 36, working_items: 53, ranked_by: 'lexical' }]
+  const counts = (check_run, try_n, first, rank1, later, listing, never) => ({ check_run, try_n, questions: 53, by_first_search: first, on_first_source: rank1,
+    by_later_search: later, by_listing_only: listing, never_returned: never, no_route: 10, not_judged: 0, ranked: 'lexical' })
+  const sentences = [counts('b2', 1, 36, 34, 6, 6, 5), counts('b2', 2, 37, 33, 8, 3, 5), counts('c2', 1, 41, 38, 4, 5, 3), counts('c2', 2, 41, 36, 6, 3, 3), counts('c4b', 1, 44, 42, 5, 5, 3)]
+  const head = searchHeadline(rows, (id) => `change ${id}`, sentences)
+  // The study's base, as the new measure reads it on the real record (FeederWatch, lexical).
+  assert.equal(searchSentence(sentences[0]), 'The first search put everything a right answer reads on one source for 36 of 53 questions (34 on the first source returned). 6 more needed a second search, 6 a listing, 5 never got it. 10 questions have no field to search for. Searches were ranked by: lexical.')
+  assert.equal(head.title, 'At the latest search check, on the first stored try: The first search put everything a right answer reads on one source for 41 of 53 questions (38 on the first source returned). 4 more needed a second search, 5 a listing, 3 never got it. 10 questions have no field to search for. Searches were ranked by: lexical.')
+  assert.match(head.lines[0], /^At the same check, try 2: The first search put everything a right answer reads on one source for 41 of 53 questions \(36 on the first source returned\)/)
+  assert.match(head.lines[1], /^At the first search check, try 1: .* for 36 of 53 questions/)
+  assert.match(head.lines[3], /^The two checks were made the same way: the model before any change of its run, then change c2/)
+  assert.equal(head.lines[4], `${SEARCH_CHECK_COUNTS} ${SEARCH_NOT_A_LIMIT}`)
+  assert.match(head.lines[4], /A listing is the sign of a search failure worth fixing/)
+  assert.match(head.lines[5], /^A later check, made before the answer run of change c4: The first search put everything a right answer reads on one source for 44 of 53 questions .* It decides nothing and is not compared with the others/)
+  // No line counts fields or "things", and none sets two units side by side.
+  for (const t of [head.title, ...head.lines]) assert.doesNotMatch(t, /things|whole route/)
+  // Two checks ranked differently are never compared: the page says so, and shows both.
+  const mixed = searchHeadline(rows.map((r) => (r.run_id === 'c2' ? { ...r, ranked_by: 'semantic' } : r)), (id) => `change ${id}`, sentences.map((x) => (x.check_run === 'c2' ? { ...x, ranked: 'semantic' } : x)))
+  assert.match(mixed.title, /Searches were ranked by: embeddings\.$/)
+  assert.ok(mixed.lines.includes('The two checks ranked their searches differently (lexical, then embeddings), so their numbers are not compared.'))
   assert.equal(head.latest.run_id, 'c2')
   // A replaced check is off the line and says why; one that stands says nothing.
   assert.equal(searchOnLine(rows[0]), false)
@@ -2475,37 +2493,41 @@ test('the search headline compares the first and latest check made the same way,
   assert.match(replacedWords(rows[5]), /^An earlier check of this change/)
   assert.equal(replacedWords(rows[1]), null)
   // One check only: no comparison is claimed.
-  assert.equal(searchHeadline([rows[1]]).title, 'The first try’s searches returned a whole route for 31 of 63 working questions at the search check.')
+  assert.match(searchHeadline([rows[1]], undefined, sentences).title, /^At the search check, on the first stored try: The first search put everything a right answer reads on one source for 36 of 53 questions/)
+  // A record with no try rows says so, and never falls back to another count.
+  assert.equal(searchHeadline([rows[1]]).title, 'The search check read no try.')
   assert.equal(searchHeadline([]), null)
 })
 test('each search status reads beside how its answers came out', () => {
-  const split = searchSplit([{ status: 'miss', questions: 16, answered: 16, right_every: 13, right_some: 1, right_none: 2 },
-    { status: 'ready', questions: 4, answered: 4, right_every: 4, right_some: 0, right_none: 0 }])
-  assert.deepEqual(split.rows.map((r) => [r.label, r.questions, r.every, r.some, r.none]), [['found', 4, 4, 0, 0], ['missed', 16, 13, 1, 2]])
-  assert.equal(split.answered, 20)
-  assert.equal(searchSplit([{ status: 'miss', questions: 3, answered: 0 }]).answered, 0)
+  const split = searchSplit([{ status: 'never', questions: 5, answered: 5, right_every: 3, right_some: 0, right_none: 2 }, { status: 'listing', questions: 6, answered: 6, right_every: 5, right_some: 1, right_none: 0 },
+    { status: 'first_search', questions: 36, answered: 36, right_every: 34, right_some: 1, right_none: 1 }])
+  // The ladder beside how the answers came out, best rung first.
+  assert.deepEqual(split.rows.map((r) => [r.label, r.questions, r.every, r.some, r.none]), [['found by the first search', 36, 34, 1, 1], ['needed a listing', 6, 5, 1, 0], ['never returned', 5, 3, 0, 2]])
+  assert.equal(split.answered, 47)
+  assert.equal(searchSplit([{ status: 'never', questions: 3, answered: 0 }]).answered, 0)
   assert.equal(answersRightWords('every'), 'Right on every try')
   assert.equal(answersRightWords(null), '')
-  // The answer run's own count names itself, so it is never read as the search check's.
-  assert.match(ANSWER_SEARCH_COUNTS, /^This counts fields, not questions/)
+  // The answer run's own sentence is the same measure as the search check's, and says so.
+  assert.match(ANSWER_SEARCH_COUNTS, /^This is the same measure the search check reads, in questions/)
 })
 
 test('a question that cannot be answered in full is one of three cases, each in its own words', () => {
-  // 1. The model lacks a definition it could have, and 2. the data has no such thing: both read "nothing to find",
-  // and each says which.
-  assert.equal(searchStatusOf('nothing_to_find', 'definition').label, 'nothing to find: the model lacks a definition')
-  assert.equal(searchStatusOf('nothing_to_find', 'data').label, 'nothing to find: the data has no such thing')
+  // 1. The model lacks a definition it could have (a gap in the model), and 2. the data has no such thing: both
+  // read "no field to search for", and each says which.
+  assert.equal(searchStatusOf('no_route', 'definition').label, 'no field to search for: the model lacks a definition')
+  assert.equal(searchStatusOf('no_route', 'data').label, 'no field to search for: the data has no such thing')
+  assert.match(searchStatusOf('no_route', 'definition').words, /This is a gap in the model: a change that defines the term fixes it$/)
   // A line stored before its entries said which claims neither.
-  assert.equal(searchStatusOf('nothing_to_find', '').label, 'nothing to find')
-  assert.notEqual(searchStatusOf('nothing_to_find', 'data').words, searchStatusOf('nothing_to_find', 'definition').words)
-  assert.equal(searchStatusOf('miss').label, 'missed')
-  const split = searchSplit([{ status: 'nothing_to_find', lacks: 'definition', questions: 7, answered: 7, right_every: 3, right_some: 0, right_none: 4 },
-    { status: 'nothing_to_find', lacks: 'data', questions: 3, answered: 3, right_every: 3, right_some: 0, right_none: 0 }])
-  assert.deepEqual(split.rows.map((r) => [r.label, r.questions]), [['nothing to find: the model lacks a definition', 7], ['nothing to find: the data has no such thing', 3]])
+  assert.equal(searchStatusOf('no_route', '').label, 'no field to search for')
+  assert.notEqual(searchStatusOf('no_route', 'data').words, searchStatusOf('no_route', 'definition').words)
+  assert.equal(searchStatusOf('never').label, 'never returned')
+  const split = searchSplit([{ status: 'no_route', lacks: 'definition', questions: 7, answered: 7, right_every: 3, right_some: 0, right_none: 4 },
+    { status: 'no_route', lacks: 'data', questions: 3, answered: 3, right_every: 3, right_some: 0, right_none: 0 }])
+  assert.deepEqual(split.rows.map((r) => [r.label, r.questions]), [['no field to search for: the model lacks a definition', 7], ['no field to search for: the data has no such thing', 3]])
   const said = RULES_FILE.framework.rests_on
   const lacks = restsOnOf({}, [{ query: '', missing_json: JSON.stringify([{ term: 'bird families', lacks: 'data', why: 'no table holds a family' }, { term: 'full species name', why: 'the model has only a code' }]) }])
   assert.deepEqual(lacks.map((r) => [r.term, r.labels[0]]), [['bird families', said.missing_data], ['full species name', said.missing]])
-  // 3. The data does not cover all that was asked: the question has a route, so it is no "nothing to find".
+  // 3. The data does not cover all that was asked: the question has a route, so it is no "no field to search for".
   const short = restsOnOf({ kind: 'unanswerable', mustState: 'the data does not include seasons before 2020-21' }, [{ query: 'run: observations -> { aggregate: site_count }', missing_json: '[]' }])
   assert.deepEqual(short.map((r) => [r.term, r.labels[0]]), [['The data does not include seasons before 2020-21', said.data_short]])
   // An unanswerable golden with no route says nothing of the kind.

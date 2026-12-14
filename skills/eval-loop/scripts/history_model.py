@@ -243,20 +243,19 @@ ENTITY_NEEDS = """select n.target, n.qid, n.entity, coalesce(f.kind, n.kind) as 
 # The search loop (boxes/, reference/boxes.md). Its measurements are left out
 # of every quality number (measurements.malloy measurement_named); these read them on their own.
 #
-# Each search Scorecard with its found share: `ready`, `shaky` or `copy`
-# (found on a copy) is found (boxes/score_rules.SEARCH_FOUND), over every item and
-# over the working items, the ones not held out (a workload item's split).
-# A Scorecard has no column for the items found on a copy: they are counted
-# from its verdicts.
-SEARCH_SCORECARDS = """select s.*, s.ready + s.shaky + coalesce(a.on_copy, 0) as found,
-      (s.ready + s.shaky + coalesce(a.on_copy, 0)) * 1.0 / nullif(s.items, 0) as found_share,
+# Each search Scorecard with its found share: an item is found when the first
+# search of every stored try put every field of one route on one source
+# (boxes/score_rules.SEARCH_FOUND). The share is over the items on a rung of the
+# search ladder: one with no route, or not judged, is in neither number. Over
+# every item and over the working items, the ones not held out.
+SEARCH_SCORECARDS = """select s.*, s.first_search as found,
+      s.first_search * 1.0 / nullif(s.first_search + s.later_search + s.listing + s.never, 0) as found_share,
       w.working_items, w.working_found, w.working_found * 1.0 / nullif(w.working_items, 0) as working_found_share,
       b.content_hash
     from ({scorecard}) s
-    left join (select scorecard_id, count(*) filter (where status = 'copy') as on_copy
-               from ({verdict}) where instrument = 'search' group by scorecard_id) a using (scorecard_id)
-    left join (select v.scorecard_id, count(*) as working_items,
-                      count(*) filter (where v.status in ('ready', 'shaky', 'copy')) as working_found
+    left join (select v.scorecard_id,
+                      count(*) filter (where v.status in ('first_search', 'later_search', 'listing', 'never')) as working_items,
+                      count(*) filter (where v.status = 'first_search') as working_found
                from (select * from ({verdict}) where instrument = 'search') v
                join (select scorecard_id, workload_id from ({scorecard})) k using (scorecard_id)
                left join ({workload_item}) i on i.workload_id = k.workload_id and i.qid = v.qid
@@ -270,8 +269,8 @@ SEARCH_SCORECARDS = """select s.*, s.ready + s.shaky + coalesce(a.on_copy, 0) as
 SEARCH_COMPARISONS = """select c.comparison_id, c.target, c."at" as compared_at, c.base_scorecard_id,
       c.candidate_scorecard_id, c.base_subject_id, c.candidate_subject_id, c.search_mode,
       c.gained as items_gained, c.lost as items_lost, c.same as items_same, c.undecided as items_undecided,
-      try_cast(json_extract(c.base_totals_json, '$.recall_exact') as double) as base_recall_exact,
-      try_cast(json_extract(c.candidate_totals_json, '$.recall_exact') as double) as candidate_recall_exact,
+      try_cast(json_extract(c.base_totals_json, '$.ladder') as double) as base_ladder,
+      try_cast(json_extract(c.candidate_totals_json, '$.ladder') as double) as candidate_ladder,
       bs.working_found_share as base_found_share, cs.working_found_share as candidate_found_share,
       d.decision_id, d.candidate_id, d."at" as decided_at,
       d.result, d.reason as reason_code, d.explanation as reason, d.failed_rules, d.regressions as items_lost_list, d.aims_json,
@@ -414,13 +413,13 @@ source: needs is {db}.sql(\"\"\"{entity_needs}\"\"\") extend {{
 // The search loop (boxes/, reference/boxes.md): the free search check, run
 // before any paid answer run. None of it is in a quality number above.
 //
-// Each search Scorecard over time: the share of items search finds (ready
-// or shaky), over every item and over the working ones, and exact recall.
+// Each search Scorecard over time: the share of items the first search finds on every
+// stored try, over every item and over the working ones, and the items on each rung.
 source: search_scorecards is {db}.sql(\"\"\"{search_scorecards}\"\"\") extend {{
   primary_key: scorecard_id
   view: over_time is {{
-    select: `at`, scorecard_id, subject_id, content_hash, items, ready, shaky, miss, undecided, found,
-      found_share, working_items, working_found, working_found_share, recall_exact
+    select: `at`, scorecard_id, subject_id, content_hash, items, first_search, later_search, listing, never,
+      no_route, undecided, found, found_share, working_items, working_found, working_found_share, ladder, ranked_by
     order_by: `at`
     limit: 1000
   }}
@@ -432,8 +431,8 @@ source: search_comparisons is {db}.sql(\"\"\"{search_comparisons}\"\"\") extend 
   primary_key: comparison_id
   view: every is {{
     select: compared_at, comparison_id, candidate_id, candidate_title, result, reason, items_gained, items_lost,
-      items_same, items_undecided, base_found_share, candidate_found_share, base_recall_exact,
-      candidate_recall_exact, base_scorecard_id, candidate_scorecard_id, decision_id
+      items_same, items_undecided, base_found_share, candidate_found_share, base_ladder,
+      candidate_ladder, base_scorecard_id, candidate_scorecard_id, decision_id
     order_by: compared_at
     limit: 1000
   }}

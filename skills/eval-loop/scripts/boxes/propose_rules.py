@@ -157,10 +157,12 @@ SEARCH_REACH_GATE = "search_unreached"
 # the fields of the model an edit stands on were never stored, so the two
 # versions cannot be compared.
 FIELD_CHANGING_KINDS = ("structure", "define", "curate")
-# The search statuses (score_search.STATUSES) that say the stored searches
-# returned every need of one route: on its source, or on a copy of it that
-# gives the same answer (score_rules.route_search).
-REACHED_STATUSES = score_rules.SEARCH_FOUND  # the found statuses, defined once
+# The search statuses (score_search.STATUSES) that say a stored try's calls
+# returned every field of one route on one source: by the first search, a
+# later one or a listing (score_rules.SEARCH_GOT_FIELDS).
+REACHED_STATUSES = score_rules.SEARCH_GOT_FIELDS
+# The status of a try whose calls never did.
+UNREACHED_STATUS = "never"
 # How the stop begins, so a caller with nobody to give a reason can tell it from another refusal.
 UNREACHED_WORDS = "the searches answerers already sent do not return a field the edit's new route needs"
 # The kind whose edit is an answer candidate by what it is: a define edit adds business meaning, so its
@@ -316,7 +318,7 @@ def unreached(questions: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     texts that were sent)}. A question given as one try (its own `status`,
     `missing`, `searched`) is read as that try.
 
-    A try does not reach the route when its status is `miss` and a need
+    A try does not reach the route when its status is `never` and a need
     neither came back, nor is named in what came back, nor was out of reach
     of the same searches before the edit. The question is
     unreached when any stored try is; the first such try is the one named,
@@ -327,7 +329,7 @@ def unreached(questions: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
         tries = q.get("tries") if q.get("tries") is not None else [q]
         lost = [(t, [n for n in t.get("missing") or []
                      if n not in (t.get("named") or []) and n not in (t.get("unchanged") or [])])
-                for t in tries if t.get("status") == "miss"]
+                for t in tries if t.get("status") == UNREACHED_STATUS]
         lost = [(t, ns) for t, ns in lost if ns]
         if lost:
             t, ns = lost[0]

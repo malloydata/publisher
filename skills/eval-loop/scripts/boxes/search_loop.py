@@ -4,10 +4,10 @@ The owner's decisions (the search-first design, "Decided"):
 
 - Stop on a budget, not a target share: up to `max_candidates` candidates
   tried, and stop early when `dropped_in_a_row` in a row are dropped.
-- An item is found when its status is `ready`, `shaky` or `copy`
-  (score_rules.SEARCH_FOUND, the one definition).
-  `copy` is "found on a copy": the field came back on a source built on the
-  route's source that gives the same answer (score_rules.route_search).
+- An item is found when the first search of every stored try put every
+  field of one route on one source (score_rules.SEARCH_FOUND, the one
+  definition). The share is over the working items that have a route: an
+  item with no field to search for is in neither number (score_rules.NO_ROUTE).
 - The bar: the share of working items search finds rose by at least
   `gain_points` points and at least `gain_items` items, with no item found
   on the base lost. The loop says whether it is reached; reaching it does not
@@ -54,10 +54,12 @@ def found(sc: values.Scorecard, work: set[str]) -> list[str]:
 
 
 def share(sc: values.Scorecard, work: set[str]) -> dict[str, Any]:
-    n = len([v for v in sc.items if v["qid"] in work])
+    """The working items the first search found, of those that have a route and were judged (an item on
+    a rung of the ladder), and the Scorecard's ladder total."""
+    n = len([v for v in sc.items if v["qid"] in work and v["status"] in score_rules.SEARCH_LADDER])
     f = len(found(sc, work))
     return {"scorecard_id": sc.id, "found": f, "items": n, "share": f / n if n else None,
-            "recall_exact": sc.totals.get("recall_exact")}
+            "ladder": sc.totals.get("ladder")}
 
 
 def pct(x: float | None) -> str:
@@ -95,7 +97,7 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
     ends = [{"candidates": f"{len(tried)} candidates tried, the budget",
              "dropped": f"{streak} dropped in a row"}[k] for k in codes]
     if after["items"] and after["found"] == after["items"]:
-        ends.append("search finds every working item")
+        ends.append("the first search finds every working item that has a route")
     gain_words = (f"found share {'+' if (rise or 0) >= 0 else ''}{rise or 0:.1f} points, "
                   f"{after['found'] - before['found']:+d} items, {len(lost)} lost; the bar is "
                   f"+{cfg['gain_points']:g} points and +{cfg['gain_items']} items with none lost")
@@ -131,8 +133,9 @@ def account_lines(a: dict[str, Any]) -> list[str]:
         f"search loop on {a['base_scorecard_id']}: {a['tried']} candidate(s) tried of up to "
         f"{a['settings']['max_candidates']} ({a['kept']} kept, {a['dropped']} dropped, {a['undecided']} undecided); "
         f"{a['dropped_in_a_row']} dropped in a row (stop at {a['settings']['dropped_in_a_row']})",
-        f"found {b['found']} of {b['items']} working items ({pct(b['share'])}) before, {f['found']} of {f['items']} "
-        f"({pct(f['share'])}) now on {a['current_scorecard_id']}; gained {len(a['gained'])}"
+        f"found by the first search on every try: {b['found']} of {b['items']} working items that have a route "
+        f"({pct(b['share'])}) before, {f['found']} of {f['items']} ({pct(f['share'])}) now on "
+        f"{a['current_scorecard_id']}; gained {len(a['gained'])}"
         + (f" ({', '.join(a['gained'])})" if a["gained"] else "") + f", lost {len(a['lost'])}"
         + (f" ({', '.join(a['lost'])})" if a["lost"] else ""),
         f"gain {'reached' if a['gain_reached'] else 'not reached'}",
@@ -166,17 +169,15 @@ def report_lines(r: dict[str, Any]) -> list[str]:
     b, f = r["found_before"], r["found_after"]
     out = [f"Search loop report: base {r['base_scorecard_id']}, final {r['final_scorecard_id']} "
            f"(subject {r['subject_id']}, search {r['search_mode']})",
-           f"Found: {b['found']} of {b['items']} working items ({pct(b['share'])}) before, {f['found']} of "
-           f"{f['items']} ({pct(f['share'])}) after. Exact recall {b['recall_exact']:.3f} -> {f['recall_exact']:.3f}."
-           if b["recall_exact"] is not None and f["recall_exact"] is not None else
-           f"Found: {b['found']} of {b['items']} before, {f['found']} of {f['items']} after.",
+           f"Found by the first search on every try: {b['found']} of {b['items']} working items that have a route "
+           f"({pct(b['share'])}) before, {f['found']} of {f['items']} ({pct(f['share'])}) after.",
            f"Candidates tried ({len(r['candidates'])}):"]
     for n, s in enumerate(r["candidates"], 1):
         out.append(f"  {n}. {s['candidate_id']} {s['title'] or ''}".rstrip()
                    + f", aimed at {', '.join(s['aims']) or 'nothing named'}")
         out.append(f"     {s['reason']}")
     out.append(f"Loop: {NEXT_WORDS[r['loop']['next']]}: {r['loop']['why']}")
-    out.append(f"Still missed ({len(r['still_missed'])}): {', '.join(r['still_missed']) or 'none'}")
+    out.append(f"Not found by the first search ({len(r['still_missed'])}): {', '.join(r['still_missed']) or 'none'}")
     out.append(f"Findings on the final scorecard ({len(r['recommendations'])}):")
     for x in r["recommendations"]:
         tried = "; ".join(f"{c['candidate_id']} {c['decision']}" for c in x["candidates"])

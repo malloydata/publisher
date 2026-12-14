@@ -333,9 +333,10 @@ class TryOutcomes(unittest.TestCase):
         self.assertEqual(R.try_outcome("no_match", route="no_route", tag="another_definition"),
                          ("wrong", "another_definition"))
         self.assertIn("no_route", R.ROUTE_CHECKS)
-        # Search reads the same rule: nothing to find, and no need of any route.
-        got = R.route_search(lacking, ["dimension:orders:category"])
-        self.assertEqual((got["status"], got["route"], got["needs"], got["missing"]), ("nothing_to_find", None, [], []))
+        # Search reads the same rule: no field to search for, and no need of any route.
+        got = R.search_ladder([{"mode": "ranked", "ids": ["dimension:orders:category"]}], lacking)
+        self.assertEqual((got["ladder"], got["route"], got["needs"], got["missing"], got["lacks"]),
+                         ("no_route", None, [], [], "definition"))
 
     def test_each_outcome(self):
         t = R.try_outcome
@@ -351,25 +352,6 @@ class TryOutcomes(unittest.TestCase):
         self.assertEqual([t("needs_human"), t(None), t("match", counts=False)], [(None, None)] * 3)
         names = {o["name"] for o in R.TRY_OUTCOMES.values()}
         self.assertEqual(set(R.RIGHT_OUTCOMES) | {"wrong"}, names)
-
-    def test_search_by_route(self):
-        rs = R.route_search
-        both = ["dimension:orders:category", "measure:orders:total_sales"]
-        self.assertEqual(rs(self.ROUTES, both)["status"], "found")
-        # The measure came back on another source only: missed.
-        got = rs(self.ROUTES, ["dimension:orders:category", "measure:returns:total_sales"])
-        self.assertEqual((got["status"], got["missing"]), ("miss", ["measure:orders:total_sales"]))
-        self.assertEqual(rs({**self.ROUTES, "missing": [{"term": "summer", "why": "x"}]}, both)["status"],
-                         "nothing_to_find")
-        self.assertEqual(rs(None, both)["status"], "no_routes")
-        stale = {**self.ROUTES, "routes": [{**self.ROUTES["routes"][0], "state": "fails"}]}
-        self.assertEqual(rs(stale, both)["status"], "no_routes")
-
-    def test_a_right_answer_whose_fields_came_back(self):
-        final = {"source": "orders", "fields": ["delivered_customer_count"]}
-        self.assertTrue(R.found_by_answer(final, ["measure:orders:delivered_customer_count"]))
-        self.assertFalse(R.found_by_answer(final, ["measure:customers:delivered_customer_count"]))
-        self.assertFalse(R.found_by_answer({"source": None, "fields": []}, []))
 
 
 class TheRowsAJudgeIsShown(unittest.TestCase):
@@ -388,54 +370,6 @@ class TheRowsAJudgeIsShown(unittest.TestCase):
         # No leading figure, or nothing run again (it failed, or the result was cut).
         self.assertIsNone(R.rerun_is_another_query(None, [{"total_sales": 243317.77}], self.OTHER))
         self.assertIsNone(R.rerun_is_another_query("267422.53", None, self.OTHER))
-
-
-class FoundOnACopy(unittest.TestCase):
-    """A field that came back only on a published source built on the route's source."""
-    SALES, DATE = "measure:order_items:total_sales", "dimension:order_items:created_at"
-
-    def routes(self, *copies):
-        return {"routes": [{"state": "reproduces", "needs": [self.SALES, self.DATE],
-                            "copies": [{"source": s, "state": state} for s, state in copies]}]}
-
-    def test_on_a_copy_that_gives_the_golden_s_value_it_is_found_on_a_copy(self):
-        got = ["measure:overview:total_sales", self.DATE]
-        rs = R.route_search(self.routes(("overview", "reproduces"), ("scoped", "differs")), got)
-        self.assertEqual((rs["status"], rs["missing"]), ("copy", []))
-        self.assertEqual(rs["on_copy"], {self.SALES: "measure:overview:total_sales"})
-        self.assertEqual(rs["copies"], ["overview", "scoped"])
-        # Back on both, the copy that reproduces is the one read.
-        both = R.route_search(self.routes(("scoped", "differs"), ("overview", "reproduces")),
-                              ["measure:scoped:total_sales", "measure:overview:total_sales", self.DATE])
-        self.assertEqual(both["on_copy"], {self.SALES: "measure:overview:total_sales"})
-
-    def test_on_a_copy_that_gives_another_value_it_is_a_miss_and_a_hazard(self):
-        rs = R.route_search(self.routes(("scoped", "differs")), ["measure:scoped:total_sales", self.DATE])
-        self.assertEqual((rs["status"], rs["missing"], rs["on_copy"]), ("miss", [self.SALES], {}))
-        self.assertEqual(rs["hazards"], {self.SALES: {"copy": "measure:scoped:total_sales", "source": "scoped",
-                                                     "state": "differs"}})
-
-    def test_the_same_name_on_a_source_that_is_no_copy_is_still_a_miss(self):
-        # SC2 stands: `customers` is not built on `order_items`, so its total_sales is another field.
-        rs = R.route_search(self.routes(("overview", "reproduces")), ["measure:customers:total_sales", self.DATE])
-        self.assertEqual((rs["status"], rs["on_copy"], rs["hazards"]), ("miss", {}, {}))
-        # A route nobody checked for copies reads as before.
-        old = {"routes": [{"state": "reproduces", "needs": [self.SALES]}]}
-        self.assertEqual(R.route_search(old, ["measure:overview:total_sales"])["status"], "miss")
-
-    def test_a_route_found_whole_is_taken_before_one_found_on_a_copy(self):
-        routes = {"routes": [{"state": "reproduces", "needs": [self.SALES],
-                              "copies": [{"source": "overview", "state": "reproduces"}]},
-                             {"state": "reproduces", "needs": [self.DATE]}]}
-        rs = R.route_search(routes, ["measure:overview:total_sales", self.DATE])
-        self.assertEqual((rs["status"], rs["route"]), ("found", 1))
-
-    def test_the_status_has_its_words_and_counts_as_found(self):
-        from boxes import score_search, search_loop
-        self.assertEqual(R.SEARCH_STATUS_WORDS["copy"]["label"], "found on a copy")
-        self.assertIn("copy", R.SEARCH_FOUND)
-        self.assertEqual(score_search.STATUSES, ["ready", "shaky", "copy", "nothing_to_find", "miss"])
-        self.assertIn("copy", R.ROUTE_SEARCH)
 
 
 if __name__ == "__main__":

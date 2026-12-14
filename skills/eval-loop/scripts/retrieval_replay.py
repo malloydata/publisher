@@ -21,7 +21,7 @@ CASE FORMAT (a line of the set's cases.jsonl; `reference/retrieval-replay.md`)
 A case's labels are every target's own label (what that one search should
 return), merged, plus what the question's answer needs: the needs of its
 closest route on the served model version, when the set holds routes for it
-(golden_routes.py; score_rules.route_search, whose status is on the row as
+(golden_routes.py; score_rules.search_ladder, whose status is on the row as
 `route_search`). A case's own `expectedEntities` is not read: what an answer
 needs is the routes'. `required` ids, `requiredAnyOf` groups and `acceptable`
 ids mean what eval-answer's ledger-schema.md says. A target may also say
@@ -238,15 +238,20 @@ def response_checks(event: dict[str, Any], targets: list[dict[str, Any]]) -> dic
 
 def route_needs(routes: dict[str, Any] | None, event: dict[str, Any]) -> tuple[list[str], dict[str, Any] | None]:
     """(the needs of the question's closest route, Score's reading of them)
-    for one response: score_rules.route_search over what came back. `routes`
-    is the question's routes line for the served model version, None when the
-    set holds none (a request with no question behind it, or a version the
-    golden agent has not written routes for): then no need, and no reading."""
+    for one response: the one search measure (score_rules.search_ladder) over
+    this one ranked call. `routes` is the question's routes line for the
+    served model version, None when the set holds none (a request with no
+    question behind it, or a version the golden agent has not written routes
+    for): then no need, and no reading. The reading's `status` is
+    `first_search` when the response put every field of one route on one
+    source, `never` when it did not, `no_route` or `undecided`."""
     if routes is None:
         return [], None
     from boxes import score_rules
-    rs = score_rules.route_search(routes, (event.get("rankedSummary") or {}).get("entityIds") or [])
-    return list(rs["needs"]), rs
+    got = score_rules.search_ladder([{"mode": score_rules.RANKED_CALL, "retrieval_mode": event.get("retrieval_mode"),
+                                      "ids": (event.get("rankedSummary") or {}).get("entityIds") or []}], routes)
+    return list(got["needs"]), {"status": got["ladder"], "missing": got["missing"], "note": got["note"],
+                                "source": got["source"], "rank": got["rank"]}
 
 
 def score(case: dict[str, Any], event: dict[str, Any], routes: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -264,8 +269,8 @@ def score(case: dict[str, Any], event: dict[str, Any], routes: dict[str, Any] | 
     keep = ("recall", "precision", "n_required", "n_returned", "delivery", "missing", "noise")
     out = {**base, "error": None, **{k: row[k] for k in keep}}
     out["scope"] = case.get("scopes") or case.get("scope")
-    # Score's status of the question's routes on this response (found, miss,
-    # nothing_to_find, no_routes), with its note; None for a case with no routes line.
+    # Score's status of the question's routes on this response (first_search, never,
+    # no_route, undecided), with its note; None for a case with no routes line.
     out["route_search"] = rs and {k: rs[k] for k in ("status", "missing", "note")}
     # The headline: exact recall, by Score's one rule (score_retrieval.score_case
     # reads score_rules.delivered); the credited `recall` is beside it.
@@ -331,7 +336,7 @@ def summarize(rows: list[dict[str, Any]], skipped: int) -> dict[str, Any]:
         **pooled(rows),
     }
     out["per_target"] = per_target(rows)
-    # Score's status of each question's routes (score_rules.ROUTE_SEARCH), counted;
+    # Score's status of each question's routes (score_rules.SEARCH_STATUSES), counted;
     # empty when no case has a routes line on the served model version.
     statuses = [r["route_search"]["status"] for r in ok if r.get("route_search")]
     out["routes"] = {k: statuses.count(k) for k in dict.fromkeys(statuses)}

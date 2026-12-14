@@ -1,9 +1,17 @@
-"""Measure, search instrument: one get_context per item, as written. Stdlib only.
+"""Measure, search instrument: each stored try's get_context calls, sent again as they were. Stdlib only.
 
 In: the workload's items, which carry no golden, and a Subject. Out: a
-Measurement holding, per item, the request sent, the `tool_call` event it
-became (what came back, in order) and how long it took. It never reads a golden
-and never scores.
+Measurement holding, per item and per try, each request sent, the `tool_call`
+event it became (what came back, in order) and how long it took. It never
+reads a golden and never scores.
+
+An item's `tries` are the calls an answerer really made for the question, one
+try per run that searched for it, each call with the targets and the scope it
+was sent under (chain.searched_workload): ranked searches, listings and
+enumerations alike. Each is sent again on its own. So the check reads, for
+free, what an answer run on this model would read if the agent searched the
+same way. An item with no tries and its own `searchTargets` (a set that
+authored them) is one try of one call, named "set".
 
 The request, the call and the event are the search-only run's own
 (`retrieval_replay.py`): they were lifted here, and that script now calls
@@ -23,6 +31,10 @@ from mcp_payload import (doc_tokens, entity_hits, entity_ids,  # noqa: E402
 
 PHASE = "replay"
 INSTRUMENT = "search"
+# The name of the one try an item with its own `searchTargets` has.
+SET_TRY = "set"
+# What a stored call names (values.ITEM_FIELDS `tries`).
+CALL_FIELDS = ("search_targets", "scopes")
 
 
 def request_for(case: dict[str, Any], scope: dict[str, str]) -> dict[str, Any]:
@@ -56,8 +68,36 @@ def request_for(case: dict[str, Any], scope: dict[str, str]) -> dict[str, Any]:
     return args
 
 
-def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None) -> dict[str, Any]:
-    """The `tool_call` ledger event for one replayed request, shaped as an answer run writes it."""
+def call_request(call: dict[str, Any], item: dict[str, Any], scope: dict[str, str]) -> dict[str, Any]:
+    """The get_context arguments for one stored call of a try, as it was
+    sent: its targets and its own scopes. A call with no target is a listing
+    and is sent with none. A call whose run recorded no scope goes under the
+    Measurement's. The question and the item's givens go along as for a
+    case's own targets (request_for)."""
+    args = request_for({**{k: item[k] for k in ("question", "givens", "filter_params") if item.get(k)},
+                        "searchTargets": call.get("search_targets") or [],
+                        **({"scopes": call["scopes"]} if isinstance(call.get("scopes"), list) else {})}, scope)
+    if not args["search_targets"]:
+        del args["search_targets"]
+    return args
+
+
+def tries_of(item: dict[str, Any], scope: dict[str, str]) -> list[dict[str, Any]]:
+    """What Measure sends for one item: [{"run", "calls": [arguments]}], one
+    entry per stored try; one try of one call for an item with its own
+    `searchTargets`; none for an item with neither."""
+    if item.get("tries"):
+        return [{"run": t.get("run") or "", "calls": [call_request(c, item, scope) for c in t.get("calls") or []]}
+                for t in item["tries"]]
+    if item.get("searchTargets"):
+        return [{"run": SET_TRY, "calls": [request_for(item, scope)]}]
+    return []
+
+
+def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None,
+               sample: int | None = None) -> dict[str, Any]:
+    """The `tool_call` ledger event for one replayed request, shaped as an answer run writes it.
+    `sample` is the try it belongs to (1 is the first), so a question's tries stay apart."""
     ranked = None
     if error is None:
         ids = entity_ids(payload or {})
@@ -72,7 +112,7 @@ def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None) 
         extra["givens"] = args["givens"]
     if isinstance(payload, dict) and isinstance(payload.get("returned"), int) and isinstance(payload.get("total_available"), int):
         extra["paging"] = {"returned": payload["returned"], "total_available": payload["total_available"]}
-    return ledger.event("tool_call", qid=qid, sample=None, phase=PHASE, tool="get_context",
+    return ledger.event("tool_call", qid=qid, sample=sample, phase=PHASE, tool="get_context",
                         targets=search_terms(args), target_shapes=target_shapes(args),
                         search_targets=search_targets(args),
                         scopes=args.get("scopes") or [], retrieval_mode=mode, rankedSummary=ranked,
@@ -108,23 +148,34 @@ def ask(args: dict[str, Any], send: Callable[[dict[str, Any]], Any]) -> tuple[An
 
 
 def key_fields_in(item: dict[str, Any]) -> list[str]:
-    """Every field of an item, or of one of its targets, that is not a
-    workload field: a golden that leaked in. Empty for a proper item."""
+    """Every field of an item, of one of its targets or of one of its tries'
+    calls, that is not a workload field: a golden that leaked in. Empty for a
+    proper item."""
     out = [k for k in item if k not in values.ITEM_FIELDS and k != "searchTargets"]
     out += [f"context.{k}" for k in (item.get("context") or {}) if k not in values.CONTEXT_FIELDS]
     for i, t in enumerate(item.get("searchTargets") or [], 1):
         out += [f"searchTargets[{i}].{k}" for k in t if k not in values.TARGET_FIELDS]
+    for n, t in enumerate(item.get("tries") or [], 1):
+        out += [f"tries[{n}].{k}" for k in t if k not in ("run", "calls")]
+        for i, c in enumerate(t.get("calls") or [], 1):
+            out += [f"tries[{n}].calls[{i}].{k}" for k in c if k not in CALL_FIELDS]
+            out += [f"tries[{n}].calls[{i}].search_targets.{k}" for x in c.get("search_targets") or []
+                    for k in x if k not in values.TARGET_FIELDS]
     return out
 
 
 def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str,
             send: Callable[[dict[str, Any]], Any], progress: Callable[[int, int], None] | None = None,
             settings: dict[str, Any] | None = None) -> values.Measurement:
-    """Run every item once. An item with no search targets is recorded with
-    an error and nothing sent, so Score still sees it. Refuses an item that
-    carries a key field: the workload is built without them. The
-    Measurement's settings are the scope an item without its own is sent
-    with, and what the caller adds (`settings`, the timeout)."""
+    """Send every call of every try of every item, once. An item's `request`
+    is {"tries": [{"run", "calls": [arguments]}]} and its `event` {"tries":
+    [{"run", "calls": [tool_call events]}]}, call for call. Its `latency_s`
+    is the time of its calls together, and its `error` the first a call met.
+    An item with nothing to send is recorded with an error and nothing sent,
+    so Score still sees it. Refuses an item that carries a key field: the
+    workload is built without them. The Measurement's settings are the scope
+    a call without its own is sent with, and what the caller adds
+    (`settings`, the timeout)."""
     leaked = {it.get("qid"): key_fields_in(it) for it in items if key_fields_in(it)}
     if leaked:
         qid, fields = next(iter(leaked.items()))
@@ -136,14 +187,22 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
     started = ledger.now()
     out = []
     for n, it in enumerate(items, 1):
-        if not it.get("searchTargets"):
+        tries = tries_of(it, scope)
+        if not any(t["calls"] for t in tries):
             out.append({"qid": it["qid"], "request": None, "event": None, "latency_s": None,
                         "error": measure_rules.NO_SEARCH_TARGETS})
             continue
-        args = request_for(it, scope)
-        payload, error, latency = ask(args, send)
-        out.append({"qid": it["qid"], "request": args, "event": call_event(it["qid"], args, payload, error),
-                    "latency_s": latency, "error": error,
+        came, first_error, total = [], None, 0.0
+        for k, t in enumerate(tries, 1):
+            events = []
+            for args in t["calls"]:
+                payload, error, latency = ask(args, send)
+                events.append(call_event(it["qid"], args, payload, error, sample=k))
+                first_error = first_error or error
+                total += latency
+            came.append({"run": t["run"], "calls": events})
+        out.append({"qid": it["qid"], "request": {"tries": tries}, "event": {"tries": came},
+                    "latency_s": round(total, 3), "error": first_error,
                     # Whose searches these are (the search check's items say), for Diagnose's owner.
                     **({"searches_from": it["searchesFrom"]} if it.get("searchesFrom") else {})})
         if progress:
@@ -153,6 +212,16 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
         search_mode=subject.search_mode, started_at=started, ended_at=ledger.now(),
         finished=all(i["error"] is None or measure_rules.skipped(i) for i in out), items=out,
         settings={"scope": scope, **(settings or {})})
+
+
+def tries(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """A measured item's tries, each {"run", "calls": [the tool_call events]}; none for an item nothing was sent for."""
+    return list(((item.get("event") or {}).get("tries")) or [])
+
+
+def events_of(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every tool_call event of a measured item, try by try, in the order sent."""
+    return [e for t in tries(item) for e in t.get("calls") or []]
 
 
 def said(items: list[dict[str, Any]]) -> str:
@@ -167,13 +236,18 @@ FIRST_HITS = 3
 
 
 def item_summary(request: dict[str, Any] | None, event: dict[str, Any] | None) -> dict[str, Any]:
-    """One item as the history app shows it, stored beside it: the searches it
-    sent ("dimension: origin airport; measure: flights"), how many, and the
-    first FIRST_HITS fields that came back, in rank order. A source card is not
+    """One item as the history app shows it, stored beside it: the searches
+    its first try's first ranked call sent ("dimension: origin airport;
+    measure: flights"), how many calls its tries sent in all, and the first
+    FIRST_HITS fields that call got back, in rank order. A source card is not
     a field, so it is left out. None for what the item does not hold."""
-    targets = [t for t in ((request or {}).get("search_targets") or []) if isinstance(t, dict)]
-    sent = [f"{t.get('target_type') or '?'}" + (f": {t['search_text']}" if t.get("search_text") is not None else "")
+    sent = [c for t in ((request or {}).get("tries") or [])[:1] for c in t.get("calls") or []]
+    came = [c for t in ((event or {}).get("tries") or [])[:1] for c in t.get("calls") or []]
+    at = next((i for i, c in enumerate(sent) if any(x.get("search_text") for x in c.get("search_targets") or [])), None)
+    targets = [t for t in ((sent[at] if at is not None else {}).get("search_targets") or []) if isinstance(t, dict)]
+    said = [f"{t.get('target_type') or '?'}" + (f": {t['search_text']}" if t.get("search_text") is not None else "")
             for t in targets]
-    ids = ((event or {}).get("rankedSummary") or {}).get("entityIds") or []
+    ids = ((came[at] if at is not None and at < len(came) else {}).get("rankedSummary") or {}).get("entityIds") or []
     hits = [str(i) for i in ids if i is not None and not str(i).startswith("source:")][:FIRST_HITS]
-    return {"searches": "; ".join(sent) or None, "searches_sent": len(sent), "first_hits": ", ".join(hits) or None}
+    calls = sum(len(t.get("calls") or []) for t in (request or {}).get("tries") or [])
+    return {"searches": "; ".join(said) or None, "searches_sent": calls, "first_hits": ", ".join(hits) or None}

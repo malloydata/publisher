@@ -1359,7 +1359,7 @@ def routes_lint(cases: list[dict[str, Any]], set_dir: pathlib.Path,
     routes files, golden_routes.py), not a list written once on the case. A
     question with no route that reproduces its golden, and no definition the
     routes say the model lacks, has its route left unchecked and its search
-    status `no_routes` (score_rules.route_search, the one rule): that is the
+    not judged (score_rules.search_ladder, the one rule): that is the
     set's to fix before a dollar is spent, not a search miss to read
     afterwards. None when the served model's content hash is not known, so
     nothing could be looked up.
@@ -1370,8 +1370,8 @@ def routes_lint(cases: list[dict[str, Any]], set_dir: pathlib.Path,
     lines = golden_routes.routes_for(set_dir, content_sha)
     # A question with no golden yet has no value for a route to reproduce.
     scored = [c for c in cases if c.get("qid") and (c.get("golden") or ledger.is_held_out(c))]
-    without = sorted(c["qid"] for c in scored if score_rules.route_search(
-        lines.get(c["qid"]), [])["status"] == "no_routes")
+    without = sorted(c["qid"] for c in scored
+                     if not score_rules.lacks(lines.get(c["qid"])) and not score_rules.usable_routes(lines.get(c["qid"])))
     if not without:
         return without, []
     return without, [f"  ! {len(without)} of {len(scored)} question(s) have no route that reproduces "

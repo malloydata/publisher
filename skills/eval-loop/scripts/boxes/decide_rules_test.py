@@ -430,7 +430,7 @@ class OneHome(unittest.TestCase):
         self.assertEqual(f["route_checks"], score_rules.ROUTE_CHECKS)
         self.assertEqual(set(f["answer_search"]), {"complete", "short", "nothing_to_find", "not_checkable",
                                                    "stale_routes"})
-        self.assertEqual(f["answer_search"]["nothing_to_find"], score_rules.SEARCH_STATUS_WORDS["nothing_to_find"])
+        self.assertEqual(f["answer_search"]["nothing_to_find"], score_rules.SEARCH_LADDER_WORDS[score_rules.NO_ROUTE])
         self.assertEqual(f["rests_on"], golden_rules.RESTS_ON_WORDS)
 
     def test_the_app_says_the_search_rule_in_its_homes_words(self):

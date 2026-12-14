@@ -671,8 +671,8 @@ export function entitiesFound(found, needed) {
   return `${found ?? 0} of ${plural(needed, 'thing', 'things')} found`
 }
 /**
- * What search found, retrieval first: "Search found 84% of the things the answers needed (210 of 250, over 50
- * questions). It found every one for 41 questions; 37 of those were answered right." `p` is a retrieval_points row.
+ * What search did, then the split by outcome: the one sentence (searchHead), then "It found every one for 41
+ * questions; 37 of those were answered right." `p` is a retrieval_points row.
  * Null for no row.
  */
 export function searchLine(p, noun = 'question') {
@@ -681,15 +681,17 @@ export function searchLine(p, noun = 'question') {
   return [line, searchRest(p, noun)].filter(Boolean).join(' ')
 }
 const were = (k) => (k === 1 ? 'was' : 'were')
-/** The first sentence of searchLine: the share of the needed entities search found. */
-export function searchHead(p, noun = 'question') {
+/**
+ * The first sentence of searchLine: the one sentence of the search measure (searchSentence), from the measurement's
+ * own search_tries -> sentence row. With none (a record made before the measure, not converted), it says only that
+ * search was not read: it never counts fields or "things", which is another unit than questions.
+ */
+export function searchHead(p, noun = 'question', sentence = null) {
   if (!p) return null
-  const n = (k) => plural(k, noun)
+  if (sentence) return searchSentence(sentence)
   const unknown = p.not_checkable || 0
-  if (!p.checked || !p.entities_needed) return unknown ? `What search returned could be counted for no ${noun}. ${[nothingLine(p, noun), notCheckedLine(p, noun)].filter(Boolean).join(' ')}` : 'Search was not checked: no answer was scored.'
-  // A pooled count: the things each checked answer's right answer needs, added over the answers (audit N-27).
-  // It says which count it is: things over every call of an answer run, never the search check's count of questions.
-  return `Counting things, not questions: the agent’s searches and listings returned ${p.entities_found} of the ${p.entities_needed} things the answers to ${n(p.checked)} needed (${pct(p.entities_found / p.entities_needed)}).`
+  if (!p.checked) return unknown ? `What search returned could be counted for no ${noun}. ${[nothingLine(p, noun), notCheckedLine(p, noun)].filter(Boolean).join(' ')}` : 'Search was not checked: no answer was scored.'
+  return `How the agent’s calls got each of ${plural(p.checked, noun)} its fields is under the toggle.`
 }
 /** Each group of questions in words, in the order a person reads them. */
 export const SPLIT_LEAD = { dev: 'Working questions', holdout: 'Holdout questions', test: 'Test questions' }
@@ -3076,27 +3078,57 @@ const searchRules = () => {
   if (!RULES?.search) throw new Error('rules.json has no search rules: call setRules first')
   return RULES.search
 }
-/** A question's status at the search check in a word or two: found, shaky, missed, not judged. */
+/** A question's status at the search check in a few words (rules.json search.statuses, the search ladder): found by the first search, needed a second search, needed a listing, never returned, no field to search for, not judged. */
 export const searchStatusLabel = (s) => searchRules().statuses[s]?.label ?? String(s ?? '')
 /** What that status means, in a sentence. */
 export const searchStatusWords = (s) => searchRules().statuses[s]?.words ?? ''
 /**
- * A status as one question shows it. Nothing to find is two different findings, told apart by `lacks` (a
- * search_items row's lacks): `data`, the data has no such thing, or `definition`, the model lacks one it could have
- * (rules.json search.statuses.nothing_to_find.kinds). A line stored before its entries said which reads as plain
- * "nothing to find", and claims neither. Every other status reads as its own words.
+ * A status as one question shows it. No field to search for is two different findings, told apart by `lacks` (a
+ * search_items row's lacks): `data`, the data has no such thing, or `definition`, the model lacks one it could have,
+ * a gap in the model (rules.json search.statuses.no_route.kinds). A line stored before its entries said which reads
+ * as plain "no field to search for", and claims neither. Every other status reads as its own words.
  */
 export function searchStatusOf(status, lacks = '') {
   const s = searchRules().statuses[status]
-  const kind = status === 'nothing_to_find' ? s?.kinds?.[lacks] : null
+  const kind = status === 'no_route' ? s?.kinds?.[lacks] : null
   return { label: kind?.label ?? s?.label ?? String(status ?? ''), words: kind?.words ?? s?.words ?? '' }
 }
-/** Whether a status counts as found. */
+/** Whether a status counts as found: the first search of every stored try put everything on one source. */
 export const searchFound = (s) => searchRules().found.includes(s)
+/** A status's tone on a page: good when found by the first search, watch when a later search or a listing got it, bad when never, quiet when there was nothing to judge. */
+export const searchTone = (s) => (searchFound(s) ? 'good' : s === 'later_search' || s === 'listing' ? 'watch' : s === 'never' ? 'bad' : 'quiet')
+/** The statuses in the order a person reads them: the ladder, best first, then not judged. */
+export const searchStatusOrder = () => [...searchRules().ladder_order, 'undecided']
+/** How searches were ranked, in a word: lexical, embeddings, or mixed (rules.json search.ranked). */
+export function rankedWords(v) {
+  const said = String(v ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+  const mode = said.length > 1 ? 'mixed' : said[0] ?? ''
+  return searchRules().ranked[mode] ?? mode
+}
+/**
+ * THE ONE SENTENCE a search number is said in, in questions (rules.json search.sentence, score_rules.SEARCH_SENTENCE),
+ * from one try's counts: a search_tries -> sentence row (`questions`, `by_first_search`, `on_first_source`,
+ * `by_later_search`, `by_listing_only`, `never_returned`, `no_route`, `not_judged`, `ranked`). A search check has
+ * one per stored try, an answer run one. Never a count of fields, and never beside one.
+ */
+export function searchSentence(c) {
+  const r = searchRules()
+  const n = (k) => Number(c?.[k] ?? 0)
+  const fill = (text, vals) => Object.entries(vals).reduce((t, [k, v]) => t.replace(`{${k}}`, String(v)), text)
+  let out = fill(r.sentence.main, { first_search: n('by_first_search'), of: n('questions'), s: n('questions') === 1 ? '' : 's', rank1: n('on_first_source'),
+    later_search: n('by_later_search'), listing: n('by_listing_only'), never: n('never_returned'), no_route: n('no_route'), s_no: n('no_route') === 1 ? '' : 's', have: n('no_route') === 1 ? 'has' : 'have' })
+  if (n('not_judged')) out += fill(r.sentence.undecided, { undecided: n('not_judged') })
+  return out + fill(r.sentence.ranked, { ranked: rankedWords(c?.ranked ?? c?.ranked_by) })
+}
+/** The sentences of one check or run, a line per stored try: `rows` are search_tries -> sentence rows of it, in try order. */
+export function searchSentences(rows) {
+  const all = (Array.isArray(rows) ? rows : []).slice().sort((a, b) => Number(a.try_n) - Number(b.try_n))
+  return all.map((c) => `${all.length > 1 ? `Try ${c.try_n}: ` : ''}${searchSentence(c)}`)
+}
 /** What the bar says, from its numbers: a gain worth an answer check. It does not end the search phase. */
 export function searchBarLine() {
   const b = searchRules().bar
-  return `The gain is worth an answer check once search finds at least ${b.gain_points} points more of the working questions, and at least ${plural(b.gain_items, 'more question')}, with none it found before lost. Search edits go on while a search finding is open.`
+  return `The gain is worth an answer check once the first search finds at least ${b.gain_points} points more of the working questions, and at least ${plural(b.gain_items, 'more question')}, with none it found before lost. Search edits go on while a search finding is open.`
 }
 /** How far the loop goes at the search check, from its limits. */
 export function searchLimitLine() {
@@ -3105,20 +3137,20 @@ export function searchLimitLine() {
 }
 /** What the free check cannot see. */
 export const SEARCH_STALE = 'The searches are the ones the agent sent in its last answer run. After a rename an agent may search differently, so a change is kept for good only when an answer check keeps it.'
-/** One search check's counts (a search_checks row, or its `base_` side with prefix 'base_'). Null with no counts. */
+/** One search check's questions on each rung (a search_checks row, or its `base_` side with prefix 'base_'): a question stands on the lowest rung of its stored tries. Null with no counts. */
 export function searchCountLine(r, prefix = '') {
   const v = (k) => r?.[`${prefix}${k}`]
-  if (v('working_found') == null || v('working_items') == null) return null
+  if (v('first_search') == null) return null
   const n = (k) => Number(v(k) ?? 0)
-  // Every status is counted, so the counts add up to the questions: one with nothing to find is neither found nor missed.
-  return `The first try’s searches returned a whole route for ${v('working_found')} of ${plural(v('working_items'), 'working question')}. Over every question: ${n('ready')} found, ${n('shaky')} shaky, ${n('copy')} ${searchStatusLabel('copy')}, ${n('miss')} missed, ${n('nothing_to_find')} ${searchStatusLabel('nothing_to_find')}, ${n('undecided')} not judged.`
+  // Every status is counted, so the counts add up to the questions.
+  return `Every question, by the lowest rung any of its stored tries reached: ${searchStatusOrder().map((k) => `${n(k)} ${searchStatusLabel(k)}`).join(', ')}.`
 }
 /** What a search check counts, said wherever its count of questions is shown. */
-export const SEARCH_CHECK_COUNTS = 'A search check counts questions. Each question’s first try sent searches. The check sends them again, as one request, and asks one thing: did every field of one of the right answer’s routes come back, on that route’s own source?'
+export const SEARCH_CHECK_COUNTS = 'A search check counts questions. Each stored try made calls: searches, and sometimes a listing of a source’s fields. The check sends each call again, as it was sent, under its own scope, and asks one thing of each try: which call put every field of one right way to answer on one source? The first search, a later search, a listing, or none.'
 /** A search status is no limit on right answers, said beside every count of questions search found. */
-export const SEARCH_NOT_A_LIMIT = 'It is not a limit on right answers. An agent can still answer a question search missed: it lists a source’s fields, reads the package’s guide, or builds the logic from fields it has.'
-/** What an answer run's own search count is, said wherever it is shown: never the search check's count. */
-export const ANSWER_SEARCH_COUNTS = 'This counts fields, not questions: of the fields the right answers use, how many came back in any call the agent made during the answer run, a search or a listing of a source’s fields, on any source. A search check counts something else (whole questions, from the first try’s searches alone, on the route’s own source), so the two numbers are never compared.'
+export const SEARCH_NOT_A_LIMIT = 'It says how much work search saved the agent. It is not a limit on right answers: an agent can still answer a question its first search fell short on, by searching again or listing a source’s fields. A listing is the sign of a search failure worth fixing, because listing does not scale to a large package.'
+/** What an answer run's own search sentence is, said wherever it is shown: the same measure as the search check's. */
+export const ANSWER_SEARCH_COUNTS = 'This is the same measure the search check reads, in questions: how each answer’s own calls got it every field of one right way to answer, on one source. The search check sends those calls again on a changed model, so its sentence says what an answer run on that model would read if the agent searched the same way.'
 /**
  * The headline of "Questions search found", from search_checks rows, oldest first: { title, lines }. It compares like
  * with like: the first and latest check the search rule compares (is_first_compared, is_latest_compared: a base, or a
@@ -3126,19 +3158,29 @@ export const ANSWER_SEARCH_COUNTS = 'This counts fields, not questions: of the f
  * decides nothing, so it is never "the latest": when it is the newest check of the model in use, a line says what it
  * found and why it is not compared. `name(candidate_id)` gives a change's short name. Null for no rows.
  */
-export function searchHeadline(rows, name = () => 'a change') {
+export function searchHeadline(rows, name = () => 'a change', sentences = []) {
   const all = Array.isArray(rows) ? rows : []
   if (!all.length) return null
   const first = all.find((r) => isTrueish(r.is_first_compared)) || null
   const latest = all.find((r) => isTrueish(r.is_latest_compared)) || null
   const now = all.filter((r) => isTrueish(r.is_current)).at(-1) || null
   const one = latest || first || now || all.at(-1)
-  const title = first && latest && first !== latest
-    ? `The first try’s searches returned a whole route for ${first.working_found} of ${plural(first.working_items, 'working question')} at the first search check, and for ${latest.working_found} at the latest.`
-    : `The first try’s searches returned a whole route for ${one.working_found} of ${plural(one.working_items, 'working question')} at the search check.`
-  const lines = [`${SEARCH_CHECK_COUNTS} ${SEARCH_NOT_A_LIMIT}`]
-  if (first && latest && first !== latest) lines.push(`The two checks were made the same way: ${isTrueish(first.is_base) ? 'the model before any change of its run' : name(first.candidate_id)}, then ${isTrueish(latest.is_base) ? 'the base of a later run' : `${name(latest.candidate_id)}, the newest change kept at the search check`}.`)
-  if (now && now !== one && now.state === 'before_answers') lines.push(`A later check, made before the answer run of ${name(now.candidate_id)}, found ${now.working_found} of ${now.working_items}. It decides nothing and is not compared with the others: the routes of the questions that change aimed at were written again for it.`)
+  // The one sentence, per stored try of a check (search_tries -> sentence rows, by the check's run).
+  const of = (r) => searchSentences((Array.isArray(sentences) ? sentences : []).filter((x) => x.check_run === r?.run_id))
+  const lower = (x) => `${x.charAt(0).toLowerCase()}${x.slice(1)}`
+  const two = first && latest && first !== latest
+  const said = of(one)
+  const title = said.length ? `At the ${two ? 'latest ' : ''}search check, ${lower(said[0].replace(/^Try 1: /, 'on the first stored try: '))}` : 'The search check read no try.'
+  const lines = [...said.slice(1).map((x) => `At the same check, ${lower(x)}`)]
+  if (two) {
+    // Two numbers ranked differently are never compared: a page shows them apart, and says so.
+    const same = rankedWords(first.ranked_by) === rankedWords(latest.ranked_by)
+    lines.push(...of(first).map((x) => `At the first search check, ${lower(x)}`))
+    lines.push(same ? `The two checks were made the same way: ${isTrueish(first.is_base) ? 'the model before any change of its run' : name(first.candidate_id)}, then ${isTrueish(latest.is_base) ? 'the base of a later run' : `${name(latest.candidate_id)}, the newest change kept at the search check`}.`
+      : `The two checks ranked their searches differently (${rankedWords(first.ranked_by)}, then ${rankedWords(latest.ranked_by)}), so their numbers are not compared.`)
+  }
+  lines.push(`${SEARCH_CHECK_COUNTS} ${SEARCH_NOT_A_LIMIT}`)
+  if (now && now !== one && now.state === 'before_answers') lines.push(...of(now).map((x) => `A later check, made before the answer run of ${name(now.candidate_id)}: ${x} It decides nothing and is not compared with the others: the routes of the questions that change aimed at were written again for it.`))
   return { title, lines, first, latest: one, now }
 }
 /** Why a search check that a later one replaced is listed: a base measured again, or a change checked again after an edit. Null for one that stands. */
@@ -3158,9 +3200,9 @@ export const answersRightWords = (v) => ({ every: 'Right on every try', some: fr
 export function searchSplit(rows) {
   const n = (r, k) => Number(r?.[k] ?? 0)
   // Nothing to find is two rows when both kinds occur: the model lacks a definition, and the data has no such thing.
-  const key = (r) => `${r.status}${r.status === 'nothing_to_find' && r.lacks ? `:${r.lacks}` : ''}`
+  const key = (r) => `${r.status}${r.status === 'no_route' && r.lacks ? `:${r.lacks}` : ''}`
   const by = new Map((Array.isArray(rows) ? rows : []).map((r) => [key(r), r]))
-  const out = ['ready', 'shaky', 'copy', 'miss', 'nothing_to_find:definition', 'nothing_to_find:data', 'nothing_to_find', 'undecided'].filter((s) => by.has(s)).map((s) => ({ status: by.get(s).status,
+  const out = ['first_search', 'later_search', 'listing', 'never', 'no_route:definition', 'no_route:data', 'no_route', 'undecided'].filter((s) => by.has(s)).map((s) => ({ status: by.get(s).status,
     label: searchStatusOf(by.get(s).status, by.get(s).lacks).label,
     questions: n(by.get(s), 'questions'), answered: n(by.get(s), 'answered'), every: n(by.get(s), 'right_every'), some: n(by.get(s), 'right_some'), none: n(by.get(s), 'right_none') }))
   return { rows: out, answered: out.reduce((a, r) => a + r.answered, 0), questions: out.reduce((a, r) => a + r.questions, 0) }
@@ -3247,13 +3289,13 @@ export function searchMarks(rows) {
 /** The Quality page's Search card: the latest check of the model in use, and the answer checks saved. */
 export function searchCard(latest, avoided) {
   if (!latest) return { numbers: [], say: NO_SEARCH_CHECK }
-  return { numbers: [['Whole route found', `${latest.working_found} of ${latest.working_items}`], ['Answer checks saved', String(avoided ?? 0)]],
+  return { numbers: [['Found by the first search, every try', `${latest.working_found} of ${latest.working_items}`], ['Answer checks saved', String(avoided ?? 0)]],
     say: 'Each question at the latest search check: the searches sent, what came back first, and why the ones not found were missed.' }
 }
 /** Whether a change kept at search brought the loop to its bar (a search_checks row), in a sentence. */
 export function searchBarState(r) {
   if (r?.loop_base_found == null) return null
-  const now = `Search now finds ${r.working_found} of ${r.working_items} working questions, against ${r.loop_base_found} of ${r.loop_base_items} at the base`
+  const now = `The first search now finds ${r.working_found} of ${r.working_items} working questions on every stored try, against ${r.loop_base_found} of ${r.loop_base_items} at the base`
   if (isTrueish(r.bar_reached)) return `${now}, with none lost. That ${r.state === 'answer_checked' ? 'reached the bar: the gain was worth an answer check' : 'reaches the bar: the gain is worth an answer check. Search edits go on while a search finding is open'}.`
   return `${now}${Number(r.loop_lost) ? `, with ${plural(Number(r.loop_lost), 'question')} lost` : ''}. That has not reached the bar yet. ${searchBarLine()}`
 }
