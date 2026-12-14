@@ -4509,12 +4509,16 @@ export class Environment {
          Boolean(stored?.contract) && decodesAsContract(stored!.contract!);
       // So is a recorded location that cannot be read now (decided item 26):
       // the version compiles live, unchecked, until this load captures it.
-      const locationReadable = stored?.contractLocation
-         ? await this.readContractLocationFor(stored.contractLocation).then(
-              () => true,
-              () => false,
-           )
-         : false;
+      // Only a location recorded for this content: one left by other
+      // content (a version deleted and published again under its id) is
+      // not this version's, as a load reads it (`versionContractFor`).
+      const locationReadable =
+         stored?.contractLocation && stored.contentHash === version.contentHash
+            ? await this.readContractLocationFor(stored.contractLocation).then(
+                 () => true,
+                 () => false,
+              )
+            : false;
       // A standalone version that captured its own contract, with no
       // location named or one that cannot be read now: the capture load
       // answers the contract it stored, as a host's capture answers its own,

@@ -1270,6 +1270,26 @@ describe("a version's input contract, behind a host", () => {
       expect(message).toContain("restarts or evicts it");
    });
 
+   it("captures for a host's version whose recorded location was left by other content, never answering 'already has a contract'", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      await repo.markVersionHostOwned(ENV_ID, PKG, "1.0.0");
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const env = await newEnvironment();
+      const hosted = path.join(envPath, "hosted-other-content.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      await env.recordVersionContractLocation(PKG, row, hosted);
+      // The location was recorded for other content: published again
+      // under the same id since.
+      await db.run(
+         `UPDATE version_contracts SET content_hash = 'other-content'
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [ENV_ID, PKG, "1.0.0"],
+      );
+      const answer = await env.captureVersionContract(PKG, row);
+      expect(answer.contract?.contractsMalloy).toContain("answer :: number");
+   });
+
    it("captures once for a copy loaded from a recorded location that then cannot be read, with no stored capture", async () => {
       const first = await publish(await newEnvironment(), source("1.0.0"));
       const hosted = path.join(envPath, "hosted-resident.json");

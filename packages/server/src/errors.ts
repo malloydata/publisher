@@ -1041,8 +1041,8 @@ export class BuildInstructionsInvalidError extends BadRequestError {
  * A `contractLocation` that holds no contract, or one that cannot be read
  * (docs/inputs.md, §2): nothing is at it, it is a directory or other
  * non-file, it is over the size limit, or what is there is not a contract.
- * 400 with `reason: CONTRACT_UNREADABLE`; the message says which. A malformed location, or one outside the allowed
- * roots, is a plain 400.
+ * 400 with `reason: CONTRACT_UNREADABLE`; the message says which. A
+ * malformed location, or one outside the allowed roots, is a plain 400.
  */
 export class ContractLocationUnreadableError extends BadRequestError {
    override get kind(): "contract_unreadable" {
