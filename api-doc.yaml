@@ -2426,7 +2426,9 @@ paths:
           records; tables another version's run still references are kept, and so are an
           orchestrated run's, whose names and lifetime the caller that assigned them owns. Each
           table is tried once: one that cannot be dropped is left, and its run record goes all
-          the same. Its
+          the same. The exception is a table a loaded copy of a package is bound to: it is kept,
+          and its run record stays, naming only it, so the reclaim is tried again (after a later
+          auto-run of the package commits, and at startup) and drops it once nothing binds it. Its
           files stay on disk, so it can be unarchived. To remove them, delete the version with
           `DELETE .../versions/{versionId}`.
         - `archived: false` puts it back in service. It loads again on its next read, and serves live
@@ -2494,7 +2496,8 @@ paths:
         no package is left with no version; while a publish of another version of the package is
         running, the package is left to that publish.
 
-        Each table is tried once: one that could not be dropped is left. Tables another run of the
+        Each table is tried once: one that could not be dropped is left. A table a loaded copy is
+        bound to is kept and tried again, as an archive keeps it. Tables another run of the
         package still references are kept, as is an orchestrated run (its tables, and a build of it
         still running), which the caller that instructed it owns.
 
