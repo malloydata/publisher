@@ -1194,9 +1194,14 @@ describe("a host-owned version whose manifest fetch fails at load", () => {
          expect(reloaded.getOperationalFields().boundManifestDigest).toBe(
             digest,
          );
-         // Then the manifest at the location, by the background retry.
+         // Then the manifest at the location, by the background retry. The
+         // tables are swapped a moment before the bind records its digest,
+         // so wait for both.
          const deadline = Date.now() + 15_000;
-         while (tableOf(reloaded, id) !== '"summary_local"') {
+         while (
+            tableOf(reloaded, id) !== '"summary_local"' ||
+            reloaded.getOperationalFields().boundManifestDigest === digest
+         ) {
             if (Date.now() > deadline) throw new Error("never fetched again");
             await new Promise((resolve) => setTimeout(resolve, 50));
          }
