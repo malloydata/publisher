@@ -228,6 +228,21 @@ describe("the introspectors are dispatched by type", () => {
    });
 
    it("refuses BigQuery before its client is made", async () => {
+      // The refusal is for a connection with no key AND no ambient
+      // credentials: with GOOGLE_APPLICATION_CREDENTIALS set (as a run of the
+      // live BigQuery specs sets it), the client is made and lists real schemas.
+      const ambient = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      try {
+         await expectBigQueryRefusal();
+      } finally {
+         if (ambient !== undefined) {
+            process.env.GOOGLE_APPLICATION_CREDENTIALS = ambient;
+         }
+      }
+   });
+
+   async function expectBigQueryRefusal(): Promise<void> {
       expect(
          await listing(
             (conn) =>
@@ -242,7 +257,7 @@ describe("the introspectors are dispatched by type", () => {
          name: "Error",
          sql: [],
       });
-   });
+   }
 
    it("refuses an invalid Trino catalog before any statement", async () => {
       expect(
