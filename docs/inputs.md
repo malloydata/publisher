@@ -466,9 +466,8 @@ no stored table satisfies. The freshness keys follow the annotation pass
   `mode: refused`, first about two minutes after the refusal, then backing off, doubling each time
   it is still refused, to every 30 minutes, each delay spread by a fifth either way; an environment
   runs at most two at once. The intervals are fixed, not settings. Each re-check takes the
-  version's lock, and loads its new copy beside the one served only while the memory governor
-  reports RSS below its low-water mark; one with no room is skipped and tried again later. When the table is back, the version heals with no host
-  action. The timer stops when the version heals or unloads; a version not loaded is re-checked
+  version's lock and is admitted by the memory governor like any load. When the table is back, the
+  version heals with no host action. The timer stops when the version heals or unloads; a version not loaded is re-checked
   by its next load.
 - **On a periodic sweep,** behind a host: the host runs it over degraded versions, and over every
   version with a gate for `mode: gates`, with caps per connection. Standalone, the timer above
@@ -486,7 +485,9 @@ no stored table satisfies. The freshness keys follow the annotation pass
 re-check loads the version again against its contract: held inputs compile from the contract, not
 the warehouse, and every input is read fresh for the check. Since 0.25.1 the new copy loads beside
 the one served, which serves on until the new copy takes its place; a re-check whose load fails or
-times out leaves the version served as it was. A check that reads without
+times out leaves the version served as it was. Under a memory governor that needs RSS below the
+low-water mark; above it, the re-check takes the copy out of service and reloads it in place, as in
+0.25.0, and a version whose reload fails loads on its next request. A check that reads without
 recompiling is a later follow-up. `mode: gates` is not supported yet: it answers 400 (decided
 2026-12-12). A crontab
 that re-checks refused handles every 15 minutes:

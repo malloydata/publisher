@@ -3035,24 +3035,14 @@ export class Environment {
    }
 
    /**
-    * 503 unless there is room for a second copy of a version beside the one
+    * Whether there is room for a second copy of a version beside the one
     * served (a re-check loads one, and both are held until it swaps): under
     * a memory governor, only while RSS is below the low-water mark, so the
-    * load never pushes the server into back-pressure, and nothing is
-    * unloaded to make room. A timed re-check refused this way tries again
-    * later.
+    * load never pushes the server into back-pressure.
     */
-   private assertRoomForSecondCopy(packageName: string): void {
+   private hasRoomForSecondCopy(): boolean {
       const status = this.memoryGovernor?.getStatus();
-      if (!status || status.rssBytes < status.lowWaterBytes) return;
-      const reason = "load a second copy of a version to re-check its inputs";
-      getPackageAdmissionRejectionsCounter().add(1, {
-         environment: this.environmentName,
-         reason,
-      });
-      throw new PackageAdmissionRefusedError(
-         `Publisher has no memory headroom to ${reason} (package "${packageName}", environment "${this.environmentName}"); the copy served keeps serving. Retry after the server's memory usage drops below the low-water mark (PUBLISHER_MEMORY_LOW_WATER_FRACTION of PUBLISHER_MEMORY_MAX_BYTES).`,
-      );
+      return !status || status.rssBytes < status.lowWaterBytes;
    }
 
    /**
@@ -3998,8 +3988,22 @@ export class Environment {
                   "re-check a version's inputs",
                   false,
                );
-               this.assertRoomForSecondCopy(packageName);
                this.recheckPrevious.set(key, resident.getInputVerdicts());
+            }
+            // No room for a second copy (RSS between the governor's low- and
+            // high-water marks): the copy served is taken out of service
+            // first, as before 0.25.1, and the version loads on its next
+            // request if this load fails. A build of the version may still
+            // be running on it: its connections are released once the build
+            // settles.
+            const beside =
+               resident !== undefined && this.hasRoomForSecondCopy();
+            if (resident && !beside) {
+               logger.info(
+                  "No memory headroom for a second copy: a re-check reloads the version in place",
+                  { packageName, versionId, trigger },
+               );
+               this.takeOutOfService(packageName, versionId);
             }
             if (trigger === "query") this.recheckByQuery.add(key);
             try {
@@ -4008,7 +4012,7 @@ export class Environment {
                // out. A build of the version may still be running on the
                // copy replaced: its connections are released once the build
                // settles.
-               if (resident) {
+               if (beside) {
                   return await versions.reloadBeside(
                      packageName,
                      versionId,

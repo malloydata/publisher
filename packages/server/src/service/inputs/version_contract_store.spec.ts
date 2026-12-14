@@ -1682,29 +1682,29 @@ describe("what a version's binding check reports", () => {
       expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(before);
    });
 
-   it("skips a re-check with no room for a second copy, and unloads nothing", async () => {
+   it("heals a version on a route re-check with RSS between the low- and high-water marks, reloading in place", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
+      const data = path.join(envPath, PKG, "1.0.0", "data", "t.csv");
+      const held = `${data}.gone`;
+      fs.renameSync(data, held);
       const env = await newEnvironment();
-      const before = await version(env, "1.0.0");
-      // Below back-pressure, above the low-water mark: no headroom for the
-      // copy a re-check loads beside the one served.
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(1);
+      fs.renameSync(held, data);
+      // Below back-pressure, above the low-water mark: no room for a second
+      // copy, so the copy served is reloaded in place.
       env.setMemoryGovernor({
          isBackpressured: () => false,
-         getStatus: () => ({ rssBytes: 90, lowWaterBytes: 80 }),
+         getStatus: () => ({ rssBytes: 75, lowWaterBytes: 70 }),
       } as unknown as Parameters<Environment["setMemoryGovernor"]>[0]);
-      const load = spyOn(
-         env.getVersionService()! as unknown as {
-            loadFromRegistry(p: string, v: string): Promise<Package>;
-         },
-         "loadFromRegistry",
-      );
-      const refused = await env
-         .recheckVersion(PKG, "1.0.0", "timer")
-         .catch((e: unknown) => e);
-      env.setMemoryGovernor(null);
-      expect(refused).toBeInstanceOf(PackageAdmissionRefusedError);
-      expect(load).not.toHaveBeenCalled();
-      expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(before);
+      const beside = spyOn(env.getVersionService()!, "reloadBeside");
+      try {
+         const healed = await env.recheckVersion(PKG, "1.0.0", "route");
+         expect(healed.refusedInputCount()).toBe(0);
+         expect(beside).not.toHaveBeenCalled();
+         expect(env.getVersionService()!.cache.peek(PKG, "1.0.0")).toBe(healed);
+      } finally {
+         env.setMemoryGovernor(null);
+      }
    }, 60_000);
 
    it("never puts a re-check's copy back after a memory unload overtook it", async () => {
