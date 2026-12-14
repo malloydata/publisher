@@ -838,7 +838,7 @@ are pending the annotation pass on freshness and schedules ([freshness](freshnes
 binding record: the relation it resolved to, the provider's kind and scope, the reason and the step
 that resolved it, the contract and its origin, the verdict and its findings, `dataAsOf` and
 `dataVersion`. The `extracts[]` status rows are this row filtered by provider kind. Ingest proposes
-generations ([ingest](ingest-design.md)), with a `runner` on the extract status row; that is a proposal, not
+generations (the dlt syncs design), with a `kind` on the extract status row; that is a proposal, not
 today's behaviour. The Console, an agent and lineage read it to answer "where does this source's data
 come from?".
 
