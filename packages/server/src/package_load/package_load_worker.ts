@@ -211,6 +211,7 @@ import {
    LATE,
    thrownCheckProblems,
    unreadForNow,
+   confirmMissing,
 } from "./check_reads";
 // Not the barrel, which would load package_materialization and with it
 // db-duckdb, which a worker thread must never open
@@ -2239,12 +2240,23 @@ async function readLiveInputs(
       )) as unknown as ProxyConnection;
    /** The tables to read, by connection: input key -> compiled bound path. */
    const tables = new Map<string, Map<string, string>>();
+   /** What each input key read, so a table read as missing is read again. */
+   const targets = new Map<
+      string,
+      | { kind: "sql"; connectionName: string; selectStr: string }
+      | { kind: "table"; connectionName: string; path: string }
+   >();
    for (const input of contract.inputs) {
       const key = readKey(input.connectionName, input.kind, input.handle);
       const read = jobInputs.reads.inputs.get(key);
       if (!read || read.kind !== input.kind) continue;
       if (read.kind === "sql") {
          if (read.selectStr === undefined) continue;
+         targets.set(key, {
+            kind: "sql",
+            connectionName: read.connectionName,
+            selectStr: read.selectStr,
+         });
          const seen = jobInputs.live.get(
             inputKey(read.connectionName, read.selectStr),
          );
@@ -2297,6 +2309,11 @@ async function readLiveInputs(
       // holds it to its own state (EXTRACT_REFUSED, awaiting build), not
       // this check.
       if (jobInputs.isAnsweredElsewhere(read.connectionName, path)) continue;
+      targets.set(key, {
+         kind: "table",
+         connectionName: read.connectionName,
+         path,
+      });
       const byPath = tables.get(read.connectionName) ?? new Map();
       byPath.set(key, path);
       tables.set(read.connectionName, byPath);
@@ -2349,6 +2366,45 @@ async function readLiveInputs(
       }
    }
    for (const [key, relation] of live) live.set(key, unreadForNow(relation));
+   // A table read as missing is refused only if a second read, a few seconds
+   // later, still finds it missing: a deploy's create-or-replace is not a
+   // drop (docs/inputs.md, §4).
+   await confirmMissing(
+      live,
+      async (keys) => {
+         const again = new Map<string, LiveRelation>();
+         for (const key of keys) {
+            const target = targets.get(key);
+            if (!target) continue;
+            try {
+               const proxy = await proxyOf(target.connectionName);
+               if (target.kind === "sql") {
+                  const answer = await proxy.fetchLiveSql({
+                     connection: target.connectionName,
+                     selectStr: target.selectStr,
+                  } as SQLSourceRequest);
+                  again.set(
+                     key,
+                     answer.structDef
+                        ? { schema: answer.structDef }
+                        : { error: answer.error ?? "no schema" },
+                  );
+                  continue;
+               }
+               const k = `${target.connectionName}:${target.path}`;
+               const read = await proxy.fetchLiveTables({ [k]: target.path });
+               again.set(key, {
+                  ...(read.schemas[k] ? { schema: read.schemas[k] } : {}),
+                  ...(read.errors[k] ? { error: read.errors[k] } : {}),
+               });
+            } catch (error) {
+               again.set(key, { error: errMessage(error) });
+            }
+         }
+         return again;
+      },
+      softDeadline,
+   );
    // Native types, read fresh: a failed read is unknown, never the last one.
    const reads = [...tables].flatMap(([connectionName, byKey]) =>
       [...byKey].map(([key, path]) => ({ key, connectionName, table: path })),

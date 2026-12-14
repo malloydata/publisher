@@ -13,8 +13,10 @@ import {
 import {
    applyNativeReadings,
    beforeDeadline,
+   confirmMissing,
    declaredFindings,
    LATE,
+   MISSING_CONFIRM_DELAY_MS,
    thrownCheckProblems,
    unreadForNow,
 } from "./check_reads";
@@ -264,5 +266,91 @@ describe("a declared check file's compile that throws", () => {
             ],
          }),
       ).toEqual([{ code: "user-type-field-missing", message: "m", line: 3 }]);
+   });
+});
+
+describe("a table read as missing is confirmed by a second read", () => {
+   const MISSING = 'relation "public.t" does not exist';
+   const far = () => performance.now() + 60_000;
+
+   it("waits, reads it again, and refuses only when it is still missing", async () => {
+      const live = new Map<string, LiveRelation>([
+         ["gone", { error: MISSING }],
+         ["swapped", { error: MISSING }],
+         ["flaky", { error: MISSING }],
+         ["fine", { schema: { fields: [] } }],
+      ]);
+      const asked: string[][] = [];
+      const started = performance.now();
+      let readAt = 0;
+      await confirmMissing(
+         live,
+         async (keys) => {
+            readAt = performance.now();
+            asked.push([...keys].sort());
+            return new Map<string, LiveRelation>([
+               ["gone", { error: MISSING }],
+               // A dbt create-or-replace: back by the second read.
+               ["swapped", { schema: { fields: [{ name: "id" }] } }],
+               ["flaky", { error: "getaddrinfo ENOTFOUND db.example.com" }],
+            ]);
+         },
+         far(),
+         50,
+      );
+      expect(asked).toEqual([["flaky", "gone", "swapped"]]);
+      expect(readAt - started).toBeGreaterThanOrEqual(45);
+      expect(affirmativeUnreadCode(live.get("gone")?.error)).toBe(
+         "load-table-missing",
+      );
+      expect(live.get("gone")?.incomplete).toBeUndefined();
+      expect(live.get("swapped")).toEqual({
+         schema: { fields: [{ name: "id" }] },
+      });
+      expect(live.get("flaky")).toEqual({
+         incomplete: ["structure"],
+         error: MISSING,
+      });
+      expect(live.get("fine")).toEqual({ schema: { fields: [] } });
+   });
+
+   it("reads nothing again when nothing read as missing", async () => {
+      let reads = 0;
+      await confirmMissing(
+         new Map<string, LiveRelation>([
+            ["t", { error: "permission denied for table t" }],
+         ]),
+         async () => {
+            reads++;
+            return new Map();
+         },
+         far(),
+         50,
+      );
+      expect(reads).toBe(0);
+   });
+
+   it("is incomplete, never refused, when the load's deadline leaves no time to confirm", async () => {
+      const live = new Map<string, LiveRelation>([["t", { error: MISSING }]]);
+      let reads = 0;
+      await confirmMissing(
+         live,
+         async () => {
+            reads++;
+            return new Map();
+         },
+         performance.now() + 10,
+         50,
+      );
+      expect(reads).toBe(0);
+      expect(live.get("t")).toEqual({
+         incomplete: ["structure"],
+         error: MISSING,
+      });
+   });
+
+   it("waits a few seconds by default, not a setting", () => {
+      expect(MISSING_CONFIRM_DELAY_MS).toBeGreaterThanOrEqual(1_000);
+      expect(MISSING_CONFIRM_DELAY_MS).toBeLessThanOrEqual(10_000);
    });
 });

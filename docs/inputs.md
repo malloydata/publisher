@@ -486,10 +486,13 @@ it compiles live and unchecked, as on a release before contracts. An extract's t
 same connection answers at its address, is held by the extract binder instead (`SOURCE_REFUSED`, with
 `detail.legacyReason` `EXTRACT_REFUSED` or `EXTRACT_AWAITING_BUILD`), and its readers' schema is kept in the contract for isolation (F-58).
 
-**A missing table is refused at once, for now.** Whether a `load-table-missing` waits for a short
-confirmation delay, a second check before the refusal, so that a table dropped and recreated by a
-deploy is not refused in between, is open ([§9](#9-decided-and-open), Decision 1). The collation
-rule below takes no delay either way.
+**A missing table is confirmed before it is refused** (0.25.1). A table whose read says it is not
+there is read again a few seconds later, on every load and re-check alike, and refused
+(`load-table-missing`) only if that second read still finds it missing. A table a deploy drops and
+recreates (a dbt create-or-replace) is back by then and is checked as read the second time; any
+other answer, or a load with too little time left before its deadline for the wait, leaves the
+input `load-check-incomplete`, keeping its verdict. The wait is fixed, not a setting, and only a
+load that reads a missing table waits. The collation rule below takes no delay.
 
 **The collation rule.** A column a gate compares must have a deterministic collation, or the gate
 could fail open. A column without one refuses that source at once, `load-gate-collation-unsafe`,
@@ -968,11 +971,10 @@ Decided:
 
 Open:
 
-1. **Decision 1 (open, for the maintainers): a confirmation delay before a missing table is
-   refused.** Options: (a) refuse `load-table-missing` at once, as this page says today; (b) wait a
-   short, configurable delay and check again before refusing, so a table a deploy drops and
-   recreates is not refused in between; (c) delay only on a re-check or a sweep, never on a
-   publish. The collation rule takes no delay under any option.
+1. **Decision 1 (decided for 0.25.1): a confirmation delay before a missing table is refused.**
+   Every load and re-check reads a missing table again after a fixed delay of a few seconds, not a
+   setting, and refuses only if it is still missing ([§4](#4-the-binding-check)). The collation
+   rule takes no delay.
 
 Decision 2, re-pointing a handle through the schema answer, was probed and confirmed; it is decided
 item 22.

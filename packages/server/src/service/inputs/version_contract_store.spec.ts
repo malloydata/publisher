@@ -30,6 +30,7 @@ import * as locations from "./contract_location";
 import { parsePackageName, VersionRef } from "../identity";
 import { withSettings } from "../../test_helpers/settings_env";
 import { Package as PackageClass } from "../package";
+import { MISSING_CONFIRM_DELAY_MS } from "../../package_load/check_reads";
 import type { Package } from "../package";
 
 const ENV_ID = "env-1";
@@ -1388,6 +1389,45 @@ describe("what a version's binding check reports", () => {
          reason: "healed",
       });
       expect(env.degradedForStatus()).toEqual([]);
+   });
+
+   it("refuses a table still missing on a second read, a few seconds after the first", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      expect((await version(env, "1.0.0")).refusedInputCount()).toBe(0);
+      fs.rmSync(path.join(envPath, PKG, "1.0.0", "data", "t.csv"));
+      const started = performance.now();
+      const refused = await env.recheckVersion(PKG, "1.0.0", "route");
+      // The check waited for its confirming read before it refused.
+      expect(performance.now() - started).toBeGreaterThanOrEqual(
+         MISSING_CONFIRM_DELAY_MS,
+      );
+      expect(refused.refusedInputCount()).toBe(1);
+      expect(refused.getInputFindings().map((f) => f.code)).toContain(
+         "load-table-missing",
+      );
+   });
+
+   it("does not refuse a table that is back by the confirming read (a create-or-replace)", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      await version(env, "1.0.0");
+      const data = path.join(envPath, PKG, "1.0.0", "data", "t.csv");
+      const held = `${data}.swap`;
+      fs.renameSync(data, held);
+      // The deploy finishes inside the confirmation window.
+      const swapped = new Promise<void>((resolve) =>
+         setTimeout(() => {
+            fs.renameSync(held, data);
+            resolve();
+         }, MISSING_CONFIRM_DELAY_MS / 3),
+      );
+      const after = await env.recheckVersion(PKG, "1.0.0", "route");
+      await swapped;
+      expect(after.refusedInputCount()).toBe(0);
+      expect(after.getInputFindings().map((f) => f.code)).not.toContain(
+         "load-table-missing",
+      );
    });
 
    it("marks the findings of a re-check a query started with phase query, and a route's with load", async () => {
