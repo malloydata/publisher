@@ -2107,11 +2107,11 @@ export class VersionService<P = unknown> {
          );
       } catch (error) {
          if (produced) {
-            this.requireHost().releaseVersion(
-               packageName,
-               versionId,
-               produced.value,
-            );
+            // Never served: no longer the version's pending copy, so a
+            // binding record pushed next is checked against the copy served.
+            const host = this.requireHost();
+            host.discardUnservedCopy?.(packageName, versionId, produced.value);
+            host.releaseVersion(packageName, versionId, produced.value);
          }
          throw error;
       }

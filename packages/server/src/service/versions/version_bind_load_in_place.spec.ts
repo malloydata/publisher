@@ -69,6 +69,8 @@ function armServed(): void {
 let duringNextLoad: (() => Promise<void>) | undefined;
 /** The next manifest bind throws this. */
 let failNextBind: Error | undefined;
+/** Every copy the service said will never serve. */
+let discarded: Loaded[];
 
 function host(): VersionHost<Loaded> {
    return {
@@ -92,6 +94,9 @@ function host(): VersionHost<Loaded> {
       },
       releaseVersion: (_packageName, _versionId, loaded) => {
          loaded.released = true;
+      },
+      discardUnservedCopy: (_packageName, _versionId, loaded) => {
+         discarded.push(loaded);
       },
       bindVersionManifest: async (loaded, manifestPath) => {
          if (loaded.released) throw new Error("bound a released copy");
@@ -176,6 +181,7 @@ beforeEach(async () => {
    duringNextLoad = undefined;
    failNextLoad = false;
    failNextBind = undefined;
+   discarded = [];
    armServed();
 });
 
@@ -337,6 +343,9 @@ describe("a bind whose load runs out of time", () => {
       );
       expect(copies).toHaveLength(2);
       expect(copies[1].released).toBe(true);
+      // No longer the version's pending copy: a binding record pushed next
+      // is checked against the copy served.
+      expect(discarded).toContain(copies[1]);
    });
 
    it("answers 504 when the manifest's recompile of the copy served ran out of time", async () => {
