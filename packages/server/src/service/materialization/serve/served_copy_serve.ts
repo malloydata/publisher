@@ -1289,7 +1289,7 @@ export class ServedCopyServe {
       );
       if (zoned.leftOut.length > 0) {
          // Left out like any column no read gives exactly, with its own
-         // reason when a query reads it (`readsZonedTruncation`).
+         // reason when a query reads it (`ZONED_TRUNCATION_REASON`).
          columns = zoned.columns;
          columnsLeftOut = [...columnsLeftOut, ...zoned.leftOut];
          if (columns.length === 0) {

@@ -2715,7 +2715,7 @@ function storedRollupReads(
    modelDef: unknown,
    /**
     * The columns the rollup's build source declares, by name: the type each
-    * stored column must serve as (`boundTableTypeFindings` reads the same).
+    * stored column must serve as (`storedColumnReadPlan` reads the same).
     */
    declared: ReadonlyMap<string, string>,
 ): StoredRollupReads {

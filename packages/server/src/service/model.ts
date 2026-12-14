@@ -2774,7 +2774,7 @@ export class Model {
     *
     * Uses {@link buildDerivationBaseMap} over
     * {@link stripMalloyCommentsAndLiterals} text (as
-    * {@link requestChainProvesUngated} does): it follows `query:` hops (the
+    * {@link QueryGovernor.requestChainProvesUngated} does): it follows `query:` hops (the
     * pre-aggregate idiom `query: agg is <curated> -> {…}`, `source: blended is
     * agg extend {…}`), and stripping prevents edges forged in literals or
     * comments.

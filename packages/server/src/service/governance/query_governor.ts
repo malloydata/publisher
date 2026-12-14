@@ -236,7 +236,7 @@ export function sameGateSet(a: EnforcedGates, b: EnforcedGates): boolean {
  * Budget for a walk over a request's own derivation declarations. Exceeding it
  * fails the proof (and so denies), so it only has to exceed any real chain.
  *
- * {@link Model.requestChainProvesUngated} counts total names visited, while
+ * {@link QueryGovernor.requestChainProvesUngated} counts total names visited, while
  * {@link Model.derivesFromCurated} counts stack depth (its every-base proof
  * recurses). Both deny on exhaustion, so the divergence can only over-deny.
  * Bounding depth leaves O(edges x depth) work, which is not a DoS lever:

@@ -927,14 +927,6 @@ export class ModelServing {
    }
 
    /**
-    * Refuse a query an extract's copy would answer differently from live
-    * (extracts/extract_query_checks.ts): a refinement's `where:` on an
-    * output that is not a plain projection of its source's field
-    * (`EXTRACT_REFINEMENT_REFUSED`), and a `timezone:` query reading a
-    * stored zone-dependent truncation (`EXTRACT_TIMEZONE_REFUSED`). Read
-    * from the caller's own compile, before any gate is grafted onto it.
-    */
-   /**
     * 409 `SOURCE_REFUSED` when no binding satisfies the queried source's
     * contract (docs/inputs.md, §5, "A source is refused only when no binding
     * satisfies its contract"):
@@ -1214,6 +1206,14 @@ export class ModelServing {
       throw new SourceRefusedError(String(sourceName), refusal.finding);
    }
 
+   /**
+    * Refuse a query an extract's copy would answer differently from live
+    * (extracts/extract_query_checks.ts): a refinement's `where:` on an
+    * output that is not a plain projection of its source's field
+    * (`EXTRACT_REFINEMENT_REFUSED`), and a `timezone:` query reading a
+    * stored zone-dependent truncation (`EXTRACT_TIMEZONE_REFUSED`). Read
+    * from the caller's own compile, before any gate is grafted onto it.
+    */
    private async assertExtractReads(prepared: Prepared): Promise<void> {
       const targets = this.host.extractQueryTargets?.() ?? [];
       if (targets.length === 0) return;
@@ -2371,8 +2371,8 @@ export class ModelServing {
     * The opaque 403 for a run that failed binding its givens, when a gate
     * grafted onto `runnable` reads a given the caller did not supply, else
     * undefined. Bad givens surface as Malloy `runtime-given-*` errors, mapped
-    * to a 400 (the prefix is a pinned coupling to Malloy's error codes; also
-    * in environment.ts). But a grafted gate's givens bind in the same
+    * to a 400 (the prefix is a pinned coupling to Malloy's error codes, read
+    * in governance/givens.ts). But a grafted gate's givens bind in the same
     * prepare, before any SQL runs, and Malloy's message names the missing
     * one, which `docs/authorize.md` promises a denied caller never sees.
     */
