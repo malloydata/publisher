@@ -364,6 +364,13 @@ Two things are specific to rollups:
 
 ### Freshness
 
+> **Planned (freshness design v1).** A rollup over a source with a stored table follows that
+> table: it is built from it in the same run, skipped when the table has not advanced, and any
+> freshness key on it fails the load. Only a rollup over a live source takes its own window, max
+> and fallback, else the package default, else the package schedule. The model file's layer and
+> the base's declaration are no longer read. None of it is built; see
+> [freshness §3.5](freshness.md#35-rollups-indexes-and-extensions).
+
 A rollup takes `freshness.window=`, `freshness.max=` and `freshness.fallback=`, with the same meaning as on `#(materialize)` ([materialization.md](materialization.md#freshness-a-window-and-a-fallback)):
 
 ```malloy
