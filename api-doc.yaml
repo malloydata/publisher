@@ -2011,11 +2011,21 @@ paths:
           required: false
           description: >-
             Publish strictly (docs/inputs.md, §4): a version whose inputs
-            fail their binding check (a version published with a host's
-            `contractLocation`) is refused 424 `INPUTS_REFUSED` with every
-            finding; a warning never refuses. A dry run (`dryRun=true`)
-            answers the same 424. The `strictPublish` setting (on by default)
-            when absent.
+            fail their binding check is refused 424 `INPUTS_REFUSED` with
+            every finding; a warning never refuses. A dry run
+            (`dryRun=true`) answers the same 424. When absent: a request
+            that carries a `contractLocation` is a placement of a version its
+            host already accepted, and is not strict, so a drifted input
+            degrades its sources there rather than refusing the version; a
+            host that wants it refused on drift sends `strict=true`. Any
+            other request follows the `strictPublish` setting (on by
+            default), including a host's publish or re-publish of a
+            version with no `contractLocation`, which answers 424 on drift
+            unless it sends `strict=false`. The recommended host pattern:
+            the user's first publish strict (the default), and every
+            placement, host publish or re-publish and reload with
+            `strict=false`, except the one-time capture load
+            (`strict=true`).
           schema:
             type: boolean
       requestBody:
@@ -2045,6 +2055,27 @@ paths:
           $ref: "#/components/responses/InternalServerError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "504":
+          description: |
+            The publish, or the dry run, did not finish within
+            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS from the request's arrival, or
+            its compile ran past twice PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS
+            (`reason` `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). It was
+            cancelled with nothing committed, and the message names the phase
+            it was in. One exception: publishing a version this server
+            already holds with a new `manifestLocation` records the location
+            before the version loads, and a load that then runs out of time
+            leaves it recorded; the message says so. A client that disconnects
+            cancels the publish the same way, and is answered nothing, until it
+            commits: once such a publish has recorded its `manifestLocation`,
+            its bind runs to the end despite a disconnect. A bind of a version
+            already loaded that runs out of time is not this 504: as any bind
+            failure, the publish answers 200 with `manifestBindingStatus`
+            `bind_failed`, and the location stays recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/packages/{packageName}:
     get:
@@ -2174,6 +2205,33 @@ paths:
           $ref: "#/components/responses/InternalServerError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "504":
+          description: |
+            The load (`reload=true`, or the first load of a package not
+            loaded yet) did not finish within
+            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or its compile ran past twice
+            PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
+            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). It was cancelled with
+            nothing committed: a reloaded package keeps serving the model it
+            served before. A reload that timed out while it
+            recompiled reports
+            the package stale in `/status` `loadErrors`; one that timed out
+            before (fetching from its location, waiting for the package's
+            lock) reports nothing there. The message names the phase it was
+            in. A client that disconnects from
+            a reload cancels it the same way, and is answered nothing, with
+            one exception: a package not loaded yet is first loaded as a load
+            of its own, and a disconnect during that first load only stops
+            this request's wait (the first load runs on, and serves if it
+            finishes); the reload after it is cancelled. For a
+            published version not loaded yet, the 504 (or the disconnect)
+            stops only this request's wait: the version's shared first load
+            runs on under its own deadline, from its own start, and if it
+            finishes serves later requests.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     patch:
       tags:
         - packages
@@ -2290,8 +2348,9 @@ paths:
         "500":
           description: >-
             The `manifestLocation` could not be fetched or bound (`reason`
-            `MANIFEST_UNAVAILABLE`; nothing of it was applied), or another
-            internal error.
+            `MANIFEST_UNAVAILABLE`; nothing of it was applied), a bind whose
+            recompile ran out of time (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS)
+            included, or another internal error.
           content:
             application/json:
               schema:
@@ -2642,8 +2701,9 @@ paths:
         Runs the binding check (docs/inputs.md, §4) on every input the version reads, reading
         each fresh: a refused input whose check passes is bound again (`healed`) and its sources
         answer with no reload; an input whose check now fails is refused. An input the check
-        cannot fully read by its deadline keeps its verdict. Publisher has no timer of its own:
-        a host's sweep, or a cron job standalone, calls this. Answers the version's inputs as
+        cannot fully read by its deadline keeps its verdict. Publisher's own timer re-checks
+        only a missing table its own check refused, never a refusal a host's binding record
+        set; a host's sweep, or a cron job standalone, calls this for the rest. Answers the version's inputs as
         they now stand. `mode: gates` (read the collations gates compare) is refused with 400 in
         this release. Unauthenticated like every route: keep it behind the gateway.
       parameters:
@@ -2787,6 +2847,22 @@ paths:
                 $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "504":
+          description: |
+            A load within the bind did not finish within
+            PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or its compile ran past twice
+            PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
+            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`): the version's load when
+            it was not loaded, or the copy a bind naming another contract
+            location loads in place of the one served, each counted from that
+            load's own start; or the recompile the manifest needed of the copy
+            served, counted from when a package-load worker takes its job. The
+            manifest row and the contract location are put back, and a copy
+            loaded before keeps serving.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/packages/{packageName}/latest:
     put:
@@ -3106,9 +3182,30 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          description: >-
+            The package did not reload with the new text, so the previous
+            text was put back (a rolled-back write), or another internal
+            error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "504":
+          description: >-
+            The reload with the new text ran out of time
+            (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or a compile past twice
+            PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS; `reason`
+            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). The write was rolled
+            back: the previous text was put back (a created file removed),
+            and the previous report keeps serving. The rollback reloads the
+            previous text under a deadline of its own, so this can hold the
+            client for up to about twice PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/packages/{packageName}/models/{path}/query:
     post:
@@ -3325,6 +3422,18 @@ paths:
           $ref: "#/components/responses/InternalServerError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "504":
+          description: |
+            A `scope: "package"` compile ran its package-load worker past
+            twice PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
+            `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`): the worker was stopped
+            and nothing was compiled. This compile has no request deadline of
+            its own (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS bounds publishes and
+            reloads); a worker pool that is unavailable still answers 503.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/packages/{packageName}/reports:
     get:
@@ -5669,6 +5778,23 @@ components:
             permission denial or a timeout, is a 500), is refused with 400
             `CONTRACT_UNREADABLE` and binds nothing; the version's next load reads it in
             place of capturing its own.
+
+            A copy of the version already loaded against another location (or
+            none) is never left unloaded by the bind. When the contract there
+            equals the copy's own, compared on its inputs alone (when each was
+            captured and the format it was written in do not count), the copy
+            adopts the location in place and serves on, with no load.
+            Otherwise the bind loads a new copy against the new contract
+            within the request, beside the old one, which serves until the
+            new copy takes its place once it has loaded and bound (a
+            placement, by contrast, unloads the old copy before it loads).
+            A load that fails leaves the old copy serving and answers the
+            load's error, with nothing bound and the row as it was. While it
+            loads, the version holds two copies in memory, so under memory
+            back-pressure the bind answers 503 `ADMISSION_REFUSED`, with the
+            old copy still serving and the row as it was. A bind that a delete or an
+            archive of the version overtakes while it loads answers 404 or
+            410. The 200 body describes the copy serving.
         bindingRecord:
           $ref: "#/components/schemas/BindingRecord"
           description: >-
@@ -6000,8 +6126,11 @@ components:
                   The codes of the load failure's coded lines (each line of
                   `message` that ends `[code]`, such as `persist-unknown-key` or
                   `rollup-invalid`), in order, each once, so a client never
-                  parses the message for them. Absent when the message carries
-                  none.
+                  parses the message for them. A load cancelled at its
+                  deadline (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or twice
+                  PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS for its compile)
+                  carries `package-load-timeout`. Absent when the message
+                  carries none.
               extractFindings:
                 type: array
                 items:
@@ -6932,8 +7061,12 @@ components:
           description: >-
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
             `load-type-field-widened`, `load-type-field-precision`,
-            `load-table-missing`, `load-table-unreadable` (the read was
-            denied),
+            `load-table-missing` (the database says the bound table is not
+            there, still so on a second read a few seconds later),
+            `load-table-unreadable` (a declared contract's type check failed
+            other than by a missing field or a type mismatch, or an extract
+            was refused with no code of its own; a read the database denies
+            is `load-check-incomplete`),
             `load-table-expired` (a stored table or extract generation is
             past its freshness bound, and its source has no live answer),
             `load-table-withdrawn` (a `refuse` stored table was taken out of
@@ -6950,8 +7083,9 @@ components:
             declare, such as `json`; the version runs with no input checks),
             `load-check-incomplete` (warn: the check could not read all of
             an input by the load's deadline, or its read failed without
-            saying the table is gone or not permitted, such as an
-            unreachable connection; the source keeps the verdict it had), `load-virtual-type-conflict` (warn: two declarations of one
+            saying that one table is gone, such as an unreachable
+            connection, a permission denied, or a missing schema or dataset;
+            the source keeps the verdict it had), `load-virtual-type-conflict` (warn: two declarations of one
             `virtual()` handle type a column differently, and only the first
             type is checked), `load-input-columns-added`, `load-model-refused`
             (a model file of an accepted version did not compile on a load
@@ -7678,9 +7812,14 @@ components:
             one not loaded since the server started) is still held, so it is still
             listed, with `loaded: false` and only its `resource`, name, version,
             `latestVersion`, `archived` and `status`. It loads when a request
-            next names it. A version still being published is listed only under
-            `includeLoading`, with `loaded: false`, no `archived`, and
-            `status.loading`.
+            that needs its compiled copy (a query, say) next names it; reading
+            the version's own resource does not load it. A version listed with
+            `loaded: false` and `archived: false` is held, not lost: it loads
+            on such a request, for example after a memory unload, and needs no
+            placement again. A new version still being published (one this
+            server does not hold yet) is listed only under `includeLoading`,
+            with `loaded: false`, no `archived`, and `status.loading`. `status.loading` is per package: it says a load
+            of the package is running here, not which version it is loading.
         archived:
           deprecated: false
           type: boolean
@@ -13355,6 +13494,26 @@ components:
             The message names the connection. The database is shared, so
             another server meets the same one: wait and retry.
 
+            PACKAGE_LOAD_TIMEOUT, on a 504 with no `Retry-After`, means a
+            package load (a publish, a dry run, a reload) did not finish
+            within PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, counted from the
+            request's arrival to the commit (from when a worker took its job,
+            for a load no request waits on; from its own start, for the
+            shared first load of a published version, which a request that
+            times out stops waiting on while it keeps its own deadline), or
+            its compile ran past twice PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS.
+            It was cancelled (a git clone killed, an S3 request aborted, its
+            package-load worker job stopped, a cancel sent to the database
+            for each of its Postgres statements, which can fail to arrive; a
+            GCS download is only no longer waited on, and a statement on a
+            database other than Postgres runs to its end) and nothing was committed: the package serves
+            what it served before. The message
+            names the phase the load was in and the setting, and ends
+            `[package-load-timeout]`. Do not retry at once in a loop: the same
+            load usually meets the same bound. A retry later can succeed when
+            the time went to waiting (another operation held the package, a
+            database was slow); otherwise raise the setting.
+
             CONNECTION_CRASHED_BY_QUERY, on a 400 from running a query, means
             the request crashed its connection's DuckDB instance (an INTERNAL
             or FATAL error; the message names the class but not DuckDB's text,
@@ -13651,7 +13810,8 @@ components:
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
             STORED_DATA_MISSING, ADMISSION_REFUSED,
-            CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY, ACCESS_DENIED,
+            CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY,
+            PACKAGE_LOAD_TIMEOUT, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, MODEL_REFUSED,
             VERSION_LOAD_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
@@ -13793,7 +13953,11 @@ components:
         rowCount:
           type: integer
           format: int64
-          description: Number of rows in the table
+          description: >-
+            Number of rows in the table. Omitted for every data file of a
+            package when any of its models carries an `#(access_filter)` or
+            `#(authorize)` gate, or did not compile: the count is read from the
+            raw file with no model, so no gate applies to it.
         columns:
           type: array
           description: List of columns in the table
@@ -13930,10 +14094,14 @@ components:
         includeSql:
           type: boolean
           default: false
-          description:
+          description: >-
             If true, returns the generated SQL alongside compilation results
             (only available at scope "append"/"file", when compilation succeeds
-            and the source contains a runnable query).
+            and the source contains a runnable query). The SQL is made only
+            from the query as governance admitted it. In a package that serves
+            no model yet there is nothing to govern the query with, so the SQL
+            is withheld and the problems carry a warning with code
+            `compile-sql-withheld`.
         givens:
           $ref: "#/components/schemas/GivenValues"
         files:
@@ -17013,10 +17181,13 @@ components:
         `AT (VERSION => <base snapshot>)` at or below the cap on that
         snapshot's commit time), less `lookback=`, and reads
         through the origin's newest value; never from the echoed `watermark`,
-        which is informational; a
-        chained extract's delta likewise reads its upstream's rows at or past
-        that mark, less `lookback=`, and trusts no echoed upstream snapshot
-        for where to start. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
+        which is informational. A
+        chained extract, or one over a stored table, never extends its base:
+        an incremental instruction for it builds a full generation of the
+        same number instead (`<address>__g<generation>`, its entry with no
+        `base`), and the run logs why (reason `chained`), because a delta from
+        its own mark would miss an upstream row restated, deleted or landed
+        late below that mark. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
         a range replace deletes `<wm> IS NULL OR <wm> >= <start>` and inserts
         the same predicate's rows from the origin, and when the base's mark is
         NULL the delta is the whole origin and the entry carries no
@@ -17055,7 +17226,8 @@ components:
             build, a reseed, a changed address, or in `auto` mode the fallback
             from an incremental build that cannot extend its base. `incremental` commits the
             delta of an extract declared `refresh="incremental"` onto the base
-            generation's table as a new DuckLake snapshot.
+            generation's table as a new DuckLake snapshot; a chained extract, or
+            one over a stored table, is built `full` whichever is asked.
         base:
           type: object
           description: With `mode` `incremental`, the generation it extends. Refused (400) otherwise.

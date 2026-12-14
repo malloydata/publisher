@@ -6,6 +6,7 @@ import {
    BadRequestError,
    isLoadRefusal,
    ModelCompilationError,
+   PackageLoadTimeoutError,
    PackageManifestError,
    ServiceUnavailableError,
 } from "../errors";
@@ -68,6 +69,9 @@ export async function loadOutcomeOrThrow(
          realError instanceof PackageManifestError ||
          realError instanceof ExtractDeclarationError ||
          realError instanceof PackageLoadProtocolError ||
+         // A job past its limit, or a load past its deadline: a 504, never
+         // the retryable 503, since a retry meets the same bound.
+         realError instanceof PackageLoadTimeoutError ||
          // Already a 503 (a busy database, a DuckDB instance being replaced or
          // lost), and its message names the cause.
          isLoadRefusal(realError)

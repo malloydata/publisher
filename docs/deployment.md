@@ -194,6 +194,62 @@ entry's environment and package (the causes stay on `/status`), while anything i
 where plain `/health/readiness` stays `200` once the server is ready
 ([readiness probes](configuration.md#readiness-probes)).
 
+### A load that runs out of time
+
+One deadline bounds each package load, `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS` (by default twice
+`PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`, 4 minutes), until the package is committed. A request load (a
+publish, a dry run, a reload, an MCP `reload_package`) counts from the request's arrival, so the fetch
+of the package's location and the waits for the package's lock and for a package-load worker count
+against it. A load nobody waits on (a boot load, a watch-mode recompile, a background retry, a
+manifest bind's recompile) counts from when a package-load worker takes its job, so a boot whose
+packages queue behind one worker loads every one of them however deep the queue. Until a worker takes
+its job, such a load's fetch and lock wait are not bounded. The first load of a published version is the exception: every request and query
+needing that version shares it, and it counts from its own start, so restoring its files and its waits
+for the files lock and for a worker count against it. A request that runs out of time waiting on it
+answers 504 and stops waiting; the shared load keeps its own deadline and, if it finishes, serves later
+requests. So is the copy a manifest bind loads beside the one served (a bind naming another contract
+location): it counts from its own start, and when it runs out of time the bind answers 504, the copy
+served keeps serving, and the version's manifest and contract location are put back.
+Either way it covers the compile and its schema reads, and the work after it.
+Separately, a compile still running at twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` has its worker
+stopped.
+
+At either bound the load is cancelled: the git clone is killed and an S3 request aborted, the worker
+job is taken off the queue or its worker terminated, and a cancel is sent to the database for each
+Postgres statement it sent. The cancel is an attempt: one that does not reach the database (its
+connection fails first) leaves that statement running on its session until it finishes. Nothing is
+committed, so a package that was serving keeps serving what it served before, with one exception: a
+publish of a version this server already holds with a new `manifestLocation` records the location
+before the version loads, and a load that then runs out of time leaves it recorded (the 504's message
+says so).
+
+Some work is not cancelled, and is only no longer waited on, or still waited on:
+
+- **A GCS download** is no longer waited on, but its request runs on until it finishes: the GCS client
+  takes no cancel.
+- **A `.zip` archive's extraction** (from S3, GCS or a local path) and **a local directory's copy** run
+  to the end, and the load answers once they have finished.
+- **A published version reclaiming what a deleted predecessor of the same id owed** runs to the end
+  before the load answers.
+- **A statement on a database other than Postgres** (DuckDB, BigQuery, Snowflake and the rest) is not
+  cancelled: it runs to its end on the database. The load still answers promptly, because a schema
+  read the worker sent ends with the worker, which is terminated, and a main-thread phase stops being
+  waited on at its next phase check, so the answer can overshoot the deadline by that one step.
+
+None of these commits anything (the recorded `manifestLocation` above is the one exception). A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
+the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
+worker`, `compiling`, and so on) and the setting. A boot or watch load reports the same message in
+`loadErrors`, with `codes: ["package-load-timeout"]`. A publish, a reload or an MCP `reload_package`
+whose client disconnects is cancelled the same way, logged as cancelled and answered nothing. A reload
+of a package not loaded yet loads it first as a load of its own: a disconnect during that first load
+only stops the request's wait, and the first load runs on. A report write whose reload runs out of
+time puts the previous text back and reloads it under a deadline of its own, then answers the same
+`504`, so it can hold its client for up to about twice `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`.
+
+A package that needs longer, or a database that answers its schema reads slowly, needs a higher
+`PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`; raise `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS` too when the message
+says the compile ran out.
+
 ### Recovering from a fatal DuckDB error
 
 A fatal DuckDB error (an `INTERNAL` or `FATAL` error) invalidates one DuckDB instance. Publisher replaces it
