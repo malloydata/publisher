@@ -60,8 +60,8 @@ export function unitsAt(text: string, at: number): number {
  * One left-to-right pass that follows `MalloyLexer.g4`, so a `--` inside a
  * string is not a comment and a `'` inside a comment does not open a string:
  *  - `--` / `//` comments and `#` / `##` annotations run to the line's end;
- *    a block comment (slash-star) to its close, or to end of input when
- *    unterminated.
+ *    a block comment (slash-star) to its close. One that never closes is no
+ *    comment: the lexer reads its slash and star as code, and what follows.
  *  - A `#|` / `##|` block annotation consumes its opener's line and every line
  *    after it until one whose closer (`|#` / `|##`) sits in the opener's
  *    column with only spaces or tabs before it; `|##` does not close `#|`.
@@ -165,11 +165,13 @@ export function stripMalloyCommentsAndLiterals(text: string): string {
             continue;
          }
       } else if (text.startsWith("/*", i)) {
+         // Unterminated, it is no comment: the lexer reads `/`, `*`, then code.
          const close = text.indexOf("*/", i + 2);
-         const end = close === -1 ? text.length : close + 2;
-         trivia(i, end);
-         i = end;
-         continue;
+         if (close >= 0) {
+            trivia(i, close + 2);
+            i = close + 2;
+            continue;
+         }
       }
       if (prefixAt >= 0 && !isLexerSpace(code)) {
          if ((code === 39 || code === 34 || code === 96) && blankedSince >= 0) {
@@ -364,8 +366,9 @@ function annotationsBefore(
       } else if (text.startsWith("--", i) || text.startsWith("//", i)) {
          end = toEndOfLine(text, i);
       } else if (text.startsWith("/*", i)) {
+         // An unterminated one is code, which ends the run.
          const close = text.indexOf("*/", i + 2);
-         end = close === -1 ? text.length : close + 2;
+         end = close === -1 ? -1 : close + 2;
       }
       if (end < 0) {
          found = [];

@@ -955,12 +955,15 @@
     }
   },
   "unclosed block comment": {
-    "stripped": "source: s is t                \n              ",
+    "stripped": "source: s is t /* never closed\nsource: u is s",
     "identifiers": [
       "source",
       "s",
       "is",
-      "t"
+      "t",
+      "never",
+      "closed",
+      "u"
     ],
     "scanned": [
       "closed",
@@ -972,24 +975,36 @@
       "u"
     ],
     "names": [
+      "closed",
       "is",
+      "never",
       "s",
       "source",
-      "t"
+      "t",
+      "u"
     ],
-    "runTargets": [],
+    "runTargets": [
+      "s"
+    ],
     "aliases": {
-      "s": "t"
+      "s": "t",
+      "u": "s"
     },
     "derivations": {
       "s": [
         "t"
+      ],
+      "u": [
+        "s"
       ]
     },
     "joins": {},
     "isEdges": {
       "s": [
         "t"
+      ],
+      "u": [
+        "s"
       ]
     }
   },

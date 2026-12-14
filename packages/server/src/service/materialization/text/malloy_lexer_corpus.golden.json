@@ -334,9 +334,19 @@
       "other@0::",
       "word@0:s",
       "word@0:is",
-      "word@0:t"
+      "word@0:t",
+      "other@0:/",
+      "other@0:*",
+      "word@0:never",
+      "word@0:closed",
+      "word@0:source",
+      "other@0::",
+      "word@0:u",
+      "word@0:is",
+      "word@0:s"
     ],
     "statements": [
+      "source source",
       "source source"
     ]
   },

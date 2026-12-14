@@ -912,6 +912,10 @@ source: outer_joiner is duckdb.table('customers') extend {
             // A run target the caller declares over the joiner: also fails
             // closed, since the scan reads the joins of model sources only.
             "source: mine is joiner\nrun: mine -> { group_by: base_locked.name }",
+            // After a block comment opener that never closes, which Malloy
+            // reads as `/`, `*` and then code.
+            "run: plain -> { aggregate: c } /* base_locked",
+            "run: plain -> { aggregate: c }\n/* x\nrun: plain -> { group_by: base_locked.name }",
          ]) {
             await expect(
                runGated("rt_locked.malloy", query, { DENY: ["y"] }),

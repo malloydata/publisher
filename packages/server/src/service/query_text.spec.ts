@@ -380,10 +380,15 @@ describe("service/query_text", () => {
          }
       });
 
-      it("blanks `//` and block comments, including an unterminated one", () => {
+      it("blanks `//` and block comments, and reads an unterminated one as code, as the lexer does", () => {
          expect(strip("a // x\nb")).toBe("a     \nb");
          expect(strip("a /* x */ b")).toBe("a         b");
-         expect(strip("a /* x")).toBe("a     ");
+         // No closing `*/`: Malloy's lexer reads `/`, `*`, then `x` as code.
+         expect(strip("a /* x")).toBe("a /* x");
+         // A later block comment still closes and is still blanked.
+         expect(strip("a /* x /* y */ z")).toBe("a              z");
+         // A string after the unterminated opener is still a string.
+         expect(strip("a /* 'x'")).toBe("a /* ' '");
       });
 
       it("blanks a string-literal body but keeps both delimiters", () => {
@@ -979,6 +984,24 @@ describe("service/query_text", () => {
          expect(collectIdentifierNames("run: `\\locked`").has("locked")).toBe(
             true,
          );
+      });
+
+      it("reads a name after an unterminated block comment opener", () => {
+         for (const text of [
+            "run: x -> { select: * } /* locked",
+            "run: x -> { select: * } /*locked",
+            "run: x -> { select: * }\n/* locked -> { select: * }",
+            "run: x -> { select: * } /* `locked`",
+            "run: x -> { select: * } /* 'a' locked",
+         ]) {
+            expect(collectIdentifierNames(text).has("locked")).toBe(true);
+         }
+         // Closed, it is a comment.
+         expect(
+            collectIdentifierNames("run: x -> { select: * } /* locked */").has(
+               "locked",
+            ),
+         ).toBe(false);
       });
    });
 
