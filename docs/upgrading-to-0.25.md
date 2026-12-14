@@ -3,7 +3,7 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# Upgrading to 0.25.0
+# Upgrading to 0.25
 
 0.25.0 is a breaking minor: `#@ persist` on a source is read as `#(materialize)`, some
 materialization values change, a few package shapes build, refuse or fail the load differently,
@@ -12,9 +12,11 @@ answered a late `200`, the admin listener refuses `Host`s it does not list and c
 browsers, a memory governor stuck on native memory now restarts the process, a published version's inputs
 are held to its contract (a drifted input refuses its sources), Postgres and SQL Server sessions
 are budgeted per database, with new statuses and settings, and every DuckDB instance has a memory limit by default.
-0.25.1 is a patch that is deliberately breaking too: model text reads only its own package's
-extracts, and a storage destination that shares its catalog with a managed connection must build
-into a schema of its own ([section 1](#model-text-reads-only-its-own-packages-extracts-0251)).
+0.25.1 is a patch, and it carries breaking changes too. They ship in a patch on purpose: each is a
+fix a host needs to run 0.25 safely (one closes a read that applied none of a package's gates), so
+none waits for the next minor. Every 0.25.1 change is marked (0.25.1) where it appears, and
+[the list below](#what-0250-and-0251-include) names the pull requests. Upgrading from 0.24.x
+straight to 0.25.1, read every row, 0.25.0's and 0.25.1's.
 This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
@@ -27,15 +29,16 @@ This guide lists every change by who has to act:
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
 the full note for each change.
 
-## What 0.25.0 includes
+## What 0.25.0 and 0.25.1 include
 
-Every change below shipped in 0.25.0 unless marked 0.25.1. Each row cites the pull request that
-made it: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479, #2480, #2482,
-#2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504, #2505, #2506,
-#2507, #2528, #2534 and #2537. One row, #2472, was already released in 0.24.1 and matters only when upgrading from
-0.24.0. One section ships in the 0.25.1 patch
-([below](#a-placement-is-not-strict-under-strictpublish-0251)). Until the release, the [Next release](https://github.com/malloydata/publisher/issues/2227)
-issue lists every merged change, including those that need no action.
+Every change below shipped in 0.25.0 unless marked (0.25.1). Each row cites the pull request that
+made it. In 0.25.0: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479,
+#2480, #2482, #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504,
+#2505, #2506, #2507, #2528 and #2534. In the 0.25.1 patch: #2517, #2535, #2537 and #2559. Two rows
+were released before 0.25.0 and matter only when upgrading from an older release: #2428 (0.24.0,
+for an upgrade from 0.23.x) and #2472 (0.24.1, for an upgrade from 0.24.0). Until the release, the
+[Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
+change, including those that need no action.
 
 ## 1. Package authors (models)
 
@@ -50,7 +53,10 @@ named for any owned route in a view's or query's stage (a renderer tag there, su
 `# column { width=3 }`, still loads)
 ([below](#dbt-and-ingest-are-retired-for-pipeline-2498)). On the operator side, a DuckDB
 connection whose attached Postgres database does not fit its database's session cap is refused at
-load ([Postgres sessions](#postgres-sessions-2461)).
+load ([Postgres sessions](#postgres-sessions-2461)). 0.25.1 fails the load of model text that reads
+another package's extracts or a storage destination's tables by name, and of an environment whose
+storage destination builds into a managed connection's `main`
+([below](#model-text-reads-only-its-own-packages-extracts-0251)).
 
 On a server with `duckdb.memoryLimit` unset, every DuckDB instance now has a derived memory limit (at
 least `128MiB`), and that includes a connection's `setupSQL` and the schema reads a package load
@@ -180,9 +186,10 @@ one-time capture load and names the contract it returns as `contractLocation` (b
 A stored table (`#(materialize)`, `#@ persist`, a rollup, a persisted view or query, an extract)
 now has three states: fresh within its `freshness.window`, stale from the window to its bound, and
 expired past the bound. The bound is the declaration's `freshness.max=`, or twice its declared window when
-it declares none. The declaration alone decides the window, the fallback and the bound: a build
-manifest gives a table only its `dataAsOf`, and a window or fallback a host's manifest still
-carries is ignored (#2503, #2537). Within the bound the table serves, marked stale past the window; past it, the
+it declares none; on 0.25.0 a host may tighten it, but neither a host's wider window nor a manifest
+entry with no window loosens it (#2503). From 0.25.1 the declaration alone decides the window, the
+fallback and the bound: a build manifest gives a table only its `dataAsOf`
+([section 2](#the-declaration-alone-decides-freshness-0251)). Within the bound the table serves, marked stale past the window; past it, the
 source answers per its `freshness.fallback`. See [inputs.md §5](inputs.md#5-serving-and-refusal)
 and [freshness.md](freshness.md).
 
@@ -199,9 +206,11 @@ and [freshness.md](freshness.md).
 | A `#(rollup)` past its window | Skipped (`rollup_stale`): the query fell to the base | Answers within its bound. Past it, a query the rollup covers falls to the base under `live`, and under `refuse` is refused (`409 SOURCE_REFUSED`, `load-table-expired`); a query it does not cover goes to the base, which follows its own fallback | Nothing |
 | The `*_stale` decline codes (`rollup_stale`, `view_stale`, `query_stale`, `served_copy_stale`), the serve verdict's `stale` reason and the path report's `STALE` skip reason | Meant past the table's `freshness.window` | **[breaking] Mean past its bound** (its `freshness.max=`, or twice its window): a table between its window and its bound serves, marked `stale: true` on the path report, and is never declined. The metric `publisher_materialization_pin_excluded_total{reason}` reads `expired` where it read `stale` | Read a `*_stale` code as "past the bound"; read `servedBy.stale` for a table served past its window. Move dashboards and alerts on `pin_excluded{reason="stale"}` to `reason="expired"` |
 
-**Rolling back.** A 0.25.0 run writes no `freshnessWindowSeconds` or `freshnessFallback` on its
-entries (#2537), so a 0.24.x server that binds its manifest reads every table as never stale.
-Don't point a 0.24.x reader at a manifest written by a 0.25.0 run. To roll back, serve from a
+**Rolling back.** A 0.24.x server rejects a build manifest that a 0.25.0 run wrote when any entry
+carries `freshnessFallback: "refuse"`. A 0.25.1 run writes no `freshnessWindowSeconds` or
+`freshnessFallback` on its entries (#2537, 0.25.1), so a 0.24.x server that binds its manifest
+reads every table as never stale. Don't point a 0.24.x reader at a manifest written by a 0.25
+run. To roll back, serve from a
 manifest a 0.24.x run wrote, or rebuild under 0.24.x.
 
 ### A BigQuery build that reads two dataset locations (#2452)
@@ -244,7 +253,7 @@ manifest a 0.24.x run wrote, or rebuild under 0.24.x.
 
 ### Model text reads only its own package's extracts (0.25.1)
 
-This change ships in 0.25.1, a patch, deliberately: it closes a read that applied none of the
+This change ships in 0.25.1, a patch, deliberately (#2517): it closes a read that applied none of the
 owning package's gates. Model text (a `.table()` path, a `.sql()` source, a `sql_*` expression) no
 longer reads tables Publisher wrote for other packages, nor any table at a version its package does
 not bind. Model text cannot read another package's extracts: to share them, read through the owning
@@ -289,7 +298,7 @@ a connection away from packages.
 | A query on a `freshness.fallback="refuse"` source, or one a `refuse` rollup, persisted view or named query covers, after its table is taken out of serving for drift or an incompatibility | Answered live | `409`, `reason: SOURCE_REFUSED`, `finding.code` `load-table-withdrawn` | Rebuild the table | #2503 |
 | A query against a model file a published version's load refused (section 1) | The version had failed to load | `409`, `reason: MODEL_REFUSED`, with `finding` (the compile error in `why`) | Query another model of the version, or publish one that compiles | #2503 |
 | A load of a published version whose `index.malloy` does not compile (section 1) | The load failed with the compile error | `422`, `reason: VERSION_LOAD_REFUSED`, with the `load-curation-refused` finding in `inputFindings`; over MCP, the same refusal and findings, not an internal error | Publish a version whose `index.malloy` compiles | #2503 |
-| `POST …/packages` with `strict` (default: the `strictPublish` setting, on) | No `strict` | A strict publish whose inputs fail their binding check answers `424`, `reason: INPUTS_REFUSED`, with every finding in `inputFindings`; a warning never refuses. `strict=false` publishes anyway, with those sources refused | Send `strict=false` to publish anyway, with those sources refused | #2501 |
+| `POST …/packages` with `strict` (default: the `strictPublish` setting, on) | No `strict` | A strict publish whose inputs fail their binding check answers `424`, `reason: INPUTS_REFUSED`, with every finding in `inputFindings`; a warning never refuses. `strict=false` publishes anyway, with those sources refused. From 0.25.1 a publish that carries a `contractLocation` is a placement, strict only with `strict=true` ([below](#a-placement-is-not-strict-under-strictpublish-0251)) | Send `strict=false` to publish anyway, with those sources refused | #2501 |
 | `GET …/versions/{v}/inputs` | Not served | One row per input, with `verdict` (`bound` or `refused`) and the check's findings | Nothing | #2501 |
 | `POST …/versions/{v}/checks` with `{"mode": "refused"}` | Not served | Checks the version's inputs again, reading each fresh; a refused input that passes heals with no reload. `mode: gates` answers 400 in this release | Call it from a host's sweep or a cron job | #2501 |
 | `PUT …/versions/{v}/inputs` with `{generation, handles}` | Not served | A host's push of the version's binding record: each handle refused or healed as a flag, with no reload. A `generation` not newer than the applied one answers `409 INPUTS_GENERATION_STALE` with `appliedGeneration` and applies nothing; a handle the version does not read, or a binding-target change (a `target` other than the handle's current one), answers 400. A push to a version archived while it waited answers `410 VERSION_ARCHIVED`, and to one deleted and published again under the same id `409 VERSION_CONFLICT`; neither applies anything. A finding's `detectedAt` must be an RFC 3339 date-time. Admit it at the gateway on the host's path only | A host may push records; branch on `409 INPUTS_GENERATION_STALE` and send the record as it stands | #2503 |
@@ -297,10 +306,11 @@ a connection away from packages.
 | `GET …/versions/{v}/inputs` and `POST …/versions/{v}/checks` answers | `{inputs}` (0.25.0's first build) | Also `appliedGeneration`: the generation of the binding record applied, or null when none was | Nothing | #2503 |
 | A `PATCH` of a versioned package that echoes a non-empty `storageServeBindings` (a client generated before 0.19) | Ignored | `400`, as for any other field the `PATCH` would change; an empty list is still ignored | Regenerate the client, or leave the field out | #2528 |
 | A `BuildInstructions.ledger` entry whose `storageDestinationName` is empty or not a string | Dropped as malformed; its source seeded | `400 BUILD_INSTRUCTIONS_INVALID`, as for any value of the retired field | Leave the field out | #2528 |
+| A query or `/compile` (append scope) from a caller an `#(authorize)` lock refuses, whose text names the locked source only in a string literal or a comment (`where: name = 'species'`, `// species`), or only as the head of a path through a join its run target declares (`species.species_name`) | 0.23.x: `403` (`404` when the package does not export the source), from the name scan run before the compile. 0.24.0 and later: as in the next column | `200`: the scan reads the text with literals and comments blanked, and skips a declared join's name at the head of a path. The compiled gate still decides the rows; a bare mention of the name in code, a join the caller writes, or the source as the run target is still refused | Nothing | #2428 (already in 0.24.0) |
 
 ### A placement is not strict under `strictPublish` (0.25.1)
 
-This change ships in 0.25.1, a patch. A versioned publish that carries a `contractLocation` places
+This change ships in 0.25.1, a patch (#2559). A versioned publish that carries a `contractLocation` places
 a version its host already accepted (its contract was captured), on a worker that may simply hold
 no row for it yet. 0.25.0 ran it there as a first publish, strict under `strictPublish`, so a
 replacement or scale-out worker refused the whole version over an input that had drifted since,
@@ -311,6 +321,31 @@ while the workers already holding it served it degraded. [inputs.md](inputs.md#4
 | --- | --- | --- | --- |
 | `POST …/packages` with a `contractLocation` and no `strict`, on a worker with no row for the version, when an input has drifted from that contract | `424 INPUTS_REFUSED` under `strictPublish` (on by default) | Placed and served degraded, the drifted input's sources refused (`409 SOURCE_REFUSED`), as on a worker that holds the version | Send `strict=true` on a publish that must be refused over drift |
 | `POST …/packages` with no `contractLocation` | Strict under `strictPublish` | Unchanged | Nothing |
+
+### A host's capture load and `contractLocation` (0.25.1)
+
+This change ships in 0.25.1, a patch, so a host can backfill the contract of a version a server
+published standalone (#2535).
+
+| Request | 0.25.0 | 0.25.1 | What to do |
+| --- | --- | --- | --- |
+| The capture load (`GET …/packages/{pkg}?reload=true&strict=true`) of a version that already holds a stored contract (one this server published standalone) | `400`, "already has a contract": a host could never obtain it | Answers the stored contract, in both forms, capturing and writing nothing. Each copy answers its own capture, so a host keeps one and sends it to every copy as `contractLocation` | A host backfilling contracts runs the capture load on such versions too |
+| The capture load of a version whose recorded `contractLocation` can no longer be read | Refused, `400` "already has a contract", on a copy that had captured its own | Runs, as [inputs.md](inputs.md#2-contracts) says, answering the copy's stored capture unchanged when it has one | Nothing |
+| A capture its own findings refuse (`load-input-type-unchecked`) | A generic `500` | `424 INPUTS_REFUSED`, the findings in `inputFindings` | Fix the declared type the finding names |
+| A `contractLocation` on a placement, a manifest bind or a reload where nothing is, or what is there is over the size limit or not a contract | `400` with no `reason` | `400`, `reason: CONTRACT_UNREADABLE`; status and message unchanged. Another read failure (a permission denial, a timeout) is still a `500`, and a malformed location, or one outside the allowed roots, still a `400` with no reason | Branch on the reason, not the message: fix the location and send again, or, when the version's recorded location cannot be read either, run the capture load and name the contract it returns |
+
+### The declaration alone decides freshness (0.25.1)
+
+This change ships in 0.25.1, a patch (#2537). On 0.25.0 a host's build manifest could tighten a
+stored table's freshness bound and fallback, never loosen them. From 0.25.1 the model's declaration
+alone decides the window, the fallback and the bound, and a manifest entry gives a table only its
+`dataAsOf`.
+
+| Field | 0.25.0 | 0.25.1 | What to do |
+| --- | --- | --- | --- |
+| **[breaking]** `ManifestEntry.freshnessMaxSeconds` (new in 0.25.0) on a manifest a host binds | Tightened the declaration's bound; a larger value was clamped to the declaration's | Removed from the API and not read: the bound is the declaration's `freshness.max=`, or twice its window | Declare `freshness.max=` in the model where the bound should be tighter |
+| **[breaking]** `ManifestEntry.freshnessWindowSeconds` and `freshnessFallback` on a manifest a host binds (`manifestLocation`, a version's manifest bind) | Read: on 0.24.x they decided the table's window and fallback, whatever the model declared; on 0.25.0 a host's `refuse` could tighten a declared `live`, never loosen a declared `refuse`. A `freshnessFallback` of `fail` or any other value outside the enum, or a `freshnessWindowSeconds` that is not a whole number greater than zero, answered `422 MANIFEST_UNAVAILABLE` | Ignored: neither read nor refused, so such a manifest now binds. The table is held to its declaration's `freshness.window`, `freshness.fallback` and `freshness.max=` (the plan's `freshness` and `freshnessMaxSeconds`), aged from the entry's `dataAsOf`. Both fields stay in the v0 schema, marked deprecated | Declare in the model the window and fallback each table should have (on its annotation, the model file's `##` layer or `publisher.json`); a host stops sending the two fields |
+| **[breaking]** `freshnessWindowSeconds` and `freshnessFallback` on the entries a run writes | A standalone run stamped the declared window and fallback; a host's run stamped neither | Neither writes them: an entry carries `dataAsOf` and nothing else about freshness | A client that read a table's window or fallback from a run's manifest reads the plan's `freshness` instead |
 
 ### Materialization values (#2395)
 
@@ -327,6 +362,7 @@ while the workers already holding it served it degraded. [inputs.md](inputs.md#4
 
 | Field | 0.24.x | 0.25.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
+| **[breaking]** `loadErrors[].sources` on `/status` (and `get_status`) | On a `stale: true, transient: true` entry, the tables whose upstream could not be read | **Removed with no deprecation period**, along with the entries that carried it (the #2534 row further down this table has the detail). The field is simply absent, so a client that read it gets nothing and no error | Read a version's upstream drift from `/status` `inputFindings` (the binding check's findings per input), and its refused sources from `degraded`. A failed reload is still a `loadErrors` entry with `stale: true` | #2534 |
 | `duckdbMemoryOvercommit` on `/status` (and `get_status`) | Absent | Present only when the DuckDB instances' memory limits add up to more than the process's memory ceiling: the limit in force and where it came from, the instance count, the sum and the ceiling | Nothing; a client that ignores unknown fields needs no change. With `duckdb.memoryLimit` unset, a query that needs more than the derived limit now fails with a DuckDB out-of-memory error ([Defaults that changed](#defaults-that-changed)) | #2483 |
 | The `incremental-merge-key-not-unique` package warning | Held in the memory of the server that ran the build: another replica, or the same server after a restart, did not show it | Read from the bound manifest's `mergeKeyNotUnique`, so every replica that binds the version's manifest shows it, and a restart keeps it; a run that does not build the source carries the field (unless the host's reference carries another `builtAt`, another table or connection, or a `ledger` whose `advancedBy` is missing or differs), and one whose check finds the key held clears it; under a host, a replica's warning changes when the host binds the run's manifest. Its code, wording and shape are unchanged. `incremental-check-failed` is still held in the building server's memory | Nothing. A host that stores and serves manifests passes `mergeKeyNotUnique` (and `lateRows`) through exactly as Publisher wrote them, or the warning is absent wherever it binds them. In the v1 spec neither is read-only, so a v1 external manifest carries both | #2492 |
 | `cause` on a 503 `QUERY_RESOURCES_EXHAUSTED` body (REST), and in an MCP tool error's `details` | Absent: the one reason covered both a query that ran out of memory and one whose spill to disk a package sandbox refused | `memory` (DuckDB ran out of the memory available to the query, which the queries on one instance share, so a query that fits alone can get it; also when a spill outgrew the space it may use) or `spill_refused` (the query needed to spill to disk, and a package's sandboxed DuckDB may not), a stable set | Nothing required. A client that advises its user can branch on it. For either cause, retrying unchanged succeeds only if other queries were holding the memory (for a `memory` from a spill that outgrew its temp space, the spill space); otherwise narrow the query or ask the operator to raise the limit the message names | #2485 |
@@ -335,9 +371,9 @@ while the workers already holding it served it degraded. [inputs.md](inputs.md#4
 | `RefusedSource.reason` | No `stored_join_cycle` | `stored_join_cycle`: `#(materialize)` sources whose builds read each other's tables in a cycle (section 1) | A client that switches over the reason handles the new value | #2503 |
 | A publish's answer and its dry run (`POST …/packages`) | No input contract | Additive: `inferredContracts`, `inputs` (each with `findings`) and, from a load that captured one, `contract` (`contractsMalloy` and `schema`, the machine form). See [inputs.md](inputs.md) | Nothing | #2452 |
 | `QueryPathServer.stale` (the path report's `servedBy`), and the access record's `path.servedBy.stale` | Absent | `true` when a table the answer read (the one that answered, a joined side, or another `%{}` embed) is past its window and within its bound (section 1) | Nothing; show it if you show freshness | #2503 |
-| `PersistSourcePlan.freshnessMaxSeconds` | Only on an extract's entry | On every entry whose declaration writes `freshness.max=`: the table's bound. The declaration alone decides it; no manifest entry changes it | Nothing; a host may schedule builds by it | #2503, #2537 |
+| `PersistSourcePlan.freshnessMaxSeconds` | Only on an extract's entry | On every entry whose declaration writes `freshness.max=`: the table's bound. The declaration owns it; a host may only tighten it with `ManifestEntry.freshnessMaxSeconds` (new, optional), and a larger value is clamped to the declaration's. **(0.25.1)** The declaration alone decides it: `ManifestEntry.freshnessMaxSeconds` is removed ([below](#the-declaration-alone-decides-freshness-0251)) | A host that stamps freshness may send a smaller max on 0.25.0; from 0.25.1 it declares `freshness.max=` in the model, and may schedule builds by this field | #2503, #2537 (0.25.1) |
 | `PersistSourcePlan.neverLive` | Only on an extract's entry | Also on every entry whose `freshness.fallback` is `refuse` (or the retired `stale_ok`): derived from the fallback, not the kind | A host must not plan or serve such an entry with a live fallback | #2503 |
-| `freshness.fallback` (plan, `publisher.json`, `#(index)` policy) | `live`, `stale_ok` | `live`, `refuse`; `stale_ok` still accepted and read as `refuse` | Send `refuse` | #2503 |
+| `freshness.fallback` (plan, manifest entry, `publisher.json`, `#(index)` policy) | `live`, `stale_ok` | `live`, `refuse`; `stale_ok` still accepted and read as `refuse`. **(0.25.1)** A manifest entry's is no longer read ([below](#the-declaration-alone-decides-freshness-0251)) | Send `refuse` | #2503, #2537 (0.25.1) |
 | Serve verdicts and path-report skips `upstream_unread`, and the `incompatible` verdict's `upstream_altered` code | Produced for a table built over a changed or unread upstream | No longer produced: such a table keeps serving within its bound. The `*_upstream_unread` leg declines are removed | Stop matching on them | #2503 |
 | **[breaking]** A `/status` `loadErrors` entry with `stale: true, transient: true` and `sources`, for a serving package whose stored tables' upstream could not be read; the upstream sentences in the failed-reload stale message and the `model-recompile-failed` warning | Reported, and the upstream re-read in the background until a read succeeded | Not reported: such a table keeps serving within its bound, and nothing re-reads its upstream. `loadErrors[].sources` is removed. The `/status` stale message for a failed reload of an unversioned package no longer names changed or unread upstream tables; the compile error stands alone. The `model-recompile-failed` warning names the file, its sources and the compile error. The log lines a failed publish and the background re-read wrote about changed or unread upstreams are gone. After a failed reload, a re-derivation that does not refresh (a connection edit, a bind's incompatibility, a container replan) plans from the columns recorded before that reload, so a stored source whose upstream column changed keeps its address and serves its stored table within its bound, where it used to move and answer live (or be refused `load-table-unbuilt` under `refuse`) | Read a version's upstream drift from `/status` `inputFindings`; reload once the model compiles to pick up an upstream change | #2534 |
 | `/status` `appliedGeneration` | Absent | On each version's entry under `environments`, and on each `degraded` entry: the generation of the binding record this server applied to the version; absent when none was. A host routes to a replica once it reports the generation the host sent | A host gates routing on it | #2503 |
@@ -359,9 +395,7 @@ while the workers already holding it served it degraded. [inputs.md](inputs.md#4
 | A connection's `sessionLimit`, `pooler` and `buildStatementTimeoutMs` | — | New, optional connection fields | Nothing, unless you need them | #2461 |
 | **[breaking]** `ManifestEntry.error` | A failed or refused source was also written into `entries`, carrying `error` and naming a table its build never created | Removed from the API: a source that failed or was refused has no entry, and is reported only in `BuildManifest.failures`. An entry with `error` that a run before 0.25.0 stored in `publisher.db` is dropped when the run is read back, so it is never served. A standalone `manifestLocation` file hand-exported from a run before 0.25.0 that still carries `error` entries is no longer filtered when it is bound: export it again from a 0.25.0 run | Read a source's failure from `failures` | #2528 |
 | **[breaking]** `storageDestinationName` on an extract's `ManifestEntry` | Read as `destination` (renamed in 0.19.0) | Not read: an extract's entry that names its place only there is not bound, and its readers answer `409 SOURCE_REFUSED` with `load-table-unbuilt` | Send `destination` | #2528 |
-| **[breaking]** `ManifestEntry.freshnessWindowSeconds` and `freshnessFallback` on a manifest a host binds (`manifestLocation`, a version's manifest bind) | Decided the table's window and fallback, whatever the model declared; a `freshnessFallback` of `fail` or any other value outside the enum, or a `freshnessWindowSeconds` that is not a whole number greater than zero, answered `422 MANIFEST_UNAVAILABLE` | Ignored: neither read nor refused, so such a manifest now binds. The table is held to its declaration's `freshness.window`, `freshness.fallback` and `freshness.max=` (the plan's `freshness` and `freshnessMaxSeconds`), aged from the entry's `dataAsOf`. Both fields stay in the v0 schema, marked deprecated | Declare in the model the window and fallback each table should have (on its annotation, the model file's `##` layer or `publisher.json`); a host stops sending the two fields | #2537 |
-| **[breaking]** `freshnessWindowSeconds` and `freshnessFallback` on the entries a run writes | A standalone run stamped the declared window and fallback; a host's run stamped neither | Neither writes them: an entry carries `dataAsOf` and nothing else about freshness | A client that read a table's window or fallback from a run's manifest reads the plan's `freshness` instead | #2537 |
-| `serveVerdicts` and `materializationSummary` for an extract past its bound when it declares a window and no `freshness.max=` | `serves` and `bound`, while its readers answered `409 SOURCE_REFUSED` (`load-table-expired`) | `awaiting_build`, as its readers are answered | Nothing | #2528 |
+| `serveVerdicts` and `materializationSummary` for an extract past its bound when it declares a window and no `freshness.max=`, or when its host tightened the max (0.25.0 only) | `serves` and `bound`, while its readers answered `409 SOURCE_REFUSED` (`load-table-expired`) | `awaiting_build`, as its readers are answered | Nothing | #2528 |
 
 ### Run outcomes (#2506)
 
@@ -519,7 +553,10 @@ file); with it unset or `0` nothing here changes.
   `--refuse-on-drift`, default on). Off is observe mode: every load compiles against the live
   tables, as on 0.24.x, and the check only reports. It is the switch to turn refusal off if it
   misbehaves. **`strictPublish`** (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`, default on): a
-  publish, and its dry run, refuse on an error finding; a request's `strict` overrides it.
+  publish, and its dry run, refuse on an error finding; a request's `strict` overrides it. One
+  exception from 0.25.1: a publish (or its dry run) that carries a `contractLocation` is a placement
+  of a version its host accepted, and is not strict unless it sends `strict=true`
+  ([section 2](#a-placement-is-not-strict-under-strictpublish-0251)).
 - **A contract that cannot be read is never captured again on its own.** It reports
   `load-contract-unreadable` and the version compiles live, unchecked; a reload with `strict=true`
   captures it again, a recorded `contractLocation` that cannot be read included.
@@ -650,11 +687,12 @@ file); with it unset or `0` nothing here changes.
 21. **Find clients and alerts that read a `/status` `loadErrors` entry's `transient` with `sources`**,
     or match upstream-table sentences in a stale message or a `model-recompile-failed` warning, and
     read upstream drift from `/status` `inputFindings` instead ([section 2](#response-fields)).
-22. **Find hosts that set a table's freshness through the build manifest** (`freshnessWindowSeconds`
-    or `freshnessFallback` on its entries) where the model declares a different window or fallback,
-    or none: 0.25.0 ignores the manifest's, so declare the window and fallback in the model before
-    the upgrade, and find clients that read either field from a run's manifest
-    ([section 2](#response-fields)).
+22. **(0.25.1) Find hosts that set a table's freshness through the build manifest**
+    (`freshnessWindowSeconds`, `freshnessFallback` or `freshnessMaxSeconds` on its entries) where
+    the model declares a different window, fallback or bound, or none: 0.25.1 ignores the
+    manifest's, so declare them in the model before the upgrade, and find clients that read the
+    window or fallback from a run's manifest
+    ([section 2](#the-declaration-alone-decides-freshness-0251)).
 23. **(0.25.1) Find model text that reads a storage destination's schema by physical name, or
     reads at a version** ([section 1](#model-text-reads-only-its-own-packages-extracts-0251)):
     `grep -rnE "AT \(VERSION|__x[0-9a-f]{16}__g[0-9]+|__p[0-9a-f]{8}|__g[0-9]+__[0-9a-f]{12}" --include='*.malloy' <packages>`.
@@ -664,3 +702,8 @@ file); with it unset or `0` nothing here changes.
 24. **(0.25.1) Find storage destinations that share a catalog with a managed connection and set no
     `destinationSchema`, or set it to `main`** ([section 1](#model-text-reads-only-its-own-packages-extracts-0251)): on 0.25.1 the environment fails
     to load. Create a schema of the destination's own and set it first.
+25. **(0.25.1) Find hosts that rely on a placement being refused over drift**: a publish that
+    carries a `contractLocation` and no `strict` is no longer strict under `strictPublish`, so a
+    worker places the version degraded where it answered `424 INPUTS_REFUSED`. Send `strict=true`
+    on a publish that must be refused
+    ([section 2](#a-placement-is-not-strict-under-strictpublish-0251)).

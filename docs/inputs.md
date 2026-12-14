@@ -502,9 +502,9 @@ Snowflake) and from the dataset's catalog on BigQuery. A catalog it cannot read 
 `GET …/packages/{pkg}?reload=true&strict=`, and the manifest bind (`strict=false` only). A strict
 load refuses only on a finding with `severity: error`, and so does a host's publish gate built on
 it; a warning (`load-type-field-precision`, `load-contract-large`, and the package warnings a load
-reports today) is returned with the answer and never refuses. Publish, its dry run and a draft
-checkpoint are strict, under `strictPublish` ([§8](#8-how-publisher-builds-it)) when the request
-names no `strict`. Placement, manifest bind and the reload of an accepted version are not: an
+reports today) is returned with the answer and never refuses. A draft checkpoint is strict. A
+publish and its dry run are strict when the request names no `strict` and `strictPublish`
+([§8](#8-how-publisher-builds-it)) is on. Placement, manifest bind and the reload of an accepted version are not: an
 accepted version degrades rather than failing. A publish request that carries a `contractLocation`
 is a placement: its host captured the contract, so it accepted the version, and the worker may
 simply hold no row for it yet. From 0.25.1 `strictPublish` does not apply to it; it is strict only
