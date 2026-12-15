@@ -490,3 +490,65 @@ describe("GET …/models/{path} include", () => {
       expect(res.status).toBe(400);
    });
 });
+
+describe("GET …/models/{path} conditional reads", () => {
+   const path = `${API_PREFIX}/environments/env/packages/pkg/models/m.malloy`;
+   /** A route app whose model read answers `body(include)`. */
+   function appAnswering(body: (include?: ReadonlySet<string>) => object) {
+      return buildRouteApp({
+         modelController: {
+            getModel: async (
+               _env: string,
+               _pkg: string,
+               _path: string,
+               options: { include?: ReadonlySet<string> },
+            ) => body(options.include),
+         } as unknown as ModelController,
+      });
+   }
+
+   it("tags the response and asks a client to revalidate before reusing it", async () => {
+      const res = await request(appAnswering(() => ({ path: "m.malloy" }))).get(
+         path,
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.etag).toMatch(/^W\/".+"$/);
+      expect(res.headers["cache-control"]).toBe("private, no-cache");
+   });
+
+   it("answers 304 with no body when the client holds the same response", async () => {
+      const app = appAnswering(() => ({ path: "m.malloy", sources: [] }));
+      const first = await request(app).get(path);
+      const again = await request(app)
+         .get(path)
+         .set("If-None-Match", first.headers.etag);
+      expect(again.status).toBe(304);
+      expect(again.text ?? "").toBe("");
+   });
+
+   it("answers 200 with a new tag when the response changed", async () => {
+      let version = 1;
+      const app = appAnswering(() => ({ path: "m.malloy", version }));
+      const first = await request(app).get(path);
+      version = 2;
+      const again = await request(app)
+         .get(path)
+         .set("If-None-Match", first.headers.etag);
+      expect(again.status).toBe(200);
+      expect(again.headers.etag).not.toBe(first.headers.etag);
+   });
+
+   it("tags reads of different parts differently", async () => {
+      const app = appAnswering((include) => ({
+         path: "m.malloy",
+         ...(include?.has("modelInfo") ? { modelInfo: "{}" } : {}),
+      }));
+      const full = await request(app).get(`${path}?include=modelInfo`);
+      const none = await request(app).get(`${path}?include=`);
+      expect(full.headers.etag).not.toBe(none.headers.etag);
+      const crossed = await request(app)
+         .get(`${path}?include=`)
+         .set("If-None-Match", full.headers.etag);
+      expect(crossed.status).toBe(200);
+   });
+});

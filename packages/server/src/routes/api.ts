@@ -754,7 +754,7 @@ function registerPackageRoutes(
    );
    app.get(
       `${pkg}/models/*?`,
-      apiRoute((req) => {
+      apiRoute(async (req, res) => {
          const includeHiddenFilesAndSources = booleanParam(
             req,
             "includeHiddenFilesAndSources",
@@ -768,7 +768,7 @@ function registerPackageRoutes(
                : req.query.include === ""
                  ? new Set<ModelReadInclude>()
                  : includeParam(req, MODEL_READ_INCLUDES);
-         return modelController.getModel(
+         const model = await modelController.getModel(
             req.params.environmentName,
             req.params.packageName,
             wildcardParam(req),
@@ -779,6 +779,12 @@ function registerPackageRoutes(
                ...(include ? { include } : {}),
             },
          );
+         // A conditional read (v1's rule): Express tags the body (`ETag`) and
+         // answers a matching `If-None-Match` 304 with no body; this has a
+         // client or cache ask again before reusing it, since the model under
+         // one version can change with a reload.
+         res.setHeader("Cache-Control", "private, no-cache");
+         return model;
       }),
    );
 
