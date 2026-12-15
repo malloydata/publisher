@@ -458,14 +458,25 @@ class Loader {
    }
 
    /**
-    * An exact flag name; a switch alone; any other flag with the next argument
-    * as its value when there is one. A flag it does not know, and a flag with
+    * An exact flag name; a switch alone; any other flag with its `=value`, or
+    * else the next argument as its value when there is one. A flag it does not know, and a flag with
     * nothing after it, are skipped and warned about.
     */
    private readFlags(): void {
       for (let i = 0; i < this.argv.length; i++) {
-         const name = this.argv[i];
-         const flag = this.byFlag.get(name);
+         let name = this.argv[i];
+         let flag = this.byFlag.get(name);
+         // `--flag=value` for a live value flag; its value is the text after the first `=`.
+         let joinedValue: string | undefined;
+         const joined = name.indexOf("=");
+         if (!flag && joined !== -1) {
+            const head = this.byFlag.get(name.slice(0, joined));
+            if (head && head.switches === undefined) {
+               flag = head;
+               joinedValue = name.slice(joined + 1);
+               name = name.slice(0, joined);
+            }
+         }
          if (!flag) {
             // A retired flag, alone or as `flag=value`.
             const retired = RETIRED_SETTINGS.find((r) =>
@@ -487,6 +498,12 @@ class Loader {
             if (next !== undefined && readsAsBoolean(flag.entry, next)) {
                this.valuesAfterSwitches.push({ name, flag, next });
             }
+         } else if (joinedValue !== undefined) {
+            if (joinedValue === "") {
+               this.flagsWithoutValue.push(name);
+               continue;
+            }
+            raw = joinedValue;
          } else if (this.valueAfter(name, i) !== undefined) {
             raw = this.argv[i + 1];
             i++;

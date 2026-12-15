@@ -442,6 +442,29 @@ describe("flags", () => {
       });
    });
 
+   it("reads `--flag=value` for a live value flag, as `--flag value`", () => {
+      for (const role of ["admin", "build"]) {
+         withSettings({ argv: [`--role=${role}`] }, () => {
+            expect(settings.get("role")).toBe(role);
+            expect(settings.source("role")).toEqual({
+               kind: "flag",
+               name: "--role",
+            });
+         });
+      }
+      withSettings({ argv: ["--port=4001"] }, () => {
+         expect(settings.get("port")).toBe(4001);
+      });
+      const loaded = Settings.load({
+         argv: ["--role=admin", "--port="],
+         env: {},
+         cwd: "/nonexistent",
+      });
+      expect(loaded.warnings.map((warning) => warning.message)).toEqual([
+         "--port has no value after it, so it is ignored.",
+      ]);
+   });
+
    it("warns about a flag it does not know, naming the nearest", () => {
       const warnings = Settings.load({
          argv: ["--mcp_prot", "5000", "--server-root", "/x", "--help"],
