@@ -499,6 +499,21 @@ describe("readLocationBounded on a local location", () => {
       },
    );
 
+   // A caller resolves every symlink before it checks the path it reads, so
+   // a link at the path now was put there after that check.
+   it.skipIf(process.platform === "win32")(
+      "refuses a symlink at the path, never reading the file it points to",
+      async () => {
+         const target = path.join(dir, "elsewhere.json");
+         await fs.writeFile(target, "{}");
+         const link = path.join(dir, "linked.json");
+         await fs.symlink(target, link);
+         await expect(
+            readLocationBounded(link, { maxBytes: 1024, timeoutMs: 5_000 }),
+         ).rejects.toBeInstanceOf(LocationNotAFileError);
+      },
+   );
+
    it("refuses a directory, and reads a regular file", async () => {
       await expect(
          readLocationBounded(dir, { maxBytes: 1024, timeoutMs: 5_000 }),

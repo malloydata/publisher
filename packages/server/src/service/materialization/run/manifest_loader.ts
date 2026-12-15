@@ -208,7 +208,9 @@ export class LocationNotAFileError extends Error {
  * `timeoutMs` whatever the read is waiting on, the request aborted and any
  * stream or file opened then or later closed. A local location must be a
  * regular file: it is opened without blocking (a FIFO with no writer would
- * otherwise hold the open) and refused when it is anything else.
+ * otherwise hold the open) and without following a symlink at its last
+ * segment (a caller resolves symlinks before it checks a path, so one there
+ * now was put there after the check), and refused when it is anything else.
  */
 export async function readLocationBounded(
    uri: string,
@@ -244,13 +246,18 @@ export async function readLocationBounded(
       } else {
          const local = uri.startsWith("file://") ? fileURLToPath(uri) : uri;
          const handle = await fs
-            .open(local, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)
+            .open(
+               local,
+               fsConstants.O_RDONLY |
+                  fsConstants.O_NONBLOCK |
+                  (fsConstants.O_NOFOLLOW ?? 0),
+            )
             .catch(async (error: unknown) => {
                // Some non-files refuse the open itself (a UNIX socket:
                // ENXIO on Linux, EOPNOTSUPP on macOS; a directory on
-               // Windows): told apart from a missing or unreadable file by
-               // what is there.
-               const stat = await fs.stat(local).catch(() => undefined);
+               // Windows; a symlink, ELOOP): told apart from a missing or
+               // unreadable file by what is there, the link itself unread.
+               const stat = await fs.lstat(local).catch(() => undefined);
                if (stat && !stat.isFile()) {
                   throw new LocationNotAFileError(uri, stat.isDirectory());
                }
