@@ -31,7 +31,7 @@ Nothing yet.
 
 | Situation | 0.25.x | 0.26.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| A bound stored table under `freshness.window=` or `freshness.max=` whose manifest entry has no `dataAsOf`, or one that does not parse | Under `fallback="live"`, served as fresh forever (never stale, never expired); under `fallback="refuse"`, expired | **Breaking:** aged from the epoch, so past its bound at once under either fallback: `live` answers live, `refuse` refuses with `409` `SOURCE_REFUSED` (`load-table-expired`). A table with no window and no max never expires, as before | Send `dataAsOf` on every entry you bind (a standalone run already writes it) | (this PR) |
+| A bound stored table under `freshness.window=` or `freshness.max=` whose manifest entry has no `dataAsOf`, or one that does not parse | Under `fallback="live"`, served as fresh forever (never stale, never expired); under `fallback="refuse"`, expired | **Breaking:** aged from the epoch, so past its bound at once under either fallback: `live` answers live, `refuse` refuses with `409` `SOURCE_REFUSED` (`load-table-expired`). A table with no window and no max never expires, as before | Send `dataAsOf` on every entry you bind (a standalone run already writes it) | #2600 |
 
 ## 3. Operators
 
