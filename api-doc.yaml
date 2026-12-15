@@ -13365,11 +13365,12 @@ components:
             that names one. ENVIRONMENT_NOT_FOUND means the environment the
             request names is not served; watch mode also answers it for an
             environment that has no packages. PACKAGE_NOT_FOUND means the
-            package the request names is not served by the environment, or
-            that the location it is published from cannot be read (nothing is
-            there, it has no `publisher.json`, its path is invalid, or its
-            download failed). A package that exists without the version asked
-            for is VERSION_NOT_FOUND.
+            package the request names is not served by the environment. A package
+            that exists without the version asked for is VERSION_NOT_FOUND, and
+            a location that cannot be fetched is PACKAGE_FETCH_FAILED (424 when
+            the location answered no or refused the request or its credential,
+            502 when it could not be reached), with PACKAGE_ARCHIVE_INVALID (400)
+            for an archive that is not a zip this server extracts.
 
             CONNECTION_FAILED, on a 502, means the database could not be
             reached (the connection was refused, reset or timed out, or the
@@ -13792,7 +13793,8 @@ components:
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
             VERSION_NOT_LATEST, VERSION_NOT_FOUND, ENVIRONMENT_NOT_FOUND,
-            PACKAGE_NOT_FOUND, INVALID_REQUEST, VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
+            PACKAGE_NOT_FOUND, PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID, INVALID_REQUEST,
+            VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.

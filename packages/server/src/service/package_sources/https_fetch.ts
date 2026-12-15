@@ -31,6 +31,51 @@ export class HttpFetchError extends Error {
    }
 }
 
+/** Why a location failed: it `refused` (it answered no, which a retry does not change) or was `unreachable` (the server's or the network's, which may clear). */
+export type FetchFailureClass = "refused" | "unreachable";
+
+/**
+ * The one classifier of a failed location read, for an https download, an
+ * object store's SDK error and a manifest alike. Refused: any 4xx but 408 and
+ * 429 (a 400 included, which is GCS's ExpiredToken), a refused redirect, a
+ * forbidden address and a host that does not resolve. Unreachable: a 408, a
+ * 429, a 5xx, a reset, a timeout, a TLS certificate error, and any failure
+ * that carries neither a status nor a code. The status is read off the error
+ * or its cause chain: `status`, an SDK's `$metadata.httpStatusCode`, or a
+ * numeric `code`.
+ */
+export function classifyFetchFailure(error: unknown): FetchFailureClass {
+   for (
+      let current = error as Record<string, unknown> | null | undefined,
+         depth = 0;
+      current && typeof current === "object" && depth < 4;
+      current = current.cause as Record<string, unknown> | undefined, depth++
+   ) {
+      const status = [
+         current.status,
+         (current.$metadata as { httpStatusCode?: unknown } | undefined)
+            ?.httpStatusCode,
+         current.code,
+      ].find((value) => typeof value === "number") as number | undefined;
+      if (status !== undefined) {
+         return status >= 400 &&
+            status < 500 &&
+            status !== 408 &&
+            status !== 429
+            ? "refused"
+            : "unreachable";
+      }
+      if (typeof current.code === "string") {
+         return ["REDIRECT", "ERR_ADDRESS_FORBIDDEN", "ENOTFOUND"].includes(
+            current.code,
+         )
+            ? "refused"
+            : "unreachable";
+      }
+   }
+   return "unreachable";
+}
+
 /** A response whose status `Response` cannot carry (outside 200-599); {@link httpsGet} names it like any other status. */
 class UnrepresentableStatusError extends Error {
    constructor(readonly status: number) {

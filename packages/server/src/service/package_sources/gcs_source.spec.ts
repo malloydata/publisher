@@ -6,6 +6,7 @@ import type { Storage } from "@google-cloud/storage";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { internalErrorToHttpError } from "../../errors";
 import { GcsPackageSource } from "./gcs_source";
 
 describe("GcsPackageSource cancellation", () => {
@@ -133,4 +134,66 @@ describe("GcsPackageSource cancellation", () => {
          fs.rmSync(dir, { recursive: true, force: true });
       }
    });
+});
+
+describe("GcsPackageSource failures answer PACKAGE_FETCH_FAILED", () => {
+   const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+
+   /** What a client is answered when the listing fails with `listing`. */
+   async function answerFor(listing: () => Promise<unknown>) {
+      const storage = () =>
+         ({
+            bucket: () => ({ getFiles: listing }),
+         }) as unknown as Storage;
+      const root = dir();
+      try {
+         const error = await new GcsPackageSource(storage)
+            .fetch("gs://bucket/pkg", path.join(root, "pkg"), {
+               environmentName: "env",
+               packageName: "pkg",
+            })
+            .then(
+               () => undefined,
+               (e: Error) => e,
+            );
+         const { status, json } = internalErrorToHttpError(error!, {
+            log: false,
+         });
+         return {
+            status,
+            reason: (json as { reason?: string }).reason,
+            message: error!.message,
+         };
+      } finally {
+         fs.rmSync(root, { recursive: true, force: true });
+      }
+   }
+
+   it("a prefix that holds nothing is refused, 424", async () => {
+      expect(await answerFor(async () => [[]])).toMatchObject({
+         status: 424,
+         reason: "PACKAGE_FETCH_FAILED",
+      });
+   });
+
+   it.each([
+      ["a 403", { code: 403 }, 424],
+      ["a 400, ExpiredToken", { code: 400 }, 424],
+      ["a 404", { code: 404 }, 424],
+      ["a 429", { code: 429 }, 502],
+      ["a 503", { code: 503 }, 502],
+      ["a reset", { code: "ECONNRESET" }, 502],
+   ])(
+      "%s answers %i without the SDK's status or text",
+      async (_label, fields, status) => {
+         const answer = await answerFor(async () => {
+            throw Object.assign(new Error("SDK text: Forbidden"), fields);
+         });
+         expect(answer).toMatchObject({
+            status,
+            reason: "PACKAGE_FETCH_FAILED",
+         });
+         expect(answer.message).not.toMatch(/40\d|42\d|50\d|ECONN|SDK text/);
+      },
+   );
 });

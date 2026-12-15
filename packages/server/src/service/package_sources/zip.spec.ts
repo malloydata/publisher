@@ -11,7 +11,11 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { PayloadTooLargeError } from "../../errors";
+import {
+   internalErrorToHttpError,
+   PackageArchiveInvalidError,
+   PayloadTooLargeError,
+} from "../../errors";
 import { storedZip } from "../../test_helpers/stored_zip";
 import { downloadAndUnzip, extractZipInto } from "./zip";
 
@@ -125,5 +129,55 @@ describe("extractZipInto bounds what an archive may write", () => {
    it("extracts an archive within both caps", async () => {
       const error = await extractWith([big], { maxBytes: 100, maxEntries: 1 });
       expect(error).toBeUndefined();
+   });
+});
+
+describe("extractZipInto answers an archive it will not extract as PACKAGE_ARCHIVE_INVALID", () => {
+   let dir: string;
+   beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "zip-invalid-"));
+   });
+   afterEach(() => {
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+
+   async function extractBytes(bytes: Buffer): Promise<Error> {
+      const archive = path.join(dir, "a.zip");
+      fs.writeFileSync(archive, bytes);
+      const target = path.join(dir, "out");
+      const error = await extractZipInto(archive, target).then(
+         () => undefined,
+         (e: Error) => e,
+      );
+      expect(fs.existsSync(target)).toBe(false);
+      return error!;
+   }
+
+   const invalid = (error: Error) => {
+      expect(error).toBeInstanceOf(PackageArchiveInvalidError);
+      const { status, json } = internalErrorToHttpError(error, { log: false });
+      expect({ status, reason: (json as { reason?: string }).reason }).toEqual({
+         status: 400,
+         reason: "PACKAGE_ARCHIVE_INVALID",
+      });
+   };
+
+   it("a file that is no zip", async () => {
+      invalid(await extractBytes(Buffer.from("not a zip archive at all")));
+   });
+
+   it("a corrupt zip", async () => {
+      const good = storedZip([{ name: "a.txt", content: "hello" }]);
+      invalid(await extractBytes(good.subarray(0, good.length - 10)));
+   });
+
+   it("an archive holding a symbolic link", async () => {
+      invalid(
+         await extractBytes(
+            storedZip([
+               { name: "link", content: "/etc/passwd", mode: 0o120777 },
+            ]),
+         ),
+      );
    });
 });

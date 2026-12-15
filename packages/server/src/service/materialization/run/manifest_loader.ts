@@ -225,6 +225,14 @@ export async function readManifestBytes(
          MANIFEST_HTTPS_FOR_TESTS.fetch,
          signal,
       ).catch((error: unknown) => {
+         // A location the URL parser rejects holds nothing to read.
+         if ((error as { code?: unknown }).code === "ERR_INVALID_URL") {
+            throw new ManifestUnusableError(
+               "invalid",
+               `The build manifest location ${redactLocation(uri)} is not a valid URL`,
+               { cause: error },
+            );
+         }
          // Plain, so a 4xx from the host is not this server's 400. A refusal
          // (401, 403, 410) is what an expired signature answers, so it reads as
          // a 404 does: nothing this request may read is there.

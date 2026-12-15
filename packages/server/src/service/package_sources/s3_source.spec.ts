@@ -6,7 +6,10 @@ import type { S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { internalErrorToHttpError, PackageNotFoundError } from "../../errors";
+import {
+   internalErrorToHttpError,
+   PackageFetchFailedError,
+} from "../../errors";
 import { PackageSources } from "./index";
 import { S3PackageSource } from "./s3_source";
 
@@ -136,7 +139,7 @@ describe("S3PackageSource", () => {
       expect(unhandled).toEqual([]);
    });
 
-   it("answers a prefix that holds nothing as the package not found, 404 PACKAGE_NOT_FOUND, on a publish", async () => {
+   it("answers a prefix that holds nothing as a refused fetch, 424 PACKAGE_FETCH_FAILED, on a publish", async () => {
       const empty = (() => ({
          listObjectsV2: async () => ({ Contents: [] }),
       })) as unknown as () => S3;
@@ -150,12 +153,50 @@ describe("S3PackageSource", () => {
             () => undefined,
             (e: Error) => e,
          );
-      expect(error).toBeInstanceOf(PackageNotFoundError);
+      expect(error).toBeInstanceOf(PackageFetchFailedError);
       const answer = internalErrorToHttpError(error!, { log: false });
-      expect(answer.status).toBe(404);
-      expect(answer.json).toMatchObject({ reason: "PACKAGE_NOT_FOUND" });
+      expect(answer.status).toBe(424);
+      expect(answer.json).toMatchObject({ reason: "PACKAGE_FETCH_FAILED" });
       expect(error!.message).toContain("s3://bucket/pkg");
    });
+
+   it.each([
+      ["a 403", { $metadata: { httpStatusCode: 403 } }, 424],
+      ["a 400, ExpiredToken", { $metadata: { httpStatusCode: 400 } }, 424],
+      ["a 503", { $metadata: { httpStatusCode: 503 } }, 502],
+      ["a reset", { code: "ECONNRESET" }, 502],
+   ])(
+      "answers a listing that fails with %s as PACKAGE_FETCH_FAILED, naming no status",
+      async (_label, fields, status) => {
+         const failing = {
+            listObjectsV2: async () => {
+               throw Object.assign(
+                  new Error("SDK text, 403 Forbidden"),
+                  fields,
+               );
+            },
+         } as unknown as S3;
+         const sources = new PackageSources(
+            { s3Client: failing },
+            (location) => location,
+         );
+         const error = await sources
+            .fetchForPublish(
+               "env",
+               "pkg",
+               "s3://bucket/pkg",
+               path.join(root, "p"),
+            )
+            .then(
+               () => undefined,
+               (e: Error) => e,
+            );
+         const answer = internalErrorToHttpError(error!, { log: false });
+         expect(answer.status).toBe(status);
+         expect(answer.json).toMatchObject({ reason: "PACKAGE_FETCH_FAILED" });
+         expect(error!.message).not.toMatch(/40\d|50\d|ECONN|SDK text/);
+      },
+   );
 
    it("rejects a zip download whose body errors mid-stream", async () => {
       const target = path.join(root, "pkg");

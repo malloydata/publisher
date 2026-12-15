@@ -39,6 +39,8 @@ import {
    EnvironmentNotFoundError,
    FrozenConfigError,
    messageWithFilesystemCause,
+   PackageArchiveInvalidError,
+   PackageFetchFailedError,
    PackageNotFoundError,
    PublisherConfigError,
    withFilesystemPath,
@@ -3688,6 +3690,14 @@ export class EnvironmentStore
             `Failed to ${selected.action} "${selected.subject}"`,
             errorData,
          );
+         // A location that failed to fetch keeps its own class: not found
+         // means the environment does not hold the package, never this.
+         if (
+            error instanceof PackageFetchFailedError ||
+            error instanceof PackageArchiveInvalidError
+         ) {
+            throw error;
+         }
          // A local location is a path on this server: the answer names the
          // package instead. A remote one (a URL) is the caller's own text.
          throw new PackageNotFoundError(

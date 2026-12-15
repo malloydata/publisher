@@ -443,7 +443,7 @@ describe("flags", () => {
    });
 
    it("reads `--flag=value` for a live value flag, as `--flag value`", () => {
-      for (const role of ["admin", "build"]) {
+      for (const role of ["admin", "build"] as const) {
          withSettings({ argv: [`--role=${role}`] }, () => {
             expect(settings.get("role")).toBe(role);
             expect(settings.source("role")).toEqual({

@@ -17,7 +17,10 @@ import * as path from "path";
 import type { simpleGit } from "simple-git";
 import {
    BadRequestError,
-   PackageNotFoundError,
+   internalErrorToHttpError,
+   PackageArchiveInvalidError,
+   PackageFetchFailedError,
+   PackageVersionError,
    PayloadTooLargeError,
 } from "../../errors";
 import { logger } from "../../logger";
@@ -342,8 +345,13 @@ describe("an https .zip location", () => {
       const error = await failure(
          guarded.fetchForPublish("env", "p", location, path.join(root, "bad")),
       );
+      expect(error).toBeInstanceOf(PackageVersionError);
+      expect(internalErrorToHttpError(error, { log: false })).toMatchObject({
+         status: 400,
+         json: { reason: "INVALID_REQUEST" },
+      });
       expect(error.message).toBe(
-         "Could not download the package from https://<unparsed>: ERR_INVALID_URL",
+         "The package location https://<unparsed> is not a valid URL.",
       );
       expect(error.message).not.toContain("GitHub");
       expect(error.message).not.toContain(SECRET);
@@ -372,7 +380,7 @@ describe("an https .zip location", () => {
          ),
       );
       expect(error.message).toContain(`${ORIGIN}/denied.zip`);
-      expect(error.message).toContain("403");
+      expect(error.message).not.toContain("403");
       expect(error.message).not.toContain(SECRET);
       expect(error.message).not.toContain("?");
       expect(logs()).not.toContain(SECRET);
@@ -405,7 +413,7 @@ describe("an https .zip location", () => {
          ),
       );
       expect(error.message).toContain(`${ORIGIN}/to-http.zip`);
-      expect(error.message).toContain("non-https");
+      expect(error).toBeInstanceOf(PackageFetchFailedError);
       expect(error.message).not.toContain(SECRET);
       expect(error.message).not.toContain("insecure.example.test");
       expect(requested).toEqual([`/to-http.zip?sig=${SECRET}`]);
@@ -420,7 +428,7 @@ describe("an https .zip location", () => {
             path.join(root, "loop", "pkg"),
          ),
       );
-      expect(error.message).toContain("redirect");
+      expect(error).toBeInstanceOf(PackageFetchFailedError);
       expect(error.message).not.toContain(SECRET);
       expect(requested.length).toBeLessThan(10);
    });
@@ -447,7 +455,7 @@ describe("an https .zip location", () => {
          ),
       );
       expect(error.message).toContain(NAMED);
-      expect(error.message).toContain("ECONNRESET");
+      expect(error.message).not.toContain("ECONNRESET");
       expect(
          JSON.stringify([error.message, error.cause, error.stack]),
       ).not.toContain(SECRET);
@@ -481,7 +489,20 @@ describe("an https .zip location", () => {
          ),
       );
 
-   it("answers a location that says no as PACKAGE_NOT_FOUND with the redacted message: a forbidden address, an unresolvable host, a 4xx, a refused redirect", async () => {
+   const answering = (status: number) =>
+      new PackageSources(
+         { fetch: async () => new Response("x", { status }) },
+         (location) => location,
+      );
+
+   /** What a client is answered for a failed fetch: status, reason, and the error. */
+   async function answered(pending: Promise<Error>) {
+      const error = await pending;
+      const { status, json } = internalErrorToHttpError(error, { log: false });
+      return { error, status, reason: (json as { reason?: string }).reason };
+   }
+
+   it("answers a location that says no as 424 PACKAGE_FETCH_FAILED with the redacted message, naming no status: a forbidden address, an unresolvable host, a 4xx, a 400 ExpiredToken, a refused redirect", async () => {
       const cases: [string, Promise<Error>][] = [
          [
             "a forbidden address",
@@ -507,33 +528,67 @@ describe("an https .zip location", () => {
             "a redirect loop",
             publishFrom(sources(), `${ORIGIN}/loop.zip?sig=${SECRET}`, "e"),
          ],
+         ["a 404", publishFrom(answering(404), SIGNED, "f404")],
+         [
+            "a 400, GCS's ExpiredToken",
+            publishFrom(answering(400), SIGNED, "f400"),
+         ],
       ];
       for (const [label, pending] of cases) {
-         const error = await pending;
-         expect(error, label).toBeInstanceOf(PackageNotFoundError);
+         const { error, status, reason } = await answered(pending);
+         expect(error, label).toBeInstanceOf(PackageFetchFailedError);
+         expect({ status, reason }, label).toEqual({
+            status: 424,
+            reason: "PACKAGE_FETCH_FAILED",
+         });
          expect(error.message, label).not.toContain(SECRET);
+         expect(error.message, label).not.toMatch(/\b[45]\d\d\b|ENOTFOUND/);
          expect(error.message, label).toContain(ORIGIN);
       }
    });
 
-   it("answers what is the server's or the network's as a failure with no reason: a 429, a reset, an idle timeout", async () => {
+   it("answers what is the server's or the network's as 502 PACKAGE_FETCH_FAILED: a 408, a 429, a 5xx, a reset, a timeout, a TLS certificate error", async () => {
       for (const [label, pending] of [
+         ["a 408", publishFrom(answering(408), SIGNED, "g408")],
          [
             "a 429",
             publishFrom(sources(), `${ORIGIN}/limited.zip?sig=${SECRET}`, "f"),
          ],
+         ["a 500", publishFrom(answering(500), SIGNED, "g500")],
+         ["a 503", publishFrom(answering(503), SIGNED, "g503")],
          ["a reset", publishFrom(failingWith(code("ECONNRESET")), SIGNED, "g")],
          [
             "an idle timeout",
             publishFrom(failingWith(code("ETIMEDOUT")), SIGNED, "h"),
          ],
+         [
+            "an expired certificate",
+            publishFrom(failingWith(code("CERT_HAS_EXPIRED")), SIGNED, "i"),
+         ],
       ] as const) {
-         const error = await pending;
-         expect(error, label).not.toBeInstanceOf(PackageNotFoundError);
-         expect(error, label).not.toBeInstanceOf(BadRequestError);
+         const { error, status, reason } = await answered(pending);
+         expect(error, label).toBeInstanceOf(PackageFetchFailedError);
+         expect({ status, reason }, label).toEqual({
+            status: 502,
+            reason: "PACKAGE_FETCH_FAILED",
+         });
          expect(error.message, label).toContain(ORIGIN);
          expect(error.message, label).not.toContain(SECRET);
+         expect(error.message, label).not.toMatch(
+            /\b[45]\d\d\b|ECONN|ETIMEDOUT|CERT_/,
+         );
       }
+   });
+
+   it("answers a body that is no zip as 400 PACKAGE_ARCHIVE_INVALID", async () => {
+      const { error, status, reason } = await answered(
+         publishFrom(sources(), `${ORIGIN}/page.zip?sig=${SECRET}`, "page400"),
+      );
+      expect(error).toBeInstanceOf(PackageArchiveInvalidError);
+      expect({ status, reason }).toEqual({
+         status: 400,
+         reason: "PACKAGE_ARCHIVE_INVALID",
+      });
    });
 
    it("leaves this disk's own failure as it is: a full disk is no package not found", async () => {
@@ -548,7 +603,7 @@ describe("an https .zip location", () => {
             `${ORIGIN}/sales.zip?sig=${SECRET}`,
             "full",
          );
-         expect(error).not.toBeInstanceOf(PackageNotFoundError);
+         expect(error).not.toBeInstanceOf(PackageFetchFailedError);
          // The code survives; the server's own path does not reach the answer.
          expect((error as { code?: string }).code).toBe("ENOSPC");
          expect(error.message).toContain(NAMED);

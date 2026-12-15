@@ -15,7 +15,9 @@ import * as os from "os";
 import * as path from "path";
 import * as tls from "tls";
 import {
+   classifyFetchFailure,
    createGuardedFetch,
+   HttpFetchError,
    httpsGet,
    isForbiddenAddress,
 } from "./https_fetch";
@@ -381,5 +383,52 @@ describe.skipIf(!hasOpenssl)("an unresponsive https host", () => {
       );
       expect((error as Error).message).not.toContain(SECRET);
       await closed[before];
+   });
+});
+
+describe("classifyFetchFailure", () => {
+   const http = (status: number) => new HttpFetchError("x", status);
+   const coded = (code: string) => new HttpFetchError("x", undefined, code);
+
+   it.each([
+      ["a 404", http(404)],
+      ["a 403", http(403)],
+      ["a 401", http(401)],
+      ["a 410", http(410)],
+      // GCS answers an expired signed URL with a 400 (ExpiredToken).
+      ["a 400, GCS's ExpiredToken", http(400)],
+      ["a refused redirect", coded("REDIRECT")],
+      ["a forbidden address", coded("ERR_ADDRESS_FORBIDDEN")],
+      ["an unresolvable host", coded("ENOTFOUND")],
+      ["an S3 SDK error with a 403", { $metadata: { httpStatusCode: 403 } }],
+      ["a GCS ApiError with the numeric code 404", { code: 404 }],
+   ])("reads %s as refused", (_label, error) => {
+      expect(classifyFetchFailure(error)).toBe("refused");
+   });
+
+   it.each([
+      ["a 408", http(408)],
+      ["a 429", http(429)],
+      ["a 500", http(500)],
+      ["a 503", http(503)],
+      ["a connection reset", coded("ECONNRESET")],
+      ["a timeout", coded("ETIMEDOUT")],
+      ["an expired TLS certificate", coded("CERT_HAS_EXPIRED")],
+      [
+         "an unverifiable TLS certificate",
+         coded("UNABLE_TO_VERIFY_LEAF_SIGNATURE"),
+      ],
+      ["a self-signed TLS certificate", coded("DEPTH_ZERO_SELF_SIGNED_CERT")],
+      ["a TLS host mismatch", coded("ERR_TLS_CERT_ALTNAME_INVALID")],
+      ["a failure with no status or code", new Error("the transfer failed")],
+      ["a wrapped reset", new Error("x", { cause: { code: "ECONNRESET" } })],
+   ])("reads %s as unreachable", (_label, error) => {
+      expect(classifyFetchFailure(error)).toBe("unreachable");
+   });
+
+   it("reads a wrapped 404 as refused", () => {
+      expect(classifyFetchFailure(new Error("x", { cause: http(404) }))).toBe(
+         "refused",
+      );
    });
 });

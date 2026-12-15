@@ -4,7 +4,6 @@
 import type { Storage } from "@google-cloud/storage";
 import * as fs from "fs";
 import * as path from "path";
-import { PackageNotFoundError } from "../../errors";
 import { logger } from "../../logger";
 import {
    assertSafeEnvironmentPath,
@@ -12,6 +11,8 @@ import {
 } from "../../path_safety";
 import { assertGoogleCredentialsIsNotADirectory } from "../google_credentials";
 import {
+   asFetchFailure,
+   nothingAt,
    settledOrThrow,
    unlessAborted,
    type PackageFetchOptions,
@@ -32,7 +33,7 @@ export class GcsPackageSource implements PackageSource {
    async fetch(
       gcsPath: string,
       absoluteDirPath: string,
-      { packageName, signal }: PackageFetchOptions,
+      { signal }: PackageFetchOptions,
    ): Promise<void> {
       signal?.throwIfAborted();
       const isCompressedFile = gcsPath.endsWith(".zip");
@@ -42,15 +43,12 @@ export class GcsPackageSource implements PackageSource {
       const [bucketName, ...prefixParts] = trimmedPath.split("/");
       const prefix = prefixParts.join("/");
       // The client takes no signal: a cancelled fetch stops waiting on it.
+      const failed = asFetchFailure(gcsPath, signal);
       const [files] = await unlessAborted(
          this.client().bucket(bucketName).getFiles({ prefix }),
          signal,
-      );
-      if (files.length === 0) {
-         throw new PackageNotFoundError(
-            `Package ${packageName} not found in ${gcsPath}`,
-         );
-      }
+      ).catch(failed);
+      if (files.length === 0) throw nothingAt(gcsPath);
       if (isCompressedFile) {
          // One archive, extracted beside itself into the target, then removed.
          const archivePath = `${absoluteDirPath}.zip`;
@@ -67,7 +65,9 @@ export class GcsPackageSource implements PackageSource {
                      signal?.throwIfAborted();
                      return fs.promises.writeFile(
                         archivePath,
-                        await unlessAborted(file.download(), signal),
+                        await unlessAborted(file.download(), signal).catch(
+                           failed,
+                        ),
                      );
                   }),
             );
@@ -107,7 +107,7 @@ export class GcsPackageSource implements PackageSource {
             signal?.throwIfAborted();
             return fs.promises.writeFile(
                absoluteFilePath,
-               await unlessAborted(file.download(), signal),
+               await unlessAborted(file.download(), signal).catch(failed),
             );
          }),
       );

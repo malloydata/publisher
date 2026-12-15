@@ -12,7 +12,11 @@ import {
 } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { VersionFilesMissingError } from "../errors";
+import {
+   internalErrorToHttpError,
+   PackageFetchFailedError,
+   VersionFilesMissingError,
+} from "../errors";
 import { logger, redactSensitive } from "../logger";
 import { Environment } from "../service/environment";
 import type { PackageAdmin } from "../service/environment_ports";
@@ -415,13 +419,70 @@ describe("a package published from a signed https .zip", () => {
             location: `${SIGNED_ORIGIN}/denied.zip?sig=${SIGNATURE}`,
          })
          .catch((err: unknown) => err as Error);
-      expect(error).toBeInstanceOf(Error);
+      expect(error).toBeInstanceOf(PackageFetchFailedError);
       expect((error as Error).message).toContain(`${SIGNED_ORIGIN}/denied.zip`);
-      expect((error as Error).message).toContain("403");
+      expect((error as Error).message).not.toContain("403");
       expect(JSON.stringify(error)).not.toContain(SIGNATURE);
       expect((error as Error).message).not.toContain(SIGNATURE);
       expect(await repo.listVersions(ENV_ID, PKG)).toEqual([]);
       expect(logText()).not.toContain(SIGNATURE);
+   });
+
+   describe("a manifest that cannot be fetched at a bind", () => {
+      const reset = () =>
+         Object.assign(new TypeError("fetch failed"), {
+            cause: Object.assign(new Error("x"), { code: "ECONNRESET" }),
+         });
+      const cert = () =>
+         Object.assign(new TypeError("fetch failed"), {
+            cause: Object.assign(new Error("x"), { code: "CERT_HAS_EXPIRED" }),
+         });
+      const answering = (status: number) => async () =>
+         new Response("x", { status });
+      const failing = (make: () => Error) => async (): Promise<Response> => {
+         throw make();
+      };
+
+      it.each([
+         // Refused, 424: a 4xx but 408 and 429, a 400 (GCS's ExpiredToken) included.
+         ["a 404", answering(404), 424],
+         ["a 403", answering(403), 424],
+         ["a 400, ExpiredToken", answering(400), 424],
+         // Unreachable, 502.
+         ["a 408", answering(408), 502],
+         ["a 429", answering(429), 502],
+         ["a 500", answering(500), 502],
+         ["a 503", answering(503), 502],
+         ["a reset", failing(reset), 502],
+         ["an expired certificate", failing(cert), 502],
+      ])(
+         "%s answers %i MANIFEST_UNAVAILABLE, naming no upstream status",
+         async (_label, scripted, status) => {
+            await publish();
+            const real = MANIFEST_HTTPS_FOR_TESTS.fetch;
+            MANIFEST_HTTPS_FOR_TESTS.fetch = scripted;
+            try {
+               const error = await versionController
+                  .setManifest(ENV_NAME, PKG, "1.0.0", {
+                     manifestLocation: `${SIGNED_ORIGIN}/manifest.json?sig=${SIGNATURE}`,
+                  })
+                  .catch((err: unknown) => err as Error);
+               const answer = internalErrorToHttpError(error as Error, {
+                  log: false,
+               });
+               expect(answer.status).toBe(status);
+               expect(answer.json).toMatchObject({
+                  reason: "MANIFEST_UNAVAILABLE",
+               });
+               expect((error as Error).message).not.toMatch(
+                  /\b[45]\d\d\b|ECONN|CERT_/,
+               );
+               expect((error as Error).message).not.toContain(SIGNATURE);
+            } finally {
+               MANIFEST_HTTPS_FOR_TESTS.fetch = real;
+            }
+         },
+      );
    });
 
    it("fails a body that is no zip cleanly, naming the location without its query", async () => {

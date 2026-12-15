@@ -1,6 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { fetchFailureWords, PackageFetchFailedError } from "../../errors";
+import { logger } from "../../logger";
+import { redactLocation } from "../../redaction";
+import { classifyFetchFailure, transportCode } from "./https_fetch";
+
 /** What a fetch needs to know beyond the location: who asked, for messages. */
 export interface PackageFetchOptions {
    /** Named in a "not found" error. */
@@ -66,4 +71,37 @@ export interface PackageSource {
       targetDir: string,
       opts: PackageFetchOptions,
    ): Promise<void>;
+}
+
+/**
+ * `rethrow` for an object store's SDK call: its failure is a
+ * {@link PackageFetchFailedError} (424 when the location refused, 502 when it
+ * could not be reached), the message naming the class and never the SDK's
+ * status or text, which go to the log; a cancelled load's own reason passes.
+ */
+export function asFetchFailure(
+   location: string,
+   signal: AbortSignal | undefined,
+): (error: unknown) => never {
+   return (error) => {
+      if (signal?.aborted) throw signal.reason ?? error;
+      const failure = classifyFetchFailure(error);
+      const named = redactLocation(location);
+      logger.warn(`Failed to download the package from ${named}`, {
+         failure,
+         code: transportCode(error),
+      });
+      throw new PackageFetchFailedError(
+         `Could not download the package from ${named}: ${fetchFailureWords(failure)}.`,
+         failure,
+      );
+   };
+}
+
+/** A location with nothing under it: refused, as an object store that answers 404 is. */
+export function nothingAt(location: string): PackageFetchFailedError {
+   return new PackageFetchFailedError(
+      `Could not download the package from ${redactLocation(location)}: ${fetchFailureWords("refused")}.`,
+      "refused",
+   );
 }

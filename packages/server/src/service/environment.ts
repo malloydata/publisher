@@ -146,6 +146,7 @@ import {
    type FetchedManifest,
    type ManifestPreread,
 } from "./materialization/run/manifest_loader";
+import { classifyFetchFailure } from "./package_sources/https_fetch";
 import type { RunManifestLoad } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import { ApiConnection } from "./model";
@@ -7925,6 +7926,11 @@ export class Environment {
                   ? err.problem
                   : undefined,
                transient,
+               // A read that failed (nothing was applied): the location refused
+               // it or could not be reached, as a package location's does.
+               !applying && !(err instanceof ManifestUnusableError)
+                  ? classifyFetchFailure(err)
+                  : undefined,
             );
          }
          pkg.materialization().markManifestBindFailed();

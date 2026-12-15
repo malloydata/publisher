@@ -4,7 +4,11 @@
 import extract from "extract-zip";
 import * as fs from "fs";
 import * as path from "path";
-import { BadRequestError, PayloadTooLargeError } from "../../errors";
+import {
+   BadRequestError,
+   PackageArchiveInvalidError,
+   PayloadTooLargeError,
+} from "../../errors";
 import { formatDuration, logger } from "../../logger";
 import { assertSafeEnvironmentPath } from "../../path_safety";
 
@@ -139,7 +143,7 @@ export async function extractZipInto(
                ((entry.externalFileAttributes >>> 16) & 0o170000) ===
                0o120000
             ) {
-               throw new BadRequestError(
+               throw new PackageArchiveInvalidError(
                   `Refusing to unzip "${archivePath}": entry "${entry.fileName}" is a symbolic link`,
                );
             }
@@ -164,6 +168,19 @@ export async function extractZipInto(
          recursive: true,
          force: true,
       });
+      // Not a zip, or a corrupt one: yauzl's own errors, which carry no code
+      // and no syscall. This disk's failures and the refusals above pass as raised.
+      if (
+         error instanceof Error &&
+         !(error instanceof BadRequestError) &&
+         !(error instanceof PayloadTooLargeError) &&
+         (error as NodeJS.ErrnoException).syscall === undefined
+      ) {
+         throw new PackageArchiveInvalidError(
+            `Refusing to unzip "${archivePath}": it is not a readable zip archive (${error.message})`,
+            { cause: error },
+         );
+      }
       throw error;
    }
 

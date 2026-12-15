@@ -4,13 +4,14 @@
 import { GetObjectCommand, type S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as path from "path";
-import { PackageNotFoundError } from "../../errors";
 import { logger } from "../../logger";
 import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
 } from "../../path_safety";
 import {
+   asFetchFailure,
+   nothingAt,
    settledOrThrow,
    unlessAborted,
    type PackageFetchOptions,
@@ -31,7 +32,7 @@ export class S3PackageSource implements PackageSource {
    async fetch(
       s3Path: string,
       absoluteDirPath: string,
-      { packageName, signal }: PackageFetchOptions,
+      { signal }: PackageFetchOptions,
    ): Promise<void> {
       signal?.throwIfAborted();
       // Each request is aborted with the load, and the load does not wait
@@ -44,6 +45,7 @@ export class S3PackageSource implements PackageSource {
       const [bucketName, ...prefixParts] = trimmedPath.split("/");
       const prefix = prefixParts.join("/");
       const s3Client = this.client();
+      const failed = asFetchFailure(s3Path, signal);
 
       if (isCompressedFile) {
          // One archive, extracted beside itself into the target, then removed.
@@ -62,12 +64,8 @@ export class S3PackageSource implements PackageSource {
             const item = await unlessAborted(
                s3Client.send(command, abort),
                signal,
-            );
-            if (!item.Body) {
-               throw new PackageNotFoundError(
-                  `Package ${packageName} not found in ${s3Path}`,
-               );
-            }
+            ).catch(failed);
+            if (!item.Body) throw nothingAt(s3Path);
             await writeBody(item.Body, zipFilePath);
          });
          logger.info(`Downloaded S3 zip file ${s3Path} to ${absoluteDirPath}`);
@@ -83,14 +81,12 @@ export class S3PackageSource implements PackageSource {
             abort,
          ),
          signal,
-      );
+      ).catch(failed);
       await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
 
       if (!objects.Contents || objects.Contents.length === 0) {
-         throw new PackageNotFoundError(
-            `Package ${packageName} not found in ${s3Path}`,
-         );
+         throw nothingAt(s3Path);
       }
       // Every file's task settles before a failure is answered (see
       // settledOrThrow).
@@ -124,7 +120,7 @@ export class S3PackageSource implements PackageSource {
             const item = await unlessAborted(
                s3Client.send(command, abort),
                signal,
-            );
+            ).catch(failed);
             if (!item.Body) {
                return;
             }
