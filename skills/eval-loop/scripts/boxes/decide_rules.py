@@ -467,6 +467,18 @@ def words(result: str, reason: str | None = None) -> str:
     return f"{head}: {why}" if why else head
 
 
+def candidate_refusal(of: str, deciding: str) -> str | None:
+    """Why a Comparison that names the Candidate it is of (`of`: the one its candidate Scorecard was scored
+    for, or the one the workflow stored it for) does not decide candidate `deciding`; None when it names
+    none, or that one. Evidence made for one candidate says nothing of another: decided by it, a candidate
+    is kept or dropped on tables or an edit that are not its own."""
+    if not of or not deciding or of == deciding:
+        return None
+    return (f"Refused: this comparison is of candidate {of}, so it does not decide candidate {deciding}. Fix: "
+            f"compare the scorecard made for {deciding} (box.py score --instrument simulation --candidate "
+            f"{deciding}), then decide that comparison.")
+
+
 # ------------------------------------------------------------------ quality
 # The reasons confirm_quality drops the edits a confirm check measured.
 CONFIRM_DROPS = ("no_held_out_question_broke", "lost_at_confirm", "lost_with_search_edits", "score_rises")

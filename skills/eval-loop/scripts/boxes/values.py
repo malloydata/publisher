@@ -342,9 +342,16 @@ class Comparison(Value):
     lists every scorecard of a side in `base_scorecard_ids` and
     `candidate_scorecard_ids`, and names the first of each in
     `base_scorecard_id` and `candidate_scorecard_id`. A pair leaves the lists
-    empty."""
+    empty.
+
+    `candidate_id` names the Candidate this Comparison is of, when something
+    says: its candidate Scorecard was scored for one (the simulation), or the
+    workflow that compared stored it for one (R's confirm of a latency
+    candidate; the Store reads that back). Decide refuses to decide another
+    Candidate from it (decide_rules.candidate_refusal). Empty when nothing
+    names one."""
     PREFIX: ClassVar[str] = "cp"
-    LATER: ClassVar[tuple[str, ...]] = ("base_scorecard_ids", "candidate_scorecard_ids")
+    LATER: ClassVar[tuple[str, ...]] = ("base_scorecard_ids", "candidate_scorecard_ids", "candidate_id")
     instrument: str
     workload_version: str
     search_mode: str
@@ -357,6 +364,7 @@ class Comparison(Value):
     candidate_totals: dict[str, Any]
     base_scorecard_ids: list[str] = dataclasses.field(default_factory=list)
     candidate_scorecard_ids: list[str] = dataclasses.field(default_factory=list)
+    candidate_id: str = ""
 
     def parents(self) -> list[str]:
         if self.base_scorecard_ids:

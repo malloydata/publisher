@@ -316,7 +316,13 @@ def cmd_decide(a: argparse.Namespace) -> int:
               f"candidate was made on.")
         return 1
     rule = instruments.get(c.instrument).keep_rule(a)
-    d = decide_box.decide(c, rule, cand.aims, a.candidate, at=ledger.now())
+    try:
+        d = decide_box.decide(c, rule, cand.aims, a.candidate, at=ledger.now())
+    except ValueError as e:
+        # Decide's own refusals: a rule of another instrument, or a comparison that is of another candidate
+        # (decide_rules.candidate_refusal). Nothing is stored.
+        print(e)
+        return 1
     st.write_decision(d, c)
     print(f"decided {d.id}: {d.reason}")
     return 0

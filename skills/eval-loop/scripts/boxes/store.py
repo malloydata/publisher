@@ -448,6 +448,8 @@ class Store:
             "at": record.now(),
             "base_scorecard_ids_json": j(c.base_scorecard_ids) if c.base_scorecard_ids else "",
             "candidate_scorecard_ids_json": j(c.candidate_scorecard_ids) if c.candidate_scorecard_ids else "",
+            # The Candidate it is of: the one its candidate Scorecard names, or the workflow's (bookkeeping).
+            "candidate_id": c.candidate_id,
             **(bookkeeping or {})}])
         self.put("comparison_item", c.id, [{"comparison_id": c.id, "target": self.target, "seq": n,
                                             **{k: j(v) if isinstance(v, list) else v for k, v in i.items()}}
@@ -725,6 +727,7 @@ class Store:
             base_scorecard_id=r["base_scorecard_id"], candidate_scorecard_id=r["candidate_scorecard_id"],
             base_subject_id=r["base_subject_id"], candidate_subject_id=r["candidate_subject_id"], items=items,
             base_totals=json.loads(r["base_totals_json"]), candidate_totals=json.loads(r["candidate_totals_json"]),
+            candidate_id=r.get("candidate_id") or "",
             **{f: json.loads(r[f + "_json"]) for f in ("base_scorecard_ids", "candidate_scorecard_ids")
                if r.get(f + "_json")}), cid)
 

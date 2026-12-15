@@ -93,6 +93,73 @@ class KeepRule(unittest.TestCase):
         with self.assertRaisesRegex(compare.CompareRefused, "the two forecasts read different base replays"):
             compare.compare(score_simulation.score(m, w, OBJ), score_simulation.score(other, w, OBJ, cand))
 
+    def test_a_forecast_decides_only_the_candidate_it_was_made_for(self):
+        # The second review: B's tables leave its aimed query live, so B is dropped on its own forecast.
+        # Handed the Comparison of A's forecast, the CLI decided B on A's numbers and kept it.
+        w, m = base_measurement()
+        a = score_simulation.candidate_of({"option": "a", "tables": [TABLE]}, "sb-base", ["by_category"])
+        b = score_simulation.candidate_of({"option": "b", "tables": [{**TABLE, "grain": ["region"]}]}, "sb-base",
+                                          ["by_category"])
+        before = score_simulation.score(m, w, OBJ)
+        of_a = compare.compare(before, score_simulation.score(m, w, OBJ, a))
+        of_b = compare.compare(before, score_simulation.score(m, w, OBJ, b))
+        self.assertEqual((of_a.candidate_id, of_b.candidate_id), (a.id, b.id))
+        self.assertEqual(decide.decide(of_a, decide.SIMULATION_RULE, a.aims, a.id).result, "kept")
+        self.assertEqual(decide.decide(of_b, decide.SIMULATION_RULE, b.aims, b.id).result, "dropped")
+        with self.assertRaises(ValueError) as e:
+            decide.decide(of_a, decide.SIMULATION_RULE, b.aims, b.id)
+        self.assertEqual(str(e.exception),
+                         f"Refused: this comparison is of candidate {a.id}, so it does not decide candidate "
+                         f"{b.id}. Fix: compare the scorecard made for {b.id} (box.py score --instrument "
+                         f"simulation --candidate {b.id}), then decide that comparison.")
+        # The forecast with no table names no candidate: the baseline alone decides nothing of anyone.
+        self.assertEqual(compare.compare(before, before).candidate_id, "")
+
+    def test_the_cli_refuses_another_candidates_forecast_and_stores_nothing(self):
+        import contextlib
+        import io
+        import json
+        import box as box_cli
+        w, m = base_measurement()
+        with tempfile.TemporaryDirectory() as t:
+            st = Store(pathlib.Path(t), "p")
+            subject = values.Subject(content_hash="base", environment="e", package="p", model_path="m.malloy",
+                                     mcp_url="", publisher="http://localhost:1", search_mode="")
+            m = measure_replay.measurement_of(w.items, [it["event"] for it in m.items], {}, subject.id, w.id, "t0", "t1")
+            st.write_workload(w), st.write_subject(subject), st.write_measurement(m, subject, w)
+            opts = pathlib.Path(t) / "options.json"
+            opts.write_text(json.dumps({"options": [{"option": "a", "tables": [TABLE]},
+                                                    {"option": "b", "tables": [{**TABLE, "grain": ["region"]}]}]}))
+            sets = pathlib.Path(t) / "set"
+            sets.mkdir()
+
+            def box(*args):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = box_cli.main([args[0], "--record", t, *args[1:]])
+                return code, out.getvalue()
+
+            def made(*args):
+                code, out = box(*args)
+                self.assertEqual(code, 0, out)
+                return out.split(" ", 2)[1].rstrip(":")
+            ids = {o: made("candidate", "--subject", subject.id, "--options", str(opts), "--option", o, "--aim",
+                           "by_category") for o in ("a", "b")}
+            base = made("score", "--instrument", "simulation", "--measurement", m.id, "--set", str(sets))
+            sc = {o: made("score", "--instrument", "simulation", "--measurement", m.id, "--set", str(sets),
+                          "--candidate", ids[o]) for o in ("a", "b")}
+            cmp_ = {o: made("compare", "--base", base, "--candidate", sc[o]) for o in ("a", "b")}
+            code, out = box("decide", "--comparison", cmp_["a"], "--candidate", ids["b"])
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"Refused: this comparison is of candidate {ids['a']}, so it does not decide candidate "
+                          f"{ids['b']}", out)
+            self.assertEqual(st.rows("decision"), [])
+            # Each on its own forecast.
+            self.assertIn("kept", box("decide", "--comparison", cmp_["a"], "--candidate", ids["a"])[1])
+            self.assertIn("dropped", box("decide", "--comparison", cmp_["b"], "--candidate", ids["b"])[1])
+            # A comparison read back from the record still names its candidate.
+            self.assertEqual(st.comparison(cmp_["a"]).candidate_id, ids["a"])
+
     def test_an_aimed_query_the_forecast_does_not_hold_is_unread_never_kept(self):
         # Finding 3's rule, which the simulation's rule already kept: an aim outside the evidence is unknown.
         _, d = run(OBJ, ["by_category", "not_a_query"])

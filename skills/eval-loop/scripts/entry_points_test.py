@@ -603,6 +603,32 @@ class LatencyEntryPoints(unittest.TestCase):
         self.assertEqual(same_row(new), same_row(row_r))
         self.assertIn(("decision", new["decision_id"]), st.lineage(row_r["candidate_id"]))
 
+    def test_a_forecast_made_for_another_candidate_decides_nothing_on_any_path(self):
+        # The second review, finding 5. Only box.py decides a simulation's Scorecard, so only it could be
+        # handed candidate A's forecast for candidate B: Decide refuses it (decide_rules.candidate_refusal,
+        # on the one path every caller decides through), and nothing is stored. R, the routine and eval.py
+        # optimize decide through the same function, and none of them is handed a Scorecard another
+        # candidate was scored for: each scores the runs it measured for the candidate it decides.
+        from boxes import score_simulation_test
+        cannot = {**self.CANNOT,
+                  "R": "it decides no simulation: R predict records the forecast its conductor read off the dry "
+                       "run of the candidate's own files, and no rule keeps a candidate on it",
+                  "scheduled routine": "it runs no simulation: each speed edit is built and replayed"}
+        got = unittest.TestResult()
+        score_simulation_test.KeepRule("test_the_cli_refuses_another_candidates_forecast_and_stores_nothing").run(got)
+        self.assertTrue(got.wasSuccessful(), [x[1] for x in got.failures + got.errors])
+        self.assertEqual(sorted({"box.py", *cannot}), sorted(ENTRY_POINTS))
+        # The gate is on the path all four take: a Comparison stored for one candidate (as R stores a
+        # confirm's) does not decide another, whoever asks.
+        row_r, base, cand, (band, floor), tmp, noise = self.through_r(dict(served={"w0": "materialized"}))
+        st = Store(tmp / "opt", TARGET)
+        c = st.comparison(row_r["comparison_id"])
+        self.assertEqual(c.candidate_id, row_r["candidate_id"])
+        with self.assertRaisesRegex(ValueError, f"this comparison is of candidate {row_r['candidate_id']}, so it "
+                                                f"does not decide candidate cd-other"):
+            decide.decide(c, decide.replay_rule(band, floor), ["w0"], "cd-other")
+        self.assertEqual(decide.decide(c, decide.replay_rule(band, floor), ["w0"], row_r["candidate_id"]).result, "kept")
+
     def test_a_candidate_replay_scored_against_itself_is_refused(self):
         # The reviewer's P1-2. A candidate scored against its own rows agrees with itself, so a changed
         # answer would not show. Only box.py can be handed that pairing: Compare refuses it, and nothing is

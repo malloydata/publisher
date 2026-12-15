@@ -90,7 +90,7 @@ HOMES = {
                      "min_delta_of", "query_noise", "noise_allowance", "LATENCY_RULE_VERSION", "untouched", "query_move", "measured_gain",
                      "untouched_queries", "control_words", "LEFT_OUT_WORDS", "LEFT_OUT_LISTS", "left_out",
                      "left_out_words", "has_move", "SETTLED_AT_SEARCH", "SETTLED_WORDS", "bounds_of",
-                     "UNATTENDED_REPLAYS", "replays_agree"],
+                     "UNATTENDED_REPLAYS", "replays_agree", "aims_not_measured", "TYPICAL", "candidate_refusal"],
     "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
                    "open_owned", "search_gain_reached", "PHASES", "PHASE_WORDS", "APP_PHASES",
                    "search_phase", "all_right", "NOT_FOUND_FIRST_STATES", "not_found_first",

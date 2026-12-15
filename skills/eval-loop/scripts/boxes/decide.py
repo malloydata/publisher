@@ -324,11 +324,17 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
     result beside the Comparison): the answer conditions are then read from
     it, not worked out again (keep_answer.read). It changes nothing else.
     `hidden` are the items a reason must not name (the held-out questions): a
-    reason counts them. The Decision's `lost` still holds every lost item."""
+    reason counts them. The Decision's `lost` still holds every lost item.
+    Refuses (ValueError) a rule of another instrument, and a Comparison that
+    is of another Candidate than `candidate_id` (decide_rules.candidate_refusal)."""
     hidden = frozenset(hidden)
     if rule.get("instrument") != c.instrument:
         raise ValueError(f"Refused: rule {rule.get('name')!r} is for the {rule.get('instrument')} instrument, "
                          f"and the comparison is of {c.instrument}.")
+    # A Comparison that names the Candidate it is of decides that Candidate alone, whoever asks.
+    other = decide_rules.candidate_refusal(c.candidate_id, candidate_id)
+    if other:
+        raise ValueError(other)
     aims = list(aims or [])
     conds = []
     for cond in rule["conditions"]:

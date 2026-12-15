@@ -184,7 +184,10 @@ def compare(base: values.Scorecard, cand: values.Scorecard) -> values.Comparison
         instrument=base.instrument, workload_version=base.workload_version, search_mode=base.search_mode,
         base_scorecard_id=base.id, candidate_scorecard_id=cand.id, base_subject_id=base.subject_id,
         candidate_subject_id=cand.subject_id, items=items, base_totals=rest_totals(base, aside),
-        candidate_totals=rest_totals(cand, aside))
+        candidate_totals=rest_totals(cand, aside),
+        # The Candidate the candidate side was scored for, when its Scorecard names one (the simulation's
+        # forecast of a Candidate's tables): this Comparison decides that Candidate and no other.
+        candidate_id=cand.candidate_id)
 
 
 def noise(base: values.Scorecard, others: list[values.Scorecard],
