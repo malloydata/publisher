@@ -10,6 +10,22 @@ from boxes.store import Store
 
 
 class RoundTrip(unittest.TestCase):
+    def test_a_route_that_only_runs_is_stored(self):
+        """A route may `run` with no value to reproduce: a question the data does not cover in full, and a
+        right answer's route that rests on the judges. The record took only the states of a copy, so
+        storing either was refused (live: "Invalid route.state ... got 'runs'")."""
+        with tempfile.TemporaryDirectory() as t:
+            st = Store(pathlib.Path(t) / "record", "p")
+            route = lambda state, **kw: {"query": "run: s", "reading": 0, "source": "s", "view": "", "joins": [],  # noqa: E731
+                                         "fields": ["total"], "needs": ["measure:s:total"], "state": state, "note": "",
+                                         "origin": "golden_agent", **kw}
+            r = values.Routes(workload_id="wl-1", subject_id=fixtures.SUBJECT.id, content_hash="c0ffee", items=[
+                {"qid": "answered", "golden_sha": "", "state": "reproduces", "missing": [], "routes": [
+                    route("reproduces"), route("runs", origin="answer", attested_by="judges", **{"from": "q-1a"})]},
+                {"qid": "period", "golden_sha": "", "state": "runs", "missing": [], "routes": [route("runs")]}])
+            st.write_routes(r)
+            self.assertEqual(st.routes(r.id), r)
+
     def test_each_value_written_reads_back_equal(self):
         with tempfile.TemporaryDirectory() as t:
             w, m, _, sc = fixtures.chain(pathlib.Path(t))

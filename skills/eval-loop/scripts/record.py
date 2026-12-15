@@ -1354,7 +1354,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("question_state", "varchar", (*golden_rules.ROUTE_STATES, "nothing_to_find", "none", "")),
         ("query", "varchar", V), ("reading", "integer", V), ("source", "varchar", V), ("view", "varchar", V),
         ("joins", "varchar", V), ("fields_json", "varchar", V), ("needs_json", "varchar", V),
-        ("state", "varchar", (*golden_rules.COPY_STATES, "")), ("why_state", "varchar", V),
+        # A route's own state (ROUTE_STATES: `runs` for one with no value to reproduce) or a copy's (COPY_STATES).
+        ("state", "varchar", (*dict.fromkeys((*golden_rules.ROUTE_STATES, *golden_rules.COPY_STATES)), "")),
+        ("why_state", "varchar", V),
         # The definitions the model lacks, as `term: why` lines, on every row of the question.
         ("missing_json", "varchar", V), ("at", "timestamp", V),
         # Where the route came from (golden_rules.ROUTE_ORIGINS: the golden agent, a copy of another
