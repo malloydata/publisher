@@ -21,7 +21,7 @@ has none. Every annotation that carries a freshness or a schedule today:
 | `#(index)` | `freshness.window`; `freshness.fallback` and `refresh` are checked and reported, and warn from 0.26.0 (§2.6) | [annotation reference](annotation-reference.md#index) |
 | A model file's `##` notes | before 0.26.0, `freshness.window`, `freshness.fallback` (as `## freshness.*` or `## materialization.freshness.*`); from 0.26.0 nothing: they are not read, and warn `freshness-key-unknown` | [materialization](materialization.md#freshness-a-window-and-a-fallback) |
 | `publisher.json` `materialization` | `freshness.window`, `freshness.fallback`; `schedule` (a cron); `scope` | [the publish gate](materialization.md#the-persistence-policy-the-publish-gate) |
-| `#(pipeline) dlt=`, `#(pipeline) dbt=` (reserved) | nothing yet: the route is read by nothing | [dbt roadmap](dbt-roadmap.md#who-fills-a-shape), [dbt](dbt.md#8-freshness-and-scheduling) |
+| `#(pipeline) dlt=`, `#(pipeline) dbt=` (reserved) | nothing yet: the route is read by nothing | [ingest](ingest-design.md#2-declaring-a-stream), [dbt roadmap](dbt-roadmap.md#who-fills-a-shape), [dbt](dbt.md#8-freshness-and-scheduling) |
 
 ## 2. As built
 

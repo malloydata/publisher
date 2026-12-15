@@ -34,6 +34,7 @@ const CALLERS: Record<string, number> = {
    "service/environment.ts:loadRunManifest": 1,
    "service/environment.ts:rebindPackageFromStore": 1,
    "service/environment.ts:bindManifestUncounted": 1,
+   "service/environment.ts:restoreDatabaseTier": 1,
 };
 
 function sources(dir: string): string[] {
