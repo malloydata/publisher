@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * An install's rollback puts the previous tree back through its restore name
- * in `.retired/`, so a crash mid-restore never leaves a package with no tree:
- * the next boot's sweep finishes the restore before it removes what is left.
+ * An install's rollback puts the previous tree back through a `.restoring/`
+ * entry, so a crash mid-restore never leaves a package with no tree: the next
+ * boot's sweep finishes the restore before it removes what is left. The
+ * entry is a namespace of its own, so no ordinary retirement reads as one.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as crypto from "crypto";
@@ -29,13 +30,11 @@ describe("a boot after an interrupted install rollback", () => {
    });
 
    async function restoring(packageName: string, text: string) {
-      const dir = path.join(
-         envPath,
-         ".retired",
-         `restore-${crypto.randomUUID()}-${packageName}`,
-      );
-      await fs.mkdir(dir, { recursive: true });
-      await fs.writeFile(path.join(dir, "model.malloy"), text);
+      const entry = path.join(envPath, ".restoring", crypto.randomUUID());
+      await fs.mkdir(path.join(entry, "tree"), { recursive: true });
+      await fs.writeFile(path.join(entry, "package"), packageName);
+      await fs.writeFile(path.join(entry, "tree", "model.malloy"), text);
+      return entry;
    }
 
    const model = (packageName: string) =>
@@ -45,7 +44,11 @@ describe("a boot after an interrupted install rollback", () => {
       await restoring("my-pkg", "previous");
       await Environment.sweepStaleInstallDirs(envPath);
       expect(await model("my-pkg")).toBe("previous");
-      expect(await fs.readdir(envPath)).toEqual(["my-pkg"]);
+      expect((await fs.readdir(envPath)).sort()).toEqual([
+         ".restoring",
+         "my-pkg",
+      ]);
+      expect(await fs.readdir(path.join(envPath, ".restoring"))).toEqual([]);
    });
 
    it("puts the tree back over the rolled-back install's tree, which it removes", async () => {
@@ -57,11 +60,11 @@ describe("a boot after an interrupted install rollback", () => {
       );
       await Environment.sweepStaleInstallDirs(envPath);
       expect(await model("pkg")).toBe("previous");
-      expect(await fs.readdir(envPath)).toEqual(["pkg"]);
+      expect((await fs.readdir(envPath)).sort()).toEqual([".restoring", "pkg"]);
    });
 
    it("leaves a deleted package's retired tree to the sweep", async () => {
-      // A delete renames the tree aside with no restore name: never brought back.
+      // A delete renames the tree aside into .retired/: never brought back.
       const retired = path.join(
          envPath,
          ".retired",
@@ -70,5 +73,44 @@ describe("a boot after an interrupted install rollback", () => {
       await fs.mkdir(retired, { recursive: true });
       await Environment.sweepStaleInstallDirs(envPath);
       expect(await fs.readdir(envPath)).toEqual([]);
+   });
+
+   it("never reads a retired package whose name starts with restore- as a restore", async () => {
+      // Deleting `restore-foo` retires it to `.retired/restore-foo-<uuid>`;
+      // the last characters of that uuid must not name a package to replace.
+      const uuid = crypto.randomUUID();
+      const victim = uuid.slice(-3);
+      await fs.mkdir(path.join(envPath, ".retired", `restore-foo-${uuid}`), {
+         recursive: true,
+      });
+      await fs.mkdir(path.join(envPath, victim), { recursive: true });
+      await fs.writeFile(path.join(envPath, victim, "model.malloy"), "mine");
+      await Environment.sweepStaleInstallDirs(envPath);
+      expect(await model(victim)).toBe("mine");
+      expect(await fs.readdir(envPath)).toEqual([victim]);
+   });
+
+   it("brings back a package whose name is too long to fit in a retired entry's name", async () => {
+      const longName = "p".repeat(240);
+      await restoring(longName, "previous");
+      await Environment.sweepStaleInstallDirs(envPath);
+      expect(await model(longName)).toBe("previous");
+   });
+
+   it("keeps an entry it cannot finish for the next boot, and the canonical tree where it stood", async () => {
+      const entry = await restoring("../escape", "previous");
+      await fs.mkdir(path.join(envPath, "pkg"), { recursive: true });
+      await Environment.sweepStaleInstallDirs(envPath);
+      expect(
+         await fs.readFile(path.join(entry, "tree", "model.malloy"), "utf-8"),
+      ).toBe("previous");
+   });
+
+   it("removes an entry whose tree never moved in", async () => {
+      const entry = path.join(envPath, ".restoring", crypto.randomUUID());
+      await fs.mkdir(entry, { recursive: true });
+      await fs.writeFile(path.join(entry, "package"), "pkg");
+      await Environment.sweepStaleInstallDirs(envPath);
+      expect(await fs.readdir(path.join(envPath, ".restoring"))).toEqual([]);
    });
 });

@@ -241,20 +241,25 @@ import { assertTestSeam } from "../test_seam";
  *    canonical path under the lock once complete.
  *  - `.retired/<pkg>-<uuid>/` — the previous canonical tree, renamed aside
  *    during a swap or delete and removed after the lock is released.
- *  - `.retired/restore-<uuid>-<pkg>/` — a previous tree an install's rollback
- *    is putting back: renamed to its restore name first, so a crash before
- *    it lands at the canonical path is finished at the next boot
- *    ({@link Environment.sweepStaleInstallDirs}).
+ *  - `.restoring/<uuid>/` — a previous tree an install's rollback is
+ *    putting back: its `package` file names the package, and the tree is
+ *    renamed to its `tree/` before anything else moves, so a crash before it
+ *    lands at the canonical path is finished at the next boot
+ *    ({@link Environment.sweepStaleInstallDirs}). A namespace of its own, so
+ *    no ordinary retirement reads as a restore, and a name that does not
+ *    grow with the package's.
  *
  * Dot-prefixed so anything that walks an environment for packages never finds
  * a half-downloaded or superseded copy.
  */
 export const STAGING_DIR_NAME = ".staging";
 const RETIRED_DIR_NAME = ".retired";
-/** The prefix of a tree an install's rollback is putting back (see above). */
-const RESTORE_PREFIX = "restore-";
-/** The length of a `crypto.randomUUID()`. */
-const UUID_LENGTH = 36;
+/** Where an install's rollback puts a tree it is bringing back (see above). */
+const RESTORING_DIR_NAME = ".restoring";
+/** In a `.restoring/<uuid>/` entry: the file naming the package. */
+const RESTORING_PACKAGE_FILE = "package";
+/** In a `.restoring/<uuid>/` entry: the tree being brought back. */
+const RESTORING_TREE_DIR = "tree";
 
 // Binding happens before a package is SERVING, so a slow manifest store must
 // not block it: past this, the package serves live.
@@ -2585,46 +2590,89 @@ export class Environment {
    }
 
    /**
-    * Finish each install rollback a previous run stopped mid-way: a tree
-    * under its restore name in `.retired/` is the package's tree, so it goes
-    * back to the canonical path, and whatever stands there (the rolled-back
+    * Finish each install rollback a previous run stopped mid-way: the tree
+    * in a `.restoring/<uuid>/` entry is its package's tree, so it goes back
+    * to the canonical path, and whatever stands there (the rolled-back
     * install's tree) is moved aside to `.staging/`, which the sweep removes.
-    * Best-effort: a failure is logged and the sweep goes on.
+    * An entry whose tree is gone (the crash came before it was moved in, or
+    * after it landed) is removed. One that cannot be finished is kept, with
+    * the canonical tree put back where it stood, for the next boot: the
+    * sweep never removes `.restoring/`.
     */
    private static async finishInterruptedRestores(
       environmentPath: string,
    ): Promise<void> {
-      const retired = safeJoinUnderRoot(environmentPath, RETIRED_DIR_NAME);
-      const entries = await fs.promises.readdir(retired).catch(() => []);
+      const restoringRoot = safeJoinUnderRoot(
+         environmentPath,
+         RESTORING_DIR_NAME,
+      );
+      const entries = await fs.promises
+         .readdir(restoringRoot)
+         .catch(() => [] as string[]);
       for (const entry of entries) {
-         if (!entry.startsWith(RESTORE_PREFIX)) continue;
-         const packageName = entry.slice(
-            RESTORE_PREFIX.length + UUID_LENGTH + 1,
-         );
-         if (!packageName) continue;
+         let packageName: string | undefined;
          try {
+            const entryPath = safeJoinUnderRoot(restoringRoot, entry);
+            const tree = safeJoinUnderRoot(entryPath, RESTORING_TREE_DIR);
+            const hasTree = await fs.promises.stat(tree).then(
+               () => true,
+               () => false,
+            );
+            if (!hasTree) {
+               await fs.promises.rm(entryPath, {
+                  recursive: true,
+                  force: true,
+               });
+               continue;
+            }
+            packageName = (
+               await fs.promises.readFile(
+                  safeJoinUnderRoot(entryPath, RESTORING_PACKAGE_FILE),
+                  "utf-8",
+               )
+            ).trim();
             const canonical = safeJoinUnderRoot(environmentPath, packageName);
+            if (
+               !packageName ||
+               path.dirname(canonical) !== path.resolve(environmentPath)
+            ) {
+               throw new Error(
+                  `not a package name: ${JSON.stringify(packageName)}`,
+               );
+            }
             const aside = safeJoinUnderRoot(
                environmentPath,
                STAGING_DIR_NAME,
-               `${packageName}-${crypto.randomUUID()}`,
+               crypto.randomUUID(),
             );
             await fs.promises.mkdir(path.dirname(aside), { recursive: true });
+            let movedAside = true;
             await fs.promises.rename(canonical, aside).catch((error) => {
                if (errorCodeOf(error) !== "ENOENT") throw error;
+               movedAside = false;
             });
-            await fs.promises.rename(
-               safeJoinUnderRoot(retired, entry),
-               canonical,
-            );
+            try {
+               await fs.promises.rename(tree, canonical);
+            } catch (error) {
+               if (movedAside) {
+                  await fs.promises.rename(aside, canonical).catch(() => {});
+               }
+               throw error;
+            }
+            await fs.promises.rm(entryPath, { recursive: true, force: true });
             logger.warn(
                "Finished restoring a package tree an interrupted install rollback left aside",
                { environmentPath, packageName },
             );
          } catch (error) {
             logger.error(
-               "Could not finish restoring a package tree an interrupted install rollback left aside",
-               { environmentPath, packageName, error: errMessage(error) },
+               "Could not finish restoring a package tree an interrupted install rollback left aside; kept for the next boot",
+               {
+                  environmentPath,
+                  entry,
+                  packageName,
+                  error: errMessage(error),
+               },
             );
          }
       }
@@ -7238,7 +7286,7 @@ export class Environment {
          oldPackage: Package | undefined;
       },
    ): Promise<void> {
-      // The previous tree takes its restore name first, so a crash from here
+      // The previous tree moves into a `.restoring/` entry first, so a crash from here
       // on is finished at the next boot (finishInterruptedRestores); the
       // rolled-back tree is then moved aside rather than removed in place,
       // and the previous tree renamed back. No step leaves the package with
@@ -7246,17 +7294,27 @@ export class Environment {
       let restored = false;
       let aside: string | undefined;
       if (retiredPath) {
+         let restoreEntry: string | undefined;
          try {
-            const restoring = safeJoinUnderRoot(
+            restoreEntry = safeJoinUnderRoot(
                this.environmentPath,
-               RETIRED_DIR_NAME,
-               `${RESTORE_PREFIX}${crypto.randomUUID()}-${packageName}`,
+               RESTORING_DIR_NAME,
+               crypto.randomUUID(),
+            );
+            await fs.promises.mkdir(restoreEntry, { recursive: true });
+            await fs.promises.writeFile(
+               safeJoinUnderRoot(restoreEntry, RESTORING_PACKAGE_FILE),
+               packageName,
+            );
+            const restoring = safeJoinUnderRoot(
+               restoreEntry,
+               RESTORING_TREE_DIR,
             );
             await fs.promises.rename(retiredPath, restoring);
             aside = safeJoinUnderRoot(
                this.environmentPath,
                STAGING_DIR_NAME,
-               `${packageName}-${crypto.randomUUID()}`,
+               crypto.randomUUID(),
             );
             await fs.promises.mkdir(path.dirname(aside), { recursive: true });
             await fs.promises.rename(canonicalPath, aside).catch((error) => {
@@ -7265,6 +7323,9 @@ export class Environment {
             });
             await fs.promises.rename(restoring, canonicalPath);
             restored = true;
+            await fs.promises
+               .rm(restoreEntry, { recursive: true, force: true })
+               .catch(() => {});
          } catch (restoreErr) {
             logger.error(
                "Failed to restore retired package after install rollback",
@@ -7274,6 +7335,17 @@ export class Environment {
                   canonicalPath,
                },
             );
+            // The previous tree, wherever it got to, stays for the next
+            // boot to finish; the rolled-back tree goes back where it stood
+            // rather than leave the package with no tree.
+            if (aside !== undefined) {
+               await fs.promises
+                  .rename(aside, canonicalPath)
+                  .then(() => {
+                     aside = undefined;
+                  })
+                  .catch(() => {});
+            }
          }
       }
       if (!retiredPath) {
@@ -7282,7 +7354,8 @@ export class Environment {
             .rm(canonicalPath, { recursive: true, force: true })
             .catch(() => {});
       }
-      for (const leftover of [stagingPath, aside]) {
+      // The rolled-back tree goes only once the previous one is back.
+      for (const leftover of [stagingPath, restored ? aside : undefined]) {
          if (leftover === undefined) continue;
          await fs.promises
             .rm(leftover, { recursive: true, force: true })
