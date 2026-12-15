@@ -10144,6 +10144,13 @@ components:
         modelInfo:
           type: string
           description: JSON string containing model metadata and structure information
+        imports:
+          type: array
+          items:
+            type: string
+          description: |
+            The package-relative paths of the files this model imports directly, in import order;
+            empty when it imports none.
         sourceInfos:
           type: array
           description:

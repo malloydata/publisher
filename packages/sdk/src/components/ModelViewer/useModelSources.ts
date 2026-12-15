@@ -48,12 +48,15 @@ export interface CompiledModelData {
 }
 
 /**
- * Whether the compiled model imports other files. `modelDef` is returned by the
- * server but absent from the typed `CompiledModel` (an internal compiler blob),
- * so it is read by shape.
+ * Whether the compiled model imports other files: its `imports` list, or, from
+ * a server older than that field, the `imports` of its `modelDef` (the
+ * compiler's own structure, read by shape because the typed `CompiledModel`
+ * does not carry it).
  */
-function importsOf(data: unknown): boolean {
-   const modelDef = (data as { modelDef?: unknown }).modelDef;
+export function importsOf(data: unknown): boolean {
+   const imports = (data as { imports?: unknown } | undefined)?.imports;
+   if (Array.isArray(imports)) return imports.length > 0;
+   const modelDef = (data as { modelDef?: unknown } | undefined)?.modelDef;
    if (typeof modelDef !== "string") return false;
    try {
       const def = JSON.parse(modelDef) as { imports?: unknown[] };

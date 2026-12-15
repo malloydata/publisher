@@ -4118,6 +4118,34 @@ export class Model {
       }
    }
 
+   /**
+    * The files this model imports directly, as package-relative paths with
+    * `/` separators, in the order they are imported. The compiler records
+    * each import with the importing file's URL (this model, at `modelPath`
+    * under the package root) and the imported file's URL; the root is the
+    * first with `modelPath` taken off its end. An import that cannot be
+    * placed under the root is left out rather than shown as a server path.
+    */
+   private importPaths(): string[] {
+      const out: string[] = [];
+      for (const imp of this.modelDef?.imports ?? []) {
+         try {
+            const here = fileURLToPath(imp.location.url);
+            const target = fileURLToPath(imp.importURL);
+            const own = path.normalize(this.modelPath);
+            if (!here.endsWith(path.sep + own)) continue;
+            const root = here.slice(0, here.length - own.length);
+            const rel = path.relative(root, target);
+            if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+            const posix = rel.split(path.sep).join("/");
+            if (!out.includes(posix)) out.push(posix);
+         } catch {
+            // Not a file URL: nothing to show.
+         }
+      }
+      return out;
+   }
+
    private getStandardModel(): ApiCompiledModel {
       const published = this.publishedNames();
       const keep = <T extends { name?: string }>(items: T[] | undefined) =>
@@ -4149,6 +4177,7 @@ export class Model {
          sourceInfos: keep(this.getSourceInfos())?.map((sourceInfo) =>
             JSON.stringify(sourceInfo),
          ),
+         imports: this.importPaths(),
          sources: keep(this.getSources()),
          queries: keep(this.getQueries()),
          givens: this.givens,
