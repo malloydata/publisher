@@ -2076,6 +2076,9 @@ def main(argv: list[str] | None = None) -> int:
             if got["hashes"]:
                 print(f"  {len(got['hashes'])} case or golden content hash(es) computed again; every row naming "
                       f"one follows")
+        if not any(table_of(f) == "search_candidate" for f in a.rows.rglob("*.csv")):
+            print("  the record holds no trace of what the server ranked for a search (search_candidate): it was "
+                  "made before the search check kept one, so a question's page says so")
         targets = {r.get("target") for f in a.rows.rglob("*.csv") if table_of(f) == "set_meta"
                    for r in read_csv(f)[1]} - {None, ""}
         if into:
