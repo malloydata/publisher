@@ -50,13 +50,17 @@ the rules below, but it is not the primary model: nothing checks the string agai
 Every model in the package reads the copy, not only the file that declares the extract. A load
 reads each `.malloy` file in the package for its declarations, so a model that reaches a target
 through an import of an import, or by its table name without importing it, is answered from the
-copy too. Two exceptions:
+copy too. A stored table's downstream is different: it must import its base's declaring file
+itself ([One rule for stored bases across files](upgrading-to-0.25.md#one-rule-for-stored-bases-across-files-2495)).
+Two exceptions:
 
-- A file under a directory whose name starts with a dot (`.drafts/a.malloy`) is read only when a
-  model imports it. Its extracts are not declared otherwise.
+- A file whose name, or the name of a directory above it, starts with a dot (`.drafts/a.malloy`,
+  `.scratch.malloy`) is read only when a model imports it. Its extracts are not declared otherwise.
 - A view target (`s -> v`) is answered from the copy only in a model that imports the declaring
-  file whole. A model that imports only `s` from it is refused, since the copy's query is not in
-  its scope. Its message names the file to import whole.
+  file whole. In a model that imports only `s` from it, a query that calls `s -> v` is refused
+  (400 `EXTRACT_REFINEMENT_REFUSED`), and a definition in that file that calls it
+  (`query: r is s -> v`) fails the whole package's load (`extract-refined`). Each message names
+  the file to import whole.
 
 **Terms.** The *origin* is the connection the extract query reads. The *destination* is the
 DuckLake catalog the copy is written into: the storage destination over the managed connection
