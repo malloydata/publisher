@@ -9,8 +9,7 @@ SPDX-License-Identifier: MIT
 > it fully and revise the architecture wherever it needs it. Any major change that affects the
 > product's shape (what an author can expose, how a BI user logs in, which gates apply, what the
 > open-source and managed halves each own) is discussed with the product owner first. Smaller
-> changes are Nathan's call. Items marked _(pending sign-off)_ are recommendations awaiting the
-> product owner's confirmation.
+> changes are Nathan's call.
 >
 > **Nothing in it ships.** Every annotation, key, reason code, setting, route and metric below is a
 > sketch until it is built, unless the text says it exists today. File paths name code that exists
@@ -23,10 +22,10 @@ SPDX-License-Identifier: MIT
 What a BI tool can read, how it logs in, and what governs it, in one page. The rest of the doc is
 how.
 
-- **Authoring.** An author offers a built table to BI tools with one annotation, `#(expose)` (name
-  pending, [open question 1](#14-open-questions)), carrying a required, stable `name=` and an
-  optional `columns=`. Nothing is exposed by default. Only built, table-shaped things can be
-  exposed ([section 3](#3-what-can-be-exposed)); a semantic source never can.
+- **Authoring.** An author offers a built table to BI tools with one annotation, `#(expose)`,
+  carrying a required, stable `name=` and an optional `columns=`. Nothing is exposed by default.
+  Only built, table-shaped things can be exposed ([section 3](#3-what-can-be-exposed)); a semantic
+  source never can.
 - **Connecting.** A BI tool connects over the Postgres wire protocol, with its built-in PostgreSQL
   connector. One login reaches one endpoint, an environment or a package. It sees stable names:
   database = environment, schema = package, table = the exposure's `name=`. Physical table names,
@@ -35,7 +34,7 @@ how.
   typed into the password field. The host's gateway verifies it and supplies the caller's trusted
   givens, as it does for every Publisher request. `#(authorize)` is evaluated at login: an exposure
   it denies is absent from that session's catalog. In phase 1 an exposure whose governed SQL reads
-  any given at all is also absent (reason `reads_givens`, name pending); phase 2 admits row filters
+  any given at all is also absent (reason `reads_givens`); phase 2 admits row filters
   (`#(access_filter)` and secure-given `where:`) per session. Gates are never switched off for BI.
 - **Operations.** Freshness is enforced per statement: an expired exposure is withdrawn. Every
   statement writes one access record. Statement time, bytes, session count and session lifetime are
@@ -112,14 +111,14 @@ they record a snapshot per generation, so a pin still holds them.
 **Load behaviour.** Following the load-versus-refused policy, an authoring mistake fails the load
 and anything environmental leaves the exposure absent with a reason:
 
-| Fails the load (the author's text is wrong)                                        | Absent with a reason, package loads (sketch: warning `expose-not-served`)                |
-| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `#(expose)` on an ineligible backing (the "Never" rows; the "Later" rows for now)  | Not built or not bound yet, including while stored tables rebuild under new addresses    |
-| An unknown key, a missing or invalid `name=`, two exposures taking one name        | Past `freshness.max` (`expired`)                                                         |
-| A `columns=` entry that is not a published column                                  | Data inlining above 0 in its schema (`inlining_on`, reusing `ducklake-data-inlining-on`) |
-| Off the published surface                                                          | A column contract broken at bind (`contract_changed`); an upstream not read              |
-| Unclassified where the package is classified _(pending sign-off: a warning today)_ | Its table is not in a managed DuckLake catalog (`not_managed_storage`)                   |
-|                                                                                    | Phase 1 only: its governed SQL reads a given (`reads_givens`, name pending; per session) |
+| Fails the load (the author's text is wrong)                                       | Absent with a reason, package loads (sketch: warning `expose-not-served`)                |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `#(expose)` on an ineligible backing (the "Never" rows; the "Later" rows for now) | Not built or not bound yet, including while stored tables rebuild under new addresses    |
+| An unknown key, a missing or invalid `name=`, two exposures taking one name       | Past `freshness.max` (`expired`)                                                         |
+| A `columns=` entry that is not a published column                                 | Data inlining above 0 in its schema (`inlining_on`, reusing `ducklake-data-inlining-on`) |
+| Off the published surface                                                         | A column contract broken at bind (`contract_changed`); an upstream not read              |
+| An unclassified field (only where `#(expose)` is declared)                        | Its table is not in a managed DuckLake catalog (`not_managed_storage`)                   |
+|                                                                                   | Phase 1 only: its governed SQL reads a given (`reads_givens`; per session)               |
 
 **Columns.** Only published columns are exposed: the published surface (#2558, open) plus Malloy's
 access modifiers, so a private or internal field never appears. `columns=` narrows that list and
@@ -417,9 +416,9 @@ the retention rule; other sections link here.
   fields: `caller` carries the credential id (never the token), `source`, `fieldsRead` and `path`
   say what was read, `decision` is `open`, `admitted` or `filtered`, with `secureGivens`, `rowCount`
   and `outcome`. Catalog queries are counted per session, not recorded one by one. A session open
-  and close event bracketing the records would be a new event type, beyond one record per statement
-  _(pending sign-off)_. A host that keeps its own audit trail records each login per package and
-  joins the per-statement records to it ([open question 4](#14-open-questions)).
+  and a session close event bracket each session's per-statement records. A host that keeps its
+  own audit trail records each login per package and joins the per-statement records to it
+  ([open question 4](#14-open-questions)).
 - **Cost limits.** Statement time (at most half the reclaim grace); bytes read and bytes returned,
   per statement and per credential-hour (new: Publisher has no byte limit today); memory and threads
   per instance under the existing DuckDB caps; sessions per credential and in total; a maximum
@@ -486,7 +485,7 @@ load balancers and the cleanup integration.
 - `#(expose)` live, for the phase-1 rows of the eligibility table; load errors and absent reasons as
   in [section 3](#3-what-can-be-exposed).
 - `#(authorize)` evaluated at login. An exposure whose governed SQL reads any given, a gate's or a
-  `where:`'s, is absent (`reads_givens`, name pending).
+  `where:`'s, is absent (`reads_givens`).
 - The exposure listing, the governed-SQL route, per-statement pins, freshness, the access record,
   limits, metering.
 - Login and re-verification through the host's gateway, failing closed; local login in open source.
@@ -565,7 +564,7 @@ ships it becomes a **release gate**, as the nightly hammer suite is.
 
 ## 14. Open questions
 
-1. **The annotation's name.** Recommendation: `#(expose)`. Never `#(export)`; check its near-miss
+1. **The annotation's name.** Decided: `#(expose)`. Never `#(export)`; check its near-miss
    distance from `extract`.
 2. **The snapshot-retention rule.** Recommendation: the single age-based rule of
    [section 8](#8-cleanup-and-retention).
