@@ -52,6 +52,7 @@
  * package, so an edit's targets are the ones its compile binds.
  */
 
+import { describeTurnedAwayByBroker } from "./describe_extract";
 import { compileFacts, compileFactsNow, readMetadata } from "../compile_facts";
 import { buildPrepared, buildSQL, declaredBuild } from "../build_statement";
 import { readSqlOn, readTablesOn } from "../inputs/uncached_schema_read";
@@ -1631,7 +1632,13 @@ export class ExtractBoundConnection implements Connection {
          // One no bound generation outlasts is refused, as its readers are.
          const held = refusal ?? target.originState;
          const outlasted = held && state?.state === "bound" ? held : undefined;
-         if (held && !outlasted) {
+         // A describe the session broker turned away refuses nothing: the
+         // extract awaits its build, or keeps serving what is bound.
+         const turnedAway =
+            held !== undefined &&
+            held === target.originState &&
+            describeTurnedAwayByBroker(held);
+         if (held && !outlasted && !turnedAway) {
             return {
                ...base,
                state: "refused" as const,
@@ -2424,7 +2431,15 @@ export class ExtractBoundConnection implements Connection {
             ).state === "bound"
                ? refusal
                : undefined;
-         if (refusal && !outlasted) {
+         // A describe this server's session broker turned away says nothing
+         // of the origin (a check that did not finish): it refuses nothing,
+         // so the extract keeps serving what is bound or awaits its build.
+         const turnedAway =
+            refusal !== undefined &&
+            !target.unaddressable &&
+            refusal === target.originState &&
+            describeTurnedAwayByBroker(refusal);
+         if (refusal && !outlasted && !turnedAway) {
             this.args.outlasted(target.declaration, undefined);
             states.set(target.address, { state: "refused", refusal });
             continue;
