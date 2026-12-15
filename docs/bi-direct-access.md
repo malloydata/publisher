@@ -185,9 +185,15 @@ short list. The host's choice of serving version is already in the bindings.
 
 A managed host reads the listing the way it reads `/status`. With several replicas briefly bound to
 different snapshots, the sidecar asks the worker that owns the environment (as the host's gateway
-does) or pins to the active version's `boundManifestDigest`, so a listing never flip-flops. If the
-sidecar has not heard a listing within a bound (sketch: 30 s), it refuses every statement until it
-has.
+does) or pins to the active version's `boundManifestDigest`, so a listing never flip-flops.
+
+**The listing bound.** The sidecar polls the listing at a fixed interval (sketch: 10 s) and adopts
+the newest `boundManifestDigest` it is given, rebuilding the session catalogs from it. A listing
+counts as current only while it was fetched within the listing bound (sketch: 30 s); an older one is
+treated as no listing, and the sidecar refuses every statement until it has a current one. So an
+exposure that a newly bound version removes (unexposed, or absent for a new reason) is refused at
+most one listing bound after that version binds, whether the sidecar heard the change or heard
+nothing.
 
 ### At login: governed SQL per exposure
 
@@ -206,12 +212,15 @@ store (`admin_server.ts`), so only a process that serves environments can answer
 3. In phase 1, make the exposure absent (`reads_givens`) if its SQL would read any given: either
    `govern()` grafted a row filter (`decision: "filtered"`), or the compiled query reads a given
    itself, such as a source's own given-reading `where:`. The second comes from Malloy's
-   `givenUsage` on the runnable before any graft, through the same walk as
-   `QueryGovernor.givenNamesReadByQuery`, but checking every given rather than only gate-only names,
-   and counting an unreadable `givenUsage` as reading one (absent, failing closed) where that walk
-   forwards every candidate. A `where:` given is not a gate, so G4 does not forbid it a default, and
-   BI has no channel to supply it: its default would apply silently. An `#(authorize)` lock is
-   decided at login and leaves no given in the SQL, so an authorize-gated exposure is still served.
+   `givenUsage` on the runnable before any graft (read as `queryGivenUsageIds` in
+   `service/governance/ir/prepared_query.ts` reads it), independently of which givens the session
+   supplies: any used given id counts, and a missing or unreadable `givenUsage` counts as reading
+   one (absent, failing closed). It cannot reuse `QueryGovernor.givenNamesReadByQuery`, which starts
+   from the supplied gate-only names and returns nothing when none are supplied, so a defaulted
+   given read with no session givens would slip past it. A `where:` given is not a gate, so G4 does
+   not forbid it a default, and BI has no channel to supply it: its default would apply silently. An
+   `#(authorize)` lock is decided at login and leaves no given in the SQL, so an authorize-gated
+   exposure is still served.
 4. Turn the governed runnable into SQL with `preparedSQL` (`service/query_execution.ts`) and the
    pinned snapshot's manifest.
 5. Admit it only if every table it reads is one of the exposure's pinned DuckLake tables. The check
@@ -423,7 +432,7 @@ plainly.
   a new `name=`. It is checked at load and at bind.
 - **Expiry is prompt; listing changes are not.** An exposure past `freshness.max` is refused from
   the next statement. An exposure removed from the listing (unexposed, or absent for a new reason)
-  is refused once the sidecar hears that listing, within the listing bound
+  is refused at most one listing bound after the version that removes it binds
   ([section 4](#publisher-resolves-exposures)). A new exposure or column appears at the next catalog
   sync.
 
