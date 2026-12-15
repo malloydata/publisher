@@ -147,6 +147,7 @@ import {
 } from "./materialization/run/manifest_loader";
 import type { RunManifestLoad } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
+import { UPSTREAM_CHECK_INCOMPLETE } from "./materialization/domain/omitted_sources";
 import { ApiConnection } from "./model";
 import {
    DESTINATION_BUILDS_INTO_MAIN,
@@ -1584,6 +1585,10 @@ export class Environment {
                   const backoff = this.planRefreshBackoff.get(next);
                   if (backoff?.timer) clearTimeout(backoff.timer);
                   this.planRefreshBackoff.delete(next);
+                  // A plan derived while the session broker turned an
+                  // upstream read away left a source out as incomplete: its
+                  // timed re-check (a version) or re-derivation reads it.
+                  this.reconcileIncompleteUpstream(next);
                   return;
                }
                if (
@@ -4328,12 +4333,88 @@ export class Environment {
    private readonly storeUnreadCopies = new WeakSet<Package>();
    /**
     * Whether `loaded` is re-checked on the timer: it holds a refusal a
-    * missing table made, found by this server's own check, or it loaded
-    * unchecked because the contract store could not be read.
+    * missing table made, found by this server's own check, it loaded
+    * unchecked because the contract store could not be read, or its plan
+    * left a source out because the session broker turned away the catalog
+    * read of a table it reads (`upstream_check_incomplete`).
     */
    private needsTimedRecheck(loaded: Package): boolean {
-      return holdsTableRefusal(loaded) || this.storeUnreadCopies.has(loaded);
+      return (
+         holdsTableRefusal(loaded) ||
+         this.storeUnreadCopies.has(loaded) ||
+         holdsIncompleteUpstreamCheck(loaded)
+      );
    }
+   /**
+    * Each unversioned package whose plan left a source out as
+    * `upstream_check_incomplete`, with how many timed re-derivations found it
+    * still so and the next one's timer: a version is re-checked instead
+    * ({@link needsTimedRecheck}).
+    */
+   private readonly incompleteUpstreamRefreshes = new WeakMap<
+      Package,
+      { attempt: number; timer: ReturnType<typeof setTimeout> }
+   >();
+
+   /**
+    * Re-derive `pkg`'s plan on Publisher's own timer, backed off as the timed
+    * re-check is, while it is the unversioned copy served and its plan left a
+    * source out because the session broker turned away an upstream catalog
+    * read (`upstream_check_incomplete`): the re-derivation reads that table
+    * again and plans the source once it can. A version is re-checked by
+    * {@link scheduleRefusedRecheck} instead.
+    */
+   private scheduleIncompleteUpstreamRefresh(pkg: Package): void {
+      const prior = this.incompleteUpstreamRefreshes.get(pkg);
+      if (prior) clearTimeout(prior.timer);
+      if (
+         pkg.getVersionId() !== undefined ||
+         this.closed ||
+         this.planRefreshesClosed ||
+         !holdsIncompleteUpstreamCheck(pkg)
+      ) {
+         this.incompleteUpstreamRefreshes.delete(pkg);
+         return;
+      }
+      const attempt = prior ? prior.attempt + 1 : 0;
+      const timer = setTimeout(
+         () => {
+            if (this.planRefreshesClosed || !this.isLoadedCopy(pkg)) return;
+            pkg.markBuildPlanStale();
+            const again = () => this.scheduleIncompleteUpstreamRefresh(pkg);
+            void trackBackgroundWork(() =>
+               pkg.refreshBuildPlan({
+                  keepOnFailure: true,
+                  isStale: () => this.servesOlderModel(pkg),
+               }),
+            ).then(again, again);
+         },
+         refusedRecheckDelay(
+            attempt,
+            this.refusedRecheckBaseMs,
+            this.refusedRecheckMaxMs,
+         ),
+      );
+      timer.unref?.();
+      this.incompleteUpstreamRefreshes.set(pkg, { attempt, timer });
+   }
+
+   /**
+    * Start or stop `pkg`'s timer for a plan that leaves a source out as
+    * `upstream_check_incomplete`, after its plan was derived again: a
+    * version's timed re-check, or an unversioned package's re-derivation.
+    */
+   private reconcileIncompleteUpstream(pkg: Package): void {
+      const versionId = pkg.getVersionId();
+      if (versionId === undefined) {
+         if (this.packages.get(pkg.getPackageName()) === pkg) {
+            this.scheduleIncompleteUpstreamRefresh(pkg);
+         }
+         return;
+      }
+      this.reconcileRefusedRecheck(pkg.getPackageName(), pkg);
+   }
+
    /** The timed re-checks running now: at most {@link REFUSED_RECHECK_CONCURRENCY}. */
    private timedRechecksRunning = 0;
    /** The first re-check's delay, doubled each time one finds the table still refused. */
@@ -6650,6 +6731,7 @@ export class Environment {
          }
       }
       this.packages.set(packageName, pkg);
+      this.scheduleIncompleteUpstreamRefresh(pkg);
       this.transientRetries.succeeded(transientKey("load", packageName));
       // Counted here, when a loaded package is accepted and served: once per
       // load, after every gate and publish check, so a refused publish and a
@@ -9893,6 +9975,26 @@ export function holdsTableRefusal(
       }
    }
    return false;
+}
+
+/**
+ * Whether `loaded`'s plan left a source out because this server's session
+ * broker turned away the catalog read of a table it reads, with no earlier
+ * reading of it (`upstream_check_incomplete`): a check that did not finish,
+ * which the timed re-check reads again. A plan that cannot be read now says
+ * nothing.
+ */
+export function holdsIncompleteUpstreamCheck(
+   loaded: Pick<Package, "getBuildPlan">,
+): boolean {
+   try {
+      // The stored plan alone: only a stored source reads an upstream table.
+      return (
+         loaded.getBuildPlan({ mechanism: "stored" })?.omittedSources ?? []
+      ).some((o) => o.reason === UPSTREAM_CHECK_INCOMPLETE);
+   } catch {
+      return false;
+   }
 }
 
 /**
