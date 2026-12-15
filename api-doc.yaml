@@ -4546,6 +4546,16 @@ paths:
         This endpoint allows you to test connection parameters, credentials, and network
         connectivity before committing the connection to an environment. Useful for troubleshooting
         connection issues and validating configurations during setup.
+
+        A test that reaches the database and fails (wrong credentials, an unreachable host)
+        answers `200` with `status: "failed"` and the reason in `errorMessage`. A Postgres or
+        SQL Server test for which this server had no free database session is not a failed
+        test: it answers `503` with `reason: CONNECTION_POOL_EXHAUSTED`, the `pool` body field
+        saying why, and a `Retry-After`, as every other route does. Retry after the
+        `Retry-After`: the configuration was not tested, so whether it works is unknown until a
+        retry completes. Its message still says the
+        connection "has no free database session". A test does not wait behind catalog reads the
+        metadata lane's limits hold: it has its own allowance, one test at a time per database, under the database's cap.
       requestBody:
         required: true
         content:
@@ -13905,7 +13915,11 @@ components:
           enum: ["ok", "failed"]
         errorMessage:
           type: string
-          description: Error message if the connection test failed, null if successful
+          description: >-
+            Error message if the connection test failed, empty if it
+            succeeded. A test for which this server had no free database
+            session is not a failed test: the route answers `503
+            CONNECTION_POOL_EXHAUSTED` instead.
 
     CompileRequest:
       type: object

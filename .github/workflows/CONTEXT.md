@@ -28,14 +28,26 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   is the **only** required check for the suite (`Cross Platform Tests / Platform: (ubuntu-latest)`,
   the name the single Linux leg had before the split), so regrouping or resharding never touches
   branch protection. Do not make the individual groups required.
-- **`macos_windows: true`**: the whole suite in one job per OS, `Platform: (macos-latest)` and
-  `Platform: (windows-latest)`, as every leg ran before the split, with the Windows Defender, `D:`
-  profile and time-zone handling it needs. Not run on PRs by default: each leg took 28-32 minutes
-  median, up to 66. `release-gates.yml` runs it on `main` as it moves, as a release gate, and marks
+- **`macos_windows: true`**: the whole suite on macOS and Windows, split the same way, with the
+  Windows Defender, `D:` profile and time-zone handling it needs, in seven jobs of one matrix:
+  `Platform: (<os>) server (N/M)`, four shards on Windows and two on macOS, each running its shard
+  of the unit, component and integration suites side by side, and the client suites (SDK, Console,
+  skills, examples, scripts, CLI), in a job of their own on Windows and in the first server shard
+  on macOS, `Platform: (macos-latest) server (1/2), SDK, Console, skills, examples, scripts, CLI`,
+  the shard that finishes sooner. A roll-up, `Platform: (macOS, Windows)`, needs all seven
+  and fails unless every one passed (a cancelled or skipped job fails it); `release-gates.yml`
+  marks the commit from it alone, so resharding never touches the gate. In one job per OS the
+  server suites alone took 40 (Windows) to 51 (macOS) minutes. Not run on PRs by default.
+  `release-gates.yml` runs it on `main` as it moves, as a release gate, and marks
   each commit it tests with the result (see *Publishing*); `cross-platform-nightly.yml` runs it on a PR that
   carries the `cross-platform` label (when it is added and on every push while it stays), and on
   `workflow_dispatch` against any ref. None of the others is a required check, which is what lets
-  an unlabelled PR merge without them.
+  an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
+  across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
+  too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
+  macOS gets two jobs to Windows' five. The Windows shards are the long pole; the unit and
+  component shards are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
+  how to rebalance these too.
 
 The setup every test job shares (Bun, a frozen install, API types, the build that also bakes the
 DuckDB extensions) is the local composite action `.github/actions/setup-workspace`. The SDK time-zone
@@ -160,8 +172,9 @@ with a `Test gate` job: a checkout with full history, then the local action `.gi
 (`scripts/ci/test-gate.mjs`), which outputs `skip` and a one-line `reason`. It skips for two reasons:
 
 - **A documentation-only change**, on a pull request or in the queue (`scripts/ci/docs-only.mjs`):
-  every file is `.coderabbit.yaml` or a Markdown file at the top level or under `docs/`,
-  `changelog/`, `.changeset/` or `.github/`, added or modified. A deleted or renamed doc, Markdown
+  every file is a Markdown file at the top level or under `docs/`, `changelog/`, `.changeset/` or
+  `.github/`, added or modified. `.coderabbit.yaml` and `.coderabbit/` run the suites, which check
+  them (`scripts/coderabbit-config.spec.ts`). A deleted or renamed doc, Markdown
   under `skills/`, `packages/` or `examples/`, and the docs a spec reads (`CHECKED_DOCS`: the root
   `README.md` and five under `docs/`) all run the suites. `scripts/ci/checked-docs.spec.ts` fails
   when a spec reads a top-level or `docs/` Markdown file that `CHECKED_DOCS` leaves out. The diff is from the pull request's base
@@ -323,7 +336,10 @@ it is the merge base and not the tag.
   `scripts/release/paths.mjs`'s not-shipped list without the spec and `tests/` patterns) and on
   dispatch. Its workflow-level `concurrency` group (`release-gates-<ref>`,
   `cancel-in-progress: false`) is the debounce: one run at a time, and GitHub keeps at most one pending run, a newer one replacing it, so after a run of
-  about an hour the next one tests the newest commit. When a run on `main` ends, **`preview`**
+  about 20 minutes the next one tests the newest commit. It does not cancel a run in progress: a
+  cancelled gate leaves no mark, and `main` often takes pushes closer together than a run lasts
+  (about 45% of first-parent gaps were under 20 minutes over the two weeks before the gates were
+  sharded), so cancelling would leave no commit marked until `main` went quiet. When a run on `main` ends, **`preview`**
   rewrites the "Next release" issue from `main`'s head. It is `continue-on-error` and outside
   `release.yml`'s `release-preview` group, so neither its failure nor a cancellation reads as the
   gates'.
