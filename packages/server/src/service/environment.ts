@@ -5974,7 +5974,10 @@ export class Environment {
     * so a version published again under one of its ids starts unmarked.
     */
    private forgetPackageHostMarks(packageName: string): void {
-      for (const keys of [this.hostOwnedVersionKeys, this.hostOwnedUnrecorded]) {
+      for (const keys of [
+         this.hostOwnedVersionKeys,
+         this.hostOwnedUnrecorded,
+      ]) {
          for (const key of keys) {
             if (key.startsWith(`${packageName}@`)) keys.delete(key);
          }
