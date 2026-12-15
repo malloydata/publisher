@@ -26,9 +26,8 @@ import { CronEvaluator } from "./cron_evaluator";
 import type { MaterializationEnvironment, MaterializationHost } from "../host";
 import type { MaterializationService } from "./materialization_service";
 import { VersionRef } from "../../identity";
-import { resolvePackageScope } from "../../package_manifest";
 import type { Version } from "../../../storage/DatabaseInterface";
-import { compareSemver } from "../../versions/semver";
+import { newestVersions, scopeOf } from "./schedule_eligibility";
 
 /**
  * Per-schedule arming state, keyed by `${environmentName}::${packageName}`,
@@ -42,41 +41,6 @@ interface ScheduleState {
    nextFireAtMs: number;
    /** Epoch ms of the last fire attempt, or null if never fired. */
    lastFiredAtMs: number | null;
-}
-
-/** When a version was created, in epoch ms; 0 when unknown. */
-function createdMs(version: Version): number {
-   return version.createdAt instanceof Date ? version.createdAt.getTime() : 0;
-}
-
-/**
- * Each package's newest active version, by SemVer precedence, ties broken
- * by when the version was created.
- */
-function newestVersions(active: readonly Version[]): Map<string, Version> {
-   const newest = new Map<string, Version>();
-   for (const version of active) {
-      const held = newest.get(version.packageName);
-      const order = held
-         ? compareSemver(version.versionId, held.versionId) ||
-           createdMs(version) - createdMs(held)
-         : 1;
-      if (order > 0) newest.set(version.packageName, version);
-   }
-   return newest;
-}
-
-/**
- * A version's materialization scope, read from either home in its
- * publisher.json; null when the two conflict, which a publish refuses and
- * which arms nothing. One reading for a loaded version and an unloaded one.
- */
-function scopeOf(root: unknown, materialization: unknown): string | null {
-   try {
-      return resolvePackageScope(root, materialization).scope;
-   } catch {
-      return null;
-   }
 }
 
 /**

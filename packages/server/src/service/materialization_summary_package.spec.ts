@@ -6,7 +6,16 @@
  * load: the serve verdicts joined with the plan, and a build's failures
  * recorded on the facade.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   spyOn,
+} from "bun:test";
+import type { Version } from "../storage/DatabaseInterface";
 import {
    loadTempPackage,
    usePackageLoadPool,
@@ -266,6 +275,61 @@ source: orders is ${ROWS} -> { select: * }
             true,
          ),
       ).toBeUndefined();
+   });
+
+   it("reports a package-scoped schedule's next due time only on its package's newest active version, as the scheduler arms it", async () => {
+      const MODEL = `##! experimental.persistence
+#(materialize) name="orders_t"
+source: orders is ${ROWS} -> { select: * }
+`;
+      const row = (versionId: string, archived = false) =>
+         ({
+            packageName: "pkg",
+            versionId,
+            archived,
+            createdAt: new Date("2026-12-01T00:00:00Z"),
+         }) as unknown as Version;
+      const nextDue = async (
+         scope: "package" | "version",
+         versionId: string,
+         versions: Version[],
+      ) => {
+         const { restore } = installSettings({
+            env: { PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true" },
+         });
+         try {
+            loaded = await loadTempPackage(
+               { "orders.malloy": MODEL },
+               {
+                  manifest: {
+                     name: "pkg",
+                     materialization: { schedule: "0 6 * * *", scope },
+                  },
+               },
+            );
+            spyOn(loaded.pkg, "getVersionId").mockReturnValue(versionId);
+            const mz = loaded.pkg.materialization();
+            mz.setDeploymentFacts({
+               connectionCanHoldTable: () => undefined,
+               versionsOf: () => versions,
+            });
+            return mz.materializationSummary()?.items[0]?.nextDueAt;
+         } finally {
+            await loaded?.cleanup();
+            loaded = undefined;
+            restore();
+         }
+      };
+      const two = [row("1.0.0"), row("2.0.0")];
+      expect(await nextDue("package", "2.0.0", two)).toBeDefined();
+      // An older active version: the scheduler never fires its schedule.
+      expect(await nextDue("package", "1.0.0", two)).toBeUndefined();
+      // Newest once the newer one is archived.
+      expect(
+         await nextDue("package", "1.0.0", [row("1.0.0"), row("2.0.0", true)]),
+      ).toBeDefined();
+      // A version-scoped schedule fires for each version.
+      expect(await nextDue("version", "1.0.0", two)).toBeDefined();
    });
 
    it("names no server path in a recorded failure", async () => {

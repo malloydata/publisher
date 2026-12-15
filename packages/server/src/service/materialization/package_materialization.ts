@@ -96,6 +96,7 @@ import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
 import { declaredFreshnessIndex } from "./run/freshness_stamp";
+import { newestVersions, scopeOf } from "./run/schedule_eligibility";
 import type { KeptTable } from "./domain/types";
 import { type UnprovenGeneration } from "./run/incremental_upstream";
 import { splitManifestEntries } from "./run/manifest_loader";
@@ -941,8 +942,28 @@ export class PackageMaterialization {
       }
       if (this.hostOwned) return undefined;
       try {
-         if (this.owner.metadata().manifestLocation) return undefined;
+         const metadata = this.owner.metadata();
+         if (metadata.manifestLocation) return undefined;
          if (this.persistencePolicyWarnings().length > 0) return undefined;
+         // A published version arms a package-scoped schedule only while it
+         // is its package's newest active version; a version-scoped one,
+         // always (schedule_eligibility.ts, as the scheduler reads it).
+         const versionId = this.owner.versionId();
+         if (versionId !== undefined) {
+            const scope = scopeOf(metadata.scope, metadata.materialization);
+            if (scope === null) return undefined;
+            const packageName = this.owner.packageName();
+            const versions = this.deploymentFacts?.versionsOf?.(packageName);
+            if (
+               scope !== "version" &&
+               versions !== undefined &&
+               newestVersions(versions.filter((v) => !v.archived)).get(
+                  packageName,
+               )?.versionId !== versionId
+            ) {
+               return undefined;
+            }
+         }
       } catch {
          return undefined;
       }

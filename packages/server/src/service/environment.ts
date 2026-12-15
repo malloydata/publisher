@@ -1326,6 +1326,8 @@ export class Environment {
                ? getStaticConnectionAttributes(connection.type)?.canPersist
                : undefined;
          },
+         versionsOf: (packageName) =>
+            this.statusSnapshot.versionsOf(packageName),
          dataInliningLimit: (name) =>
             recordedInliningLimit(
                (
