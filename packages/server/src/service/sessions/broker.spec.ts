@@ -1659,28 +1659,124 @@ describe("connection identity across an edit", () => {
    });
 });
 
-describe("connection test probes", () => {
-   it("serves a test at once while the connection's pools are full, one at a time per connection", async () => {
-      const f = fakeDriver();
-      const broker = new SessionBroker(
-         limits({ queryPoolSize: 1, waitMs: 40 }),
-      );
-      const live = member(broker, f.driver);
-      const held = await live.acquire("query", "q");
-      const probe = member(broker, f.driver, {
-         group: "probe:1",
+describe("connection tests on the catalog connection's login token (phase 3)", () => {
+   const probeOf = (
+      broker: SessionBroker,
+      driver: SessionDriver<FakeSession>,
+      n: number,
+      name = "pg",
+   ) =>
+      // Never reused, but not behind a pooler: it takes a token.
+      broker.register<FakeSession>({
+         groupKey: `probe:${n}`,
+         connectionName: name,
          reuse: false,
          probe: true,
+         driver,
       });
-      const p = await withSessionScope({ lane: "metadata", path: "test" }, () =>
-         probe.acquire("metadata", "test"),
+
+   it("answers at once while the connection's pools and its catalog connection's are full", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ queryPoolSize: 1, buildPoolSize: 1, waitMs: 2_000 }),
       );
-      const second = await probe.acquire("metadata", "test").catch((e) => e);
-      expect(second).toBeInstanceOf(ConnectionPoolExhaustedError);
-      p.release();
-      held.release();
+      const live = member(broker, f.driver);
+      const catalog = member(broker, f.driver, { role: "catalog" });
+      const held = [
+         await live.acquire("query", "q"),
+         await withSessionScope({ lane: "build" }, () =>
+            live.acquire("build", "b"),
+         ),
+         await catalog.acquire("metadata", "schema"),
+      ];
+      const probe = probeOf(broker, f.driver, 1);
+      const started = performance.now();
+      const lease = await withSessionScope(
+         { lane: "metadata", path: "test" },
+         () => probe.acquire("metadata", "test"),
+      );
+      expect(performance.now() - started).toBeLessThan(500);
+      // A fresh login, closed after its statement.
+      expect(lease.session.lanes).toEqual([]);
+      lease.release();
+      for (const l of held) l.release();
       await probe.close();
       await live.close();
+      await catalog.close();
+   });
+
+   it("is refused at once with login_rate when the catalog connection's bucket is empty", async () => {
+      let clock = 0;
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ loginsPerSecond: 1, loginBurst: 1, waitMs: 5_000 }),
+         "throw",
+         () => clock,
+      );
+      const catalog = member(broker, f.driver, { role: "catalog" });
+      // The catalog connection's one token, spent on its own login.
+      (await catalog.acquire("metadata", "schema")).release();
+      const probe = probeOf(broker, f.driver, 2);
+      const started = performance.now();
+      const refused = (await probe
+         .acquire("metadata", "test")
+         .catch((e) => e)) as ConnectionPoolExhaustedError;
+      expect(performance.now() - started).toBeLessThan(500);
+      expect(refused).toBeInstanceOf(ConnectionPoolExhaustedError);
+      expect(refused.pool).toMatchObject({ cause: "login_rate", waitedMs: 0 });
+      clock += 2_000;
+      await probe.close();
+      await catalog.close();
+   });
+
+   it("opens at most the bucket's burst for N tests at once", async () => {
+      const f = fakeDriver();
+      const slow: SessionDriver<FakeSession> = {
+         ...f.driver,
+         open: () =>
+            new Promise((r) => setTimeout(() => r(f.driver.open()), 50)),
+      };
+      const broker = new SessionBroker(
+         limits({ loginsPerSecond: 0.001, loginBurst: 3, waitMs: 2_000 }),
+      );
+      const catalog = member(broker, f.driver, { role: "catalog" });
+      const probes = Array.from({ length: 8 }, (_, i) =>
+         probeOf(broker, slow, 10 + i),
+      );
+      const results = await Promise.all(
+         probes.map((p) => p.acquire("metadata", "test").catch((e) => e)),
+      );
+      const served = results.filter((r) => !(r instanceof Error));
+      expect(served).toHaveLength(3);
+      expect(
+         results.filter(
+            (r) =>
+               (r as ConnectionPoolExhaustedError).pool?.cause === "login_rate",
+         ),
+      ).toHaveLength(5);
+      for (const l of served) (l as { release(): void }).release();
+      for (const p of probes) await p.close();
+      await catalog.close();
+   });
+
+   it("gives a draft connection's test a throwaway catalog connection with its own bucket", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ loginsPerSecond: 0.001, loginBurst: 1, waitMs: 2_000 }),
+      );
+      // Two drafts of one name: each its own bucket of one.
+      const a = probeOf(broker, f.driver, 30, "draft");
+      const b = probeOf(broker, f.driver, 31, "draft");
+      const la = await a.acquire("metadata", "test");
+      const lb = await b.acquire("metadata", "test");
+      // Never listed in /status: it is no connection's.
+      expect(
+         broker.connectionStatus().some((c) => c.connection === "draft"),
+      ).toBe(false);
+      la.release();
+      lb.release();
+      await a.close();
+      await b.close();
    });
 });
 

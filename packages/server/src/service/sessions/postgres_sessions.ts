@@ -514,7 +514,7 @@ export class BrokeredPgPool {
       private readonly member: BrokerMember<PgSession>,
       /** The connection's own `statementTimeoutMilliseconds`, which wins when lower. */
       private readonly connectionStatementTimeoutMs?: number,
-      /** Its catalog connection; absent for a connection test's pool, whose statements take the probe slot. */
+      /** Its catalog connection; absent for a connection test's pool, which logs in on its catalog connection's token. */
       private readonly catalog?: BrokerMember<PgSession>,
    ) {}
 
@@ -708,7 +708,7 @@ export function brokeredPgPool(args: {
       ...common,
       ...(args.probe ? {} : { onGroupRetired }),
       // A probe's session is closed after its statement, never kept, and its
-      // statement takes the probe slot, outside the pools.
+      // statement logs in on its catalog connection's token, outside every pool.
       reuse: pooler === "none" && !args.probe,
       ...(args.probe ? { probe: true as const } : {}),
    });

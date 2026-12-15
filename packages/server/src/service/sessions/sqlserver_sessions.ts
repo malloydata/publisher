@@ -791,7 +791,7 @@ export class BrokeredSqlServerPool extends MssqlPool {
          ...common,
          ...(probe ? {} : { onGroupRetired }),
          // A probe's session is closed after its statement, never kept, and
-         // its statement takes the probe slot, outside the pools.
+         // it logs in on its catalog connection's token, outside every pool.
          reuse: !probe,
          ...(probe ? { probe: true as const } : {}),
       });

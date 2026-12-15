@@ -151,8 +151,12 @@ export interface MemberSpec<S> {
     */
    attach?: "build" | "long-lived";
    /**
-    * A connection test's: one fresh-login statement at a time per
-    * connection, outside its pools, never waiting behind them.
+    * A connection test's: a fresh login on its connection's catalog
+    * connection's login token, outside every pool, so a test never waits
+    * behind the connection's queries, builds or catalog reads; with no
+    * token it is refused at once (`login_rate`), so concurrent tests open
+    * at most the bucket's burst. A draft connection, which has no catalog
+    * connection yet, gets a throwaway one with its own bucket.
     */
    probe?: true;
    /** Only declares the connection, for /status, before its first statement. Opens no session. */
@@ -350,7 +354,7 @@ interface Conn<S> {
    current?: Gen<S>;
    /** Statements in flight. */
    statements: number;
-   /** Connection tests' probe statements in flight, outside the pools. */
+   /** Connection tests' statements in flight, outside the pools. */
    probeStatements: number;
    probeQueue: Waiter<S>[];
    /** Every session lent now, by its waiter: the exhaustion log's `holders`. */
@@ -518,8 +522,17 @@ export class SessionBroker {
    /** One connection's handle on its pools. */
    register<S>(spec: MemberSpec<S>): BrokerMember<S> {
       const role: Conn<S>["role"] =
-         spec.attach === "long-lived" ? "attach" : (spec.role ?? "user");
-      const key = connectionKey(spec.environment, spec.connectionName, role);
+         spec.attach === "long-lived"
+            ? "attach"
+            : spec.probe
+              ? "catalog"
+              : (spec.role ?? "user");
+      let key = connectionKey(spec.environment, spec.connectionName, role);
+      if (spec.probe && !this.conns.get(key)?.members.size) {
+         // A draft connection under test has no catalog connection: a
+         // throwaway one, with its own bucket, gone with the test.
+         key = `${key}\u0000${spec.groupKey}`;
+      }
       let conn = this.conns.get(key) as Conn<S> | undefined;
       if (!conn) {
          conn = {
@@ -1161,7 +1174,7 @@ export class SessionBroker {
          connection: waiter.member.connectionName,
          lane: waiter.lane,
          cap: waiter.probe
-            ? PROBE_STATEMENT_LIMIT
+            ? this.limits().loginBurst
             : this.effectiveSize(waiter.gen, waiter.cls),
          inUse: waiter.probe
             ? conn.probeStatements
@@ -1312,7 +1325,8 @@ export class SessionBroker {
          // slot its attach held for it, as many at once as it reserved.
          if (waiter.grant.active >= waiter.grant.k) return "cap";
       } else if (waiter.probe) {
-         if (conn.probeStatements + k > PROBE_STATEMENT_LIMIT) return "cap";
+         // Outside every pool: only its login token, the breaker's cool-down
+         // and the server's total hold it.
       } else if (gen.pooled && conn.role !== "attach") {
          // Hard sizes: never past the pool's size, nor, across an edit's
          // drain, past twice it for the connection.
@@ -1336,6 +1350,7 @@ export class SessionBroker {
       }
       if (
          !waiter.reservation &&
+         !waiter.probe &&
          conn.breakerCap !== undefined &&
          conn.statements + k > conn.breakerCap
       ) {
@@ -1414,6 +1429,15 @@ export class SessionBroker {
          return "total";
       }
       if (!waiter.member.spec.loginRateExempt && !this.takeToken(conn)) {
+         if (waiter.probe) {
+            // A test never queues for a token: refused at once, so tests at
+            // once open at most the bucket's burst.
+            this.served(waiter);
+            waiter.settle({
+               error: this.exhausted(waiter, "login_rate", { immediate: true }),
+            });
+            return "served";
+         }
          return "login_rate";
       }
       for (let i = 0; i < overBy; i++) this.evictIdle(conn, gen);
@@ -1967,10 +1991,3 @@ export function breakerSplit(
 interface GrantInternal extends ReservationGrant {
    gen?: unknown;
 }
-
-/**
- * At most this many connection tests' probe statements run at once per
- * connection, outside its pools: a test never waits behind its queries,
- * builds or catalog reads.
- */
-export const PROBE_STATEMENT_LIMIT = 1;
