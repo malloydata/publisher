@@ -332,12 +332,14 @@ class ConfirmEntryPoints(record_test.SelectionBase):
     CANNOT = {"scheduled routine": "it has no confirm check: each edit is decided by its own answer check and "
                                    "left on a branch"}
 
-    def measured(self) -> str:
+    def measured(self, with_edits: dict | None = None) -> str:
         """An edit kept on a focus check, then the confirm check of every question measured: the three
-        aimed-at questions pass with the edits, and held-out s25 fails both tries."""
+        aimed-at questions pass with the edits, and held-out s25 fails both tries (or `with_edits`, what
+        the confirm check's runs answer besides a pass)."""
         wf = self.kept_on_focus()
         for lab in ("3a-k", "3b-k"):  # R's names for the two runs of the confirm check (check 3)
-            self.fake.verdicts[f"q-{wf}-{lab}"] = {**self.fake.default, "s25": "no_match"}
+            self.fake.verdicts[f"q-{wf}-{lab}"] = {**self.fake.default, **({"s25": "no_match"} if with_edits is None
+                                                                             else with_edits)}
             self.fake.run_meta[f"q-{wf}-{lab}"] = {"modelSha": "edit", "modelGitSha": "edit"}
         self.R("measure"), self.R("measure"), self.R("check")
         self.assertEqual(self.state()["confirm"]["verdict"], "VALID")
@@ -379,6 +381,36 @@ class ConfirmEntryPoints(record_test.SelectionBase):
         self.assertEqual(same_row(row_o), same_row(row_r))
         self.assertEqual(sorted({*ran, *self.CANNOT}), sorted(ENTRY_POINTS))
         self.assertEqual(set(ran.values()), {self.WANT}, ran)
+
+
+    def test_an_aimed_question_with_no_verdict_at_the_confirm_check_is_undecided_on_every_path(self):
+        # The second review, finding 3, on the quality side. The edit aimed at s00, s01 and s02. In its confirm
+        # check s00 got no verdict on either try with the edits: nothing says how the edits answer it. The
+        # score rose on the other two and no held-out question broke, so it was read as confirmed.
+        want = ("undecided", "aimed_unmeasured")
+        ran: dict[str, tuple[str, str]] = {}
+        wf = self.measured({"s00": None})
+        self.R("decide", "--no-auto")
+        row_r, ev = self.decided(wf)
+        ran["R"] = said(row_r)
+        self.assertEqual(ev["targets"], ["s00", "s01", "s02"])
+        self.assertIsNone(self.state()["confirm"].get("decided"))
+        self.assertIn("1 question the edits aimed at got no verdict on any try with them", row_r["detail"])
+        row_box = QualityEntryPoints.through_box(self, Quality("confirm", {}, {}, ev["targets"], want, rule="confirm"),
+                                                 ev, "confirm")
+        ran["box.py"] = said(row_box)
+        self.assertEqual(same_row(row_box), same_row(row_r))
+        self.tearDown(), self.setUp()
+        wf = self.measured({"s00": None})
+        run = optimize.Run(argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None,
+                                              budget_usd=1000.0))
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(run.try_R("decide", "--no-auto"))
+        row_o, _ = self.decided(wf)
+        ran["eval.py optimize"] = said(row_o)
+        self.assertEqual(same_row(row_o), same_row(row_r))
+        self.assertEqual(sorted({*ran, *self.CANNOT}), sorted(ENTRY_POINTS))
+        self.assertEqual(set(ran.values()), {want}, ran)
 
 
 # --------------------------------------------------------------------------- latency: the replay
@@ -434,21 +466,40 @@ class LatencyEntryPoints(unittest.TestCase):
     CASES = {
         "a plain keep": (("kept", "latency_rule_held"),
                          dict(served={"w0": "materialized"}),
-                         lambda sp: sp.faster()),
+                         lambda sp: sp.faster(), {}),
         "a plain drop": (("dropped", "rows_changed"),
                          dict(patch={"w1": {"rows_sha": "other"}}, served={"w0": "materialized"}),
-                         lambda sp: sp.faster(b={"rows_sha": "other", "rows": [{"n": 2}]})),
+                         lambda sp: sp.faster(b={"rows_sha": "other", "rows": [{"n": 2}]}), {}),
         # The reviewer's P1-3 and the owner's ruling U6: no table exists under simulated materialization.
         "a simulated replay": (("undecided", "simulated"),
                                dict(served={"w0": "rollup"}, simulated=True),
                                lambda sp: sp.replay_rows(ms={"a": 400.0},
-                                                         served={"a": {"kind": "rollup", "mode": "simulated"}})),
-        # The owner's choice 1 (rule version 3): the same answers from a stored table, nothing slower, and
+                                                         served={"a": {"kind": "rollup", "mode": "simulated"}}), {}),
+        # The owner's choice 1 (rule version 3 on): the same answers from a stored table, nothing slower, and
         # nothing measurably faster where it aimed: no harm and no gain, and a change is kept for a gain.
         "the same answers and no measured gain": (
             ("undecided", "no_measured_gain"),
             dict(served={"w0": "materialized"}, patch={"w0": {"median_ms": 100.0, "min_ms": 100.0, "max_ms": 100.0}}),
-            lambda sp: sp.replay_rows(served=sp.TABLE)),
+            lambda sp: sp.replay_rows(served=sp.TABLE), {}),
+        # The second review, finding 3: aimed at two queries and confirmed on a replay narrowed to one of
+        # them. The query left out was never measured with the tables: undecided, where it was kept.
+        "a replay narrowed past an aimed query": (
+            ("undecided", "aim_not_measured"),
+            dict(served={"w0": "materialized"}, covers=("w0", "w1"), only=["w0"]), None,
+            {"cannot": {"scheduled routine": "it replays the night's whole stored workload each time "
+                                             "(query-replay --from <the night's run>): nothing of its narrows "
+                                             "a replay"}}),
+        # The second review, finding 4: no query named, the query a table answers no faster, and two
+        # queries the change cannot have touched (live on both sides, the same SQL) much faster. Their move
+        # is the machine's noise and is in no number the rule reads: undecided, where the typical query
+        # read the control's gain and it was kept.
+        "a control supplies the gain": (
+            ("undecided", "no_measured_gain"), None,
+            lambda sp: sp.replay_rows(ms={"b": 10.0, "c": 10.0}, served=sp.TABLE, over=LatencyEntryPoints.SAME_SQL),
+            {"aims": [], "night": lambda sp: sp.replay_rows(over=LatencyEntryPoints.SAME_SQL),
+             "cannot": {"R": "R candidate refuses a latency candidate that names no query "
+                             "(propose_rules.latency_aims), so every confirm it decides has aims, and a query "
+                             "the change cannot have touched is never an aimed query's gain"}}),
     }
 
     def through_r(self, how: dict) -> tuple:
@@ -463,41 +514,53 @@ class LatencyEntryPoints(unittest.TestCase):
         base, cand = pathlib.Path(call[call.index("--baseline") + 1]), pathlib.Path(call[call.index("--out") + 1])
         rule = json.loads(row["rule_json"])["conditions"][0]
         # The other replays of the unchanged model R measured the noise over (the Comparison's base totals).
-        c = Store(lat.out, TARGET).comparison(row["comparison_id"])
-        noise = [base.parent / r for r in c.base_totals["noise"]["runs"] if r != base.name]
+        # A decision made with no Comparison (Compare refused the pair) has none to read.
+        c = Store(lat.out, TARGET).comparison(row["comparison_id"]) if row["comparison_id"] else None
+        noise = [base.parent / r for r in c.base_totals["noise"]["runs"] if r != base.name] if c else []
         return row, base, cand, (rule["band"], rule["min_delta_ms"]), lat.tmp, noise
 
-    def through_routine(self, rows) -> tuple[list[dict], str, object]:
+    def through_routine(self, rows, aims=None, night=None) -> tuple[list[dict], str, object]:
         sp = improve_mode_test.Speed("test_the_costliest_source_an_edit_can_help_is_first")
         sp.setUp()
         self.addCleanup(sp.tearDown)
-        got, _ = sp.routine([(rows(sp), None), (rows(sp), None)])
+        if aims is not None:
+            # What the finding its edit closes names: the queries the edit aims at.
+            f = sp.run / "findings.jsonl"
+            ev = [json.loads(x) for x in f.read_text().splitlines()]
+            f.write_text("".join(json.dumps({**e, "qids": aims} if e.get("issue_id") == "perf-hot-orders"
+                                            and e["kind"] == "issue" else e) + "\n" for e in ev))
+        got, _ = sp.routine([(rows(sp), None), (rows(sp), None)], **({"night": night(sp)} if night else {}))
         return sp.decisions(), got["edits"][0]["outcome"], sp
 
     def check(self, name: str) -> None:
-        want, how, rows = self.CASES[name]
+        want, how, rows, more = self.CASES[name]
+        cannot = {**self.CANNOT, **more.get("cannot", {})}
         ran: dict[str, tuple[str, str]] = {}
-        row_r, base, cand, (band, floor), tmp, noise = self.through_r(how)
-        ran["R"] = said(row_r)
-        # R measured each query's noise over the other replay of the unchanged model too: box.py is handed it.
-        rec, ids = box_replay(tmp, "r", base, cand, json.loads(row_r["aims_json"]), band, floor, noise=noise)
-        row_box = Store(rec, "p").rows("decision", decision_id=ids[3])[0]
-        ran["box.py"] = said(row_box)
-        self.assertEqual(same_row(row_box), same_row(row_r), f"{name}: box.py and R")
-        decisions, outcome, sp = self.through_routine(rows)
-        self.assertEqual({said(d) for d in decisions}, {want}, f"{name}: each replay of the routine")
-        ran["scheduled routine"] = said(decisions[0])
-        self.assertEqual(outcome, want[0], f"{name}: the routine acts on its Decisions")
-        # box.py over the routine's own replay folders stores the row the routine stored, words and all.
-        runs = sp.root / "w" / "runs"
-        for n, d in enumerate(decisions[:1], 1):
-            rule = json.loads(d["rule_json"])["conditions"][0] if isinstance(d["rule_json"], str) \
-                else d["rule_json"]["conditions"][0]
-            rec, ids = box_replay(sp.root, f"routine-{n}", runs / "night", runs / f"night-c1-{n}", ["a"],
-                                  rule["band"], rule["min_delta_ms"])
-            self.assertEqual(same_row(Store(rec, "p").rows("decision", decision_id=ids[3])[0]), same_row(d),
-                             f"{name}: box.py and the routine")
-        self.assertEqual(sorted({*ran, *self.CANNOT}), sorted(ENTRY_POINTS), f"{name}: every entry point")
+        if "R" not in cannot:
+            row_r, base, cand, (band, floor), tmp, noise = self.through_r(how)
+            ran["R"] = said(row_r)
+            # R measured each query's noise over the other replay of the unchanged model too: box.py is handed it.
+            rec, ids = box_replay(tmp, "r", base, cand, json.loads(row_r["aims_json"]), band, floor, noise=noise)
+            row_box = Store(rec, "p").rows("decision", decision_id=ids[3])[0]
+            ran["box.py"] = said(row_box)
+            self.assertEqual(same_row(row_box), same_row(row_r), f"{name}: box.py and R")
+        if "scheduled routine" not in cannot:
+            aims = more.get("aims", ["a"])
+            decisions, outcome, sp = self.through_routine(rows, more.get("aims"), more.get("night"))
+            self.assertEqual({said(d) for d in decisions}, {want}, f"{name}: each replay of the routine")
+            ran["scheduled routine"] = said(decisions[0])
+            self.assertEqual(outcome, want[0], f"{name}: the routine acts on its Decisions")
+            # box.py over the routine's own replay folders stores the row the routine stored, words and all.
+            runs = sp.root / "w" / "runs"
+            for n, d in enumerate(decisions[:1], 1):
+                rule = json.loads(d["rule_json"])["conditions"][0] if isinstance(d["rule_json"], str) \
+                    else d["rule_json"]["conditions"][0]
+                rec, ids = box_replay(sp.root, f"routine-{n}", runs / "night", runs / f"night-c1-{n}", aims,
+                                      rule["band"], rule["min_delta_ms"])
+                row_box = Store(rec, "p").rows("decision", decision_id=ids[3])[0]
+                ran.setdefault("box.py", said(row_box))
+                self.assertEqual(same_row(row_box), same_row(d), f"{name}: box.py and the routine")
+        self.assertEqual(sorted({*ran, *cannot}), sorted(ENTRY_POINTS), f"{name}: every entry point")
         self.assertEqual(set(ran.values()), {want}, f"{name}: {ran}")
 
     def test_a_plain_keep(self):
@@ -512,6 +575,10 @@ class LatencyEntryPoints(unittest.TestCase):
     def test_the_same_answers_and_no_measured_gain_is_undecided(self):
         self.check("the same answers and no measured gain")
         self.assertEqual(decide_rules.LATENCY_RULE_VERSION, 3)
+
+    def test_a_replay_narrowed_past_an_aimed_query_is_undecided_on_every_path(self):
+        self.check("a replay narrowed past an aimed query")
+
 
     def test_a_latency_decision_r_recorded_can_be_made_again_from_the_record(self):
         # The record holds what it takes: the confirm's Scorecard, its base's and the replays its noise was

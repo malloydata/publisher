@@ -860,8 +860,9 @@ def notebook_text(a: argparse.Namespace, cfg: config.Config, path: str) -> str |
 
 
 def unlike_baseline(a: argparse.Namespace) -> str | None:
-    """Why this replay cannot be compared with `--baseline`, or None. A
-    baseline that did not finish (aborted, incomplete) cannot.
+    """Why this replay cannot be compared with `--baseline`, or None, asked
+    before the replay is paid for. A baseline that did not finish (aborted,
+    incomplete) cannot.
 
     A cold replay times the warehouse and a warm one may time its cache; two
     replays cut off at different `--as-of` times read different rows. Either

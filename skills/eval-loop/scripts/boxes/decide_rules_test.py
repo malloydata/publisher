@@ -40,7 +40,8 @@ class CompareRules(unittest.TestCase):
 class LatencyKeep(unittest.TestCase):
     # Every answer held, nothing slower, and the aimed query `a` got faster: the comparison a kept change has.
     FASTER_A = {"qid": "a", "before_ms": 200.0, "after_ms": 50.0, "noise_ms": 0.0, "ratio": 0.25}
-    OK = {"compared": 3, "rows_changed": [], "broke": [], "slower": [], "missing": [], "rows_unverifiable": [],
+    OK = {"compared": 3, "measured": ["a", "b", "c"], "rows_changed": [], "broke": [], "slower": [], "missing": [],
+          "rows_unverifiable": [],
           "faster": [FASTER_A], "typical": {"before_ms": 200.0, "after_ms": 50.0, "noise_ms": 0.0, "move": "faster"}}
     TABLE = {"a": "table", "b": "live"}
 
@@ -351,6 +352,33 @@ class DecideQuality(unittest.TestCase):
         # A held-out question that broke still drops them, whatever else was not measured.
         both = {**r, "rules": {**r["rules"], keep_answer.HOLDOUT_RULE: {"ok": False, "detail": "h2"}}}
         self.assertEqual(dr.confirm_quality(both, search_kept=False)["result"], "dropped")
+
+    def test_an_aimed_question_with_no_verdict_with_the_edits_is_undecided_at_confirm_never_kept(self):
+        # The second review: a decision says kept only when the evidence holds what the edits aimed at. The
+        # confirm check read the score and the holdout, never the aims: an aimed question with no verdict
+        # on any try with the edits (void on each, or left out of the selection) was confirmed with the rest.
+        from boxes import keep_answer
+        split = {"w": "dev", "v": "dev", "h": "holdout"}
+        base = {"w": (0, 2, 2), "v": (0, 2, 2), "h": (3, 0, 3)}
+        void = keep_answer.keep(split, base, {"w": (2, 0, 2), "v": (0, 0, 0), "h": (2, 0, 2)}, ["w", "v", "h"],
+                                ["w", "v"], candidates=2, final=True, measured={"w": 2, "v": 2, "h": 2})
+        left_out = keep_answer.keep(split, base, {"w": (2, 0, 2), "h": (2, 0, 2)}, ["w", "h"], ["w", "v"],
+                                    candidates=2, final=True, measured={"w": 2, "h": 2})
+        for r in (void, left_out):
+            for search_kept in (True, False):
+                d = dr.confirm_quality(r, search_kept=search_kept, aims=["w", "v"])
+                self.assertEqual((d["result"], d["reason"]), ("undecided", "aimed_unmeasured"), search_kept)
+                self.assertEqual(d["detail"], "1 question the edits aimed at got no verdict on any try with them, "
+                                              "so nothing says how they answer it (v): an agent reads why each "
+                                              "try was void or left out, then the confirm check is measured again")
+        # Every aimed question measured: decided as before.
+        self.assertEqual(dr.confirm_quality(void, search_kept=True, aims=["w"])["reason"], "search_gain_held")
+        # A condition that failed still drops them, whatever was not measured.
+        lost = {**void, "score": {**void["score"], "lost": ["x"]}}
+        self.assertEqual(dr.confirm_quality(lost, search_kept=True, aims=["w", "v"])["result"], "dropped")
+        # An aimed question set aside (its golden changed) is not aimed.
+        aside = {**void, "setAside": ["v"]}
+        self.assertEqual(dr.confirm_quality(aside, search_kept=True, aims=["w", "v"])["result"], "kept")
 
     def test_the_missing_tries_settle_it_either_way(self):
         # One more base try: a third pass makes it a stable pass that broke; a fail shows it was never stable.

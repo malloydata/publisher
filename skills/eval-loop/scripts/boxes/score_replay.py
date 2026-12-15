@@ -54,7 +54,8 @@ hold nothing, so no comparison could be read), `answered` (each query that
 ran without error, and what answered it: what the keep rule reads to see a
 stored table answered an aimed query), `counts` (how often each query runs),
 `base_answered` and `sql_same` (each
-verdict's, by qid), `rewritten` (the queries compared
+verdict's, by qid), `settings` (the Measurement's: cold, repeats, the cut-off
+and the rest, which Compare holds two sides to), `rewritten` (the queries compared
 across a declared rewrite), `narrowed_to` (the queries a narrowed replay set
 out to run, else None), and the replay's own summary of the measurement
 (`query_replay.summarize`: `weighted_ms`, the workload's time weighted by
@@ -315,6 +316,14 @@ def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values
             "rewritten": [v["qid"] for v in verdicts if v.get("rewritten")]}
 
 
+def expected_of(m: values.Measurement) -> set[str] | None:
+    """The queries a narrowed replay set out to run: every one it ran (its Measurement's `narrowed`
+    setting, measure_replay.measure_run). None for a replay of its whole workload: then every keyed query
+    it did not run is missing. One reading, for R's record of a replay (chain.replay_scorecard) and for
+    `box.py score`."""
+    return {it["qid"] for it in m.items} if (m.settings or {}).get(measure_replay.NARROWED) else None
+
+
 def scorer(touched: set[str] | None = None, rewritten: set[str] | None = None,
            expected: set[str] | None = None) -> values.Scorer:
     """The replay's Scorer: what an answer is checked against its golden with."""
@@ -423,7 +432,7 @@ def _spec():
     from boxes.instruments import Instrument, by_status
     return Instrument(
         name=INSTRUMENT, loop="latency", statuses=tuple(STATUSES), measure=measure_cli, live=True,
-        workload_now=workload_now, scorer=lambda a, st, m, w: scorer(), context=context,
+        workload_now=workload_now, scorer=lambda a, st, m, w: scorer(expected=expected_of(m)), context=context,
         context_of=lambda sc, w: {"goldens_from": sc.totals.get("goldens_from")}, score=score_cli, line=line,
         headline=("weighted ms", "weighted_ms"), keep_rule=keep_rule,
         readings={"answer_held": by_status(("same",), ("changed", "failed", "missing")), "stored": stored},

@@ -283,6 +283,18 @@ class FakeEval:
                      "candidateFailures": 2, "candidateAttempts": 2,
                      # one of the two left for a person: neither
                      "baseFails": 0, "candidateFails": 1}]
+                if self.accept_questions is None:
+                    # A whole reading, as accept.py writes one: a row for each question it was told the edit
+                    # aimed at and each other question the runs answered, with its tries on each side. A
+                    # rule that reads what was measured (the confirm check's aims) finds every one here.
+                    named = flag("--targets").split(",") if flag("--targets") else []
+                    have = {q["qid"] for q in questions}
+                    questions = questions + [
+                        {"qid": q, "split": "dev", "role": "target" if q in named else "other",
+                         "moved": "gained" if q in named else "same", "baseFailures": 2 if q in named else 0,
+                         "baseAttempts": 2, "candidateFailures": 0, "candidateAttempts": 2,
+                         "baseFails": 2 if q in named else 0, "candidateFails": 0}
+                        for q in dict.fromkeys([*named, *self.qids]) if q not in have]
                 rules = fake_rules(self.accept_rc, self.accept_rules)
                 res.write_text(json.dumps({"rerun": self.accept_rerun if self.accept_rc == 4 else {},
                                            "rerunTries": {"baseline": {}, "candidate": {}},
@@ -508,16 +520,16 @@ class Base(unittest.TestCase):
     def tables_named(self, table):
         return [f for f in self.out.glob(f"{record.PREFIX}{table}__*.csv")]
 
-    def options(self, *names):
+    def options(self, *names, covers=("w0",)):
         """A simulation that scored these options, stored by R options, so a
         latency candidate may name one (R candidate --option)."""
         sim = self.tmp / f"sim-{len(list(self.tmp.glob('sim-*')))}"
         sim.mkdir()
         (sim / "options.csv").write_text("option,kind\n" + "".join(f"{n},materialize\n" for n in names))
-        # Each option is forecast to answer w0 from a stored table: the query
+        # Each option is forecast to answer w0 from a stored table (`covers`): the query
         # a latency candidate of it is aimed at (propose_rules.latency_aims).
         (sim / "predictions.csv").write_text("option,qid,source,count,covered\n"
-                                             + "".join(f"{n},w0,s,4,yes\n" for n in names))
+                                             + "".join(f"{n},{q},s,4,yes\n" for n in names for q in covers))
         self.R("options", "--simulation", str(sim))
 
     def baseline(self, task="improve-quality"):
@@ -5609,7 +5621,8 @@ class LatencyTest(Base):
         self.assertEqual(record.decide_rules.latency_keep({}), ("undecided", "compare_unreadable"))
         # The same answers with nothing slower and nothing faster is not kept either: undecided.
         self.assertEqual(record.decide_rules.latency_keep({"compared": 3}), ("undecided", "no_measured_gain"))
-        self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "faster": [{"qid": "x"}]}, aimed=["x"]),
+        self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "measured": ["x"], "faster": [{"qid": "x"}]},
+                                                           aimed=["x"]),
                          ("kept", "latency_rule_held"))
         self.assertEqual(record.decide_rules.latency_keep({"compared": 3, "faster": [{"qid": "x"}], "slower": slow}),
                          ("dropped", "slower"))
@@ -6281,12 +6294,16 @@ class LatencyTest(Base):
         self.assertEqual(got[last(base, "--label")[0]], ("host.example:443", "stg", "false"))
 
     def confirm(self, patch=None, status="complete", served=None, summary=None, simulated=False, base=None,
-                lose_state=False, workload=None):
+                lose_state=False, workload=None, covers=("w0",), only=None, settings=None):
         """A candidate published, then its confirm replay, whose rows are the
         baseline's with `patch` (qid -> fields) laid over them and whose
         summary.json is `summary`; `base` is the baseline's summary.json.
         `lose_state`: state.json is gone before the run that confirms begins.
         `workload`: the file the base replays ran (--workload).
+        `covers`: the queries its option is forecast to answer from a table, which are what it aims at.
+        `only`: the confirm replay is narrowed to these queries (R measure --confirm <c> -- --only <qid>).
+        `settings`: what the base replays' run.json and the confirm's say of how each was replayed
+        (a pair of dicts: `cold`, `repeats`, `asOf`).
         Returns the candidate's events."""
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
@@ -6295,7 +6312,7 @@ class LatencyTest(Base):
         self.R("measure", *wl)
         self.R("measure", *wl)  # two replays of the unchanged model: the noise, then the base
         self.fake.replay_summary = None
-        self.options("fastest")
+        self.options("fastest", covers=covers)
         self.R("candidate", "--option", "fastest", "--title", "store the source")
         self.R("predict", "--metric", "p95_ms", "--before", "2600", "--after", "300", "--basis", "predicted")
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2", "--target", TARGET)
@@ -6329,9 +6346,16 @@ class LatencyTest(Base):
                     (d / "run.json").write_text(json.dumps(
                         {**meta, "status": status,
                          **({"materializationMode": "simulated"} if simulated else {})}))
+                if only and "--only" in words:
+                    # A narrowed replay, as query_replay.py leaves one: the queries it was narrowed to, and
+                    # the `slice` its run.json pins.
+                    rows = [json.loads(l) for l in (d / "results.jsonl").read_text().splitlines()]
+                    (d / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows if r["qid"] in only))
+                    meta = json.loads((d / "run.json").read_text())
+                    (d / "run.json").write_text(json.dumps({**meta, "slice": {"name": "only", "qids": sorted(only)}}))
             return got
         record.call = with_compare
-        self.R("measure", "--confirm", f"{wf}_c1")
+        self.R("measure", "--confirm", f"{wf}_c1", *(["--", *(w for q in only for w in ("--only", q))] if only else []))
         return {r["event"] for r in self.rows("opt_candidate_event__")}
 
     # The reviewer's case for a lost state: the table answers the aimed query (w0) no faster, and two
@@ -6348,6 +6372,24 @@ class LatencyTest(Base):
         return {"result": d["result"], "reason": d["reason"], "aims": json.loads(d["aims_json"]),
                 "conditions": json.loads(d["conditions_json"]), "detail": d["detail"],
                 "noise_runs": [r.rsplit("-", 1)[1] for r in noise["runs"]], "allowed": noise["allowed"]}
+
+    def test_a_confirm_narrowed_past_a_query_it_aimed_at_is_undecided_never_kept(self):
+        # The second review: a candidate aimed at w0 and w1, confirmed with --only w0, was recorded as kept
+        # on w0's gain. w1 was never measured with its tables.
+        ev = self.confirm(served={"w0": "materialized"}, covers=("w0", "w1"), only=["w0"])
+        (d,) = [r for r in self.rows("opt_decision__") if r["instrument"] == "replay"]
+        self.assertEqual((d["result"], d["reason"], json.loads(d["aims_json"])),
+                         ("undecided", "aim_not_measured", ["w0", "w1"]))
+        self.assertEqual(d["detail"], "undecided: a call it was aimed at was not measured in both replays so nothing shows how "
+                                      "it answered or moved: w1 (the replay was narrowed and did not run it)")
+        self.assertNotIn("kept", ev)
+        self.assertIn("undecided", ev)
+        self.assertIn("is undecided: its confirm replay did not measure w1, which it was aimed at", self.err)
+        self.assertIn("R measure --confirm", self.err)
+        # Narrowed to every query it aimed at, it is decided: both ran, and w0 got faster.
+        self.tearDown(), self.setUp()
+        ev = self.confirm(served={"w0": "materialized", "w1": "materialized"}, covers=("w0", "w1"), only=["w0", "w1"])
+        self.assertIn("kept", ev)
 
     def test_a_candidate_decided_after_the_state_is_lost_is_decided_as_with_the_state(self):
         # The same candidate and the same evidence, decided twice. With the state, its recorded aim is w0,

@@ -38,6 +38,14 @@ class TheSearchRule(unittest.TestCase):
                                    "questions it did not aim at: b, c; its aimed questions stayed the same; no "
                                    "question's search outcome got worse")
 
+    def test_an_aimed_question_the_check_does_not_hold_is_said(self):
+        # The rule keeps on any question that got better, aimed at or not, so an aim outside the check does
+        # not decide it. The decision still says the check held nothing of that question.
+        d = decided([("a", "listing", 1 / 3)], [("a", "first_search", 1.0)], ["a", "z"])
+        self.assertEqual(d.result, "kept")
+        self.assertIn("1 question(s) got a better search outcome: a (1 of the 2 it aimed at); aimed at and not in "
+                      "the check, so nothing is known of it: z", d.reason)
+
     def test_still_dropped_when_it_helped_some_and_made_one_worse(self):
         d = decided([("a", "never", 0.0), ("b", "listing", 1 / 3), ("c", "first_search", 1.0)],
                     [("a", "never", 0.0), ("b", "first_search", 1.0), ("c", "listing", 1 / 3)], ["a"])

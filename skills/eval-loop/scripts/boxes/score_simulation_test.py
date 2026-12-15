@@ -93,6 +93,12 @@ class KeepRule(unittest.TestCase):
         with self.assertRaisesRegex(compare.CompareRefused, "the two forecasts read different base replays"):
             compare.compare(score_simulation.score(m, w, OBJ), score_simulation.score(other, w, OBJ, cand))
 
+    def test_an_aimed_query_the_forecast_does_not_hold_is_unread_never_kept(self):
+        # Finding 3's rule, which the simulation's rule already kept: an aim outside the evidence is unknown.
+        _, d = run(OBJ, ["by_category", "not_a_query"])
+        self.assertEqual((d.result, d.reason), ("undecided", "undecided: aimed items not judged on both sides: "
+                                                             "not_a_query"))
+
     def test_a_scorecard_reads_back_equal(self):
         sc, d = run(OBJ, ["by_category"])
         self.assertEqual((sc.golden_id, sc.candidate_id), ("", d.candidate_id))

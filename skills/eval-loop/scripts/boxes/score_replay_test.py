@@ -304,6 +304,68 @@ class MeasuredGain(unittest.TestCase):
         self.assertEqual(boxes_outcome(self.OLD, new, aims=("a",))[0], ("dropped", "rows_changed"))
 
 
+class EveryAimMeasured(unittest.TestCase):
+    """A change is kept only when the evidence holds every query it aimed at: each ran in both replays and
+    its answer was compared. An aimed query the confirm did not measure is unknown, and unknown is
+    undecided, never kept. The reviewer's case: aimed at a and b, confirmed on a replay narrowed to a,
+    and kept on a alone."""
+    OLD = [row("a", 200), row("b", 200), row("c", 300, source="users")]
+
+    def test_a_narrowed_replay_that_left_out_an_aimed_query_is_undecided(self):
+        new = [row("a", 50, by=T)]
+        got, d = boxes_outcome(self.OLD, new, aims=("a", "b"), expected={"a"})
+        self.assertEqual(got, ("undecided", "aim_not_measured"))
+        self.assertEqual(d.reason, "undecided: a call it was aimed at was not measured in both replays so nothing "
+                                   "shows how it answered or moved: b (the replay was narrowed and did not run it)")
+        # Narrowed to every query it aimed at, it is decided: the queries it left out were not its aim.
+        self.assertEqual(boxes_outcome(self.OLD, [row("a", 50, by=T), row("b", 200)], aims=("a", "b"),
+                                       expected={"a", "b"})[0], ("kept", "latency_rule_held"))
+
+    def test_each_way_an_aimed_query_is_not_in_the_evidence(self):
+        gain = row("a", 50, by=T)
+        cases = {
+            # The base replay did not run b: there is no answer of the base's to compare b's with.
+            "the base replay did not run it": ([self.OLD[0], self.OLD[2]], [gain, row("b", 20), self.OLD[2]]),
+            # Neither replay holds b: an aim that names no query of the workload.
+            "neither replay holds it": ([self.OLD[0], self.OLD[2]], [gain, self.OLD[2]]),
+            # b's text changed and it ran live, so its answer was not compared.
+            "its text changed, or it failed before the change, so its answer was not compared": (
+                self.OLD, [gain, {**row("b", 20), "query": "run: s -> other"}, self.OLD[2]]),
+            # b failed on the base, so there is no answer to compare with.
+            "its text changed, or it failed before the change, so its answer was not compared ": (
+                [self.OLD[0], row("b", None, None, error="HTTP 500"), self.OLD[2]],
+                [gain, row("b", 20), self.OLD[2]]),
+        }
+        # A stored table answered b and its answer was never compared: said first, and undecided too.
+        self.assertEqual(boxes_outcome([self.OLD[0], self.OLD[2]], [gain, row("b", 20, by=T), self.OLD[2]],
+                                       aims=("a", "b"))[0], ("undecided", "answers_unchecked"))
+        for why, (old, new) in cases.items():
+            got, d = boxes_outcome(old, new, aims=("a", "b"))
+            self.assertEqual(got, ("undecided", "aim_not_measured"), why)
+            self.assertTrue(d.reason.endswith(f": b ({why.strip()})"), d.reason)
+
+    def test_a_failed_condition_still_comes_first(self):
+        # A changed answer or a slower query drops it, whatever was left out: nothing unread can undo that.
+        self.assertEqual(boxes_outcome(self.OLD, [row("a", 50, "s2", by=T)], aims=("a", "b"), expected={"a"})[0],
+                         ("dropped", "rows_changed"))
+        self.assertEqual(boxes_outcome(self.OLD, [row("a", 900, by=T)], aims=("a", "b"), expected={"a"})[0],
+                         ("dropped", "slower"))
+
+    def test_an_aimed_query_that_ran_and_was_compared_is_in_the_evidence_though_it_shows_no_gain(self):
+        # b ran live and held its answer: measured, with no gain. The gain on a keeps the change, as before.
+        new = [row("a", 50, by=T), row("b", 200), row("c", 300, source="users")]
+        self.assertEqual(boxes_outcome(self.OLD, new, aims=("a", "b"))[0], ("kept", "latency_rule_held"))
+
+    def test_the_rule_never_reads_a_comparison_that_does_not_say_what_was_measured(self):
+        ok = {"compared": 2, "faster": [{"qid": "a"}], "slower": []}
+        self.assertEqual(decide_rules.latency_keep(ok, aimed=["a"]), ("undecided", "aim_not_measured"))
+        self.assertEqual(decide_rules.latency_keep({**ok, "measured": ["a"]}, aimed=["a"]),
+                         ("kept", "latency_rule_held"))
+        self.assertEqual(decide_rules.latency_keep({**ok, "measured": ["a"]}, aimed=["a", "b"]),
+                         ("undecided", "aim_not_measured"))
+        self.assertEqual(decide_rules.REASONS["aim_not_measured"][0], "undecided")
+
+
 class Untouched(unittest.TestCase):
     """The owner's ruling L5: a query answered live whose compiled SQL is the
     same before and with the change cannot drop it; its move is the noise.

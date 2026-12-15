@@ -211,6 +211,16 @@ def measured_gain(cmp_: dict[str, Any], aimed: Iterable[str] = ()) -> list[str]:
     return ["the typical query"] if (cmp_.get("typical") or {}).get("move") == "faster" else []
 
 
+def aims_not_measured(cmp_: dict[str, Any], aimed: Iterable[str]) -> list[str]:
+    """The aimed queries a replay's comparison holds no measurement of (decide.replay_lists' `measured`:
+    each query both replays ran whose answer was compared). A replay narrowed past one, a base that did
+    not run it, a text that changed, or an aim that names no query of the workload. Such a query is
+    unknown, and the keep rule never keeps a change on what it does not know. A comparison that does not
+    say what was measured measured nothing."""
+    have = set(cmp_.get("measured") or [])
+    return sorted(q for q in set(aimed) if q not in have)
+
+
 def untouched(base_answered: str | None, answered: str | None, sql_same: bool | None) -> bool:
     """A query the change cannot have touched: answered live before and with
     the change, and compiled to the same SQL on both sides (`sql_same`,
@@ -363,6 +373,8 @@ REASONS: dict[str, tuple[str, str]] = {
     "aborted": ("undecided", "most calls of its After replay failed"),
     "none_from_storage": ("undecided", "no stored table answered the calls it was aimed at"),
     "answerer_unknown": ("undecided", "the server did not say what answered the calls it was aimed at"),
+    "aim_not_measured": ("undecided", "a call it was aimed at was not measured in both replays so nothing shows "
+                                      "how it answered or moved"),
     "simulated": ("undecided", "its After replay ran under simulated materialization which builds no table"),
     "compare_unreadable": ("undecided", "there was no comparison with its baseline replay to read"),
     "no_measured_gain": ("undecided", "a stored table answered the calls it was aimed at and every answer held "
@@ -451,12 +463,13 @@ CONFIRM_DROPS = ("no_held_out_question_broke", "lost_at_confirm", "lost_with_sea
 CONFIRM_HOLDOUT, CONFIRM_SCORE, CONFIRM_REGRESSIONS = "no held-out question broke", "score rises", "regressions"
 
 
-def confirm_quality(r: dict[str, Any], *, search_kept: bool) -> dict[str, Any]:
+def confirm_quality(r: dict[str, Any], *, search_kept: bool, aims: Iterable[str] = ()) -> dict[str, Any]:
     """The confirm check of the kept edits, decided, attended or not.
 
     `r` is the keep rule's result (keep_answer.keep, run with --final) on
     every question against the baseline check. `search_kept` is True when
-    every edit it confirms was kept at its search check.
+    every edit it confirms was kept at its search check. `aims` are the
+    questions those edits aimed at.
 
     An edit kept at search already showed its gain there: search found more
     and lost nothing. Its answer check shows no harm, so it is kept when no
@@ -476,6 +489,11 @@ def confirm_quality(r: dict[str, Any], *, search_kept: bool) -> dict[str, Any]:
                       more tries of each on the model before the edits would
                       settle it (the keep rule's `heldOutShort`): R decide
                       runs them, inside the limit on rerun rounds.
+      aimed_unmeasured  a question the edits aimed at got no verdict on any
+                      try with them: every try was void, or the selection
+                      left it out. The evidence must hold what the edits
+                      aimed at, so nothing is confirmed without it. An aimed
+                      question set aside or held for repair is not aimed.
       held_out_unmeasured  a held-out question passed every try before and
                       got no verdict on any try with the edits (the keep
                       rule's `heldOutUnmeasured`). The holdout rule reads
@@ -509,6 +527,16 @@ def confirm_quality(r: dict[str, Any], *, search_kept: bool) -> dict[str, Any]:
     if not search_kept and rises is False:
         return {"result": "dropped", "reason": "score_rises", "detail": f"score rises: {rises_why}"}
     # Then a condition that could not be read: undecided, with what is missing.
+    tried = {q.get("qid"): int(q.get("candidateAttempts") or 0) for q in r.get("questions") or []}
+    not_aimed = {*(r.get("setAside") or []), *(r.get("heldForRepair") or []), *(r.get("notDevTargets") or [])}
+    blind = sorted(q for q in set(aims) if q not in not_aimed and not tried.get(q))
+    if blind:
+        n = len(blind)
+        return {"result": "undecided", "reason": "aimed_unmeasured",
+                "detail": (f"{n} question{'' if n == 1 else 's'} the edits aimed at got no verdict on any try with "
+                           f"them, so nothing says how they answer {'it' if n == 1 else 'them'} "
+                           f"({', '.join(blind)}): an agent reads why each try was void or left out, then the "
+                           f"confirm check is measured again")}
     doubted = bool(r.get("doubtedGoldens"))
     void = sorted(r.get("heldOutUnmeasured") or [])
     if void:
@@ -579,8 +607,10 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
                  table and never compared (`answers_unchecked`);
                  an aimed query was set aside because its data moved
                  (`data_moved`); nothing was left to compare
-                 (`nothing_compared`); the server did not say what answered
-                 (`answerer_unknown`)
+                 (`nothing_compared`); a query it was aimed at is not in the
+                 evidence (`aim_not_measured`, `aims_not_measured`: one
+                 replay did not run it, or its answer was not compared); the
+                 server did not say what answered (`answerer_unknown`)
       undecided  nothing got measurably faster where it aimed
                  (`no_measured_gain`, `measured_gain`): the same answers from
                  a stored table, with nothing slower, show no harm and no
@@ -616,6 +646,8 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
         return "undecided", "data_moved"
     if not cmp_.get("compared"):
         return "undecided", "nothing_compared"
+    if aims_not_measured(cmp_, aimed_):
+        return "undecided", "aim_not_measured"
     if answered is not None:
         shown = "table" in pool.values() and not (aimed_ and None in pool.values())
         if not shown:

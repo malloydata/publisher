@@ -731,7 +731,7 @@ def condition(cond: dict[str, Any], c: Any, aims: list[str],
     name = cond["rule"]
     if name == CONFIRM:
         # The confirm check's one rule (decide_rules.confirm_quality), three-valued, with its own code.
-        got = dr.confirm_quality(r, search_kept=bool(p.get("search_kept")))
+        got = dr.confirm_quality(r, search_kept=bool(p.get("search_kept")), aims=aims)
         return {"kept": True, "dropped": False, "undecided": None}[got["result"]], got["detail"], got["reason"]
     if name == COVERED:
         # Its check also measured edits kept at search beneath it. Nothing tells which edit lost a

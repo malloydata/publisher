@@ -606,6 +606,10 @@ def call_rows(event: dict[str, Any] | None) -> list[dict[str, Any]]:
                     "tier": _text(c.get("tier"))})
     return out
 
+# The setting a Measurement of a narrowed replay carries (measure_run).
+NARROWED = "narrowed"
+
+
 def measure_run(run_dir: Any, w: values.Workload, subject: values.Subject) -> values.Measurement:
     """A finished replay folder (query_replay.py's results.jsonl, rows/ and
     run.json) as a Measurement of `w`: each row whole, with the rows it kept
@@ -645,7 +649,14 @@ def measure_run(run_dir: Any, w: values.Workload, subject: values.Subject) -> va
                            # How the server was materializing, when the run says (query_replay's
                            # `materializationMode`): `simulated` builds no table, and Score says so.
                            **({MATERIALIZATION_MODE: meta["materializationMode"]}
-                              if meta.get("materializationMode") else {})})
+                              if meta.get("materializationMode") else {}),
+                           # A replay narrowed to part of its workload (--only, --slice, --tag: run.json's
+                           # `slice`): Score then reads a keyed query it did not run as left out, not missing
+                           # (score_replay.expected_of), whoever scores it.
+                           **({NARROWED: True} if meta.get("slice") else {}),
+                           # The time its sources were cut off at (--as-of), None for no cut-off, when the run
+                           # says: two replays cut off at different times read different rows.
+                           **({"as_of": meta["asOf"]} if "asOf" in meta else {})})
 
 
 def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str, *, repeats: int | None = None,

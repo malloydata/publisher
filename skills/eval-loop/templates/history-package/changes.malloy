@@ -362,6 +362,7 @@ source: candidate_status is candidate_as_stored extend {
       pick 'most calls of its After replay failed' when orr.outcome_reason = 'aborted'
       pick 'no stored table answered the calls it was aimed at' when orr.outcome_reason = 'none_from_storage'
       pick 'the server did not say what answered the calls it was aimed at' when orr.outcome_reason = 'answerer_unknown'
+      pick 'a call it was aimed at was not measured in both replays so nothing shows how it answered or moved' when orr.outcome_reason = 'aim_not_measured'
       pick 'its After replay ran under simulated materialization which builds no table' when orr.outcome_reason = 'simulated'
       pick 'there was no comparison with its baseline replay to read' when orr.outcome_reason = 'compare_unreadable'
       pick 'a stored table answered the calls it was aimed at and every answer held and nothing got slower but no call it was aimed at got faster beyond the band and the floor and its own measured noise' when orr.outcome_reason = 'no_measured_gain'

@@ -237,6 +237,11 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
                 f"{', '.join(changed)}" if changed else "")
         if aside:
             said += f"; aimed at and set aside, so not read: {', '.join(aside)}"
+        absent = [q for q in aims if q not in by]
+        if absent:
+            # The rule keeps on any question that got better, so an aim outside the check does not decide
+            # it: the decision says the check held nothing of it.
+            said += f"; aimed at and not in the check, so nothing is known of it: {', '.join(absent)}"
         if not up:
             return False, f"no question's search outcome got better{said}"
         mine = [q for q in aims if q in up]
@@ -500,6 +505,9 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
         return sorted(q for q, k in kinds.items() if k in ks and q not in aside)
     out: dict[str, Any] = {
         "compared": sum(1 for q, k in kinds.items() if k in COMPARED and q not in aside),
+        # Each query both replays ran whose answer was compared, set aside or not: the evidence an aimed
+        # query must be in.
+        "measured": sorted(q for q, k in kinds.items() if k in COMPARED),
         "rows_changed": of("rows_changed"), "broke": of("broke"), "fixed": of("fixed"), "missing": of("missing"),
         "added": of("added"), "rows_unverifiable": of("rows_unverifiable", "rows_capped"),
         "query_changed": of("query_changed"), "rewritten": sorted(t.get("rewritten") or []),
@@ -617,6 +625,7 @@ def latency_condition(cond: dict[str, Any], c: values.Comparison, aims: list[str
              + cmp_["table_unchecked"],
              "data_moved": [q for q in aside if q in aims],
              "no_measured_gain": no_gain_words(cmp_, aims),
+             "aim_not_measured": not_measured_words(cmp_ or {}, c, aims),
              "none_from_storage": [q for q, k in (c.candidate_totals.get("answered") or {}).items()
                                    if k == "live" and (not aims or q in aims)],
              "answerer_unknown": [q for q, k in (c.candidate_totals.get("answered") or {}).items()
@@ -652,10 +661,27 @@ def gain_words(cmp_: dict[str, Any], gained: list[str]) -> list[str]:
             f"{q} {fmt(t.get('before_ms'))} -> {fmt(t.get('after_ms'))} ms" for q in gained]
 
 
+def not_measured_words(cmp_: dict[str, Any], c: values.Comparison, aims: list[str]) -> list[str]:
+    """Each aimed query the comparison holds no measurement of (decide_rules.aims_not_measured), with why:
+    how its answer stood on the candidate's Scorecard (`answers`)."""
+    kinds, left = c.candidate_totals.get("answers") or {}, decide_rules.left_out(cmp_)
+
+    def why(q: str) -> str:
+        k = kinds.get(q)
+        if k == "not_run":
+            return "the replay was narrowed and did not run it"
+        if k == "added":
+            return "the base replay did not run it"
+        if q in left:
+            return decide_rules.LEFT_OUT_WORDS[left[q]]
+        return "neither replay holds it" if k is None else "its answer was not compared"
+    return [f"{q} ({why(q)})" for q in decide_rules.aims_not_measured(cmp_, aims)]
+
+
 def no_gain_words(cmp_: dict[str, Any] | None, aims: list[str]) -> list[str]:
     """What a candidate with no measured gain was read on: with queries named, how many of them were
     timed on both sides and found within the band, the floor and their noise; with none, the typical
-    query before and after."""
+    query the change could touch, before and after."""
     cmp_ = cmp_ or {}
     if aims:
         near = [s for s in cmp_.get("within_noise") or [] if s["qid"] in aims]

@@ -244,7 +244,7 @@ def replay_scorecard(run_dir: pathlib.Path, base: values.Measurement | None
     m = measure_replay.measure_run(run_dir, w, s)
     by = score_replay.scorer(touched=set(meta["touched"]) if meta.get("touched") is not None else None,
                              rewritten=set(meta.get("rewritten") or ()),
-                             expected={it["qid"] for it in m.items} if meta.get("slice") else None)
+                             expected=score_replay.expected_of(m))
     return w, s, m, by, score_replay.score(m, replay_keys(base or m, w), w, by=by)
 
 

@@ -8474,6 +8474,12 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                 print(f"# candidate {cid} is undecided: the host reported neither servedFrom nor a path for the "
                       f"queries it was aimed at in confirm replay {label}, so nothing shows a table answered them. "
                       f"Replay on a host that reports what answered.", file=sys.stderr)
+            elif reason == "aim_not_measured":
+                blind = decide_rules.aims_not_measured(cmp_, pinned.get("targets") or [])
+                print(f"# candidate {cid} is undecided: its confirm replay did not measure {', '.join(blind)}, "
+                      f"which it was aimed at, so nothing shows how its tables answer "
+                      f"{'it' if len(blind) == 1 else 'them'}. Replay every query it aimed at, with no --only or "
+                      f"--slice that leaves one out (R measure --confirm {cid}).", file=sys.stderr)
             elif reason == "no_measured_gain":
                 print(f"# candidate {cid} stays undecided, not dropped: its answers held and nothing got slower. "
                       f"Replay it again when the machine is quiet (R measure --confirm {cid}), or R reject it when "
@@ -10910,8 +10916,12 @@ def cmd_decide(a) -> int:
     aside = set_aside_findings(a, st, c, base, r)
     # The edits kept at search beneath it, decided by the rule of their answer check (the confirm rule,
     # over the same Comparison): not read while the keep rule waits for reruns.
+    # Their Decisions name what THEY aimed at, not what this candidate did: the rule asks that the check
+    # measured each of those questions (decide_rules.confirm_quality, `aimed_unmeasured`). They are decided
+    # together, so each is held to the aims of all of them.
+    under_aims = sorted({t for x in covered for t in x.get("targets") or []})
     sdecs = [] if not covered or d["reason"] == "more_runs" else [
-        quality_decision(a, st, x["id"], r, [t for t in targets.split(",") if t],
+        quality_decision(a, st, x["id"], r, under_aims,
                          decide_box_rule=lambda box: box.confirm_rule(search_kept=True, final=final))[0]
         for x in covered]
     sd = decision_said(sdecs[0]) if sdecs else None
