@@ -2295,7 +2295,9 @@ def search_show(a, st: State, splits: dict[str, str], phase: dict | None = None)
                  (f"still open, {left} question{'s' if left != 1 else ''} left"
                   + (f" after {', '.join(by_edit)}, kept at search, aimed at it" if by_edit else "")
                   + ("; the next to aim an edit at" if f.id == still[0] and f.id in movable else
-                     "; no description edit moves an open finding: this one first, by a structure edit, or "
+                     # The kinds are the rule's (search_edit_kinds), the ones the next step names.
+                     "; no open finding is moved by describing its field: this one first, by a "
+                     f"{' or '.join(diagnose_rules.search_edit_kinds(f.cause, *facts(f.need)))} edit, or "
                      "end the search phase with --why" if f.id == still[0] else "")
                   + f": {diagnose_rules.search_edit_words(f.cause, *facts(f.need))}")
                  if f.id in still else "not open: it names no working question")
@@ -6909,6 +6911,16 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
 KIND_WORDS = "<" + "|".join(k["name"] for k in propose_rules.KINDS_OF_EDIT.values()) + ">"
 
 
+def tried_words(tried: list[dict]) -> str:
+    """'. Already tried and dropped at the search check: c2 (a describe edit) ...': what the next search
+    step adds when a change aimed at the same questions was dropped, so the step does not read as new."""
+    if not tried:
+        return ""
+    named = ", ".join(f"{t['candidate']}" + (f" (a {t['kind']} edit)" if t["kind"] else "") for t in tried)
+    return (f". Already tried for {'it' if len(tried) == 1 else 'them'} and dropped at the search check: {named}. "
+            f"Its notes say what it changed: try another way, or end the search phase with --why when none is left")
+
+
 def phase_steps(a, st: State, ph: dict) -> list[str]:
     """The search, answer and confirm phases' next steps (improve-quality.md,
     step 2 and 3), and the way to R end once nothing is left to fix."""
@@ -6925,7 +6937,8 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
             out.append(f"a search change for the questions the first search did not find, by cause: "
                        f"{nxt['cause']} ({nxt['words']}), {len(nxt['qids'])} question(s)"
                        f": R candidate --targets {','.join(nxt['qids'])} --title \"<what the edit does>\" "
-                         f"--edit-kind {nxt['kinds']} (what moves it: {nxt['moves']}), edit, R measure --search")
+                         f"--edit-kind {nxt['kinds']} (what moves it: {nxt['moves']}), edit, R measure --search"
+                       + tried_words(nxt.get("tried") or []))
         ended = ' --why "<why the search phase ends with questions the first search did not find>"' \
             if ph["open"] else ""
     lead = "or, to end the search phase now, " if out else ""
@@ -7009,9 +7022,16 @@ def next_search_aim(a, st: State, ph: dict) -> dict | None:
         return None
     first = min(able, key=lambda oc: oc[0])[1]
     qids = [x["qid"] for x in pool if any(key(c) == key(first) and not c["cannot"] for c in x["causes"])]
+    # The changes already aimed at these questions and dropped at the search check, oldest first, each with
+    # its kind of edit: the same line must not read as a way nobody tried.
+    kinds = {c["id"]: c.get("edit_kind") or "" for c in st.cands().values()}
+    tried = [{"candidate": s["candidate_id"], "kind": kinds.get(s["candidate_id"], ""),
+              "qids": sorted(set(s["aims"]) & set(qids))}
+             for s in ph["account"].get("steps") or [] if s["result"] == "dropped" and set(s["aims"]) & set(qids)]
     return {"cause": first["cause"], "words": diagnose_rules.SEARCH_CAUSES[first["cause"]]["words"], "qids": qids,
             "kinds": "|".join(key(first)[1]),
-            "moves": diagnose_rules.search_edit_words(first["cause"], *facts(first["need"]))}
+            "moves": diagnose_rules.search_edit_words(first["cause"], *facts(first["need"])),
+            **({"tried": tried} if tried else {})}
 
 
 def open_words(ph: dict) -> str:

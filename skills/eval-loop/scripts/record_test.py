@@ -2963,6 +2963,26 @@ class SearchFirstTest(Base):
         # The attribute is the set's own file, so it travels with the set and is in force before it is committed.
         self.assertIn(f"{ledger_sealed()}/** -diff", (self.set / ".gitattributes").read_text())
 
+    def test_the_next_search_step_says_what_was_tried_for_the_same_questions_and_dropped(self):
+        # The paid proof run: after a search change was dropped, R show printed the same next line for the same
+        # cause and questions, as though nobody had tried it.
+        self.baseline()
+        self.judged()
+        self.R("measure", "--search")
+        wf = self.state()["workflow"]
+        self.assertNotIn("Already tried", self.R("show")[1])
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "describe the region")
+        self.served = "bad"
+        self.R("measure", "--search")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
+        self.served = "base"
+        shown = self.R("show")[1]
+        self.assertIn(f"Already tried for it and dropped at the search check: {wf}_c1 (a describe edit). Its notes "
+                      f"say what it changed: try another way, or end the search phase with --why when none is left",
+                      shown)
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertIn("Already tried", rep["phase"]["next"])
+
     def test_a_void_run_in_the_search_phase_offers_no_candidate(self):
         # Paid run 9, item 2: after the refusal R show still printed "next: go on: try candidate 1 of up to 10".
         self.baseline()
@@ -3296,8 +3316,8 @@ class SearchFirstTest(Base):
         (repo / "m.malloy").write_text("source: s is t extend {\n  measure: total is amount.sum()\n}\n")
         shown = self.R("show")[1]
         self.assertNotIn("the next to aim an edit at", shown)
-        self.assertIn("no description edit moves an open finding: this one first, by a structure edit, or end the "
-                      "search phase with --why", shown)
+        self.assertIn("no open finding is moved by describing its field: this one first, by a structure edit, or "
+                      "end the search phase with --why", shown)
         self.assertIn("next: a search change for the questions the first search did not find, by cause: no_trace",
                       shown)
         self.assertIn("--edit-kind structure (what moves it: a description does not move it as the model stands",
