@@ -804,7 +804,11 @@ The design is in [#2456](https://github.com/malloydata/publisher/pull/2456).
 A connection test always logs in fresh, under its database's cap: it is never lent an idle session
 of a live connection with the same login, so it proves the credentials it was given, and its
 session is closed after the test. A `sessionLimit` on the connection being tested does not lower
-the cap while it runs.
+the cap while it runs. It does not wait behind catalog reads: its probe has an allowance of its own,
+one test at a time per database. A test for which this server had no free session anyway (the
+cap is full) is not a failed test: `POST /connections/test` answers `503 CONNECTION_POOL_EXHAUSTED`
+with a `pool` field and a `Retry-After`, where a wrong password or an unreachable host still
+answers `200` with `status: "failed"`.
 
 A build's or an extract's DuckDB attach of a Postgres source reserves 1 session from the build lane
 for as long as the build holds it (DuckDB's pool for the attach is capped at 1, waiting for it when
@@ -851,7 +855,9 @@ catalog's database), and each admin catalog read running at once (one session ea
 - **Lanes.** Statements are admitted by what they do: `query`, `metadata` (schema, catalog and
   collation reads, connection tests) and `build`. At a cap of 3 or more, `query` keeps half the cap
   for itself and `metadata` one session, and at most 2 catalog statements run at once per database,
-  so loads reading the catalog cannot take every session from queries. A DuckDB connection's
+  so loads reading the catalog cannot take every session from queries. A connection test is not
+  held behind them: its probe takes any free session under the cap, one test at a time per
+  database. A DuckDB connection's
   attached Postgres database holds one `query` session for as long as it is attached, from those
   above the query floor only, and leaving room for one federated build beside catalog reads' floor
   and a direct query's slot, so direct queries keep their floor and builds never starve: at a cap

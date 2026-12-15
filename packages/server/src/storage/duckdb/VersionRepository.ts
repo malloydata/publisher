@@ -7,16 +7,13 @@ import {
    refuseVersionDelete,
 } from "../../errors";
 import {
+   CapturedVersionContract,
    NewVersion,
    PromoteRule,
    Version,
    VersionRestoreStatus,
 } from "../DatabaseInterface";
-import {
-   DuckDBConnection,
-   isUniqueViolation,
-   TransactionQueries,
-} from "./DuckDBConnection";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { newId } from "./rows";
 
 type Row = Record<string, unknown>;
@@ -63,7 +60,7 @@ const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version 
  * failure leaves nothing half-written.
  */
 export class VersionRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async list(environmentId: string, packageName: string): Promise<Version[]> {
       const rows = await this.db.all<Row>(
@@ -122,6 +119,7 @@ export class VersionRepository {
          createPackage?: boolean;
          packageDescription?: string | null;
          contractLocation?: string;
+         capturedContract?: CapturedVersionContract;
       } = {},
    ): Promise<{ version: Version; promoted: boolean }> {
       const { environmentId, packageName, versionId } = version;
@@ -175,7 +173,7 @@ export class VersionRepository {
                ],
             );
          } catch (err) {
-            if (isUniqueViolation(err)) {
+            if (this.db.isUniqueViolation(err)) {
                throw new PackageVersionError(
                   "VERSION_CONFLICT",
                   `Version ${versionId} of package ${packageName} is already published.`,
@@ -213,6 +211,34 @@ export class VersionRepository {
                   versionId,
                   version.contentHash,
                   options.contractLocation,
+                  now,
+               ],
+            );
+         }
+         // The contract the publish's load captured, with the row: a crash
+         // or a failed write after the commit would otherwise leave the
+         // version with none, and its next load would capture the warehouse
+         // as it is then as its baseline.
+         if (options.capturedContract !== undefined) {
+            const captured = options.capturedContract;
+            await tx.run(
+               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, contracts_malloy, captured_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP))
+                ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+                   contract_location = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract_location END,
+                   content_hash = excluded.content_hash,
+                   contract = excluded.contract,
+                   contracts_malloy = excluded.contracts_malloy,
+                   captured_at = excluded.captured_at,
+                   updated_at = excluded.updated_at`,
+               [
+                  environmentId,
+                  packageName,
+                  versionId,
+                  version.contentHash,
+                  captured.contract,
+                  captured.contractsMalloy,
+                  captured.capturedAt,
                   now,
                ],
             );
@@ -336,7 +362,7 @@ export class VersionRepository {
       packageName: string,
       versionId: string,
       removePackageIfLast?: {
-         within?: (tx: TransactionQueries) => Promise<void>;
+         within?: (tx: CatalogQueries) => Promise<void>;
          allowed?: () => boolean;
       },
    ): Promise<{
@@ -406,7 +432,7 @@ export class VersionRepository {
    async deletePackageIfNoVersions(
       environmentId: string,
       packageName: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<boolean> {
       return this.db.transaction(async (tx) => {
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
@@ -439,7 +465,7 @@ export class VersionRepository {
     */
    async deletePackage(
       id: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<string[]> {
       return this.db.transaction(async (tx) => {
          const pkg = await tx.get<{ environment_id: string; name: string }>(
@@ -537,7 +563,7 @@ export class VersionRepository {
  * gone, not a 500.
  */
 async function readLatest(
-   tx: TransactionQueries,
+   tx: CatalogQueries,
    environmentId: string,
    packageName: string,
 ): Promise<string | null> {
@@ -555,7 +581,7 @@ async function readLatest(
 
 /** Point `latest` at `next`, stamping when each side changed. */
 async function movePointer(
-   tx: TransactionQueries,
+   tx: CatalogQueries,
    environmentId: string,
    packageName: string,
    previous: string | null,
@@ -622,7 +648,7 @@ function mapRow(row: Row): Version {
  * versions' own auto-runs and any run still going) and its row.
  */
 async function deletePackageRows(
-   tx: TransactionQueries,
+   tx: CatalogQueries,
    environmentId: string,
    packageName: string,
 ): Promise<void> {

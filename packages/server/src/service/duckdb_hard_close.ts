@@ -136,6 +136,22 @@ const probingSteps = new WeakMap<
 const detachedHandle = new WeakMap<object, NativeConnection>();
 /** The handle a wrapper detached with while calls were in flight, kept past its hard close until they settle, so a failing stream still names it. */
 const lastDetachedHandle = new WeakMap<object, NativeConnection>();
+/**
+ * Releases not finished yet: {@link closeMalloyConfig} calls still running,
+ * and {@link whenDuckDBCallsDrain} waiters (an instance a released wrapper
+ * holds open under its running call) not run yet.
+ */
+let pendingDuckDBWork = 0;
+
+/**
+ * How many DuckDB releases are still under way ({@link pendingDuckDBWork}):
+ * while it is above 0, an instance may still close without anything else
+ * happening. 0 once every release has finished.
+ */
+export function pendingDuckDBReleases(): number {
+   return pendingDuckDBWork;
+}
+
 /** The DuckDB connections each owner (a MalloyConfig) created. */
 const ownedBy = new WeakMap<object, Set<DuckDBConnection>>();
 /** Owners already released: a connection they create later is never freed. */
@@ -411,12 +427,22 @@ function exit(connection: object): void {
  */
 export function whenDuckDBCallsDrain(
    connection: object,
-   run: () => void,
+   waiter: () => void,
 ): void {
    if ((inFlight.get(connection) ?? 0) === 0) {
-      run();
+      waiter();
       return;
    }
+   // Counted until it runs, on the drain or at the wrapper's collection.
+   pendingDuckDBWork++;
+   let ran = false;
+   const run = () => {
+      if (!ran) {
+         ran = true;
+         pendingDuckDBWork--;
+      }
+      waiter();
+   };
    const token = {};
    neverDrained.register(
       connection,
@@ -1392,6 +1418,7 @@ export function hardCloseOwnedDuckDBConnections(owner: object): void {
  * owned ones. The release path for a package's connections.
  */
 export async function closeMalloyConfig(config: MalloyConfig): Promise<void> {
+   pendingDuckDBWork++;
    try {
       const results = await Promise.allSettled([
          config.shutdown("close"),
@@ -1400,6 +1427,7 @@ export async function closeMalloyConfig(config: MalloyConfig): Promise<void> {
       const failed = results.find((result) => result.status === "rejected");
       if (failed) throw failed.reason;
    } finally {
+      pendingDuckDBWork--;
       hardCloseOwnedDuckDBConnections(config);
    }
 }

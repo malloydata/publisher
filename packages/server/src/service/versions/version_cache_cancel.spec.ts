@@ -17,18 +17,25 @@ import { VersionCache } from "./version_cache";
 
 describe("a shared version load", () => {
    it("keeps running for the other callers when the caller that started it is cancelled", async () => {
+      // No timer orders the steps: the load waits on `finish`, which the test
+      // calls once the starter is cancelled. Real sleeps (a 50 ms cancel
+      // racing a 200 ms load) stalled for minutes on a Windows release gate
+      // and could also cancel after the load had finished.
       let loadSignal: AbortSignal | undefined;
+      let started!: () => void;
+      const loadStarted = new Promise<void>((r) => (started = r));
+      let finish!: () => void;
       const cache = new VersionCache<string>({
          load: async () => {
             // A load that stops when the package load it runs under is
             // cancelled, as a real one does at its next phase.
             loadSignal = packageLoadSignal();
             await new Promise<void>((resolve, reject) => {
-               const timer = setTimeout(resolve, 200);
-               loadSignal?.addEventListener("abort", () => {
-                  clearTimeout(timer);
-                  reject(loadSignal!.reason);
-               });
+               finish = resolve;
+               loadSignal?.addEventListener("abort", () =>
+                  reject(loadSignal!.reason),
+               );
+               started();
             });
             return "1.0.0 loaded";
          },
@@ -43,9 +50,12 @@ describe("a shared version load", () => {
          { disconnect: disconnect.signal, startedAt: performance.now() },
       );
       const joiner = cache.get("pkg", "1.0.0");
-      await new Promise((r) => setTimeout(r, 50));
+      await loadStarted;
       disconnect.abort(gone);
       await expect(starter).rejects.toBe(gone);
+      // The starter gave up while the load still runs; it then finishes.
+      expect(cache.isLoaded("pkg", "1.0.0")).toBe(false);
+      finish();
       await expect(joiner).resolves.toBe("1.0.0 loaded");
       // It ran under a load of its own, which the starter's cancel left alone.
       expect(loadSignal).toBeDefined();
