@@ -254,6 +254,14 @@ import { assertTestSeam } from "../test_seam";
  */
 export const STAGING_DIR_NAME = ".staging";
 const RETIRED_DIR_NAME = ".retired";
+/**
+ * What a published version's load that the deadline refused leaves behind
+ * when it stored the contract it captured (keepVersionContract).
+ */
+function storedCaptureRetained(versionId: string): string {
+   return `version ${versionId}'s input contract, captured by this load, was stored before the deadline passed, and stays`;
+}
+
 /** Where an install's rollback puts a tree it is bringing back (see above). */
 const RESTORING_DIR_NAME = ".restoring";
 /** In a `.restoring/<uuid>/` entry: the file naming the package. */
@@ -3855,7 +3863,7 @@ export class Environment {
                this.releaseVersionCopy(packageName, versionId, loaded),
             retainedOnRefusal: (_packageName, versionId, loaded) =>
                this.storedCaptures.has(loaded)
-                  ? `version ${versionId}'s input contract, captured by this load, was stored before the deadline passed, and stays`
+                  ? storedCaptureRetained(versionId)
                   : undefined,
             bindVersionManifest: (loaded, manifestPath, options) =>
                this.bindVersionManifest(loaded, manifestPath, options),
@@ -5633,8 +5641,30 @@ export class Environment {
          // Marked by its row; one whose manifest binds below is marked by
          // that bind (markHostOwned).
          if (version.hostOwned) loaded.materialization().markHostOwned();
-         await this.bindManifestIfConfigured(loaded, manifest);
-         await this.rebindServeBindingsFromLocalStore(loaded);
+         try {
+            await this.bindManifestIfConfigured(loaded, manifest);
+            await this.rebindServeBindingsFromLocalStore(loaded);
+         } catch (error) {
+            // The deadline refused the load in its binds, after the contract
+            // it captured was stored: the timeout says that write stays, as
+            // the version cache does for a load the deadline refuses after
+            // it returns (retainedOnRefusal).
+            if (
+               error instanceof PackageLoadTimeoutError &&
+               error.retained === undefined &&
+               error.rolledBack === undefined &&
+               this.storedCaptures.has(loaded)
+            ) {
+               throw new PackageLoadTimeoutError(
+                  error.packageName,
+                  error.phase,
+                  error.setting,
+                  error.limitMs,
+                  storedCaptureRetained(version.versionId),
+               );
+            }
+            throw error;
+         }
          return loaded;
       });
    }
