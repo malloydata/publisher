@@ -115,7 +115,7 @@ source: questions_read is question_rows extend {
     last_seen is k.last_seen
 }
 
-#(doc) One row per question of the set the latest run measured: its case (`question` and the stored case columns), its split and state, its golden's kind and status (never its value), how its answers did and how often people asked it. See questions_read for each rule. pull_set.py reads every column.
+#(doc) One row per question of the set the latest run measured: its case (`question` and the stored case columns), its split and state, its golden's kind and status (never its value), how its answers did and how often people asked it. See questions_read for each rule. This is the set the latest run measured, not the set the next run starts from: pull_set.py makes that from the newest stored rows (stored_case, stored_golden).
 source: questions is questions_read -> {
   select: `key`, target, qid, revision, workflow_run_id, `at`, question, question_sha, split, state, `source`, family,
     patterns, tags, extra_json, content_sha, golden_kind, golden_revision, golden_agree, golden_authority,

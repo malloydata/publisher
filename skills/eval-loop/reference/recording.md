@@ -225,6 +225,13 @@ these were stored says so: its questions read "first pin unknown", so a golden
 changed during the run is not caught for them, and a person signs every change
 off until the run ends.
 
+The set a run starts from is read the same way: `pull_set.py` reads the stored
+`case`, `golden`, `review` and `set_meta` rows as stored and keeps each
+question's newest revision. That is not the model's `questions` source, which
+is the set the latest run measured. The two differ after a repair, or after a
+question is stored, until the next measurement. That is by design: the next
+run must start from the repaired golden.
+
 ## Who sees a golden
 
 The history app shows goldens to the people optimizing: values, canonical and

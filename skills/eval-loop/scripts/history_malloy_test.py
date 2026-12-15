@@ -155,6 +155,30 @@ def void_run(d: pathlib.Path) -> None:
          "why": AUDIT_FOUND}])
 
 
+def pulled_set(d: pathlib.Path) -> None:
+    """A stored set (set_store_test's four questions) whose newest set version, the set the latest run
+    measured, names ONE of them and pins its golden as it was then (revision 2). Stored since: the other three
+    questions, and a repair of that golden (revision 3)."""
+    import set_store
+    import set_store_test
+    src = d.parent / "pulled-src"
+    set_store_test.make_set(src)
+    rows = set_store.rows_from_set(src, "t", "w1", "2026-12-10T00:00:00+00:00")
+    for t, rs in rows.items():
+        history_model_test.write(d, t, [dict(r) for r in rs])
+    measured = next(g for g in rows["golden"] if g["qid"] == "t-scalar")
+    at = "2026-12-10T01:00:00+00:00"
+    # The hashes the member pins are the stored rows' own.
+    sha = {t: next(r["content_sha"] for r in record.read_rows(d, t) if r["qid"] == "t-scalar") for t in ("case", "golden")}
+    history_model_test.write(d, "set_version", [{"target": "t", "set_sha": "s1", "workflow_run_id": "w1", "at": at,
+                                                "questions": 1, "dev": 1}])
+    history_model_test.write(d, "set_member", [{"target": "t", "set_sha": "s1", "qid": "t-scalar", "workflow_run_id": "w1",
+                                               "split": "dev", "state": "selected",
+                                               "case_sha": sha["case"], "golden_sha": sha["golden"]}])
+    history_model_test.write(d, "golden", [{**measured, "revision": int(measured["revision"]) + 1, "status": "repaired", "workflow_run_id": "w2",
+                                           "at": "2026-12-11T00:00:00+00:00", "value_json": json.dumps({"n": 99})}])
+
+
 TMP: pathlib.Path
 SERVER: history_server.Served | None = None
 WF = ""
@@ -206,6 +230,7 @@ def setUpModule():
     for name, writers in FIXTURES.items():
         fixtures[name] = package(fixture(name, *writers), TMP / name)
     fixtures["types"] = package(fixture("types", typed_rows), TMP / "types")
+    fixtures["pulled"] = package(fixture("pulled", pulled_set), TMP / "pulled")
     SERVER = history_server.Served(TMP / "server", fixtures)
 
 
@@ -2257,6 +2282,24 @@ class ReadersOfStoredRows(Served):
         self.assertTrue(rules & {"confirm_check", "stated"}, rules)
         SERVER.use("repaired")
         self.assertGreater(max(int(g["revision"]) for g in record.read_rows(SERVER.rows_dir("repaired"), "golden")), 1)
+
+    def test_a_pull_through_the_model_writes_the_set_a_pull_from_the_store_writes(self):
+        import pull_set
+        import set_store
+        through, direct = TMP / "pull-model", TMP / "pull-store"
+        with contextlib.redirect_stdout(io.StringIO()):
+            set_store.write_set("t", pull_set.from_model(lambda q: SERVER.rows("pulled", q), "t"), through)
+            set_store.write_set("t", pull_set.from_csv([SERVER.rows_dir("pulled")]), direct)
+        files = lambda d: {str(f.relative_to(d)): f.read_text() for f in sorted(d.rglob("*")) if f.is_file()}  # noqa: E731
+        self.assertEqual(files(through), files(direct))
+        cases = {c["qid"]: c for c in set_store.read_cases(through)}
+        # A pull is the set the NEXT run starts from: the newest stored rows. So it holds the three questions
+        # stored since the last measured set version, and the repaired golden, revision 3.
+        self.assertEqual(len(cases), 4)
+        self.assertEqual((cases["t-scalar"]["goldenRevision"], cases["t-scalar"]["golden"]["value"]), (3, {"n": 99}))
+        # The model's `questions` is the set the latest run MEASURED: one question, with the golden it pinned.
+        measured = SERVER.rows("pulled", "run: questions -> { where: target = 't'; select: qid, golden_revision }")
+        self.assertEqual([(r["qid"], r["golden_revision"]) for r in measured], [("t-scalar", 2)])
 
 
 def load_tests(loader, tests, pattern):

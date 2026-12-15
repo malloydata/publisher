@@ -54,7 +54,7 @@ source: golden_ranked is golden -> {
     newest_of_revision is row_number() { partition_by: target, qid, revision; order_by: `at` desc }
 }
 
-#(doc) Each question's newest golden: its value, both derivation queries and what each returned. pull_set.py reads it to build a run's set. The app never reads it.
+#(doc) Each question's newest golden: its value, both derivation queries and what each returned. The app never reads it. (pull_set.py builds a run's set from the stored rows, stored_golden, not from this.)
 source: goldens is golden_ranked -> {
   where: newest = 1
   select: `key`, target, qid, revision, workflow_run_id, `at`, kind, status, authority, value_json, canonical_query,
@@ -78,7 +78,7 @@ source: golden_revisions is golden_ranked -> {
     golden_json, record_json, content_sha
 }
 
-#(doc) Each person's review of a golden revision (R review): accept or reject, by whom, and the golden it read (`golden_sha`). The newest of each question and revision. pull_set.py reads it.
+#(doc) Each person's review of a golden revision (R review): accept or reject, by whom, and the golden it read (`golden_sha`). The newest of each question and revision.
 source: golden_reviews is review -> {
   group_by: `key`, target, qid, revision, workflow_run_id, decision, reviewer, `at`, golden_sha
   calculate: newest is row_number() { partition_by: target, qid, revision; order_by: `at` desc }
@@ -89,7 +89,7 @@ source: golden_reviews is review -> {
   primary_key: `key`
 }
 
-#(doc) Each target's set settings as stored (set_json): its newest revision. pull_set.py reads it, as `set_meta`.
+#(doc) Each target's set settings as stored (set_json): its newest revision. The app reads it, as `set_meta`.
 source: set_meta_now is set_meta -> {
   group_by: `key`, target, revision, workflow_run_id, `at`, set_json
   calculate: newest is row_number() { partition_by: target; order_by: revision desc, `at` desc }

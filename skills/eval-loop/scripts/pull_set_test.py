@@ -121,7 +121,7 @@ class PullTest(unittest.TestCase):
         model = FakeModel({**self.stored, "case": many})
         rows = pull_set.from_model(model, "t")
         self.assertEqual(len(rows["case"]), 1203)
-        self.assertEqual(len([q for q in model.queries if q.startswith("run: questions")]), 3)
+        self.assertEqual(len([q for q in model.queries if q.startswith("run: stored_case ")]), 3)
 
     def test_revisions_at_a_page_edge_are_all_read(self):
         # Two revisions of each question: the page edge falls between a
@@ -159,11 +159,11 @@ class PullTest(unittest.TestCase):
                      "seq": i, "status": "pass", "score": 1.0, "flags": "",
                      "detail_json": json.dumps({"verdict": "match", "outcome": "pass", "counts": True,
                                                 "split": "dev", "judge": {}})} for i in range(3)]
-        model = FakeModel({"measurements": [{**base, "key": "q-w-1a", "run_id": "q-w-1a", "measurement_id": "ms-1",
+        model = FakeModel({"stored_measurement": [{**base, "key": "q-w-1a", "run_id": "q-w-1a", "measurement_id": "ms-1",
                                              "kind": "quality"}],
-                           "scorecards": [{**base, "key": "sc-1", "scorecard_id": "sc-1", "measurement_id": "ms-1",
+                           "stored_scorecard": [{**base, "key": "sc-1", "scorecard_id": "sc-1", "measurement_id": "ms-1",
                                            "statuses_json": "[]", "totals_json": "{}", "at": "2026-12-01"}],
-                           "verdicts": verdicts})
+                           "stored_verdict": verdicts})
         n = pull_set.write_answers(model, "t", "w", self.tmp / "rows")
         self.assertEqual(n, 3)
         with (self.tmp / "rows" / "opt_verdict__w.csv").open() as f:
@@ -197,7 +197,7 @@ class PullTest(unittest.TestCase):
         def boom(*a, **k):
             raise urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(b'{"message":"No source questions"}'))
         with mock.patch.object(publisher_rest, "query", boom), self.assertRaises(SystemExit) as e:
-            pull_set.rest_runner("https://d", "demo", "t-opt", "history.malloy")("run: questions -> {}")
+            pull_set.rest_runner("https://d", "demo", "t-opt", "history.malloy")("run: stored_case -> {}")
         self.assertIn("its latest version", str(e.exception))
         self.assertIn("version = ", str(e.exception))
 

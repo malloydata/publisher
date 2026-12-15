@@ -14,9 +14,16 @@
 The questions and goldens live in storage (record.py's `case`, `golden`,
 `review` and `set_meta` tables; eval.toml's [storage] says where), and Malloy
 is the only way in: this reads them through the history package's model
-(`optimization` by default, one per environment; `history.malloy`: the sources `questions`, `goldens`, `golden_reviews`,
-`set_meta`), over REST, with `Authorization: Bearer $EVAL_PUBLISHER_TOKEN`
-when it is set. Every query is filtered to the target: the model holds every
+(`optimization` by default, one per environment; `history.malloy`), over REST,
+with `Authorization: Bearer $EVAL_PUBLISHER_TOKEN` when it is set. It reads
+each table's own source, rows as stored (`stored_case`, `stored_golden`,
+`stored_review`, `stored_set_meta`: record.stored_source), and makes the set
+from them with the same code the offline `--csv` path uses
+(set_store.write_set). It never reads a derived source of the model: the
+model's `questions` is the set the latest run MEASURED (the members of the
+newest set version), and a pull is the set the NEXT run starts from, the
+newest stored rows. The two differ after a repair, or a question stored
+since, until the next measurement. Every query is filtered to the target: the model holds every
 target's rows. The history package is never served to an answerer; only
 modelers can read it.
 
@@ -52,10 +59,10 @@ import set_store  # noqa: E402
 import record  # noqa: E402
 from record import HISTORY_PACKAGE, PREFIX, columns, slug  # noqa: E402
 
-# The stored table each source of the history model reads, and the column a page
-# of rows is ordered and cut by.
-SOURCES = {"case": ("questions", "qid"), "golden": ("goldens", "qid"), "review": ("golden_reviews", "key"),
-           "set_meta": ("set_meta", "key")}
+# Each stored table the set is made from, with its own source in the history model (rows as stored) and the
+# column a page of rows is ordered and cut by.
+SOURCES = {t: (record.stored_source(t), by) for t, by in (("case", "qid"), ("golden", "qid"), ("review", "key"),
+                                                          ("set_meta", "key"))}
 PAGE = 500  # under the server's default row limit (1000)
 SAFE = re.compile(r"^[A-Za-z0-9_.:|-]{1,200}$")
 
@@ -156,9 +163,10 @@ def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, 
     measurement rows, the Scorecards it made of them and their verdicts,
     which is what record.stored_answers reads. Returns the verdicts read."""
     where = f"target = {literal(target)} and workflow_run_id = {literal(workflow)}"
-    got = {"measurement": paged(run, "measurements", where + " and instrument = 'answer'", "run_id"),
-           "scorecard": paged(run, "scorecards", where + " and instrument = 'answer'", "scorecard_id"),
-           "verdict": paged(run, "verdicts", where + " and instrument = 'answer'", "key")}
+    # Each table's own source, rows as stored (record.stored_source), never a derived one.
+    got = {"measurement": paged(run, record.stored_source("measurement"), where + " and instrument = 'answer'", "run_id"),
+           "scorecard": paged(run, record.stored_source("scorecard"), where + " and instrument = 'answer'", "scorecard_id"),
+           "verdict": paged(run, record.stored_source("verdict"), where + " and instrument = 'answer'", "key")}
     rows_out.mkdir(parents=True, exist_ok=True)
     for table, rows in got.items():
         if not rows:
