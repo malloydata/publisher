@@ -1109,13 +1109,6 @@ export const getMaxConcurrentQueries = (): number =>
    settings.get("query.maxConcurrent");
 
 /**
- * Cap on open sessions for one database (`sessions.perDatabase`, once
- * `postgres.poolMax`). `0` is rejected: the broker could open nothing.
- */
-export const getSessionsPerDatabase = (): number =>
-   settings.get("sessions.perDatabase");
-
-/**
  * The client application every Snowflake session reports
  * (`PUBLISHER_SNOWFLAKE_APPLICATION_NAME`), or undefined to leave each driver's
  * own. A variable only, as the ADBC driver shim reads it too. The registry's

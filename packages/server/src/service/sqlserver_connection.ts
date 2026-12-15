@@ -28,7 +28,6 @@ type ApiConnection = components["schemas"]["Connection"];
 
 /** What the broker needs of a SQL Server connection beyond its config. */
 export interface SqlServerSessionOptions {
-   sessionLimit?: number;
    pooler?: "none" | "transaction";
    /** A connection test's: a group of its own, every session a fresh login, closed after use. */
    probe?: boolean;
@@ -193,9 +192,6 @@ export function sqlserverSessionOptions(
    return {
       ...(probe ? { probe: true } : {}),
       ...(environment !== undefined ? { environment } : {}),
-      ...(api.sessionLimit !== undefined && api.sessionLimit !== null
-         ? { sessionLimit: api.sessionLimit }
-         : {}),
       ...(api.pooler ? { pooler: api.pooler } : {}),
    };
 }

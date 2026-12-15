@@ -3,9 +3,10 @@
 
 /**
  * The session broker's telemetry (docs/database-sessions.md §10). Every
- * series is labelled by `connection`, the name of the first connection that
- * reached the database (never its host), and, where it differs by lane, by
- * `lane`. Every other label is a closed code.
+ * series is labelled by `connection`, the connection's own name (never its
+ * host), and, where it differs by lane, by `lane`: `query` and `build` for
+ * the connection's two pools, `metadata` for its catalog connection's. Every
+ * other label is a closed code.
  */
 
 import {

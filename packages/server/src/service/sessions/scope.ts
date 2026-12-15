@@ -11,13 +11,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 /**
- * The kind of work a statement does (docs/database-sessions.md §5): `query`,
- * a user's query; `metadata`, a schema, catalog or collation read or a
- * connection test; `build`, a materialization or extract build.
+ * The kind of work a statement does (docs/database-sessions.md §4): `query`,
+ * a user's query, lent from its connection's `query` pool; `build`, a
+ * materialization or extract build, lent from its `build` pool; `metadata`,
+ * a catalog read (a schema, catalog or collation read, or a connection
+ * test), which the connection's facade routes to its catalog connection and
+ * never to the user connection's pools.
  */
 export type Lane = "query" | "metadata" | "build";
 
-/** Every lane, in the order a free session goes to them when they compete. */
+/** Every lane. */
 export const LANES: readonly Lane[] = ["query", "metadata", "build"];
 
 /** A reservation a build holds: its size, and its own statements running under it now. */
@@ -39,12 +42,17 @@ export interface SessionScope {
     */
    holding?: boolean | { active: boolean };
    /**
-    * A build's reservations, by database: the sessions its DuckDB attaches
-    * hold. The build's own statements on such a database are admitted
-    * under that reservation, beside the lane's ceiling, so the build never
-    * waits behind its own attach (docs/database-sessions.md §5).
+    * A build's reservations, by connection: the `build`-pool slots its
+    * DuckDB attaches hold. The build's own statements on such a connection
+    * run in the slot its attach held for them, so the build never waits
+    * behind its own attach (docs/database-sessions.md §6).
     */
    reservations?: Map<string, ReservationGrant>;
+   /**
+    * The environment a build runs in: its DuckDB attach reserves from the
+    * `build` pool of the connection of that name in this environment.
+    */
+   environment?: string;
    /**
     * The query lane's `statement_timeout` for this scope's statements, in
     * place of `sessions.queryStatementTimeoutMs`: a request that asked for
@@ -109,8 +117,10 @@ export function withSessionLane<T>(
 }
 
 /**
- * `fn` with its statements in the `metadata` lane, sent by the caller's path
- * when it already reads in that lane, else by `path`.
+ * `fn` with its statements in the `metadata` lane, a catalog read, sent by
+ * the caller's path when it already reads in that lane, else by `path`: a
+ * brokered connection runs them on its catalog connection, never in its own
+ * `query` or `build` pool.
  */
 export function inMetadataLane<T>(
    path: string,

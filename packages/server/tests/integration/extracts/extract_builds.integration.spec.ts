@@ -256,7 +256,7 @@ describe.skipIf(!url)("extract builds", () => {
       // default cap of 5 that lane's ceiling is 1 and the second would wait
       // out sessions.waitMs; at 10 it is 3.
       restoreSettings = installSettings({
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+         env: { PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "10" },
       }).restore;
       const parsed = new URL(url!);
       pg = {

@@ -90,6 +90,7 @@ import { packageOwner } from "./table_mark_sql";
 import {
    ownedElsewhere,
    markedFor,
+   probeAt,
    tableExistsAt,
    type TableHolder,
    withOwnedNameLock,
@@ -1970,7 +1971,7 @@ export class Reclaimer {
          // reads from the catalog wherever the name resolved: a renamed,
          // moved or copied table carries its source's mark (markedFor).
          holder = markedFor(
-            await site.run(ownedTableProbeSql(segments, site.dialect)),
+            await probeAt(site, ownedTableProbeSql(segments, site.dialect)),
             owner,
          );
       } catch (err) {

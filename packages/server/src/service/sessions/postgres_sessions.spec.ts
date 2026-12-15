@@ -312,7 +312,8 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
 
    it("is cancelled on the database when its scope aborts, and its session destroyed", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 2,
+         queryPoolSize: 2,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 5_000,
          queueMax: 10,
@@ -320,11 +321,9 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const member = broker.register<PgSession>({
-         databaseKey: "cancel-spec",
          groupKey: "g",
          connectionName: "pg",
          reuse: true,
@@ -533,7 +532,8 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
 
    it("closes a session that set a custom setting, so the next borrower reads null, not ''", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 2,
+         queryPoolSize: 2,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 5_000,
          queueMax: 10,
@@ -541,12 +541,10 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const pool = new BrokeredPgPool(
          broker.register<PgSession>({
-            databaseKey: "custom-setting-spec",
             groupKey: "g",
             connectionName: "pg",
             reuse: true,
@@ -571,7 +569,8 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
 
    it("closes a session whose row stream set a custom setting", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 1,
+         queryPoolSize: 1,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 5_000,
          queueMax: 10,
@@ -579,12 +578,10 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const pool = new BrokeredPgPool(
          broker.register<PgSession>({
-            databaseKey: "custom-setting-stream-spec",
             groupKey: "g",
             connectionName: "pg",
             reuse: true,
@@ -697,7 +694,8 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
 
    it("refuses a second lease to a caller holding one from connect(), until it gives it back", async () => {
       const broker = new SessionBroker(() => ({
-         perDatabase: 2,
+         queryPoolSize: 2,
+         buildPoolSize: 2,
          total: 64,
          waitMs: 1_000,
          queueMax: 10,
@@ -705,12 +703,10 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const pool = new BrokeredPgPool(
          broker.register<PgSession>({
-            databaseKey: "nesting-spec",
             groupKey: "g",
             connectionName: "pg",
             reuse: true,
@@ -823,3 +819,62 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
       }
    });
 });
+
+describe.skipIf(!url)(
+   "a connection's catalog connection on a real Postgres (f)",
+   () => {
+      let restoreDefaults: (() => void) | undefined;
+      beforeEach(() => {
+         restoreDefaults = installSettings({ env: {} }).restore;
+      });
+      afterEach(() => restoreDefaults?.());
+
+      it("logs in as the connection does, with its setup, and closes in its drain", async () => {
+         const token = `${process.pid}_${Date.now()}`;
+         const role = `catalog_role_${token}`;
+         const admin = new Client({ connectionString: url });
+         await admin.connect();
+         await admin.query(`CREATE ROLE ${role} LOGIN PASSWORD 'pw'`);
+         const at = new URL(url!);
+         at.username = role;
+         at.password = "pw";
+         const connection = new EnvironmentPooledPostgresConnection({
+            name: `pg_catalog_${token}`,
+            connectionString: at.toString(),
+            setupSQL: "SET search_path TO catalog_spec_schema, public",
+         });
+         const read = `SELECT row_to_json(t) AS row FROM (SELECT current_user AS u, current_setting('search_path') AS sp, current_setting('application_name') AS app, current_setting('transaction_read_only') AS ro, inet_server_port() AS port) t`;
+         try {
+            const query = (await connection.runSQL(read)).rows[0] as Record<
+               string,
+               unknown
+            >;
+            const catalog = (
+               await withSessionScope(
+                  { lane: "metadata", path: "schema" },
+                  () => connection.runSQL(read),
+               )
+            ).rows[0] as Record<string, unknown>;
+            // The same login and setup, through the same endpoint.
+            expect(catalog.u).toBe(role);
+            expect(catalog.sp).toBe(query.sp);
+            expect(String(catalog.sp)).toContain("catalog_spec_schema");
+            expect(catalog.port).toBe(query.port);
+            // Its own session, read-only, named as a catalog read.
+            expect(catalog.app).toBe("malloy-publisher/catalog/schema");
+            expect(catalog.ro).toBe("on");
+            expect(query.app).toBe("malloy-publisher/query/query");
+         } finally {
+            await connection.close();
+         }
+         // The drain closed every session of both, the catalog connection's too.
+         const { rows } = await admin.query(
+            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1",
+            [role],
+         );
+         expect(rows[0].n).toBe(0);
+         await admin.query(`DROP ROLE ${role}`);
+         await admin.end();
+      });
+   },
+);

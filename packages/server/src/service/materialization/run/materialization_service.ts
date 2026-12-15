@@ -2177,7 +2177,8 @@ export class MaterializationService {
       // An extract's reads of its origin go in the `build` lane: each node's
       // build in a scope of its own (AsyncLocalStorage, so it is the async
       // build that carries it), its reservations its own, as builds are
-      // serial.
+      // serial. Its DuckDB attach reserves from the `build` pool of the
+      // origin connection of that name in the run's environment.
       return {
          ...builder,
          build: (node: ExtractNode) =>
@@ -2186,6 +2187,7 @@ export class MaterializationService {
                   lane: "build",
                   path: "extract",
                   reservations: new Map(),
+                  environment: run.environmentName,
                   signal: undefined,
                },
                () => builder.build(node),

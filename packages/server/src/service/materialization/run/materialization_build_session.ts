@@ -1380,15 +1380,9 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
    postgresConnection?: components["schemas"]["PostgresConnection"];
    mysqlConnection?: components["schemas"]["MysqlConnection"];
    proxy?: components["schemas"]["ConnectionProxy"];
-   sessionLimit?: number;
 } {
    return {
       name: sourceConnection.name ?? "src",
-      // The source's own limit holds for its build's attach too, whether or
-      // not the connection itself has opened a session yet.
-      ...(typeof sourceConnection.sessionLimit === "number"
-         ? { sessionLimit: sourceConnection.sessionLimit }
-         : {}),
       bigqueryConnection: sourceConnection.bigqueryConnection,
       snowflakeConnection: sourceConnection.snowflakeConnection,
       postgresConnection: sourceConnection.postgresConnection,

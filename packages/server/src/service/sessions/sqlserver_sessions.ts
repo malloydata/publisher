@@ -229,7 +229,9 @@ export function isRefusedSqlServerLogin(
 /** `malloy-publisher/<lane>/<path>` as `CONTEXT_INFO` takes it: at most 128 bytes, hex. */
 export function contextInfo(lane: Lane, path: string): string {
    const clean = path.replace(/[^A-Za-z0-9_.:/-]/g, "_");
-   const text = `${SQLSERVER_APPLICATION_NAME}/${lane}/${clean}`.slice(0, 128);
+   // A catalog read runs on the catalog connection, and is named so.
+   const name = lane === "metadata" ? "catalog" : lane;
+   const text = `${SQLSERVER_APPLICATION_NAME}/${name}/${clean}`.slice(0, 128);
    return `0x${Buffer.from(text, "ascii").toString("hex")}`;
 }
 
@@ -578,29 +580,6 @@ type MssqlConfig = mssql.config & {
    };
 };
 
-/**
- * What tells one SQL Server database from another: the server, then the
- * instance name when one is set (it is found through SQL Browser and the
- * port is not used) or else the port, then the database. Folded to lower
- * case: SQL Server's names are case-insensitive under the usual collations,
- * and where a case-sensitive one makes two names two databases, they only
- * share a cap, the safe direction. A named instance and the port it listens
- * on are two keys for one database; name it one way in every connection.
- */
-export function sqlserverDatabaseKey(config: {
-   server?: string;
-   port?: number;
-   database?: string;
-   options?: { instanceName?: string };
-}): string {
-   const host = (config.server ?? "localhost").toLowerCase();
-   const instance = config.options?.instanceName;
-   const at = instance
-      ? `\\${instance.toLowerCase()}`
-      : `:${config.port ?? 1433}`;
-   return `sqlserver:${host}${at}/${(config.database ?? "").toLowerCase()}`;
-}
-
 /** Each distinct login seen, by its parts, to its group key, while its group lives. */
 const groupKeys = new Map<string, string>();
 const groupParts = new Map<string, string>();
@@ -681,7 +660,8 @@ export interface BrokeredSqlServerPoolArgs {
    environment?: string;
    /** The connector's configuration (Malloy's `SQLServerConfiguration`). */
    config: SQLServerConfiguration;
-   sessionLimit?: number;
+   /** The connection's own pool sizes, over the settings'. */
+   poolSizes?: { query?: number; build?: number };
    /** Ignored, with a warning: there is no transaction-mode pooler for SQL Server. */
    pooler?: "none" | "transaction";
    /**
@@ -708,17 +688,20 @@ const warnedPooler = new Set<string>();
 /**
  * An mssql `ConnectionPool` whose connections are the broker's sessions.
  * Requests made on it (`pool.request()`) acquire a session in their scope's
- * lane when they run and give it back when they end. Its tarn pool is never
- * built; `close()` leaves the broker, and a later request joins it again.
+ * lane when they run and give it back when they end: a query or a build
+ * from the connection's own pools, a catalog read (the `metadata` lane)
+ * from its catalog connection, a second member on the same login. Its tarn
+ * pool is never built; `close()` leaves the broker, and a later request
+ * joins it again.
  */
 export class BrokeredSqlServerPool extends MssqlPool {
    private member?: BrokerMember<SqlServerSession>;
+   private catalog?: BrokerMember<SqlServerSession>;
    /** Closed for good: a request now is refused rather than joining again. */
    private retired = false;
    private readonly leases = new Map<TdsConnection, Lease<SqlServerSession>>();
    /** Members left and still closing (their leases not all back). */
    private readonly closing = new Set<Promise<void>>();
-   private readonly databaseKey: string;
 
    constructor(private readonly args: BrokeredSqlServerPoolArgs) {
       const config = driverConfig(args.config) as MssqlConfig;
@@ -735,7 +718,6 @@ export class BrokeredSqlServerPool extends MssqlPool {
       // A session's connection erroring after login emits here too; the
       // session already marks itself broken.
       this.on("error", () => undefined);
-      this.databaseKey = sqlserverDatabaseKey(this.config);
       if (
          args.pooler === "transaction" &&
          !warnedPooler.has(args.connectionName)
@@ -755,19 +737,24 @@ export class BrokeredSqlServerPool extends MssqlPool {
 
    /**
     * Join the broker now, before the first statement, so /status lists the
-    * database from load and a `sessionLimit` is in force from the start.
-    * Opens no session.
+    * connection from load. Opens no session.
     */
    declare(): void {
       this.joined();
    }
 
-   /** Statements of this pool's database waiting for a session now. */
+   /** Statements of this connection waiting for a session now, its catalog connection's included. */
    get waitingCount(): number {
-      return this.member?.waiting() ?? 0;
+      return (this.member?.waiting() ?? 0) + (this.catalog?.waiting() ?? 0);
    }
 
-   /** This connection's member of its database's pool, joined on first use. */
+   /** The member a statement in `lane` is lent from: a catalog read goes to the catalog connection. */
+   private memberFor(lane: Lane): BrokerMember<SqlServerSession> {
+      const member = this.joined();
+      return lane === "metadata" && this.catalog ? this.catalog : member;
+   }
+
+   /** This connection's members, joined on first use. */
    private joined(): BrokerMember<SqlServerSession> {
       if (this.member) return this.member;
       if (this.retired) {
@@ -782,28 +769,40 @@ export class BrokeredSqlServerPool extends MssqlPool {
       const groupKey = probe
          ? `sqlserver-probe-${++probeGroups}`
          : sqlserverGroupKey({ ...this.config, requestTimeout });
-      this.member = sessionBroker().register<SqlServerSession>({
-         databaseKey: this.databaseKey,
+      const driver = sqlserverSessionDriver({
+         requestTimeoutMs: requestTimeout,
+         connect: this.args.connect ?? ((observe) => this.login(observe)),
+      });
+      const common = {
          groupKey,
-         ...(probe
-            ? {}
-            : { onGroupRetired: () => retireSqlServerGroupKey(groupKey) }),
          connectionName: this.args.connectionName,
          ...(this.args.environment !== undefined
             ? { environment: this.args.environment }
             : {}),
-         ...(this.args.sessionLimit !== undefined
-            ? { sessionLimit: this.args.sessionLimit }
-            : {}),
+         ...(this.args.poolSizes ? { poolSizes: this.args.poolSizes } : {}),
+         driver,
+      };
+      // Each member retires the key only once neither still uses the group.
+      let groupsLive = probe ? 0 : 2;
+      const onGroupRetired = () => {
+         if (--groupsLive === 0) retireSqlServerGroupKey(groupKey);
+      };
+      this.member = sessionBroker().register<SqlServerSession>({
+         ...common,
+         ...(probe ? {} : { onGroupRetired }),
          // A probe's session is closed after its statement, never kept, and
-         // its statement takes the probe allowance, not the metadata lane's.
+         // its statement takes the probe slot, outside the pools.
          reuse: !probe,
          ...(probe ? { probe: true as const } : {}),
-         driver: sqlserverSessionDriver({
-            requestTimeoutMs: requestTimeout,
-            connect: this.args.connect ?? ((observe) => this.login(observe)),
-         }),
       });
+      if (!probe) {
+         this.catalog = sessionBroker().register<SqlServerSession>({
+            ...common,
+            role: "catalog",
+            onGroupRetired,
+            reuse: true,
+         });
+      }
       return this.member;
    }
 
@@ -834,7 +833,8 @@ export class BrokeredSqlServerPool extends MssqlPool {
       let leased: Promise<TdsConnection>;
       try {
          const probe = this.args.probe === true;
-         leased = this.joined()
+         const lane = currentSessionScope()?.lane ?? "query";
+         leased = this.memberFor(lane)
             .acquire("query", "query")
             .then(async (lease) => {
                // A connection test's session is lent without settings (it is
@@ -907,9 +907,11 @@ export class BrokeredSqlServerPool extends MssqlPool {
 
    /** Leave the broker; resolves once every session it lent is back. */
    async end(): Promise<void> {
-      const member = this.member;
+      const members = [this.member, this.catalog];
       this.member = undefined;
-      if (member) {
+      this.catalog = undefined;
+      for (const member of members) {
+         if (!member) continue;
          const closing = member.close();
          this.closing.add(closing);
          void closing
@@ -924,7 +926,7 @@ export class BrokeredSqlServerPool extends MssqlPool {
    /**
     * Leave the broker for good, as the environment that made this pool is
     * released: a request that arrives after is refused, so no member of the
-    * database's pool, nor its `sessionLimit`, outlives the environment.
+    * connection's pools outlives the environment.
     */
    async retire(): Promise<void> {
       this.retired = true;

@@ -109,8 +109,8 @@ async function attachPostgres(
       applyConnectionOptions: true,
    });
 
-   // A long-lived attach: one session of the database's query lane, held
-   // until the attach is detached or its connection closes.
+   // A long-lived attach: a reservation of the DuckDB connection's own,
+   // held until the attach is detached or its connection closes.
    const environment = attachEnvironmentOf(connection);
    const reservation = await reservePostgresAttach({
       connectionName: connection.name,
@@ -246,15 +246,13 @@ async function federatePostgres(
    let reservation: AttachReservation | undefined;
    let federated = false;
    try {
-      // The sessions the attach opens count against the database's cap,
-      // from the build lane, for as long as the build holds it.
+      // The sessions the attach opens come from the connection's `build`
+      // pool, with its own statement's beside them, for as long as the
+      // build holds it.
       reservation = await reservePostgresAttach({
          connectionName: config.name,
          target: pg,
          kind: "build",
-         ...(config.sessionLimit !== undefined
-            ? { sessionLimit: config.sessionLimit }
-            : {}),
       });
       let attachString: string;
       if (config.proxy) {

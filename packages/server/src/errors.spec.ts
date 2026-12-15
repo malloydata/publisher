@@ -95,7 +95,7 @@ describe("internalErrorToHttpError", () => {
       expect(answer.json.reason).toBe("CONNECTION_POOL_EXHAUSTED");
       expect(answer.json.pool).toEqual(pool);
       expect(answer.json.message).toContain(
-         "Connection 'pg' has no free database session for its metadata lane",
+         "Connection 'pg' has no free database session for a catalog read on its catalog connection",
       );
    });
 

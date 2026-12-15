@@ -1616,12 +1616,14 @@ export function sessionBrokerRefusal(
 
 /**
  * Why the session broker had no session for a statement
- * (docs/database-sessions.md §5): the connection and lane it asked for, its
- * database's cap now, the sessions in use and the statements waiting there,
- * how long it waited, and what it was waiting on (`cause`): `queue_full`,
- * `cap`, `breaker` (the cap lowered after a refused login), `lane` (its
- * lane's ceiling, or another lane's floor), `statements`, `login_rate` or
- * `total` (the server-wide cap).
+ * (docs/database-sessions.md §5): the connection and lane it asked for
+ * (`metadata` for a catalog read, on the connection's catalog connection),
+ * that pool's size in force (`cap`), the sessions in use and the statements
+ * waiting in it, how long it waited, and what it was waiting on (`cause`):
+ * `queue_full`, `cap` (the pool full), `breaker` (the pools lowered after a
+ * refused login), `login_rate` or `total` (the server-wide cap). `lane` and
+ * `statements` stay in the type for the deprecation window and are never
+ * produced.
  */
 export interface SessionPoolExhaustion {
    connection: string;
@@ -1783,7 +1785,10 @@ const NO_FREE_DATABASE_SESSION = "has no free database session";
 export function noFreeDatabaseSessionMessage(
    pool: SessionPoolExhaustion,
 ): string {
-   const head = `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} lane`;
+   const head =
+      pool.lane === "metadata"
+         ? `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for a catalog read on its catalog connection`
+         : `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} pool`;
    const why =
       pool.cause === "queue_full"
          ? `${pool.waiting} statements were already waiting for one`
@@ -1795,7 +1800,7 @@ export function noFreeDatabaseSessionMessage(
       // this one would not help.
       return `${head}: this server's sessions across every database (sessions.total, PUBLISHER_SESSIONS_TOTAL) are all in use, and ${why}. Retry once other databases' work finishes, or ask the operator to raise PUBLISHER_SESSIONS_TOTAL.`;
    }
-   return `${head}: this server opens at most ${pool.cap} on its database, across every connection that reaches it, and ${why}. Retry once fewer statements are running on that database.`;
+   return `${head}: this server holds at most ${pool.cap} in that pool of the connection, and ${why}. Retry once fewer statements are running on that connection.`;
 }
 
 /**
@@ -4528,7 +4533,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry shortly; this clears as other queries on the connection finish.",
-            "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit that binds: the cap for one database is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach it, and PUBLISHER_SESSIONS_TOTAL caps the server; raising one that is not the lowest changes nothing.",
+            "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server.",
          ],
       },
    },
@@ -4784,7 +4789,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-            "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds.",
+            "If this persists, reduce the load on that connection. When the message says this server opened all the sessions it may, the connection's pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or its own queryPoolSize and buildPoolSize), within PUBLISHER_SESSIONS_TOTAL: raise the one that binds.",
          ],
       },
       mcpSetup: "resource",

@@ -660,7 +660,7 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
          expect(after.s).not.toBe("nowhere");
          // A catalog read's session is read-only, and names its lane and path.
          expect(after.ro).toBe("on");
-         expect(after.app).toBe("malloy-publisher/metadata/collation");
+         expect(after.app).toBe("malloy-publisher/catalog/collation");
          io.release();
       } finally {
          await pooled.close();
@@ -671,7 +671,7 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
    // it between a round's statements: no round holds a session across them.
    it("lets a waiting query in between a round's statements at a cap of one", async () => {
       const { restore } = installSettings({
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "1" },
+         env: { PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "1" },
       });
       const pooled = new EnvironmentPooledPostgresConnection({
          name: "pg_one",
@@ -702,7 +702,7 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
    // turn, and the broker reuses it, so the two log in once between them.
    it("keeps two rounds at a cap of one on one session", async () => {
       const { restore: restoreSettings } = installSettings({
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "1" },
+         env: { PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "1" },
       });
       const pooled = new EnvironmentPooledPostgresConnection({
          name: "pg_rounds",
