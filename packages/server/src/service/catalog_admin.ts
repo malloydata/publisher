@@ -56,6 +56,8 @@ import {
 import {
    CommitOutcomeUnknownError,
    createIsolatedBuildSession,
+   inTransaction,
+   type IsolatedSessionConnection,
 } from "./materialization/run/materialization_build_session";
 import {
    cleanupStorageFiles,
@@ -99,7 +101,10 @@ import {
    tableFileMissing,
 } from "./materialization/run/storage_table_load";
 import { runSQLBounded } from "./bounded_sql";
-import { parseOwnedTableComment } from "./materialization";
+import {
+   parseOwnedTableComment,
+   readDuckLakeTableStats,
+} from "./materialization";
 
 type ApiConnection = components["schemas"]["Connection"];
 type DucklakeStorage = NonNullable<
@@ -507,6 +512,54 @@ export class CatalogAdmin {
    }
 
    /**
+    * The table's live row count from the catalog's metadata alone (the stats
+    * route's read), or undefined unless that gives it exactly. One transaction
+    * makes the reader's statements one snapshot of the catalog database, so a
+    * commit to the table in between cannot tear the count.
+    */
+   private async metadataRowCount(
+      session: IsolatedSessionConnection,
+      catalog: string,
+      schema: string,
+      table: string,
+   ): Promise<number | undefined> {
+      try {
+         const stats = await inTransaction(
+            session,
+            `${q(catalog)}.${q(schema)}.${q(table)}`,
+            () =>
+               readDuckLakeTableStats(
+                  (sql) => rows(session, sql),
+                  [catalog, schema, table],
+                  catalog,
+                  "duckdb",
+               ),
+            "Failed to roll back a table's row-count read",
+         );
+         if (
+            stats &&
+            "rowCount" in stats &&
+            stats.rowCount !== null &&
+            !stats.rowCountBand
+         ) {
+            return stats.rowCount;
+         }
+         logger.debug("The catalog's metadata gives no exact row count", {
+            table: `${catalog}.${schema}.${table}`,
+            reason:
+               stats && "unsupported" in stats
+                  ? stats.unsupported
+                  : "deletes the catalog does not account for",
+         });
+      } catch (error) {
+         logger.warn("The catalog's metadata gave no row count", {
+            error: redactSecrets(errMessage(error), "operator"),
+         });
+      }
+      return undefined;
+   }
+
+   /**
     * Runs one heavy table write holding one of this process's load slots. A write
     * waits for a slot, then is refused (503 `LOAD_BUSY` `slot`), so the caller
     * retries, possibly on another replica.
@@ -791,23 +844,22 @@ export class CatalogAdmin {
       name: string,
       schema: string,
       table: string,
+      /** `rowCount`: the count a write just committed, answered as it is. */
+      options: { rowCount?: number } = {},
    ): Promise<CatalogTable> {
       identifier(schema, "schema");
       identifier(table, "table");
       return this.withAttached(name, "read", async (s) => {
-         const found = (await rows(
-            s,
-            `SELECT estimated_size FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' ` +
-               `AND schema_name = '${escapeSQL(schema)}' AND table_name = '${escapeSQL(table)}'`,
-         )) as { estimated_size: unknown }[];
-         if (found.length === 0) throw noSuchTable(name, schema, table);
+         await requireTable(s, name, schema, table);
          const columns = (
             (await rows(s, `DESCRIBE ${q(name)}.${q(schema)}.${q(table)}`)) as {
                column_name: string;
                column_type: string;
             }[]
          ).map((c) => ({ name: c.column_name, type: c.column_type }));
-         const estimate = found[0].estimated_size;
+         const rowCount =
+            options.rowCount ??
+            (await this.metadataRowCount(s, name, schema, table));
          // Every catalog this API manages keeps its metadata in the schema
          // named after it (see `ducklake`).
          const partitionedBy = await tablePartitionKeys(
@@ -821,7 +873,7 @@ export class CatalogAdmin {
             schema,
             name: table,
             columns,
-            ...(estimate == null ? {} : { rowCount: Number(estimate) }),
+            ...(rowCount === undefined ? {} : { rowCount }),
             partitionedBy,
          };
       });
@@ -880,6 +932,8 @@ export class CatalogAdmin {
             return earlier.created;
          };
       };
+      /** The table's rows as the committed load counted them; unknown for a replay. */
+      let loadedRows: number | undefined;
       const created = await this.admitted(
          name,
          schema,
@@ -902,7 +956,7 @@ export class CatalogAdmin {
             }
             const mode = ifAbsent ? "create" : "replace";
             try {
-               await withStatementUsage(
+               ({ rowCount: loadedRows } = await withStatementUsage(
                   {
                      environment: "",
                      connection: name,
@@ -934,7 +988,7 @@ export class CatalogAdmin {
                         assertLockHeld,
                      }),
                   (r) => r.rowCount,
-               );
+               ));
             } catch (error) {
                // Another create-only PUT won the race between the existence check
                // and the load: the same answer as if it had come first.
@@ -961,7 +1015,13 @@ export class CatalogAdmin {
             return !exists;
          },
       );
-      return { table: await this.getTable(name, schema, table), created };
+      // A committed write answers with the rows its load counted: no scan, so no slot to be refused.
+      return {
+         table: await this.getTable(name, schema, table, {
+            rowCount: loadedRows,
+         }),
+         created,
+      };
    }
 
    /**
@@ -1046,7 +1106,7 @@ export class CatalogAdmin {
          objects: definition.objects.length,
       });
       return {
-         table: await this.getTable(name, schema, table),
+         table: await this.getTable(name, schema, table, { rowCount: 0 }),
          created: true,
       };
    }
@@ -2139,7 +2199,7 @@ export class CatalogAdmin {
    private async withAttached<T>(
       name: string,
       mode: "read" | "write",
-      fn: (session: DuckDBConnection) => Promise<T>,
+      fn: (session: IsolatedSessionConnection) => Promise<T>,
    ): Promise<T> {
       attachableCatalogName(name, "catalog");
       const owner = await this.withCatalogDatabase(async (pg) => {
@@ -2644,6 +2704,21 @@ const noSuchSchema = (catalog: string, schema: string) =>
       "SCHEMA_NOT_FOUND",
       `No schema '${schema}' in catalog '${catalog}'.`,
    );
+
+/** Refuses with 404 a table the attached catalog does not list. */
+async function requireTable(
+   session: DuckDBConnection,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<void> {
+   const found = await rows(
+      session,
+      `SELECT 1 FROM duckdb_tables() WHERE database_name = '${escapeSQL(catalog)}' ` +
+         `AND schema_name = '${escapeSQL(schema)}' AND table_name = '${escapeSQL(table)}'`,
+   );
+   if (found.length === 0) throw noSuchTable(catalog, schema, table);
+}
 
 const noSuchTable = (catalog: string, schema: string, table: string) =>
    new CatalogAdminError(
