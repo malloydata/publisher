@@ -10,19 +10,23 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, setSystemTime } from "bun:test";
 import {
    bytewise,
    describeSessionConformance,
    type FakeOrigin,
    typeTable,
 } from "../../test_helpers/conformance/dialect_describe";
-import { databricksCollationComparison } from "./databricks_describe";
+import {
+   databricksCollationComparison,
+   describeDatabricksColumns,
+} from "./databricks_describe";
 import { parseDatabricksType } from "./databricks_type";
 import {
    describeExtractColumns,
    describerRelayTable,
 } from "./describe_extract";
+import { DescribeDeadline } from "./describe_timeout";
 
 /** A Databricks connection that answers every statement with `rows`, recording what it was sent. */
 function databricks(
@@ -306,4 +310,39 @@ describe("Databricks collations", () => {
          expect(got).toBe(expected);
       });
    }
+});
+
+describe("the Databricks describe's deadline", () => {
+   it("cancels the statement however much of the deadline passed before it was sent", async () => {
+      // The clock moves on while the statement is being sent, so the
+      // deadline's rejection comes before any timer set from the time left
+      // at the start: the statement is cancelled all the same.
+      const deadline = new DescribeDeadline(50);
+      let aborted = false;
+      const connection = {
+         name: "dbx",
+         dialectName: "databricks",
+         async runSQL(_sql: string, options?: { abortSignal?: AbortSignal }) {
+            options?.abortSignal?.addEventListener("abort", () => {
+               aborted = true;
+            });
+            setSystemTime(new Date(Date.now() + 40));
+            await new Promise((r) => setTimeout(r, 300));
+            return { rows: [row("id", "bigint")], totalRows: 1 };
+         },
+      } as unknown as Connection;
+      try {
+         await expect(
+            describeDatabricksColumns(
+               connection,
+               "SELECT 1",
+               new Map(),
+               deadline,
+            ),
+         ).rejects.toThrow(/did not answer within/);
+      } finally {
+         setSystemTime();
+      }
+      expect(aborted).toBe(true);
+   });
 });

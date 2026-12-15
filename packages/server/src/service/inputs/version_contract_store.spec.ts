@@ -27,6 +27,7 @@ import {
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import {
    Environment,
+   holdsIncompleteUpstreamCheck,
    holdsTableRefusal,
    refusedRecheckDelay,
 } from "../environment";
@@ -1411,6 +1412,90 @@ describe("what a version's binding check reports", () => {
       expect(env.degradedForStatus()).toEqual([]);
    });
 
+   it("commits a publish's capture with its row, so a later write that fails never leaves a drifted warehouse to become its baseline", async () => {
+      // Any contract write outside the publish's commit fails.
+      const put = spyOn(store, "putCapturedVersionContract").mockImplementation(
+         async () => {
+            throw new Error("injected: the store write failed");
+         },
+      );
+      try {
+         const published = await publish(
+            await newEnvironment(),
+            csvSource("1.0.0"),
+         );
+         expect(published.capturedInputContract()).toBe(true);
+      } finally {
+         put.mockRestore();
+      }
+      const row = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
+      expect(row?.contract).toBeTruthy();
+      expect(row?.contentHash).toBe(
+         (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!.contentHash,
+      );
+      // The warehouse drifts; the next load checks against the publish's
+      // capture, and never captures the drifted table as its baseline.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\n1,a\n",
+      );
+      const loaded = await version(await newEnvironment(), "1.0.0");
+      expect(loaded.capturedInputContract()).toBe(false);
+      expect(loaded.refusedInputCount()).toBe(1);
+      expect(loaded.getInputFindings().map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
+   });
+
+   it("re-checks on its timer a version that loaded unchecked because the store could not be read", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      // The warehouse drifts after publish: a contract column goes.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\n1,a\n",
+      );
+      const env = await newEnvironment();
+      Object.assign(env as unknown as Record<string, number>, {
+         refusedRecheckBaseMs: 50,
+         refusedRecheckMaxMs: 50,
+      });
+      const timers = (
+         env as unknown as { refusedRechecks: Map<string, unknown> }
+      ).refusedRechecks;
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      // One transient read error at load.
+      const get = spyOn(store, "getVersionContract").mockImplementationOnce(
+         async () => {
+            throw new Error("injected: IO Error: database is locked");
+         },
+      );
+      let unchecked: Package;
+      try {
+         unchecked = await version(env, "1.0.0");
+      } finally {
+         get.mockRestore();
+      }
+      expect(unchecked.refusedInputCount()).toBe(0);
+      expect(unchecked.getInputFindings().map((f) => f.code)).toContain(
+         "load-contract-unreadable",
+      );
+      expect(timers.has(key)).toBe(true);
+      // The store reads again: the timer's re-check checks the version
+      // against its stored contract and refuses the drift, then stops.
+      const deadline = Date.now() + 30_000;
+      let served = unchecked;
+      while (served === unchecked && Date.now() < deadline) {
+         await new Promise((r) => setTimeout(r, 50));
+         served = env.getVersionService()!.cache.peek(PKG, "1.0.0") ?? served;
+      }
+      expect(served).not.toBe(unchecked);
+      expect(served.refusedInputCount()).toBe(1);
+      expect(served.getInputFindings().map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
+      expect(timers.has(key)).toBe(false);
+   }, 60_000);
+
    it("refuses a table still missing on a second read, a few seconds after the first", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       const env = await newEnvironment();
@@ -1684,6 +1769,94 @@ describe("what a version's binding check reports", () => {
       // extract.
       expect(holdsTableRefusal(holding("load-table-unreadable"))).toBe(false);
       expect(holdsTableRefusal(holding("load-type-field-missing"))).toBe(false);
+   });
+
+   it("re-checks on its timer a plan whose upstream check the session broker cut short", () => {
+      const planned = (reason: string) => ({
+         getBuildPlan: () =>
+            ({ omittedSources: [{ sourceID: "s@f", reason }] }) as never,
+      });
+      expect(
+         holdsIncompleteUpstreamCheck(planned("upstream_check_incomplete")),
+      ).toBe(true);
+      expect(holdsIncompleteUpstreamCheck(planned("projection_failed"))).toBe(
+         false,
+      );
+      // A plan that cannot be read now says nothing.
+      expect(
+         holdsIncompleteUpstreamCheck({
+            getBuildPlan: () => {
+               throw new Error("refreshing");
+            },
+         } as never),
+      ).toBe(false);
+   });
+
+   it("re-derives an unversioned package's plan on its timer while an upstream check is incomplete", async () => {
+      // The environment's own method, over a package whose plan left a
+      // source out as upstream_check_incomplete.
+      const env = Object.create(Environment.prototype) as Record<
+         string,
+         unknown
+      > & { scheduleIncompleteUpstreamRefresh(pkg: unknown): void };
+      Object.assign(env, {
+         incompleteUpstreamRefreshes: new WeakMap(),
+         refusedRecheckBaseMs: 20,
+         refusedRecheckMaxMs: 20,
+         closed: false,
+         planRefreshesClosed: false,
+         isLoadedCopy: () => true,
+         servesOlderModel: () => false,
+      });
+      let incomplete = true;
+      let refreshed = 0;
+      const pkg = {
+         getVersionId: () => undefined,
+         getBuildPlan: () => ({
+            omittedSources: incomplete
+               ? [{ sourceID: "s@f", reason: "upstream_check_incomplete" }]
+               : [],
+         }),
+         markBuildPlanStale: () => undefined,
+         refreshBuildPlan: async () => {
+            refreshed++;
+            // The second re-derivation reads the table: planned.
+            if (refreshed >= 2) incomplete = false;
+            return true;
+         },
+      };
+      env.scheduleIncompleteUpstreamRefresh(pkg);
+      for (let i = 0; i < 100 && refreshed < 2; i++) {
+         await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(refreshed).toBe(2);
+      // Planned now: no further re-derivation is scheduled.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(refreshed).toBe(2);
+   });
+
+   it("arms the incomplete-upstream timer when a plan is derived again", () => {
+      const env = Object.create(Environment.prototype) as Record<
+         string,
+         unknown
+      > & { reconcileIncompleteUpstream(pkg: unknown): void };
+      const calls: string[] = [];
+      const unversioned = {
+         getVersionId: () => undefined,
+         getPackageName: () => "p",
+      };
+      Object.assign(env, {
+         packages: new Map([["p", unversioned]]),
+         scheduleIncompleteUpstreamRefresh: () => calls.push("refresh"),
+         reconcileRefusedRecheck: (name: string) =>
+            calls.push(`recheck ${name}`),
+      });
+      env.reconcileIncompleteUpstream(unversioned);
+      env.reconcileIncompleteUpstream({
+         getVersionId: () => "1.0.0",
+         getPackageName: () => "v",
+      });
+      expect(calls).toEqual(["refresh", "recheck v"]);
    });
 
    it("stops re-checking a version on its timer once it unloads", async () => {

@@ -260,7 +260,10 @@ kept the load from compiling is copied from its text and carries that state as i
 the outcome rule ([Findings](#findings)): an origin that cannot be reached
 (`extract-origin-unreachable`), or one that answers without what the file reads
 (`extract-origin-incompatible`), refuses that extract alone until it answers, while its columns
-can still be predicted. When its query cannot compile against its origin (a table it reads is
+can still be predicted. A describe this server's own session broker turned away (no free database
+session, the message carrying "has no free database session") is retried until the load's
+deadline and, still turned away, refuses nothing: it says nothing of the origin, so the extract
+keeps serving what is bound, or awaits its build (0.25.5). When its query cannot compile against its origin (a table it reads is
 missing, say), the load or publish fails instead, as [Findings](#findings) says. Either way, a
 generation bound at its address keeps serving.
 

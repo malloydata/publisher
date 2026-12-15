@@ -795,8 +795,10 @@ export class BrokeredSqlServerPool extends MssqlPool {
          ...(this.args.sessionLimit !== undefined
             ? { sessionLimit: this.args.sessionLimit }
             : {}),
-         // A probe's session is closed after its statement, never kept.
+         // A probe's session is closed after its statement, never kept, and
+         // its statement takes the probe allowance, not the metadata lane's.
          reuse: !probe,
+         ...(probe ? { probe: true as const } : {}),
          driver: sqlserverSessionDriver({
             requestTimeoutMs: requestTimeout,
             connect: this.args.connect ?? ((observe) => this.login(observe)),
