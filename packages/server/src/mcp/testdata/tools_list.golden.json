@@ -66,9 +66,6 @@
         ],
         "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -295,9 +292,6 @@
         },
         "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -306,10 +300,8 @@
       "inputSchema": {
         "type": "object",
         "properties": {},
+        "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -335,9 +327,6 @@
         ],
         "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -388,9 +377,6 @@
         ],
         "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -414,9 +400,6 @@
         ],
         "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -469,9 +452,6 @@
         },
         "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -480,10 +460,8 @@
       "inputSchema": {
         "type": "object",
         "properties": {},
+        "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -551,9 +529,6 @@
         },
         "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -620,9 +595,6 @@
         ],
         "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -702,9 +674,6 @@
         ],
         "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -728,9 +697,6 @@
         ],
         "additionalProperties": false,
         "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       }
     },
     {
@@ -771,9 +737,6 @@
       "annotations": {
         "readOnlyHint": true,
         "openWorldHint": false
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       },
       "_meta": {
         "ui": {
@@ -866,9 +829,6 @@
       "annotations": {
         "readOnlyHint": true,
         "openWorldHint": false
-      },
-      "execution": {
-        "taskSupport": "forbidden"
       },
       "_meta": {
         "ui": {

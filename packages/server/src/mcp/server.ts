@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import type { McpServices } from "../app_services";
 
 import { registerCompileTool } from "./tools/compile_tool";
@@ -36,6 +36,7 @@ import {
 import { BUNDLED_CATALOG } from "../service/skills/package_skills";
 import { SKILL_MD } from "../service/skills/skill_files";
 import { SERVER_VERSION } from "../version";
+import { attachPackageSkills } from "./skills_extension";
 
 /** A bundled skill as a prompt: its body, then where to read its other files, since the relative paths in the text cannot be followed over MCP. */
 function promptOf({ name, bodies }: BundledSkill) {
@@ -128,6 +129,7 @@ export function initializeMcpServer(
       instructions: scope ? PACKAGE_URL_MCP_INSTRUCTIONS : MCP_INSTRUCTIONS,
    });
    if (scope) {
+      attachPackageSkills(mcpServer, environmentStore, scope);
       holdToPackage(mcpServer, scope, {
          onRefusal: recordQueryRefusal(queryUseCase),
       });
