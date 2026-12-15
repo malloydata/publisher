@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { DuckDBConnection } from "./DuckDBConnection";
+import type { CatalogDriver } from "../catalog_driver";
 
 export type Row = Record<string, unknown>;
 
@@ -23,7 +23,7 @@ export function rowTimestamps(row: Row): { createdAt: Date; updatedAt: Date } {
  * assignments, always stamping `updated_at`.
  */
 export async function updateRow(
-   db: DuckDBConnection,
+   db: CatalogDriver,
    table: string,
    id: string,
    values: Record<string, unknown>,
