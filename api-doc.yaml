@@ -13628,8 +13628,8 @@ components:
             `formatVersion`) is never refused: that part compiles live with
             the warning `load-contract-unreadable`. Any other read failure (a
             permission denial, or a timeout, network error or object store
-`8, 429 or 5xx that its retries with backoff did not clear) is a
-h0, a malformed location a 400
+            408, 429 or 5xx that its retries with backoff did not clear) is a
+            500, a malformed location a 400
             with no reason, and one outside the allowed roots 400
             `CONTRACT_LOCATION_NOT_ALLOWED`. Nothing
             the request names is recorded, so a location recorded before

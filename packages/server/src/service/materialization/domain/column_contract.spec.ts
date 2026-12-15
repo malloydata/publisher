@@ -271,6 +271,21 @@ describe("compatible: the one comparator", () => {
       ).toEqual({ ok: true, widened: ["id"] });
    });
 
+   it("retypes an integer read now as a float: a served sum could differ from live's past 2^53", () => {
+      const ints = parseContract({
+         v: 1,
+         dialect: "duckdb",
+         columns: [{ name: "n", nativeType: "INTEGER", compare: "exact" }],
+      })!;
+      expect(
+         compatible(ints, { columns: [{ name: "n", nativeType: "DOUBLE" }] }),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["n"] });
+      // An integer widening still holds.
+      expect(
+         compatible(ints, { columns: [{ name: "n", nativeType: "BIGINT" }] }),
+      ).toEqual({ ok: true, widened: ["n"] });
+   });
+
    it("compares a Postgres collation by case, and another dialect's without", () => {
       expect(
          compatible(contract, {

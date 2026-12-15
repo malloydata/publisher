@@ -34,7 +34,7 @@ import {
    type TableCollations,
 } from "./collation";
 import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
-import { losslessWidening } from "./lossless_widening";
+import { integerReadAsFloat, losslessWidening } from "./lossless_widening";
 
 /** The contract shape this release writes and reads. */
 const CONTRACT_VERSION = 1;
@@ -682,21 +682,23 @@ export function compatible(
  * Whether a column recorded as `recorded` and read now as `now` still holds
  * every value it was built with, by the rule an input's check uses
  * (`nativeChange`): the same type whatever its spelling (case, spacing, a
- * synonym such as `INT4` for `INTEGER`), or a lossless widening of it. A
- * reader that spells a type another way never withdraws the table.
+ * synonym such as `INT4` for `INTEGER`), or a lossless widening of it other
+ * than an integer read as a float. A reader that spells a type another way
+ * never withdraws the table.
  */
 function holdsAsRecorded(
    recorded: string,
    now: string,
    dialect: string | undefined,
 ): boolean {
-   return (
-      spelledType(now, dialect) === spelledType(recorded, dialect) ||
-      losslessWidening(
-         committedNativeType(recorded, dialect),
-         committedNativeType(now, dialect),
-      )
-   );
+   if (spelledType(now, dialect) === spelledType(recorded, dialect)) {
+      return true;
+   }
+   const from = committedNativeType(recorded, dialect);
+   const to = committedNativeType(now, dialect);
+   // An integer read now as a float holds each value, but not a sum past
+   // 2^53: a served aggregate could differ from live's, so it is retyped.
+   return losslessWidening(from, to) && !integerReadAsFloat(from, to);
 }
 
 /**

@@ -237,7 +237,7 @@ function wording(
          return {
             message:
                "A binding record sent with the version was passed over: the version has no input contract.",
-            why: "The version was placed or bound with a binding record but no contract (its host named no contractLocation), so the record names handles the version does not hold, and nothing it says was applied. The version compiles against its tables as they are, unchecked. Run the capture load and send contractLocation beside the record.",
+            why: "The version was placed or bound with a binding record but no contract this release can read: its host named no contractLocation, or the contract there is in a later format than this release reads. The record names handles the version does not hold, so nothing it says was applied. The version compiles against its tables as they are, unchecked. Send, beside the record, a contractLocation holding a contract this release reads (run the capture load for one when none was named).",
          };
       case "load-model-refused":
          return {

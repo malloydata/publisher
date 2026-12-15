@@ -133,6 +133,7 @@ const FACADE_SURFACE = [
    "verdictWarnings",
    "verdicts",
    "warnings",
+   "widenedTables",
    "whenBuildPlanCurrent",
    "wireServingResolvers",
    "withIndexUpstreams",
