@@ -1065,7 +1065,9 @@ function loadVerdictProblems(
          versionScoped:
             ctx.pkg.getPackageMetadata().scope === "version" &&
             ctx.pkg.getVersionId() !== undefined,
-         materialization: ctx.pkg.getPackageMetadata().materialization,
+         // The manifest the worker read and planned with, which a package
+         // compile may hold edited since the served package loaded.
+         materialization: outcome.packageMetadata.materialization ?? null,
       },
    );
    return [

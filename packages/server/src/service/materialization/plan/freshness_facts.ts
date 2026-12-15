@@ -77,8 +77,14 @@ export function freshnessFactsOf(
       const declared = declaredOf(table);
       if (declared) facts.declared[id] = declared;
       const base = table.rollup?.baseSourceID;
-      if (base !== undefined && tables[base] !== undefined) {
-         facts.follows[id] = base;
+      // Its base's own table, or the stored table an extension base is
+      // served through.
+      const owner =
+         base === undefined || tables[base] !== undefined
+            ? base
+            : servedThrough[base]?.owner;
+      if (owner !== undefined && tables[owner] !== undefined) {
+         facts.follows[id] = owner;
       }
    }
    for (const build of builds) {
@@ -89,7 +95,7 @@ export function freshnessFactsOf(
          const links: FreshnessLink[] = [];
          for (const upstream of new Set(upstreams)) {
             if (upstream === id || tables[upstream] === undefined) continue;
-            const link = linkOf(table, upstream, chain);
+            const link = linkOf(table, upstream, chain, facts.follows[id]);
             if (link) links.push(link);
          }
          if (links.length > 0) {
@@ -134,9 +140,13 @@ function linkOf(
    table: TablePlan,
    upstream: string,
    chain: ReadonlyMap<string, boolean> | undefined,
+   /** The stored table a rollup follows, when it follows one. */
+   followed: string | undefined,
 ): FreshnessLink | undefined {
    if (table.kind === "rollup") {
-      if (upstream === table.rollup.baseSourceID) return undefined;
+      if (upstream === table.rollup.baseSourceID || upstream === followed) {
+         return undefined;
+      }
       return { upstream, certain: false };
    }
    if (table.kind === "view") return { upstream, certain: false };

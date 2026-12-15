@@ -237,6 +237,14 @@ export function indexFreshnessFactsOf(
    const list = [...models];
    const modelPaths = list.map(([modelPath]) => modelPath);
    const entries = Object.values(plan?.sources ?? {});
+   // Where a declaration may be: a model, or a file the planner recorded a
+   // planned source or an extension in (one under a dot directory, which no
+   // model list holds, is reached by import).
+   const declaringPaths = [
+      ...modelPaths,
+      ...entries.map((e) => e.modelPath),
+      ...(facts?.extensions ?? []).map((x) => x.model),
+   ];
    const out: IndexFreshnessFact[] = [];
    const seen = new Set<string>();
    for (const [modelPath, model] of list) {
@@ -250,7 +258,7 @@ export function indexFreshnessFactsOf(
          const declaration = annotation.declarationOf(local);
          const name = declaration?.name ?? local;
          const declared =
-            declaringPath(declaration?.url, modelPaths) ?? modelPath;
+            declaringPath(declaration?.url, declaringPaths) ?? modelPath;
          for (const field of fields) {
             if (field.name.includes(".")) continue;
             const key = `${declared}\u0000${name}\u0000${field.name}`;

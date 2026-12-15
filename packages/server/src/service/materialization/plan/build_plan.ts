@@ -199,6 +199,10 @@ import {
    resolveManagedConnections,
 } from "../../connection_type";
 import { sourceReads } from "../../governance/ir/source_reads";
+import {
+   declaredNotes,
+   type NotedSourceDef,
+} from "../../governance/ir/declared_notes";
 import { collectAccessReads } from "./access_closure";
 import {
    admitGivenPositions,
@@ -1794,13 +1798,18 @@ function recordServedThroughFreshness(
       // (`foldFollowingExtensionKeys`) and reported by the freshness
       // checks (`freshness-key-on-follower`). An
       // extension's annotations carry its base's notes too, which are the
-      // base's declaration, not its own.
+      // base's declaration, not its own; and an extension that declares
+      // nothing holds the very notes of the source it extends, which may
+      // be another extension's keys (`declaredNotes`).
       const ownerDef = SourceMap.of(authorDef).node(owner)?.def as
          | { annotations?: unknown }
          | undefined;
       const inherited = new Set(ownNotes(ownerDef?.annotations).map(noteKey));
+      const declared = new Set<unknown>(
+         declaredNotes(def as NotedSourceDef, contents),
+      );
       const mine = ownNotes(def.annotations).filter(
-         (note) => !inherited.has(noteKey(note)),
+         (note) => declared.has(note) && !inherited.has(noteKey(note)),
       );
       const own = tagFreshnessLayer(
          (mine.length > 0 ? readNotesIfAny(mine, "@") : undefined) as
@@ -1987,9 +1996,10 @@ function foldFollowingExtensionKeys(
 function followStoredBases(
    wireSources: Record<string, WirePersistSourcePlan>,
    tables: Readonly<Record<string, TablePlan>>,
+   servedThrough: Readonly<Record<string, ServedThroughFreshness>>,
 ): void {
    for (const [id, entry] of Object.entries(wireSources)) {
-      const base = storedBaseOf(tables[id], wireSources);
+      const base = storedBaseOf(tables[id], wireSources, servedThrough);
       if (!base) continue;
       const own = tables[id].rollup?.freshness ?? {};
       const window = own.window ?? base.freshness?.window ?? undefined;
@@ -2025,13 +2035,20 @@ function baseDeclarationOf(table: TablePlan | undefined): DeclaredFreshness {
    }
 }
 
-/** The planned entry of a rollup's stored base, or undefined. */
+/**
+ * The planned entry of a rollup's stored base, or undefined: its base's own
+ * entry, or, for a base with no table of its own served through a stored
+ * base's (an extension, `servedThrough`), that table's entry.
+ */
 function storedBaseOf(
    table: TablePlan | undefined,
    wireSources: Readonly<Record<string, WirePersistSourcePlan>>,
+   servedThrough: Readonly<Record<string, ServedThroughFreshness>>,
 ): WirePersistSourcePlan | undefined {
    const baseID = table?.rollup?.baseSourceID;
-   return baseID === undefined ? undefined : wireSources[baseID];
+   if (baseID === undefined) return undefined;
+   const owner = wireSources[baseID] ? baseID : servedThrough[baseID]?.owner;
+   return owner === undefined ? undefined : wireSources[owner];
 }
 
 /**
@@ -2591,7 +2608,11 @@ export function deriveBuildPlan(
       wireSources,
       refusedSources,
    );
-   followStoredBases(wireSources, compiled.tables);
+   followStoredBases(
+      wireSources,
+      compiled.tables,
+      compiled.servedThroughFreshness ?? {},
+   );
    markNeverLive(wireSources, refusedSources);
 
    return {

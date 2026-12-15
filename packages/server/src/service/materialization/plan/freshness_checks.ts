@@ -402,8 +402,8 @@ function sharedTableMismatch(ctx: CheckContext): FreshnessCheckFinding[] {
 function maxBelowWindow(ctx: CheckContext): FreshnessCheckFinding[] {
    const { sources, facts } = ctx;
    const out: FreshnessCheckFinding[] = [];
-   // 5. `freshness.max` shorter than the resolved window, where the window
-   // is not the declaration's own (that pair is the route's own
+   // 5. `freshness.max` shorter than the resolved window, where the two
+   // are not one declaration's own pair (that pair is the route's own
    // `*-invalid` finding, which already fails the load).
    for (const [id, entry] of Object.entries(sources)) {
       const max = entry.freshnessMaxSeconds;
@@ -411,21 +411,42 @@ function maxBelowWindow(ctx: CheckContext): FreshnessCheckFinding[] {
       if (max === undefined || window === undefined) continue;
       if (entry.extract) continue;
       const own = facts.declared[id];
-      if (own?.window !== undefined) continue;
+      if (own?.window !== undefined && own.max !== undefined) continue;
       const seconds = freshnessWindowSeconds(window);
       if (seconds === undefined || max >= seconds) continue;
+      const subject = {
+         subject: entry.name,
+         ...(entry.modelPath ? { model: entry.modelPath } : {}),
+      };
+      if (own?.window !== undefined) {
+         // Its own window, and the bound of the stored table it follows: a
+         // pair no one declaration wrote. Any other table's own window was
+         // checked against its own max, or it has none of its own.
+         if (!facts.follows[id]) continue;
+         out.push({
+            code: FRESHNESS_MAX_BELOW_WINDOW_CODE,
+            message:
+               `${nameOf(id, entry)} declares freshness.window="${window}", ` +
+               `longer than the freshness.max (${durationText(max)}) it takes ` +
+               `from the stored table it follows: the table would expire ` +
+               `before it is ever stale. Remove its window, or raise that ` +
+               `table's freshness.max to at least ${window}.`,
+            ...subject,
+            enforceable: true,
+         });
+         continue;
+      }
       const from = facts.follows[id]
          ? "the window of the stored table it follows"
          : `the package default window in ${PACKAGE_FILE}`;
       out.push({
          code: FRESHNESS_MAX_BELOW_WINDOW_CODE,
          message:
-            `${nameOf(id, entry)} declares freshness.max="${own?.max ?? `${max}s`}", ` +
+            `${nameOf(id, entry)} declares freshness.max="${own?.max ?? durationText(max)}", ` +
             `shorter than ${from} (freshness.window="${window}") it takes: the ` +
             `table would expire before it is ever stale. Raise its ` +
             `freshness.max to at least ${window}.`,
-         subject: entry.name,
-         ...(entry.modelPath ? { model: entry.modelPath } : {}),
+         ...subject,
          enforceable: true,
       });
    }
@@ -455,7 +476,7 @@ function maxBelowScheduleGap(ctx: CheckContext): FreshnessCheckFinding[] {
                code: FRESHNESS_MAX_BELOW_SCHEDULE_GAP_CODE,
                message:
                   `${nameOf(id, entry)} declares freshness.max=` +
-                  `"${facts.declared[id]?.max ?? `${entry.freshnessMaxSeconds}s`}", ` +
+                  `"${facts.declared[id]?.max ?? durationText(entry.freshnessMaxSeconds!)}", ` +
                   `shorter than a gap of ${durationText(gap)} between firings ` +
                   `of materialization.schedule "${schedule}": ` +
                   `the table would expire between scheduled rebuilds. Raise ` +

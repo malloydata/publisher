@@ -25,6 +25,8 @@ let rootDir: string;
 let envPath: string;
 let restore: () => void;
 let seq = 0;
+/** The last {@link load}'s environment and package name. */
+let loaded: { env: Environment; name: string } | undefined;
 
 beforeEach(async () => {
    rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "freshness-v1-"));
@@ -39,13 +41,13 @@ afterEach(async () => {
 });
 
 async function load(
-   model: string,
+   model: string | Record<string, string>,
    materialization?: Record<string, unknown>,
 ): Promise<Package> {
    const name = `pkg${seq++}`;
    writePackageFiles(
       path.join(envPath, name),
-      { "model.malloy": model },
+      typeof model === "string" ? { "model.malloy": model } : model,
       {
          manifest: {
             name,
@@ -56,6 +58,7 @@ async function load(
    );
    const env = await Environment.create("e", envPath, []);
    await env.addPackage(name);
+   loaded = { env, name };
    return env.getPackage(parsePackageName(name), false);
 }
 
@@ -230,6 +233,36 @@ source: persisted is ${ROWS} -> { select: * } extend {
       expect(w?.message).toContain('its base "persisted" has a stored table');
    });
 
+   it("a rollup declared on an extension of a stored source follows that source's table", async () => {
+      // `e` has no table of its own: it is served through p's, which the
+      // rollup is built from and follows, never the package default.
+      const pkg = await load(
+         `${HEAD}
+#(materialize) freshness.window="1h"
+source: p is ${ROWS} -> { select: * }
+source: e is p extend {
+  #(rollup) grain=["category"]
+  measure: total is amount.sum()
+}
+`,
+         { freshness: { window: "24h" } },
+      );
+      expect(rollupOf(pkg, "e")?.freshness).toEqual({ window: "1h" });
+      expect(warnings(pkg, READER_FRESHER)).toEqual([]);
+      // A key it writes is a follower's key, and p's table is the one it
+      // follows, never an input it is fresher than.
+      const keyed = await load(`${HEAD}
+#(materialize) freshness.window="1h"
+source: p is ${ROWS} -> { select: * }
+source: e is p extend {
+  #(rollup) grain=["category"] freshness.window="30m"
+  measure: total is amount.sum()
+}
+`);
+      expect(warnings(keyed, KEY_ON_FOLLOWER)).toHaveLength(1);
+      expect(warnings(keyed, READER_FRESHER)).toEqual([]);
+   });
+
    it("a rollup over a live source takes its own keys, else the package default", async () => {
       const own = await load(
          `${HEAD}
@@ -369,15 +402,28 @@ source: reader is base extend { dimension: big is amount > 0 }
       }
    });
 
-   it("does not fire on a #(materialize) query over a stored source, whose build reads the warehouse, not the table", async () => {
-      // The plan records no edge: the reader's build SQL does not read the
-      // base's table, so the reader is not as old as it.
+   it("does not fire on a #(materialize) query over a stored source, which the plan records no edge to the base's table for", async () => {
       const pkg = await load(`${HEAD}
 #(materialize) freshness.window="24h"
 source: base is ${ROWS} -> { select: * }
 #(materialize) freshness.window="1h"
 source: reader is base -> { group_by: category; aggregate: total is amount.sum() }
 `);
+      // The reader is planned, not refused, and its build records no edge
+      // to base: the checks read links off the plan's edges, so none fires.
+      const plan = pkg.getBuildPlan();
+      const reader = Object.entries(plan?.sources ?? {}).find(
+         ([, s]) => s.name === "reader",
+      );
+      expect(reader).toBeDefined();
+      expect(
+         Object.values(plan?.refusedSources ?? {}).map((s) => s.name),
+      ).not.toContain("reader");
+      const node = plan?.graphs
+         ?.flatMap((g) => g.nodes.flat())
+         .find((n) => n.sourceID === reader![0]);
+      expect(node).toBeDefined();
+      expect(node?.dependsOn ?? []).toEqual([]);
       expect(warnings(pkg, READER_FRESHER)).toEqual([]);
    });
 
@@ -411,9 +457,11 @@ source: base is ${ROWS} -> { select: * } extend {
   measure: other_total is dim.amount.sum()
 }
 `);
-      // The plan's edge for the rollup is its base alone, which it follows;
-      // a join edge, were the plan to record one, would be structural
-      // (freshness_checks.spec.ts).
+      // The rollup is planned, over its stored base. The plan's edge for it
+      // is that base alone, which it follows; a join edge, were the plan to
+      // record one, would be an uncertain link (`certain: false`,
+      // freshness_checks.spec.ts).
+      expect(rollupOf(pkg, "base")?.freshness).toEqual({ window: "1h" });
       expect(findings(pkg, READER_FRESHER)).toEqual([]);
    });
 
@@ -454,6 +502,43 @@ source: plain is ${ROWS} extend {
 }
 `);
       expect(warnings(live, KEY_ON_FOLLOWER)).toEqual([]);
+   });
+
+   it("warns the extension that writes a key, not one that extends it and writes none", async () => {
+      const pkg = await load(`${HEAD}
+#@ persist
+source: p is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+#@ freshness.window="1h"
+source: e is p extend { dimension: z is 1 }
+source: r is e extend { dimension: y is 2 }
+`);
+      expect(warnings(pkg, KEY_ON_FOLLOWER).map((w) => w.subject)).toEqual([
+         "e",
+      ]);
+   });
+
+   it("warns an index on an extension a model imports from a dot directory", async () => {
+      // No model list holds `.shared/b.malloy`; the planner records `e`
+      // there, as the file that declares it.
+      const pkg = await load({
+         "base.malloy": `${HEAD}
+#(materialize) freshness.window="6h"
+source: p is ${ROWS} -> { select: * }
+`,
+         ".shared/b.malloy": `${HEAD}
+import "../base.malloy"
+source: e is p extend {
+  #(index) freshness.window="1h"
+  dimension: cat is category
+}
+`,
+         "m.malloy": `${HEAD}
+import ".shared/b.malloy"
+source: m is e extend { dimension: q is 1 }
+`,
+      });
+      const [w] = warnings(pkg, KEY_ON_FOLLOWER);
+      expect(w?.message).toContain('#(index) on "e.cat"');
    });
 
    it("does not warn an extension that writes no key", async () => {
@@ -497,6 +582,24 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       );
       const [w] = warnings(pkg, MAX_BELOW_WINDOW);
       expect(w?.message).toContain("package default window");
+   });
+
+   it("warns a rollup's own window over the max of the stored table it follows", async () => {
+      // 6h/9h on the base; the rollup writes 12h and no max, so it is held
+      // to a 12h window and the base's 9h bound: a pair no one declaration
+      // wrote, so no route's own check saw it.
+      const pkg = await load(`${HEAD}
+#(materialize) freshness.window="6h" freshness.max="9h"
+source: persisted is ${ROWS} -> { select: * } extend {
+  #(rollup) grain=["category"] freshness.window="12h"
+  measure: total is amount.sum()
+}
+`);
+      const [w] = warnings(pkg, MAX_BELOW_WINDOW);
+      expect(w?.message).toContain('freshness.window="12h"');
+      expect(w?.message).toContain("(9h)");
+      // Its key on a follower is still its own warning.
+      expect(warnings(pkg, KEY_ON_FOLLOWER)).toHaveLength(1);
    });
 
    it("does not warn a max at or above the default", async () => {
@@ -595,6 +698,40 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
          schedule: "0 0 * * 0",
       });
       expect(warnings(pkg, MAX_BELOW_GAP)).toEqual([]);
+   });
+});
+
+describe("a package-scope compile checks the manifest it plans with", () => {
+   it("reads publisher.json as edited since the load, not the served package's", async () => {
+      const pkg = await load(
+         `${HEAD}
+#(materialize) freshness.max="2h"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`,
+         { scope: "version", schedule: "0 0 * * *" },
+      );
+      // Served daily: a 24h gap over a 2h max.
+      expect(warnings(pkg, MAX_BELOW_GAP)).toHaveLength(1);
+      const { env, name } = loaded!;
+      const gapFindings = async () =>
+         (
+            await env.compileSource(
+               name,
+               "model.malloy",
+               undefined,
+               false,
+               undefined,
+               "package",
+            )
+         ).problems.filter((p) => p.code === MAX_BELOW_GAP);
+      // The compile runs the check: daily in the file too.
+      expect(await gapFindings()).toHaveLength(1);
+      const manifest = path.join(envPath, name, "publisher.json");
+      const json = JSON.parse(await fs.readFile(manifest, "utf8"));
+      json.materialization.schedule = "0 * * * *";
+      await fs.writeFile(manifest, JSON.stringify(json));
+      // Hourly in the file: no gap over 2h, so the compile says nothing.
+      expect(await gapFindings()).toEqual([]);
    });
 });
 

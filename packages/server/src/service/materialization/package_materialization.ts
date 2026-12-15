@@ -1515,11 +1515,19 @@ export class PackageMaterialization {
     * The findings behind {@link freshnessCheckWarnings}, each with whether
     * it fails the load once the checks are enforced (a structural chain
     * link never does). None while the plan is failed: a package whose plan
-    * fails is not checked.
+    * fails is not checked. Over the stored entries and the planned
+    * extracts: the plan the memo holds changes when either does.
     */
    freshnessCheckFindings(): FreshnessCheckFinding[] {
       if (this.plan.failed) return [];
-      const plan = this.plan.buildPlan;
+      const stored = this.plan.buildPlan;
+      // The checks read the extracts' entries too (check 9 holds an
+      // extract's freshness.max to the schedule as a stored table's), once
+      // they are planned; until then the stored entries alone.
+      const plan =
+         this.plannedExtracts().length > 0
+            ? this.plan.servedBuildPlan(stored ?? EMPTY_SERVED_PLAN)
+            : stored;
       const facts = this.plan.freshnessFacts;
       const models = this.owner.models();
       const materialization = this.owner.metadata().materialization;
@@ -1539,7 +1547,7 @@ export class PackageMaterialization {
       const findings = freshnessGateFindings(
          { plan, freshnessFacts: facts },
          materialization,
-         indexFreshnessFactsOf(models, plan, facts),
+         indexFreshnessFactsOf(models, stored, facts),
          warnings.scheduleGapSeconds,
       );
       this.freshnessFindingsMemo = { plan, facts, models, config, findings };

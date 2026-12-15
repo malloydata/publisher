@@ -1363,9 +1363,12 @@ answer, so past its bound its readers are refused.
   (the start of the run that built it), not from when the build finished. Age equal to the window is
   still fresh.
 - **`freshness.max`** is the table's bound: past it the table loses its binding. The declaration
-  owns it, for every kind, read from the table's own declaration only (never from the package).
-  With no `freshness.max`, the bound is twice the declared window. No manifest entry changes it.
-  One shorter than the window fails the load.
+  owns it, for every kind, read from the table's own declaration only (never from the package),
+  except that a rollup over a stored base that writes no `freshness.max` takes that base table's
+  bound. Otherwise, with no `freshness.max`, the bound is twice the window. No manifest entry
+  changes it. One shorter than a window the same declaration writes fails the load; one shorter
+  than a window the table takes from the package default or a stored base, or a rollup's own window
+  longer than the bound it takes from its base, warns `freshness-max-below-window`.
 - **Within the bound** the table serves, whatever its fallback: past its window it is marked
   `stale: true` on the path report's `servedBy` and in the access record. A table with no window
   and no `freshness.max` never expires.
@@ -1461,7 +1464,9 @@ builds by.
 
 **One grammar, checked at load.** On every mechanism (`#(materialize)` on a source, a view or a
 named query, `#(rollup)`, and the v1 source annotations), a window that is not a whole
-number and a unit, a `freshness.max` that is not one or is shorter than the window, or a fallback
+number and a unit, a `freshness.max` that is not one or is shorter than the window the same
+declaration writes (one shorter than a window taken from the package default or a stored base
+warns `freshness-max-below-window` instead), or a fallback
 other than `live` or `refuse` (the retired `fail` included; the retired `stale_ok` loads with its
 warning), fails the load with the
 route's `-invalid` code (`materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`, `persist-invalid`), and a key

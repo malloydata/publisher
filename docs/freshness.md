@@ -29,11 +29,13 @@ has none. Every annotation that carries a freshness or a schedule today:
 
 - **`freshness.window`** is how old the table's data may get: a whole number and one unit, `s`, `m`,
   `h`, `d` or `w`. Age counts from the table's `dataAsOf`, the start of the run that built it.
-- **`freshness.max`** is the bound. With none, the bound is twice the window. It is read from the
-  table's own declaration only, never from the model file or `publisher.json`. One shorter than the
-  window the same declaration gives fails the load. From 0.26.0, one shorter than a window the
-  table takes from the package default, or from the stored table it follows, warns
-  `freshness-max-below-window`.
+- **`freshness.max`** is the bound. With none, the bound is twice the window, except that a rollup
+  over a stored base that writes no `freshness.max` takes that base table's bound. It is read from
+  the table's own declaration only (or, for that rollup, its base's), never from the model file or
+  `publisher.json`. One shorter than the window the same declaration gives fails the load. From
+  0.26.0, one shorter than a window the table takes from the package default, or from the stored
+  table it follows, warns `freshness-max-below-window`, as does a rollup's own window longer than
+  the bound it takes from its base.
 - **`freshness.fallback`** is what the source answers once no stored table can serve it: `live`
   (the default) or `refuse`. `stale_ok` is retired: it is read as `refuse`, with the load warning
   `freshness-stale-ok-retired`. `fail` is retired and fails the load.
