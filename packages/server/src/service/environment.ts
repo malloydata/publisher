@@ -3706,8 +3706,6 @@ export class Environment {
             packageName: string,
             tx: TransactionQueries,
          ): Promise<void>;
-         /** Delete what is derived from the package before a removal that takes its row, where it cannot go with it (VersionHost.purgeBeforePackageRemoval). */
-         purgeBeforePackageRemoval?(packageName: string): Promise<void>;
          /** Where a standalone server keeps its versions' input contracts. */
          contracts?: VersionContractStore;
       },
@@ -3801,9 +3799,6 @@ export class Environment {
             purgeWithPackageRow: hooks.purgeWithPackageRow
                ? (packageName, tx) =>
                     hooks.purgeWithPackageRow!(packageName, tx)
-               : undefined,
-            purgeBeforePackageRemoval: hooks.purgeBeforePackageRemoval
-               ? (packageName) => hooks.purgeBeforePackageRemoval!(packageName)
                : undefined,
             loadedContractLocationOf: (loaded) =>
                loaded.getLoadedContractLocation(),

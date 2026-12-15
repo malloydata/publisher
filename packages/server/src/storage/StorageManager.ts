@@ -36,12 +36,6 @@ export interface StorageConfig {
    postgresUrl?: string;
    /** How often the Postgres catalog is pinged (5s); a spec's own pace. */
    catalogPingMs?: number;
-   /**
-    * What to do when this process lost the Postgres store's lock and another
-    * process holds it now. Default: SIGTERM to this process, so it shuts down
-    * as on any stop and the other process keeps the store.
-    */
-   onStoreTakenOver?: () => void;
 }
 
 /**
@@ -274,7 +268,9 @@ export class StorageManager {
    /** Whether the catalog answers: always, for the DuckDB file; for Postgres, its last query or ping. */
    catalogReachable(): boolean {
       const remote = this.catalog ?? this.opening;
-      return remote instanceof PostgresCatalogDriver ? remote.available : true;
+      return remote instanceof PostgresCatalogDriver
+         ? remote.reachability.reachable
+         : true;
    }
    private repository: ResourceRepository | null = null;
    private stopLeaseSweep: (() => void) | null = null;
@@ -321,7 +317,7 @@ export class StorageManager {
       if (this.config.postgresUrl) {
          remote = new PostgresCatalogDriver(this.config.postgresUrl);
          const opened = remote;
-         recordStoreBackend("postgres", () => opened.available);
+         recordStoreBackend("postgres", () => opened.reachability.reachable);
          try {
             await this.initializeRemoteCatalog(opened, reinit);
          } catch (error) {
@@ -331,10 +327,6 @@ export class StorageManager {
             await opened.close().catch(() => undefined);
             throw error;
          }
-         opened.onStoreTakenOver(
-            this.config.onStoreTakenOver ??
-               (() => process.kill(process.pid, "SIGTERM")),
-         );
       }
 
       const connection = new DuckDBConnection(this.config.duckdb?.path);

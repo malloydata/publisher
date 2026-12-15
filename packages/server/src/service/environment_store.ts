@@ -1847,20 +1847,6 @@ export class EnvironmentStore
                     throw error;
                  }
               },
-         // On a Postgres catalog, retrieval's rows go before a removal that
-         // takes the package's row, as an explicit package delete does.
-         purgeBeforePackageRemoval: this.storageManager.catalogIsEmbedded()
-            ? undefined
-            : async (packageName) => {
-                 const hook = this.hooks.packageDeleted;
-                 await this.purgeAlone(
-                    "package",
-                    { environmentName, packageName },
-                    hook
-                       ? (tx) => hook(environmentName, packageName, tx)
-                       : null,
-                 );
-              },
          packageRemoved: (packageName, purgeAttempted) => {
             // Only when the purge did not ride the row's transaction (it was
             // never attempted), not after one that failed and was counted.

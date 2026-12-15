@@ -115,21 +115,10 @@ export interface MigrateResult {
  * row whichever copy wrote it. `checksumOf` and
  * `previousOf` are for specs that run migrations of their own.
  */
-/** The ledger's columns, unchanged since it shipped (#2216). */
-const LEDGER_COLUMNS = [
-   "version",
-   "name",
-   "checksum",
-   "compatible_with_prior",
-   "applied_at",
-];
-
 /**
  * Whether the store holds a table named like the ledger that is not
- * Publisher's: in a Postgres schema shared with another application, Rails,
- * golang-migrate or another tool may keep one under the same name. Publisher's
- * has every one of its columns, so a table missing any is another's, even one
- * with a `version` and a `checksum`; a reset never drops it.
+ * Publisher's: in a Postgres schema shared with another application, Rails
+ * or golang-migrate keep one under the same name. Publisher's has a checksum.
  */
 export async function isForeignLedger(
    db: Pick<CatalogDriver, "all">,
@@ -140,9 +129,9 @@ export async function isForeignLedger(
          AND table_schema = current_schema() AND table_name = ?`,
       [LEDGER_TABLE],
    );
-   const names = new Set(columns.map((column) => column.column_name));
    return (
-      columns.length > 0 && !LEDGER_COLUMNS.every((column) => names.has(column))
+      columns.length > 0 &&
+      !columns.some((column) => column.column_name === "checksum")
    );
 }
 
@@ -250,9 +239,7 @@ export async function migrate(
                await tx.run(statement);
             }
          };
-         if (migration.embeddedOnly && db.dialect === "postgres") {
-            // Recorded, not run: see Migration.embeddedOnly.
-         } else if (migration.run) {
+         if (migration.run) {
             await migration.run(tx, applyStatements);
          } else {
             await applyStatements();
@@ -330,7 +317,6 @@ export async function declaredShape(
       db ? freshCatalogShape(db, create) : shapeOfFreshStore(create);
    return fresh(async (scratch) => {
       for (const migration of migrations) {
-         if (migration.embeddedOnly && scratch.dialect === "postgres") continue;
          await scratch.transaction(async (tx) => {
             const applyStatements = async () => {
                for (const statement of migration.statements) {

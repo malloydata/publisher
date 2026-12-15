@@ -11,8 +11,5 @@ export const dropWorkloadLog: Migration = {
    id: 18,
    name: "drop_workload_log",
    compatibleWithPrior: true,
-   // Recorded, not run, on Postgres: no release wrote a workload log there,
-   // so a workload_log in its schema is another application's.
-   embeddedOnly: true,
    statements: ["DROP TABLE IF EXISTS workload_log"],
 };

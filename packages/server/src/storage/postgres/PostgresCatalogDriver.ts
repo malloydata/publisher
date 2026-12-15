@@ -82,17 +82,6 @@ export interface PostgresCatalogOptions {
  * a single writer whose reads and writes never interleave, and one process per
  * catalog is still the rule (docs/publisher-v1.md, open question 4).
  */
-/** A statement refused because this process no longer holds the store's lock. */
-export class StoreLockLostError extends Error {
-   readonly code = "PUBLISHER_STORE_LOCK_LOST";
-   constructor() {
-      super(
-         "PUBLISHER_STORE_LOCK_LOST: this process lost the Postgres store's lock and another process holds it; the store's statements are refused",
-      );
-      this.name = "StoreLockLostError";
-   }
-}
-
 export class PostgresCatalogDriver implements CatalogDriver {
    readonly dialect = "postgres";
    private readonly pool: Pool;
@@ -100,15 +89,6 @@ export class PostgresCatalogDriver implements CatalogDriver {
    private readonly sessionConfig: ClientConfig;
    /** The session holding the store's lock, once taken. */
    private storeLock: Client | null = null;
-   /**
-    * The lock was held and its session dropped: until it is taken again, no
-    * statement runs, since another process may now hold the store.
-    */
-   private storeLockLost = false;
-   /** Called once when another process holds the lock this one lost. */
-   private takenOver: (() => void) | null = null;
-   /** The one attempt in flight to take a lost lock back. */
-   private regaining: Promise<boolean> | null = null;
    private readonly mutex = new Mutex();
    /** Whether the server answers, from each query's outcome and the pings. */
    readonly reachability = new CatalogReachability();
@@ -150,16 +130,15 @@ export class PostgresCatalogDriver implements CatalogDriver {
    }
 
    async all<T>(query: string, params?: unknown[]): Promise<T[]> {
-      return this.mutex.runExclusive(async () => {
-         await this.ownStore();
-         return this.observed(async () => {
+      return this.mutex.runExclusive(() =>
+         this.observed(async () => {
             const result = await this.pool.query(
                numberedParams(query),
                (params ?? []).map(param),
             );
             return result.rows as T[];
-         });
-      });
+         }),
+      );
    }
 
    /** Run `fn`, recording whether the server answered. */
@@ -185,20 +164,15 @@ export class PostgresCatalogDriver implements CatalogDriver {
       const timer = setInterval(() => {
          if (pinging) return;
          pinging = true;
-         // A lost lock is taken back here too, so an idle server finds out
-         // whether another process now holds the store.
-         this.ownStore()
-            .then(() =>
-               this.observed(() =>
-                  // Bounded by the interval, so a ping the server never answers
-                  // reports the outage by the next tick.
-                  this.pool.query({
-                     text: "SELECT 1",
-                     // pg reads it per query (client.js); its types do not list it.
-                     query_timeout: intervalMs,
-                  } as QueryConfig),
-               ),
-            )
+         this.observed(() =>
+            // Bounded by the interval, so a ping the server never answers
+            // reports the outage by the next tick.
+            this.pool.query({
+               text: "SELECT 1",
+               // pg reads it per query (client.js); its types do not list it.
+               query_timeout: intervalMs,
+            } as QueryConfig),
+         )
             .catch(() => undefined)
             .finally(() => {
                pinging = false;
@@ -215,7 +189,6 @@ export class PostgresCatalogDriver implements CatalogDriver {
 
    async transaction<T>(fn: (tx: CatalogQueries) => Promise<T>): Promise<T> {
       return this.mutex.runExclusive(async () => {
-         await this.ownStore();
          const client: PoolClient = await this.observed(() =>
             this.pool.connect(),
          );
@@ -318,23 +291,16 @@ export class PostgresCatalogDriver implements CatalogDriver {
     */
    async holdStoreLock(): Promise<boolean> {
       if (this.storeLock) return true;
-      // Keepalive, so a session the network lost is noticed, not held open.
-      const session = new Client({ ...this.sessionConfig, keepAlive: true });
-      const lost = (error?: Error) => {
+      const session = new Client(this.sessionConfig);
+      session.on("error", (error) => {
          if (this.storeLock !== session) return;
-         // The server dropped the session, and the lock with it: another
-         // process may take the store, so nothing runs until it is taken back.
+         // The server dropped the session, and the lock with it.
          this.storeLock = null;
-         this.storeLockLost = true;
-         const reason = error ?? new Error("the store's lock session ended");
-         this.reachability.failed(reason);
          logger.warn(
-            "Lost the Postgres store's lock: no statement runs until it is taken back",
-            { code: "store_lock_lost", error: reason.message },
+            "Lost the Postgres store's lock: another process could open the store",
+            { code: "store_lock_lost", error: (error as Error).message },
          );
-      };
-      session.on("error", (error) => lost(error));
-      session.on("end", () => lost());
+      });
       // Through observed(), so a server that cannot be reached here is the
       // outage readiness reports, as for any other statement.
       return this.observed(async () => {
@@ -356,54 +322,7 @@ export class PostgresCatalogDriver implements CatalogDriver {
       });
    }
 
-   /**
-    * Called once if the lock this process held is lost and another process
-    * holds it now: the store is that process's, so this one must stop.
-    */
-   /**
-    * Whether the store can serve this process: the server answers, and the
-    * store's lock is not lost (readiness and publisher_store_reachable).
-    */
-   get available(): boolean {
-      return this.reachability.reachable && !this.storeLockLost;
-   }
-
-   onStoreTakenOver(handler: () => void): void {
-      this.takenOver = handler;
-   }
-
-   /**
-    * Before a statement: refuse it while the store's lock is lost, after
-    * trying to take it back. Nothing to do for a driver that never held it.
-    */
-   private async ownStore(): Promise<void> {
-      if (!this.storeLockLost) return;
-      // One attempt at a time: a second session of this process would find
-      // the lock held by the first and read it as another process's.
-      this.regaining ??= this.holdStoreLock().finally(() => {
-         this.regaining = null;
-      });
-      if (await this.regaining) {
-         this.storeLockLost = false;
-         logger.info("Took the Postgres store's lock back", {
-            code: "store_lock_regained",
-         });
-         return;
-      }
-      const handler = this.takenOver;
-      this.takenOver = null;
-      if (handler) {
-         logger.error(
-            "Another Publisher process holds this Postgres store now; this one stops (one process per store)",
-            { code: "store_taken_over" },
-         );
-         handler();
-      }
-      throw new StoreLockLostError();
-   }
-
    async close(): Promise<void> {
-      this.storeLockLost = false;
       const lock = this.storeLock;
       this.storeLock = null;
       // Ending the session releases the lock.

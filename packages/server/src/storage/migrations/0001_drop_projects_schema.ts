@@ -19,7 +19,6 @@ export const dropProjectsSchema: Migration = {
    id: 1,
    name: "drop_projects_schema",
    compatibleWithPrior: true,
-   embeddedOnly: true,
    statements: [
       "DROP TABLE IF EXISTS build_manifests",
       "DROP TABLE IF EXISTS materializations",

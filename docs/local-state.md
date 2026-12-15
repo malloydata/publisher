@@ -166,9 +166,7 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
   `publisher.db` included, a server takes the store's lock (a Postgres advisory lock keyed on the schema, on a session
   held for the server's life). A second server, on another root or the same one, finds it held and waits, not ready,
   logging `store_locked` once, and opens the store when the first stops, so a rolling update's new pod takes over from
-  the old one. If the lock's session drops, the server logs `store_lock_lost`, fails readiness and runs no statement
-  until it takes the lock back (`store_lock_regained`). If another server took the store meanwhile, it logs
-  `store_taken_over` and shuts down, as on a stop, leaving the store to the other.
+  the old one.
 - **Switching `store.backend` switches the state of record.** Package files stay under `publisher_data/` for both
   backends. The store a boot opens is the state of record: its environments, packages and versions are what the
   server serves, and startup removes a version folder that store does not name, so the other backend's version folders
