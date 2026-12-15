@@ -131,8 +131,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    check measured one way is never compared with a check measured the
    other. `serve.py` passes the model's settings to the model server
    whenever they are exported and prints the mode the server ended up
-   in (`reference/setting-up-a-set.md`); the run pins it, and
-   `R measure --search` refuses a server that changed mode. Measure the way your users' server is configured. The number says how much work
+   in (`reference/setting-up-a-set.md`). `R begin` pins the mode,
+   and R refuses a measurement on a server in another mode before it
+   starts, so no answer run is paid for and then not compared. Measure the way your users' server is configured. The number says how much work
    search saved the agent. It is not a count of right answers.
 
 2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),

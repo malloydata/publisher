@@ -3528,6 +3528,47 @@ class SearchFirstTest(Base):
         d = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
         self.assertEqual([(r["rule"], r["rule_version"], r["reason"]) for r in d], [("search_check_keep", "4", "search_rule_held")])
 
+    def test_the_run_pins_the_search_mode_when_it_begins_and_refuses_an_answer_run_in_another(self):
+        # The owner's case: a run began on a server whose model picks, and the server was started again
+        # without the model's settings. An answer run on it would be paid for and then refused at Compare.
+        # R refuses it first, with the fix, and starts nothing.
+        with mock.patch.object(record, "live_search_mode", lambda a: "semantic+model"):
+            self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = self.state()
+        self.assertEqual(st["pinned_search_mode"], "semantic+model")
+        self.assertIn("search mode pinned: semantic+model (ranked by embeddings, fields picked by the server's model)", self.err)
+        self.assertEqual([r["search_mode"] for r in self.rows("opt_workflow__") if r["workflow_run_id"] == st["workflow"]][-1],
+                         "semantic+model")
+        paid = len(self.answer_runs())
+        with mock.patch.object(record, "wait_for_index", lambda a, st: True), \
+             mock.patch.object(record, "live_search_mode", lambda a: "semantic"):
+            msg = self.refused("measure")
+        self.assertIn("the model server now searches as semantic (ranked by embeddings, top hits only), and this run "
+                      "pinned semantic+model (ranked by embeddings, fields picked by the server's model) when it began",
+                      msg)
+        self.assertIn("nothing was started and nothing was paid for", msg)
+        self.assertIn("start the model server as the run began", msg)
+        self.assertEqual(len(self.answer_runs()), paid)
+        # In the run's mode it goes on. A server whose mode cannot be read is not refused: the run's own gate reads it.
+        with mock.patch.object(record, "wait_for_index", lambda a, st: True), \
+             mock.patch.object(record, "live_search_mode", lambda a: "semantic+model"):
+            self.R("measure")
+        self.assertEqual(len(self.answer_runs()), paid + 1)
+
+    def test_a_run_whose_server_did_not_answer_at_begin_pins_the_mode_at_its_first_measurement(self):
+        with mock.patch.object(record, "live_search_mode", lambda a: None):
+            self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.assertIsNone(self.state().get("pinned_search_mode"))
+        with mock.patch.object(record, "wait_for_index", lambda a, st: True), \
+             mock.patch.object(record, "live_search_mode", lambda a: "lexical"):
+            self.R("measure")
+        st = self.state()
+        self.assertEqual(st["pinned_search_mode"], "lexical")
+        self.assertEqual([r["search_mode"] for r in self.rows("opt_workflow__") if r["workflow_run_id"] == st["workflow"]][-1], "lexical")
+        # A resume reads the pin back from the record.
+        self.R("begin", "--resume", st["workflow"], "--rows", str(self.out), "--target", TARGET)
+        self.assertEqual(self.state()["pinned_search_mode"], "lexical")
+
     def test_a_server_that_changed_search_mode_mid_run_is_refused_before_anything_is_sent(self):
         # The base's search check pinned a server with no model picking. The server was started again with
         # the model's settings, so it picks now. The two checks would not be compared (Compare refuses two

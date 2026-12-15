@@ -193,7 +193,7 @@ no package with models but the target, no stored table named in the target's
 models, and, when the set's eval.toml has a [published] section, a baseline
 or confirm run on a model equal to the published version. A quality
 measurement then waits while the server builds the target's retrieval index
-(`wait_for_index`, Pin's one readiness check): a reload starts it again.
+(`search_ready`, Pin's one readiness check): a reload starts it again.
 """
 from __future__ import annotations
 
@@ -483,6 +483,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # is still refused (signoff_guard). Empty on a row written before it
         # was stored: the run is then read as the strictest, a person signs.
         ("signoff_by", "varchar", (*golden_rules.SIGNERS, "")), ("signoff_turned_on_by", "varchar", V),
+        # How the model server searched when the run pinned it (measure_rules.pinned_mode): how it ranks,
+        # with `+model` when its chat model picks the fields. Pinned at R begin when the server answers,
+        # else by the run's first measurement (pin_search_mode). A measurement on a server in another mode
+        # is refused before it starts (search_mode_guard), and a resume reads the pin back.
+        ("search_mode", "varchar", V),
         # The model's files when an improve-latency run began, as a git tree
         # (snapshot_tree): the model the run keeps until a candidate is kept
         # (kept_tree). Empty with no model repository, and on another task.
@@ -2912,12 +2917,19 @@ def begin(a) -> int:
     # Who signs off, as the run begins: an edit is refused once it changes (signoff_guard). It is on the
     # run's workflow row, so a resume reads it back. A setting that cannot be read is the strictest.
     st["signoff"] = signoff_now(a) or dict(STRICTEST_SIGNOFF)
+    # How the model server searches, as a quality run begins: every measurement of the run is in this mode.
+    mode = live_search_mode(a) if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS else None
+    if mode:
+        st["pinned_search_mode"] = mode
+        print(f"# search mode pinned: {measure_rules.mode_words(mode)}. A measurement on a server in another "
+              f"mode is refused before it starts.", file=sys.stderr)
     row = {"workflow_run_id": wf, "target": a.target, "origin": a.origin,
            "started_at": now(), "base_version": a.base_version,
            "request": a.request, "agents_version": a.agents_version,
            "harness_commit": harness.removesuffix("-dirty") or None,
            "harness_dirty": harness.endswith("-dirty") if harness else None, "caveat": a.caveat or None,
            "signoff_by": st["signoff"]["by"], "signoff_turned_on_by": st["signoff"].get("turnedOnBy") or None,
+           "search_mode": mode or None,
            "start_tree": st.get("start_tree") or None,
            "budget_usd": getattr(a, "budget_usd", None), "conductor": getattr(a, "conductor", None) or None}
     if getattr(a, "budget_usd", None) is not None:
@@ -5492,8 +5504,61 @@ def index_state(base: str, env: str, target: str) -> dict | None:
     return got if isinstance(got, dict) else None
 
 
-def wait_for_index(a, st: State) -> None:
-    """Wait while the model server builds the target's retrieval index. A
+def live_search_mode(a) -> str | None:
+    """How the model server the set's eval.toml names searches now (pin.search_mode), or None: no
+    eval.toml, the server is not there, or it ranked nothing yet."""
+    from boxes import pin
+    try:
+        import config
+        if not config.load(a.set_dir).path:
+            return None
+        return pin.search_mode(pin.server_of(a.set_dir))
+    except (Exception, SystemExit):  # noqa: BLE001 -- not readable here: the measurement's own gate reads it
+        return None
+
+
+def pin_search_mode(a, st: State, mode: str) -> None:
+    """The run's search mode, pinned by its first measurement when R begin could not read it: in the state
+    and on the run's workflow row, so a resume reads it back."""
+    st["pinned_search_mode"] = mode
+    row = {**(st.get("workflow_row") or {"workflow_run_id": st.wf, "target": st.get("target")}), "search_mode": mode}
+    write(a.out, "workflow", f"{st.wf}_mode", [row])
+    st["workflow_row"] = row
+    st.save()
+    print(f"# search mode pinned: {measure_rules.mode_words(mode)}. A measurement on a server in another mode "
+          f"is refused before it starts.", file=sys.stderr)
+
+
+def search_mode_guard(a, st: State) -> None:
+    """Before a measurement is started or paid for: the model server searches as the run pinned. A
+    measurement in another mode is never compared with the run's (Compare refuses two search modes), so an
+    answer run in one would be paid for and then refused. A mode that cannot be read here is not refused:
+    the measurement's own gate reads it."""
+    live = live_search_mode(a)
+    if not live:
+        return
+    pinned = st.get("pinned_search_mode")
+    if not pinned:
+        pin_search_mode(a, st, live)
+        return
+    if live != pinned:
+        raise Refused(f"the model server now searches as {measure_rules.mode_words(live)}, and this run pinned "
+                      f"{measure_rules.mode_words(pinned)} when it began. A measurement in another mode is never "
+                      f"compared with the run's, so nothing was started and nothing was paid for.",
+                      "start the model server as the run began (the same embedding key and the same model "
+                      "settings, PUBLISHER_RETRIEVAL_LLM_*), then run this again. To measure in the new mode, "
+                      "begin a new run")
+
+
+def search_ready(a, st: State) -> None:
+    """Before every measurement of the served model: its index is built (wait_for_index), and it searches as
+    the run pinned (search_mode_guard)."""
+    if wait_for_index(a, st):
+        search_mode_guard(a, st)
+
+
+def wait_for_index(a, st: State) -> bool:
+    """Whether the set's eval.toml names a model server, after waiting for its index. A
     reload starts the build again, and get_context answers "indexing" with
     no results until it ends, so a run started then measures empty answers.
     The wait and what it accepts are Pin's one readiness check
@@ -5505,9 +5570,9 @@ def wait_for_index(a, st: State) -> None:
         import config
         cfg = config.load(a.set_dir)
     except Exception:  # noqa: BLE001 -- served_guards has already refused an unreadable file
-        return
+        return False
     if not cfg.path:
-        return
+        return False
     base, env = cfg.model_publisher(), cfg.get("model", "environment")
     target = st.get("target") or cfg.get("model", "package")
     try:
@@ -5515,7 +5580,7 @@ def wait_for_index(a, st: State) -> None:
     except (OSError, ValueError) as exc:
         print(f"# cannot read {target}'s retrieval index ({exc}); the run's own gate checks it",
               file=sys.stderr)
-        return
+        return True
     if first[0] == pin_rules.RETRY_MODE:
         print(f"# waiting for {target}'s retrieval index (a reload rebuilds it)"
               + (f": {first[1]} rows" if first[1] else ""), file=sys.stderr)
@@ -5528,6 +5593,7 @@ def wait_for_index(a, st: State) -> None:
                       f"/embedding-index shows its progress")
     if first[0] == pin_rules.RETRY_MODE:
         print(f"# {target}'s retrieval index: {said}", file=sys.stderr)
+    return True
 
 
 # Runner flags that answer fewer questions than the set (run_baseline.py and
@@ -5569,7 +5635,7 @@ def cmd_measure(a) -> int:
         if kind != "quality" or a.confirm or a.quick or a.slice or a.workload:
             raise Refused("--rerun is a quality candidate's reruns, alone.", "R measure --rerun")
         served_guards(a, st, "rerun")
-        wait_for_index(a, st)
+        search_ready(a, st)
         return measure_rerun(a, st, extra)
     if getattr(a, "rewritten", None) and (kind != "latency" or not a.confirm or not a.workload):
         raise Refused("--rewritten names the queries a latency candidate's rewritten workload changed on "
@@ -5589,7 +5655,7 @@ def cmd_measure(a) -> int:
     served_guards(a, st, p["role"] if p and not a.confirm and role != "candidate" else role)
     if kind == "latency":
         return measure_latency(a, st, role, cand, cid, extra)
-    wait_for_index(a, st)
+    search_ready(a, st)
     return measure_quality(a, st, role, cand, cid, extra)
 
 
@@ -6760,7 +6826,7 @@ def measure_search(a, st: State) -> int:
                       ("this candidate's answer check: R measure, R measure, R check, R decide" if oc
                        else phase_next(a, st, ph)))
     served_guards(a, st, "candidate" if oc else "baseline")
-    wait_for_index(a, st)
+    search_ready(a, st)
     try:
         server = pin.server_of(a.set_dir)
         s = pin.subject(server)
@@ -6923,7 +6989,7 @@ def search_of_answer_candidate(a, st: State, oc: tuple) -> int:
     from boxes import pin
     n, c = oc
     served_guards(a, st, "candidate")
-    wait_for_index(a, st)
+    search_ready(a, st)
     try:
         server = pin.server_of(a.set_dir)
         content = pin.served_hash(server)
@@ -7033,6 +7099,8 @@ def restore_pins(st: State, pins: list[dict], wfrow: dict, improving: bool) -> N
     elif improving and not pins_known(st):
         pins_unknown(st, f"the record of workflow run {st.wf} holds no first pin of its goldens (it began "
                          f"before they were stored)")
+    if (wfrow or {}).get("search_mode"):
+        st["pinned_search_mode"] = wfrow["search_mode"]
     by = (wfrow or {}).get("signoff_by") or ""
     if by:
         st["signoff"] = {"by": by, "turnedOnBy": wfrow.get("signoff_turned_on_by") or ""}
@@ -10856,7 +10924,7 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     try:
         for i, qs in enumerate(plan, 1):
             served_guards(a, st, "rerun")
-            wait_for_index(a, st)
+            search_ready(a, st)
             taken = {r["run_id"] for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)}
             label = confirm_rerun_label(st.wf, int(cf["check"]), round_, i, taken)
             run = run_dir(a, label)
@@ -10910,7 +10978,7 @@ def fill_reruns(a, st: State, n: int, c: dict) -> bool:
                       "you serve each before its rerun.", file=sys.stderr)
             return False
         served_guards(a, st, "rerun")
-        wait_for_index(a, st)
+        search_ready(a, st)
         rc = measure_rerun(a, st, [])
         if rc != 0:
             raise Refused(f"a rerun of {c['id']} stopped (exit {rc}); nothing decided.",
@@ -13352,7 +13420,7 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
                 if back:
                     # Held before the wait, so a refused index still serves
                     # the kept edits again below.
-                    wait_for_index(a, st)
+                    search_ready(a, st)
             tiny, new = f"{lab}-rq{k}a", f"{lab}-rq{k}"
             budget_refusal(a, st, answer_cost(a), f"answering the reworded {qid} again")
             rc, _ = call(with_cap(a, [*eval_run(a, tiny), "--only", qid,

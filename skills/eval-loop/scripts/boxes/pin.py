@@ -215,6 +215,17 @@ def subject(server: argparse.Namespace, stall_window: float = pin_rules.STALL_WI
                           version_id=version)
 
 
+def search_mode(server: argparse.Namespace) -> str | None:
+    """How the server searches now, from one cheap probe (measure_rules.pinned_mode): how it ranks, with
+    `+model` when its answer names a chat model that picks the fields. None when the probe ranked nothing
+    (the index is still building, or the server answered an error): the readiness check says why."""
+    seen: dict[str, Any] = {}
+    mode, _ = rb.retrieval_probe(server, seen)
+    if mode in ("indexing", "error") or not isinstance(seen.get("payload"), dict):
+        return None
+    return measure_rules.pinned_mode(mode, seen["payload"])
+
+
 def subject_of_run(run: dict[str, Any]) -> values.Subject:
     """The Subject an answer run measured, from the pins it wrote into its
     run.json (what it served, the server, the search mode its gate read). It

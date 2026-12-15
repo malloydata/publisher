@@ -102,3 +102,18 @@ class TheSearchModeIsPinned(unittest.TestCase):
         s = self.subject({"retrieval": "semantic", "judge_model": "vertex/a-chat-model", "ranking": "search",
                           "retrieval_model": "an-embedding-model", "sources": []})
         self.assertEqual(s.search_mode, "semantic+model")
+
+    def test_one_probe_says_how_the_server_searches_now(self):
+        # What R pins when a run begins, and reads again before each measurement.
+        import argparse
+        from unittest import mock
+        import run_baseline as rb
+        server = argparse.Namespace(mcp_url="http://m/mcp", publisher="http://p", environment="e", package="p")
+        def mode(answer):
+            with mock.patch.object(rb, "mcp_call", lambda url, tool, args, timeout=None, headers=None: answer):
+                return pin.search_mode(server)
+        self.assertEqual(mode({"retrieval": "semantic", "judge_model": "vertex/a-chat-model", "retrieval_model": "m", "sources": []}),
+                         "semantic+model")
+        self.assertEqual(mode({"retrieval": "lexical", "judge_model": "off", "sources": []}), "lexical")
+        # Still building its index: nothing to read yet.
+        self.assertIsNone(mode({"retrieval": "indexing", "retrieval_progress": {"embedded": 1, "total": 9}}))
