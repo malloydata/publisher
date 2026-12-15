@@ -1,5 +1,5 @@
 ##! experimental.aggregate_order_by
-// The search check, as the history app shows it: the quality loop's free check, run before any paid
+// The search check, as the history app shows it: the quality loop's check that pays for no answer run, run before any paid
 // answer run (eval-loop/reference/boxes.md, "The search check"). Every join, count and status here is
 // Malloy over the stored tables, one source per table (record.malloy). Each result a rule decides is
 // stored by the box that decides it and read here as a column: whether search found an item
@@ -187,7 +187,7 @@ source: search_checks is search_check_compared extend {
     order_by: started_at, run_id
     limit: 5000
   }
-  #(doc) Per workflow run: changes checked, decided by the search rule, dropped for free, and waiting for their answer check, and whether a decision found the bar reached.
+  #(doc) Per workflow run: changes checked, decided by the search rule, dropped with no answer run, and waiting for their answer check, and whether a decision found the bar reached.
   view: by_run is {
     group_by: workflow_run_id
     aggregate: changes_checked, decided, dropped_free, waiting, checks is count(), bar_reached is bar_reached_checks

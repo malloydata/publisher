@@ -16,7 +16,7 @@ one to the next). Follow each file as written, with the changes below.
    run can score (`EVAL check --set <set>` prints the counts; read the
    counts, never the cases). Then:
    - **10 or more:** follow `improve-quality.md` from its step 1, which
-     checks each search edit by search first, for free. Its baseline check
+     checks each search edit by search first, with no answer run paid for. Its baseline check
      is this run's quality number: report it as `measure-quality` would.
      Its step 6 rebuilds the history app.
    - **Fewer than 10:** follow `measure-quality.md` from its step 2 (skip

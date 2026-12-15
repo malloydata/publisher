@@ -166,7 +166,7 @@ how you follow it.
 - A field you add must be findable by the words people already search with.
   When a `define` or `structure` edit adds a field, describe it in those
   words: the searches the failing answers sent are in `R show` and in the
-  diagnosis. `R measure` sends those searches to your edit, free, before any
+  diagnosis. `R measure` sends those searches to your edit before any
   answer is paid for, and stops when a field of the new route neither comes
   back nor is named in a description that does. A new field nobody searches
   for is never seen, whatever it defines.

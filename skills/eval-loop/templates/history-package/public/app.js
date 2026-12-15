@@ -14,7 +14,7 @@
 //                         (the one before and after), with its chart over time and the kept changes marked on it;
 //                         each improve run; what needs a person
 //   #/quality             the rules; the questions and their goldens; quality over time with every edit and why it was
-//                         kept or not; what search found at each free search check; the reported number; why answers
+//                         kept or not; what search found at each search check; the reported number; why answers
 //                         failed; Search (#/quality-search): each question at the latest search check
 //                                                             -> question, measurement, candidate
 //   #/latency             the rules; the workload; latency over time with every change of tables; each change's
@@ -168,7 +168,7 @@ const Q = {
   latencyHistory: `run: latency_history -> over_time + { where: target = ${S.lit(TARGET)}; limit: 5000 }`,
   latencyNotKept: `run: latency_history -> not_kept + { where: target = ${S.lit(TARGET)}; limit: 5000 }`,
   keptChanges: `run: kept_changes -> markers + { where: target = ${S.lit(TARGET)}; limit: 5000 }`,
-  // The search check, the quality loop's free check (history.malloy search_checks, search_items, search_moves).
+  // The search check, the quality loop's check that pays for no answer run (history.malloy search_checks, search_items, search_moves).
   searchChecks: all('search_checks', 'over_time'),
   // The one sentence of each check and each answer run, per stored try, and the tries that fell short (search_tries).
   searchSentences: all('search_tries', 'sentence'),
@@ -786,12 +786,12 @@ function historyBlock(kind, { overview = false } = {}) {
     },
   })
 }
-// ---- The search check: the quality loop's free check, before an answer check is paid for ----
+// ---- The search check: the quality loop's check that pays for no answer run, before an answer check is paid for ----
 // Each search check (history.malloy search_checks): the base's, and each change's. A record with none shows none of
 // this: the Overview and Quality hide the chart, a change's page hides its part, and the Search page says so in a line.
 const searchCurrent = (rows) => arr(rows).filter((r) => isTrue(r.is_current)).at(-1) || null
 const searchWhat = (r) => (isTrue(r.is_base) ? 'The model before any change' : candidateName(r.candidate_id))
-const SEARCH_RESULT = { base: 'The base', dropped: 'Dropped, for free', waiting: 'Passed; waiting for its answer check', answer_checked: 'Passed; then its answer check', answer_dropped: 'Passed; then dropped at its answer check', undecided: 'Undecided' }
+const SEARCH_RESULT = { base: 'The base', dropped: 'Dropped, with no answer run', waiting: 'Passed; waiting for its answer check', answer_checked: 'Passed; then its answer check', answer_dropped: 'Passed; then dropped at its answer check', undecided: 'Undecided' }
 const SEARCH_TONE = { base: 'quiet', dropped: 'bad', waiting: 'watch', answer_checked: 'good', answer_dropped: 'bad', undecided: 'watch' }
 // A check made before a change's answer check has no result of its own: it reads by what became of the change.
 const searchResult = (r) => (r.state === 'before_answers' ? tone(beforeAnswers(r).label, beforeAnswers(r).tone)
@@ -806,7 +806,7 @@ function searchHistoryBlock({ overview = false } = {}) {
   return block({
     kicker: 'Questions search found', key: 'history-search', span: 12, period: false, allowEmpty: true, reserve: 300, headline: null,
     queries: () => [Q.searchChecks, Q.searchRuns, Q.searchSplit, Q.searchSentences],
-    what: `Before an answer run is paid for, the calls the agents made in the last answer runs go to search again, for free. ${SEARCH_CHECK_COUNTS} The chart counts the working questions the first search found on every stored try. Each point is a search check: of the model before any change, or with a change. A change kept at search is a marked line; a change dropped there is a hollow dot off the line, and cost no answer run. So is a check a later check of the same thing replaced. A check made before a change’s answer check decides nothing: it is on the line once that answer check kept the change, and it is never the headline’s latest. ${searchBarLine()}`,
+    what: `Before an answer run is paid for, the calls the agents made in the last answer runs go to search again. ${SEARCH_CHECK_COUNTS} The chart counts the working questions the first search found on every stored try. Each point is a search check: of the model before any change, or with a change. A change kept at search is a marked line; a change dropped there is a hollow dot off the line, and cost no answer run. So is a check a later check of the same thing replaced. A check made before a change’s answer check decides nothing: it is on the line once that answer check kept the change, and it is never the headline’s latest. ${searchBarLine()}`,
     draw: ([rows, runs, split, sentences], body) => {
       const all = sortAt(rows)
       if (!all.length) return hide(body)
@@ -883,7 +883,7 @@ function candidateSearchBlock(id) {
   return block({
     kicker: 'Its search check', span: 12, period: false, allowEmpty: true, reserve: 200,
     queries: () => [Q.candidateSearch(id), Q.searchMoves(id), Q.candidateSearchItems(id), Q.candidate(id), Q.searchSentences],
-    what: `The free check before any answer run: the searches the agent sent in the last answer run, sent to search again with this change in place. For a change tried at the search check, it is compared with the check it started from, and the search rule decides it. For a change that goes to an answer check, it decides nothing: it shows whether the searches already sent reach what the change added. ${searchBarLine()} ${SEARCH_STALE}`,
+    what: `The check before any answer run is paid for: the searches the agent sent in the last answer run, sent to search again with this change in place. For a change tried at the search check, it is compared with the check it started from, and the search rule decides it. For a change that goes to an answer check, it decides nothing: it shows whether the searches already sent reach what the change added. ${searchBarLine()} ${SEARCH_STALE}`,
     headline: ([rows]) => { const r = arr(rows).at(-1); return r ? searchStateWords(r) : null },
     draw: ([rows, moves, items, [c], sentences], body) => {
       const r = arr(rows).at(-1)
@@ -979,7 +979,7 @@ function signoffList(list, into) {
 function runSearchBlock(id) {
   return block({
     kicker: 'Its search checks', period: false, allowEmpty: true, reserve: 120, queries: () => [Q.runSearchChecks(id)],
-    what: `Before an answer run is paid for, the searches the agent sent go to search again, for free. ${SEARCH_CHECK_COUNTS} A change dropped there cost no answer run. A base measured twice, or a change checked again after an edit, leaves an earlier check: the later one stands, and the earlier one says so. ${searchBarLine()}`,
+    what: `Before an answer run is paid for, the searches the agent sent go to search again. ${SEARCH_CHECK_COUNTS} A change dropped there cost no answer run. A base measured twice, or a change checked again after an edit, leaves an earlier check: the later one stands, and the earlier one says so. ${searchBarLine()}`,
     headline: ([rows]) => { const list = arr(rows); if (!list.length) return null; const dropped = list.filter((r) => r.state === 'dropped' && !isTrue(r.answer_checked)).length; return avoidedLine(dropped) },
     draw: ([rows], body) => {
       const list = sortAt(rows)
@@ -1272,7 +1272,7 @@ function slowPart(c, r, opts, into) {
 const QUALITY_TIMELINE = 'Every measurement and change, in time order'
 function qualityCards() {
   return [
-    // Search first: the loop checks search first, for free. A record with no search check gets one line, not a card.
+    // Search first: the loop checks search first, with no answer run paid for. A record with no search check gets one line, not a card.
     { page: 'quality-search', queries: [Q.searchChecks, Q.searchRuns], only: ([rows]) => Boolean(searchCurrent(rows)), otherwise: NO_SEARCH_IN_RECORD, make: ([rows, runs]) => searchCard(searchHeadline(sortAt(rows))?.latest || searchCurrent(rows), avoidedOf(runs)) },
     { page: 'quality-questions', queries: [Q.questions], make: ([qs]) => { const c = setCounts(qs); return questionsCard(c.live, c.scorable) } },
     { page: 'quality-score', queries: [Q.qualityHistory], make: ([rows]) => { const f = firstAndLatest(sortAt(rows)); return scoreCard(arr(rows).length, f ? `${avgText(f.latest.right_avg)} of ${f.latest.answers}` : null) } },
@@ -1415,7 +1415,7 @@ const SEARCH_ITEM_COLUMNS = [{ label: 'Question', cell: (r) => link('question', 
 const qualitySearchPage = detailPage('quality-search', 'Each question at the latest search check: the searches the agent sent, what came back first, and why the ones not found were missed.', () => blocks(
   block({
     kicker: 'Each question at the latest search check', span: 12, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.searchItems, Q.searchChecks, Q.searchRuns, Q.searchSentences],
-    what: `A search check sends the calls the agents made in the last answer runs to search again, for free, and reads how each try got the fields a right answer reads. ${SEARCH_CHECK_COUNTS} A question’s status is the worst search outcome of any of its stored tries. ${SEARCH_NOT_A_LIMIT} “Its answers on this model” is how the question’s tries came out at the answer check of the same model version; it is empty when no answer run measured that version. ${searchBarLine()} ${searchLimitLine()} ${SEARCH_STALE}`,
+    what: `A search check sends the calls the agents made in the last answer runs to search again, with no answer run paid for, and reads how each try got the fields a right answer reads. ${SEARCH_CHECK_COUNTS} A question’s status is the worst search outcome of any of its stored tries. ${SEARCH_NOT_A_LIMIT} “Its answers on this model” is how the question’s tries came out at the answer check of the same model version; it is empty when no answer run measured that version. ${searchBarLine()} ${searchLimitLine()} ${SEARCH_STALE}`,
     headline: ([, rows, , sentences]) => { const now = searchCurrent(rows); return now ? searchSentences(arr(sentences).filter((x) => x.check_run === now.run_id))[0] ?? searchCountLine(now) : null },
     draw: ([items, rows, runs, sentences], body) => {
       const now = searchCurrent(rows)
@@ -1838,7 +1838,7 @@ function runsTable({ kicker, limit = null }) {
   return tableBlock({
     kicker, queries: () => [Q.runs, Q.runTotal, Q.qualityHistory, Q.latencyHistory, Q.searchRuns], open: { entity: 'run', key: 'workflow_run_id' }, sort: { key: 'started_at', desc: true },
     cut: limit ? null : ([rows, total]) => listedOf(rows.length, arr(total)[0]?.runs, 'run'),
-    what: 'One row for each run: what it ran, when, on which version of the package, and what it found, in one sentence. A run that measured the model is said from its first measurement to its last of the model people use: answers right (each the average of its tries; hover for the tries), or the typical query and the slowest 5%. A run that checked search first also says how that went: the changes the free search check decided, how many it dropped for free, and whether the gain reached the bar. A run that ended without doing anything (it was cut off, or stopped before it measured) is kept under a toggle, below the others.',
+    what: 'One row for each run: what it ran, when, on which version of the package, and what it found, in one sentence. A run that measured the model is said from its first measurement to its last of the model people use: answers right (each the average of its tries; hover for the tries), or the typical query and the slowest 5%. A run that checked search first also says how that went: the changes the search check decided, how many it dropped with no answer run, and whether the gain reached the bar. A run that ended without doing anything (it was cut off, or stopped before it measured) is kept under a toggle, below the others.',
     rows: ([rows, , qh, lh, sr]) => [...rows].sort((x, y) => new Date(y.started_at) - new Date(x.started_at)).slice(0, limit ?? rows.length).map((w) => ({ ...w,
       result: [runOutcome(w, { quality: runChange(sortAt(qh), w.workflow_run_id, 'quality'), latency: runChange(sortAt(lh), w.workflow_run_id, 'latency') }), runSearchLine(arr(sr).find((x) => x.workflow_run_id === w.workflow_run_id))].filter(Boolean).map((t, i) => (i ? `${cap(t)}.` : t)).join(' '), tries: runTries(sortAt(qh), w.workflow_run_id), where: runPlaces(w), kinds_run: arr(w.kinds).map((k) => k.kind) })), plain: true,
     empty: 'No run has been recorded for this package yet. Each optimize workflow records its run here as it starts.',
@@ -1936,7 +1936,7 @@ function runPage(s) {
           const evals = ms.filter((m) => m.kind === 'quality')
           const cands = arr(w.candidates).filter((c) => c.candidate_id).sort((x, y) => Number(isKept(y)) - Number(isKept(x)))
           const stopped = arr(w.kinds).filter((k) => k.status === 'stopped' || k.status === 'lost')
-          // In a run that checked search first, each quality change says where it was settled: at the free search
+          // In a run that checked search first, each quality change says where it was settled: at the search
           // check, or at its answer check.
           const searched = arr(rs[9]).length > 0
           const settled = (c) => { const at = settledWords(settledAt(c, searched)); return at ? ` (${lower1(at)})` : '' }
@@ -1987,7 +1987,7 @@ function runPage(s) {
     fold('More about this run: its timeline and each measurement', blocks(
       block({
         kicker: 'Timeline', period: false, allowEmpty: true, reserve: 320, headline: null, queries: () => [Q.timeline(id), Q.run(id)[0], Q.story, Q.runSearchChecks(id)],
-        what: 'In a run that checked search first, the timeline is in the parts of the run: before any change, the search phase (each change checked by search, for free) and the answer phase (each change paid for by an answer check), with each search check a row. Everything the run did, oldest first, in plain words: each workflow as it started, each measurement and command, each pair of tries as it was compared, and each move of a candidate. A row with a link opens the measurement or candidate it is about. A try that was measured in parts is one row, with its parts inside it. A command that failed and passed when it was run again says so; it is not a stop. A step that stopped says why, when the run recorded a reason. Commands an older run did not name are under a toggle at the end. Times are UTC.',
+        what: 'In a run that checked search first, the timeline is in the parts of the run: before any change, the search phase (each change checked by search, with no answer run paid for) and the answer phase (each change paid for by an answer check), with each search check a row. Everything the run did, oldest first, in plain words: each workflow as it started, each measurement and command, each pair of tries as it was compared, and each move of a candidate. A row with a link opens the measurement or candidate it is about. A try that was measured in parts is one row, with its parts inside it. A command that failed and passed when it was run again says so; it is not a stop. A step that stopped says why, when the run recorded a reason. Commands an older run did not name are under a toggle at the end. Times are UTC.',
         of: ([rows]) => { const n = rows.filter((r) => !isTrue(r.unnamed)).length; return n ? ` · ${plural(n, 'row')}` : '' },
         draw: ([rows, run, story, checks], body) => (rows.length ? put(body, timeline(rows, arr(run)[0], story, checks)) : put(body, state('This run recorded no steps: it started and did nothing more that was stored.'))),
       }),
@@ -2064,7 +2064,7 @@ function timeline(rows, run, story, checks = []) {
   // A search check as a row: what it checked, how many working questions search found, and what it decided.
   const searchRow = (c) => h('li', { 'data-search-check': c.run_id },
     h('span', { class: 'timeline__at', text: clock(c.started_at) || '' }),
-    h('span', { class: 'timeline__label' }, 'Checked search, for free: ', isTrue(c.is_base) ? link('quality-search', null, 'the model before any change') : link('candidate', c.candidate_id, candidateName(c.candidate_id)),
+    h('span', { class: 'timeline__label' }, 'Checked search, with no answer run: ', isTrue(c.is_base) ? link('quality-search', null, 'the model before any change') : link('candidate', c.candidate_id, candidateName(c.candidate_id)),
       h('span', { class: 'timeline__detail', text: ` · the first search found ${c.working_found} of ${c.working_items} working questions on every stored try` })),
     h('span', { class: 'timeline__status' }, isTrue(c.is_base) ? null : searchResult(c)))
   const why = (r) => (r.what === 'candidate' && r.status === 'dropped' && cands.has(r.opens_id) ? droppedWhy(cands.get(r.opens_id), candidateStory(r.opens_id, story)).replace(/^Not kept: /, '').replace(/\.$/, '') : null)
@@ -2192,7 +2192,7 @@ function candidatesPage(kind = null) {
     blocks(tableBlock({
       kicker: kind ? `Every ${kind} change` : CANDIDATES, queries: () => [Q.candidates, Q.story, Q.candidateCounts, Q.searchRuns], open: { entity: 'candidate', key: 'candidate_id' },
       cut: ([rows, , counts]) => (kind ? null : listedOf(rows.length, arr(counts)[0]?.candidate_total, 'candidate')),
-      what: 'One row for each candidate, newest first: what it is, where it got to, its effect, why it ended that way, and its pull request. A quality candidate’s effect is how many questions it got right over the whole set, before → with it, for each of its two tries. Why is written from the keep rule’s evidence. In a run that checked search first, a quality change also says where it was settled: at the search check, which is free, or at its answer check.',
+      what: 'One row for each candidate, newest first: what it is, where it got to, its effect, why it ended that way, and its pull request. A quality candidate’s effect is how many questions it got right over the whole set, before → with it, for each of its two tries. Why is written from the keep rule’s evidence. In a run that checked search first, a quality change also says where it was settled: at the search check, where no answer run is paid for, or at its answer check.',
       rows: ([rows, story, , runs]) => { const searched = searchedRuns(runs); return mine(rows).map((c) => ({ ...candidateRow(c, story), settled: settledWords(settledAt(c, searched.has(c.workflow_run_id))) })) },
       empty: kind ? `No ${kind} change has been tried yet. An improve-${kind} run records each change it tries here.` : 'No candidate has been tried yet. An improve-quality or improve-latency run records each candidate it tries here.',
       filter: { label: 'Show', initial: 'all', none: (o) => `No candidate is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'kept', label: 'Kept', test: isKept }, { key: 'proposed', label: 'Proposed', test: is('predicted') }, { key: 'dropped', label: 'Tried, not kept', test: is('dropped') },
@@ -2831,7 +2831,7 @@ function questionPage(s) {
     ),
     blocks(block({
       kicker: 'At each search check', period: false, allowEmpty: true, reserve: 120, headline: null, queries: () => [Q.questionSearch(qid)],
-      what: 'This question at every search check, oldest first: what was checked (the model before any change, or a change), whether search found what the question needs, the searches sent and what came back first. A search check is free: it sends again the searches an answer run already sent.',
+      what: 'This question at every search check, oldest first: what was checked (the model before any change, or a change), whether search found what the question needs, the searches sent and what came back first. No answer run is paid for a search check: it sends again the searches an answer run already sent.',
       draw: ([rows], body) => {
         // A record with no search check has nothing to list: the block is left out.
         if (!arr(rows).length) return hide(body)
@@ -2846,7 +2846,7 @@ function questionPage(s) {
     })),
     blocks(block({
       kicker: 'What search ranked for it', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.questionRanked(qid), Q.questionSearch(qid)],
-      what: 'For each search the agent sent at a search check (the newest, or the one you choose from those that hold a trace), every field the model server ranked for each target, in the server’s own order: how close in meaning it was (cosine), its keyword score (BM25), its rank on each of those two lists, and whether the response served it. It is the server’s own trace, which the free search check asks for and keeps. A needed field is one a right way to answer the question reads.',
+      what: 'For each search the agent sent at a search check (the newest, or the one you choose from those that hold a trace), every field the model server ranked for each target, in the server’s own order: how close in meaning it was (cosine), its keyword score (BM25), its rank on each of those two lists, and whether the response served it. It is the server’s own trace, which the search check asks for and keeps. A needed field is one a right way to answer the question reads.',
       draw: ([rows, checks], body) => {
         // A record with no search check has nothing to say; one with a check and no trace says so in one line.
         if (!arr(checks).length) return hide(body)

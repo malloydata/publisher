@@ -258,6 +258,48 @@ def picker_of(mode: str | None) -> str:
     return "degraded" if m.endswith(MODEL_IN_PART) else "model" if m.endswith(MODEL_PICKED) else "none"
 
 
+# ---------------------------------------------------------------- what a search check costs
+# No answer run is paid for a search check. Where the server's model picks the fields it costs the model
+# calls the server makes for each search, and each answer says how many (`retrieval_trace`).
+def model_use(payload: Any) -> dict[str, Any] | None:
+    """The model calls and tokens one get_context answer reports: {"model_calls", "tokens_in", "tokens_out"},
+    or None when it reports none (an older server, a listing). Never read as zero then."""
+    trace = payload.get("retrieval_trace") if isinstance(payload, dict) else None
+    stages = trace.get("stages") if isinstance(trace, dict) else None
+    if not isinstance(stages, list):
+        return None
+    tokens = [s.get("tokens") for s in stages if isinstance(s.get("tokens"), dict)]
+    return {"model_calls": sum(s.get("llm_calls") or 0 for s in stages),
+            "tokens_in": sum(t.get("input") or 0 for t in tokens) if tokens else None,
+            "tokens_out": sum(t.get("output") or 0 for t in tokens) if tokens else None}
+
+
+def model_use_total(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """A check's model calls and tokens: the sum over the calls that reported theirs (`model_use_reported`
+    of them). Every count is None when no call reported: not known, never zero."""
+    said = [e["model_use"] for e in events if isinstance(e.get("model_use"), dict)]
+    def total(k: str) -> int | None:
+        got = [u[k] for u in said if u.get(k) is not None]
+        return sum(got) if got else None
+    return {"model_calls": total("model_calls"), "model_tokens_in": total("tokens_in"),
+            "model_tokens_out": total("tokens_out"), "model_use_reported": len(said)}
+
+
+def cost_line(totals: dict[str, Any]) -> str:
+    """What a search check cost, in a sentence, from its Scorecard's totals. No dollars: the server reports
+    calls and tokens, not a price."""
+    calls = totals.get("model_calls")
+    if calls is None:
+        return ("no answer run was paid for this check; its answers did not say how many model calls the "
+                "server made")
+    if not calls:
+        return "no answer run was paid for this check, and the server made no model call for it"
+    tokens = (f" ({totals['model_tokens_in']:,} tokens in, {totals.get('model_tokens_out') or 0:,} out)"
+              if totals.get("model_tokens_in") is not None else "")
+    return (f"no answer run was paid for this check; the server's model made {calls:,} call{'s' if calls != 1 else ''} "
+            f"for it{tokens}")
+
+
 # How a search was ranked, in a word a person reads in a line R or serve.py prints.
 RANKED_WORDS = {"lexical": "keywords", "semantic": "embeddings"}
 _PICKER_WORDS = {"model": "fields picked by the server's model", "none": "top hits only",

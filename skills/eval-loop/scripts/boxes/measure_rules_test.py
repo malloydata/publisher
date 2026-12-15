@@ -344,5 +344,44 @@ class TheServersOwnTrace(unittest.TestCase):
         self.assertEqual(mr.FIELDS_PER_TARGET, int(re.search(r"FIELDS_PER_TARGET = (\d+);", text).group(1)))
 
 
+class WhatASearchCheckCosts(unittest.TestCase):
+    """A search check pays for no answer run. Where the server's model picks the fields, it costs the model
+    calls the server makes for each search. Each answer says how many, and the check keeps the count."""
+
+    def setUp(self):
+        import json, pathlib
+        self.fx = json.loads((pathlib.Path(__file__).parent / "trace_fixture.json").read_text())
+
+    def test_an_answer_says_its_model_calls_and_tokens(self):
+        from boxes import measure_rules as mr
+        self.assertEqual(mr.model_use(self.fx["model"]), {"model_calls": 5, "tokens_in": 5521, "tokens_out": 297})
+        self.assertEqual(mr.model_use(self.fx["no_model"]), {"model_calls": 0, "tokens_in": 0, "tokens_out": 0})
+        # An answer that reports nothing (an older server, a listing): not known, never zero.
+        self.assertIsNone(mr.model_use({"retrieval": "semantic", "sources": []}))
+        self.assertIsNone(mr.model_use(None))
+
+    def test_a_check_s_count_is_the_sum_over_its_answers_and_unknown_when_none_reported(self):
+        from boxes import measure_rules as mr
+        events = [{"model_use": {"model_calls": 5, "tokens_in": 100, "tokens_out": 10}},
+                  {"model_use": {"model_calls": 4, "tokens_in": 50, "tokens_out": None}}, {"tool": "get_context"}]
+        self.assertEqual(mr.model_use_total(events), {"model_calls": 9, "model_tokens_in": 150, "model_tokens_out": 10,
+                                                      "model_use_reported": 2})
+        self.assertEqual(mr.model_use_total([{"tool": "get_context"}]),
+                         {"model_calls": None, "model_tokens_in": None, "model_tokens_out": None, "model_use_reported": 0})
+
+    def test_the_line_says_no_answer_run_was_paid_for_and_what_the_model_did(self):
+        from boxes import measure_rules as mr
+        self.assertEqual(mr.cost_line({"model_calls": 914, "model_tokens_in": 1324215, "model_tokens_out": 67073}),
+                         "no answer run was paid for this check; the server's model made 914 calls for it "
+                         "(1,324,215 tokens in, 67,073 out)")
+        self.assertEqual(mr.cost_line({"model_calls": 0, "model_tokens_in": 0, "model_tokens_out": 0}),
+                         "no answer run was paid for this check, and the server made no model call for it")
+        self.assertEqual(mr.cost_line({"model_calls": None}),
+                         "no answer run was paid for this check; its answers did not say how many model calls the "
+                         "server made")
+        self.assertEqual(mr.cost_line({"model_calls": 1, "model_tokens_in": None, "model_tokens_out": None}),
+                         "no answer run was paid for this check; the server's model made 1 call for it")
+
+
 if __name__ == "__main__":
     unittest.main()

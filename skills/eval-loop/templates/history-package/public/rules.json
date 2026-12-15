@@ -591,7 +591,7 @@
    },
    "search": {
     "label": "Search phase",
-    "words": "changes search can test, each checked by search for free"
+    "words": "changes search can test, each checked by search with no answer run paid for"
    },
    "start": {
     "label": "Before any change",
@@ -620,7 +620,7 @@
   },
   "settled": {
    "answer": "at its answer check",
-   "search": "at the search check, for free"
+   "search": "at the search check, with no answer run paid for"
   },
   "settled_at_search": [
    "search_rule_held",

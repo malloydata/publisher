@@ -9,7 +9,7 @@ saved judge replies. A latency replay goes the same way (`replay_run`): its
 Measure reads the replay's results.jsonl and rows/, and its Score checks each
 query's rows against the base replay's. The search check (`search_check`)
 is the one chain that asks a server: it sends the searches an answer run
-sent (`searched_workload`) to the served model again, for free.
+sent (`searched_workload`) to the served model again. No answer run is paid for it.
 """
 from __future__ import annotations
 

@@ -410,7 +410,7 @@ source: needs is {db}.sql(\"\"\"{entity_needs}\"\"\") extend {{
   }}
 }}
 
-// The search loop (boxes/, reference/boxes.md): the free search check, run
+// The search loop (boxes/, reference/boxes.md): the search check, run
 // before any paid answer run. None of it is in a quality number above.
 //
 // Each search Scorecard over time: the share of items the first search finds on every

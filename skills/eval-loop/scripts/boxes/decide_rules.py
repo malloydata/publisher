@@ -340,7 +340,7 @@ REASONS: dict[str, tuple[str, str]] = {
     "cannot_check": ("undecided", "the acceptance check could not read its runs"),
     "golden_read": ("undecided", "not measured: the golden audit found a call that names a place a held-out golden is kept"),
     "reruns_not_served": ("undecided", "nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml"),
-    # quality, the free search check: the search rule's conditions (boxes/decide.py SEARCH_RULE)
+    # quality, the search check: the search rule's conditions (boxes/decide.py SEARCH_RULE)
     "every_item_judged": ("undecided", "search could not judge a question on both sides"),
     "a_question_got_better": ("dropped", "no question got a better search outcome"),
     # The search rule before version 4 dropped on this: a stored decision of an older run still carries it.
@@ -376,19 +376,19 @@ REASONS: dict[str, tuple[str, str]] = {
 }
 REASON_WORDS = {k: w for k, (_, w) in REASONS.items()}
 # The reason code a kept decision stores, by what kept it: the keep rule at an
-# answer check, the search rule at the free search check, the confirm check of
+# answer check, the search rule at the search check, the confirm check of
 # every kept edit. (An edit kept at search and then covered by an answer check
 # is `search_gain_held`; a latency edit is `latency_rule_held`.)
 KEPT_REASON = {"answer": "keep_rule_held", "search": "search_rule_held", "confirm": "confirm_held"}
 
-# The reason codes the free search check settles a quality candidate with:
+# The reason codes the search check settles a quality candidate with:
 # kept there (and later covered by an answer check that lost no question),
 # dropped there, or left undecided there. Any other reason of a quality
 # candidate was reached at an answer check. The app says the two apart: a
 # candidate settled at search cost no answer run.
 SETTLED_AT_SEARCH = ("search_rule_held", "search_gain_held", "every_item_judged", "a_question_got_better", "aimed_items_improve",
                      "no_question_got_worse", "search_undecided")
-SETTLED_WORDS = {"search": "at the search check, for free", "answer": "at its answer check"}
+SETTLED_WORDS = {"search": "at the search check, with no answer run paid for", "answer": "at its answer check"}
 
 # The triggers that ask for a written reason before a quality candidate is
 # kept (record.py EXPLAIN_TRIGGERS stores their codes), in words.

@@ -92,7 +92,7 @@ SEARCH_TESTABLE_CAUSES = ("not returned", "only under a sibling source", "only o
 
 
 def search_testable(cause: str | None) -> bool:
-    """Whether a search finding's cause is one an edit can be checked against by the free search check."""
+    """Whether a search finding's cause is one an edit can be checked against by the search check."""
     return cause in SEARCH_TESTABLE_CAUSES
 
 

@@ -8,8 +8,8 @@ reads a golden and never scores.
 An item's `tries` are the calls an answerer really made for the question, one
 try per run that searched for it, each call with the targets and the scope it
 was sent under (chain.searched_workload): ranked searches, listings and
-enumerations alike. Each is sent again on its own. So the check reads, for
-free, what an answer run on this model would read if the agent searched the
+enumerations alike. Each is sent again on its own. So the check reads, with no
+answer run paid for, what an answer run on this model would read if the agent searched the
 same way. An item with no tries and its own `searchTargets` (a set that
 authored them) is one try of one call, named "set".
 
@@ -112,6 +112,10 @@ def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None,
         extra.update(judge_model=payload.get("judge_model") or "off", ranking=payload.get("ranking"),
                      picked=measure_rules.picked(payload))
         # The server's own trace, when it sent one: each target's candidates, and what was served or cut.
+        # What the answer cost the server's model, when it says (measure_rules.model_use).
+        use = measure_rules.model_use(payload)
+        if use is not None:
+            extra["model_use"] = use
         trace = measure_rules.trace_of(payload, entity_ids(payload))
         if trace is not None:
             extra["trace"] = trace

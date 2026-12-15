@@ -262,7 +262,7 @@ class EditChecks(unittest.TestCase):
 
     def test_an_edit_that_changed_the_models_fields_is_sent_the_searches_already_sent(self):
         """Paid run 7, item 1: a define edit added a field no stored search returned, and both paid tries
-        failed for it. Whether the free search check runs is decided from the fields, and from the kind
+        failed for it. Whether the search check runs is decided from the fields, and from the kind
         only when the fields were never stored. Nobody passes a flag."""
         self.assertEqual(pr.search_reach("describe", True)[0], True)
         self.assertEqual(pr.search_reach("define", False)[0], False)

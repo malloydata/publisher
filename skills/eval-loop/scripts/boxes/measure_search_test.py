@@ -65,7 +65,7 @@ class NoKeys(unittest.TestCase):
 
 class SendsWhatTheAgentSent(unittest.TestCase):
     def test_a_dimension_targets_example_values_are_sent(self):
-        # The searches taken from an answer run carry the values the agent named; the free check
+        # The searches taken from an answer run carry the values the agent named; the search check
         # must ask search the same question. Publisher's get_context takes them on a dimension
         # target only, so they are not sent on any other type.
         case = {"qid": "q", "searchTargets": [

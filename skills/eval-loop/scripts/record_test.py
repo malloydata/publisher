@@ -2738,7 +2738,7 @@ class RoutesThatRestOnTheJudges(unittest.TestCase):
 
 
 class SearchFirstTest(Base):
-    """The free search check first (R measure --search): the base's searches
+    """The search check first (R measure --search): the base's searches
     come from its check's runs; an edit dropped by search gets no answer run;
     one kept waits, and the answer check of the kept edits runs once search
     improved by the bar. The run goes in three phases: search edits, one
@@ -2998,7 +2998,7 @@ class SearchFirstTest(Base):
     def test_a_define_edit_is_sent_the_searches_already_sent_before_its_answer_run_is_paid_for(self):
         """Paid run 7, item 1, the one that cost a second paid round. A define edit added a field, the
         golden agent wrote a route that reads it, and no search an answerer had sent returned it. Both
-        paid tries failed for that. Now R measure sends those searches to the edit first, free, and stops
+        paid tries failed for that. Now R measure sends those searches to the edit first, before any answer is paid for, and stops
         before paying, naming the field, the question and the searches."""
         import run_baseline
         SEASON = "dimension:s:season"
@@ -3011,8 +3011,8 @@ class SearchFirstTest(Base):
                "--attested-by", "the finance handbook, s3", "--target-ok", "q3",
                "--why", "the season is asked for and not defined")
         self.assertIn("is an answer candidate by its kind (define)", self.err)
-        self.assertIn("the searches answerers already sent return every field of a route written for it (free, "
-                      "before its answer run)", self.err)
+        self.assertIn("the searches answerers already sent return every field of a route written for it (before its "
+                      "answer run is paid for)", self.err)
         self.assertEqual(self.phase()["phase"], "answer")
         returns = {"new": [self.TOTAL], "fixed": [self.TOTAL, SEASON]}
         self.sent_new = []
@@ -3074,8 +3074,8 @@ class SearchFirstTest(Base):
             n = len(calls)
             self.assertEqual(self.R("measure")[0], 0)
             self.assertEqual([c for c in calls[n:] if c[0] == "rewrite"], [])
-            self.assertIn("the searches answerers already sent return every field of a route written for it (free, "
-                          "before its answer run): pass", self.err)
+            self.assertIn("the searches answerers already sent return every field of a route written for it (before its "
+                          "answer run is paid for): pass", self.err)
 
     def test_a_field_that_came_back_on_a_copy_that_gives_the_value_is_found_there(self):
         """A copy is just another route. A field that came back only on a published source built on the
@@ -3295,7 +3295,7 @@ class SearchFirstTest(Base):
         self.assertIn("1 question(s) of s-", why)
         self.assertIn("had a call that errored (the first: OSError: connection reset)", why)
         self.assertIn("They are not judged, and a check with an errored call is not compared and decides nothing", why)
-        self.assertIn("R measure --search again: it is free, and it replaces this check", why)
+        self.assertIn("R measure --search again: no answer run is paid for it, and it replaces this check", why)
         # Nothing took it as the loop's base, so the next check is the base's again.
         self.assertFalse((self.state().get("search") or {}).get("base"))
         run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: search_response([self.TOTAL], args)
@@ -3324,8 +3324,8 @@ class SearchFirstTest(Base):
         after the fix read "NOT passed" above "reached on every stored try", and then paid."""
         import run_baseline
         SEASON = "dimension:s:season"
-        CHECK = "the searches answerers already sent return every field of a route written for it (free, " \
-                "before its answer run)"
+        CHECK = "the searches answerers already sent return every field of a route written for it (before its " \
+                "answer run is paid for)"
         self.baseline()
         self.R("measure", "--search")
         wf = self.state()["workflow"]
@@ -3438,7 +3438,7 @@ class SearchFirstTest(Base):
         self.assertIn("q3: reached on every stored try (2): dimension:s:city did not come back, as it did not for "
                       "these searches before the edit, which the edit is not held to", self.err)
         self.assertIn("just run", self.err)
-        self.assertIn("(free, before its answer run): pass", self.err)
+        self.assertIn("(before its answer run is paid for): pass", self.err)
         self.assertEqual(len(self.answer_runs()), paid + 1)
 
     def test_a_field_a_returned_description_names_is_within_reach(self):
@@ -3610,12 +3610,17 @@ class SearchFirstTest(Base):
         # The answerer asked for the region and the city, and search did not return them: two findings search can test.
         self.assertEqual({(r["cause"], r["owner"]) for r in self.rows("opt_finding__")}, {("not returned", "model")})
         self.assertIn("phase: search. Next: a search edit for an open search finding", self.err)
+        # What the check cost is said with it, and again in R show (below): no answer run, and the model calls
+        # the answers reported (this fake server reports none).
+        self.assertIn("what it cost: no answer run was paid for this check; its answers did not say how many model "
+                      "calls the server made", self.err)
         # The command is whole: the targets are the finding's questions.
         self.assertIn('R candidate --targets q0,q1,q2 --title "<what the edit does>"', self.err)
         self.assertIn("the base's search check is measured", self.refused("measure", "--search"))
+        self.assertIn("  what it cost: no answer run was paid for this check", self.R("show")[1])
 
-        # An edit that loses what search found: dropped for free, no answer run. The search phase needs
-        # only the search check's free findings, so no paid diagnose is asked for first.
+        # An edit that loses what search found: dropped with no answer run, no answer run. The search phase needs
+        # only the search check's findings, so no paid diagnose is asked for first.
         self.R("candidate", "--targets", "q3", "--title", "bad")
         self.assertNotIn("was not diagnosed", self.err)
         self.served = "bad"
@@ -3775,7 +3780,7 @@ class SearchFirstTest(Base):
                          f'<describe|structure|define|curate|index> (a define edit: --attested-by "<who or what '
                          f'says so>") (an edit that changes only a guide or a convention: --skip-search "<why '
                          f'search cannot see it>"), edit, R measure (an edit that changed the model\'s fields is '
-                         f'first sent the searches already sent, free), R measure, R check, R decide',
+                         f'first sent the searches already sent, with no answer run paid for), R measure, R check, R decide',
                          waits[2])
         self.assertNotIn("alone", " ".join(waits))
 
@@ -3937,7 +3942,7 @@ class SearchFirstTest(Base):
                       waits[1])
         self.assertNotIn("--skip-search", waits[1])
         self.assertIn("R measure (an edit that changed the model's fields is first sent the searches already sent, "
-                      "free), R measure, R check, R decide", waits[1])
+                      "with no answer run paid for), R measure, R check, R decide", waits[1])
         # Its runs were not diagnosed: R show says so, and how, instead of printing no cluster line at all.
         shown = self.R("show")[1]
         self.assertIn("failure clusters of check 3, the newest valid check of the base model: none stored", shown)
@@ -4004,12 +4009,12 @@ class SearchFirstTest(Base):
                "the answers were wrong")
         self.assertTrue(self.first_next().startswith("R judge-check: about $1"))
         self.judged()
-        self.assertEqual(self.first_next(), "the free search check of the base: R measure --search")
-        # 2.1, the search phase: a search edit for each open finding, each checked for free.
+        self.assertEqual(self.first_next(), "the search check of the base: R measure --search")
+        # 2.1, the search phase: a search edit for each open finding, each checked with no answer run paid for.
         self.R("measure", "--search")
         self.assertTrue(self.first_next().startswith("a search edit for an open search finding"))
         self.R("candidate", "--targets", "q0,q1,q2", "--title", "region")
-        self.assertEqual(self.first_next(), f"{wf}_c1: its search check, free (R measure --search)")
+        self.assertEqual(self.first_next(), f"{wf}_c1: its search check, no answer run paid for (R measure --search)")
         self.served = "good"
         self.R("measure", "--search")
         self.assertTrue(self.first_next().startswith("a search edit for an open search finding"))

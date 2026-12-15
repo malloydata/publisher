@@ -999,7 +999,7 @@ class SearchFamily(Served):
                                f"s-{wf}-c2": ("answer_dropped", "kept", True, "lost_at_confirm")})
         rules = json.loads((history_model.TEMPLATE / "rules.json").read_text())
         self.assertEqual(rules["reasons"]["lost_at_confirm"]["words"], record.decide_rules.REASON_WORDS["lost_at_confirm"])
-        # A change dropped at its answer check is not one the search check dropped for free.
+        # A change dropped at its answer check is not one the search check dropped with no answer run.
         (run,) = self.run_view("lost", "search_checks", "by_run")
         self.assertEqual((run["dropped_free"], run["waiting"]), (0, 0))
 
@@ -1646,10 +1646,10 @@ class EveryPage(Served):
         run = pages["run/w1"]["text"]
         self.assertIn(f"({settled['search']})", run)
         # Runs: the run's line says how its search phase went.
-        self.assertRegex(pages["runs"]["text"], r"Search: \d+ changes? checked, \d+ dropped for free; the bar was (not )?reached\.")
+        self.assertRegex(pages["runs"]["text"], r"Search: \d+ changes? checked, \d+ dropped with no answer run; the bar was (not )?reached\.")
         # A run: its timeline is in the parts of the run, and each search check is a row of it.
         self.assertIn(f"{phases['search']['label']}: {phases['search']['words']}.", run)
-        self.assertIn("Checked search, for free: the model before any change", run)
+        self.assertIn("Checked search, with no answer run: the model before any change", run)
         # A question: its status at each search check.
         self.assertIn("At each search check", pages["question/q1"]["text"])
         # An answer measured with routes and each query stored shows all three lists.

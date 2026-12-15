@@ -248,6 +248,12 @@ def totals(verdicts: list[dict[str, Any]]) -> dict[str, Any]:
             "picked_by": "" if not picks else picks.pop() if len(picks) == 1 else "degraded"}
 
 
+def model_use(m: values.Measurement) -> dict[str, Any]:
+    """What the Measurement's calls cost the server's model (measure_rules.model_use_total)."""
+    from boxes import measure_rules, measure_search
+    return measure_rules.model_use_total(e for it in m.items for e in measure_search.events_of(it))
+
+
 def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
           by: values.Scorer | None = None, routes: values.Routes | None = None) -> values.Scorecard:
     """One verdict per measured item, in the measurement's order: none is
@@ -270,7 +276,8 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
-        statuses=list(STATUSES), items=values.stamp(verdicts, workload), totals=totals(verdicts), at=ledger.now(),
+        statuses=list(STATUSES), items=values.stamp(verdicts, workload),
+        totals={**totals(verdicts), **model_use(m)}, at=ledger.now(),
         scorer_id=by.id, items_version=workload.items_version, goldens_version=workload.goldens_version,
         routes_id=routes.id if routes else "")
 

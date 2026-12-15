@@ -378,7 +378,9 @@ class Store:
             "scorer_id": sc.scorer_id, "items_version": sc.items_version, "goldens_version": sc.goldens_version,
             "routes_id": sc.routes_id,
             # A search Scorecard's items by search outcome (score_rules.SEARCH_STATUSES), and how it was ranked.
-            **{k: t.get(k) for k in (*score_rules.SEARCH_STATUSES, "search_outcome_score", "ranked_by", "picked_by")}}])
+            **{k: t.get(k) for k in (*score_rules.SEARCH_STATUSES, "search_outcome_score", "ranked_by", "picked_by")},
+            # What the check cost the server's model: the calls and tokens its answers reported (empty: none said).
+            **{k: t.get(k) for k in ("model_calls", "model_tokens_in", "model_tokens_out")}}])
         self.put("verdict", sc.id, [{
             "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
             "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],

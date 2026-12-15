@@ -41,6 +41,17 @@ class RoundTrip(unittest.TestCase):
             st.write_measurement(m, fixtures.SUBJECT, w)
             rows = st.rows("search_candidate", run_id=m.id)
             self.assertEqual(len(rows), 12)   # two targets, the fixture's six candidates each
+            # What the check cost is stored with its Scorecard: the model calls its answers reported.
+            sc = fixtures.scorecard([("q", "never", 0.0)], measurement_id=m.id,
+                                    totals={"items": 1, "model_calls": 9, "model_tokens_in": 150, "model_tokens_out": 10})
+            st.write_scorecard(sc)
+            (card,) = st.rows("scorecard", scorecard_id=sc.id)
+            self.assertEqual((card["model_calls"], card["model_tokens_in"], card["model_tokens_out"]), (9, 150, 10))
+            # And each call's own count is on its event, so Score can add them up.
+            calls = measure_search.events_of(m.items[0])
+            self.assertEqual([c["model_use"]["model_calls"] for c in calls], [0])
+            from boxes import score_search
+            self.assertEqual(score_search.model_use(m)["model_calls"], 0)
             need = next(r for r in rows if r["entity_id"] == "measure:sites:avg_feeders")
             self.assertEqual((need["qid"], need["attempt"], need["seq"], need["target_index"], need["target_type"],
                               need["target_text"], need["picking"]),

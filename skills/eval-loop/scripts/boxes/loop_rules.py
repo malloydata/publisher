@@ -28,7 +28,7 @@ from boxes.propose_rules import ACTIONABLE_OWNERS
 
 # Candidates that cost an answer check one attended improve run
 # (optimize.py, R candidate) tries before it stops; R candidate asks for
-# --why past it. A candidate decided at the free search check is not
+# --why past it. A candidate decided at the search check is not
 # counted: the search loop has its own limits (SEARCH). Chosen by judgement:
 # three edits cover the largest clusters a run usually finds.
 MAX_CANDIDATES = 3
@@ -57,14 +57,14 @@ def search_gain_reached(before_found: int, before_items: int, after_found: int, 
 
 
 # The order of an improve-quality run with a search check (the owner's
-# decision): edits search can test first, each checked by search for free;
+# decision): edits search can test first, each checked by search with no answer run paid for;
 # then the edits that need an answer run, stacked on the ones kept at search,
 # with one answer check that covers them all. With no answer edit wanted, the
 # edits kept at search get that answer check alone. `confirm` is only the
 # search for an edit at fault: edits reopened after a check dropped them
 # together wait for their own. "" when the run has no search check.
 PHASES = ("search", "answer", "confirm")
-PHASE_WORDS = {"search": "the search phase: edits search can test, each checked by search for free",
+PHASE_WORDS = {"search": "the search phase: edits search can test, each checked by search with no answer run paid for",
                "answer": "the answer phase: edits that need an answer run, stacked on the edits kept at search; "
                          "one answer check covers them all",
                "confirm": "edits reopened after a check dropped them together, each part with its own answer check"}
@@ -77,7 +77,7 @@ PHASE_WORDS = {"search": "the search phase: edits search can test, each checked 
 APP_PHASES = {"start": {"label": "Before any change",
                         "words": "an agent reads the model as it is, then every question is asked and scored"},
               "search": {"label": "Search phase",
-                         "words": "changes search can test, each checked by search for free"},
+                         "words": "changes search can test, each checked by search with no answer run paid for"},
               "answer": {"label": "Answer phase",
                          "words": "changes that need an answer run, on top of the ones kept at search, each "
                                   "paid for by an answer check"}}

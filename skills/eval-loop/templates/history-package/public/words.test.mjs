@@ -1197,10 +1197,10 @@ test('How it works tells the story first, and every step of both loops opens a p
   assert.equal(QUALITY_LOOP.length, 9)
   // The model is read by an agent before any question is asked: the second step, on the page that shows what it found.
   assert.deepEqual([QUALITY_LOOP[1].say, QUALITY_LOOP[1].page], ['An agent reads the model first', ['quality-failures']])
-  // The ring follows the loop's real order: the free search check and its edits come before the paid diagnose,
+  // The ring follows the loop's real order: the search check and its edits come before the paid diagnose,
   // the edits that need an answer run, and the one answer check that covers them all.
   const says = QUALITY_LOOP.map((x) => x.say)
-  const at = says.indexOf('Check what search returned, for free')
+  const at = says.indexOf('Check what search returned, before paying for answers')
   assert.equal(says[at - 1], 'Each answer is scored')
   assert.equal(says[at + 1], 'Fix search: edit a description, check again, repeat')
   assert.equal(says[at + 2], 'Find why the rest were wrong')
@@ -1218,8 +1218,8 @@ test('How it works tells the story first, and every step of both loops opens a p
   assert.deepEqual(ringPhases(LATENCY_LOOP), [])
   assert.deepEqual([stepsWords(3, 3), stepsWords(5, 6), stepsWords(1, 4)], ['Step 3', 'Steps 5 and 6', 'Steps 1 to 4'])
   assert.equal(phaseOf('search').label, 'Search phase')
-  // An edit that adds a field gets a free search check before its paid answer check: the step that makes it says so.
-  assert.match(QUALITY_LOOP[7].more, /gets a search check first, for free.*stops before it pays for answers/)
+  // An edit that adds a field gets a search check before its paid answer check: the step that makes it says so.
+  assert.match(QUALITY_LOOP[7].more, /gets a search check first, with no answer run paid for.*stops before it pays for answers/)
 })
 // Paid run 5: a storefront record with no latency said "This is a recording of both, run on real FeederWatch questions
 // and queries." The story says what the record holds, of its own package.
@@ -1858,7 +1858,7 @@ test('the search check is said from rules.json and the stored rows, and a record
   const { NO_SEARCH_CHECK, LOOPS_LINE, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchCountLine, avoidedLine, searchStateWords, searchCard, WAITING_LABEL } = await import('./words.js')
   const rules = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
   assert.equal(NO_SEARCH_CHECK, 'No search check was recorded for this run.')
-  assert.match(LOOPS_LINE, /quick, free check and a full check, and the quick one comes first/)
+  assert.match(LOOPS_LINE, /quick check, which pays for no full run, and a full check\. The quick one comes first/)
   assert.deepEqual(['first_search', 'later_search', 'listing', 'never', 'no_route', 'undecided'].map(searchStatusLabel),
     ['found by the first search', 'needed a second search', 'needed a listing', 'never returned', 'no field to search for', 'not judged'])
   assert.equal(searchStatusWords('never'), rules.search.statuses.never.words)
@@ -1877,7 +1877,7 @@ test('the search check is said from rules.json and the stored rows, and a record
   assert.equal(avoidedLine(0), 'No change was dropped at the search check.')
   assert.equal(avoidedLine(null), null)
   assert.match(searchStateWords({ state: 'dropped', reason_code: 'aimed_items_improve' }),
-    /^Dropped at the search check, for free: search did not get better for the questions it was aimed at\. No answer run was paid for it\.$/)
+    /^Dropped at the search check, with no answer run paid for: search did not get better for the questions it was aimed at\. No answer run was paid for it\.$/)
   assert.equal(searchStateWords({ state: 'answer_dropped', answer_reason_code: 'lost_at_confirm' }),
     'Passed the search check, then its answer check dropped it: kept at search but its answer check lost a question that passed before. It is not kept.')
   const waiting = searchStateWords({ state: 'waiting' })
@@ -2316,7 +2316,7 @@ test('a finding of the model reader and one of stale routes read in the framewor
 })
 
 // ---- The app review of 12 Dec: where a change was settled, a run's search line and timeline, the failures page ----
-test('a quality change says where it was settled: at the free search check, or at its answer check', async () => {
+test('a quality change says where it was settled: at the search check, or at its answer check', async () => {
   const { settledAt, settledWords, droppedWhy, searchStateWords } = await import('./words.js')
   const S = RULES_FILE.search
   // Every reason the search check settles a change with reads as settled there, whatever became of the change.
@@ -2329,19 +2329,19 @@ test('a quality change says where it was settled: at the free search check, or a
   assert.equal(settledAt({ kind: 'quality', status: 'kept', reason: '' }, false), null)
   assert.equal(settledAt({ kind: 'quality', status: 'open', reason: '' }, true), null)
   assert.equal(settledAt({ kind: 'latency', status: 'kept', reason: 'latency_rule_held' }, true), null)
-  assert.deepEqual([settledWords('search'), settledWords('answer'), settledWords(null)], ['At the search check, for free', 'At its answer check', ''])
+  assert.deepEqual([settledWords('search'), settledWords('answer'), settledWords(null)], ['At the search check, with no answer run paid for', 'At its answer check', ''])
   // A change dropped at search never reads like one dropped by its answers.
   const dropped = { kind: 'quality', status: 'dropped', reason: 'aimed_items_improve', reason_words: 'x' }
   assert.equal(droppedWhy(dropped, {}), searchStateWords({ state: 'dropped', reason_code: 'aimed_items_improve' }))
-  assert.match(droppedWhy(dropped, {}), /^Dropped at the search check, for free: .* No answer run was paid for it\.$/)
+  assert.match(droppedWhy(dropped, {}), /^Dropped at the search check, with no answer run paid for: .* No answer run was paid for it\.$/)
   assert.match(droppedWhy({ kind: 'quality', status: 'dropped', reason: 'no_held_out_question_broke', reason_words: 'a held-out question that passed every try before failed with it' }, {}), /^Not kept: a held-out question/)
 })
 test('a quality run’s line on the Runs page says how its search phase went', async () => {
   const { runSearchLine } = await import('./words.js')
   assert.equal(runSearchLine(null), null)
   assert.equal(runSearchLine({ checks: 0 }), null)
-  assert.equal(runSearchLine({ checks: 2, decided: 1, dropped_free: 0, bar_reached: 0 }), 'search: 1 change checked, 0 dropped for free; the bar was not reached')
-  assert.equal(runSearchLine({ checks: 4, decided: 3, dropped_free: 2, bar_reached: 1 }), 'search: 3 changes checked, 2 dropped for free; the bar was reached')
+  assert.equal(runSearchLine({ checks: 2, decided: 1, dropped_free: 0, bar_reached: 0 }), 'search: 1 change checked, 0 dropped with no answer run; the bar was not reached')
+  assert.equal(runSearchLine({ checks: 4, decided: 3, dropped_free: 2, bar_reached: 1 }), 'search: 3 changes checked, 2 dropped with no answer run; the bar was reached')
   // Only the base's check, or checks made before an answer check, which decide nothing.
   assert.equal(runSearchLine({ checks: 2, decided: 0, dropped_free: 0, bar_reached: 0 }), 'search: checked on the model as it was, and no change was tried at the search check')
 })
@@ -2416,7 +2416,7 @@ test('queries with no stored reason are listed without a line about a reason', a
 })
 test('the glossary holds the words search first and the framework brought, and only words the app shows', () => {
   // The review of 12 Dec: each of these is a word a page now uses, in one to three plain sentences.
-  const added = ['Search check', 'Working question', 'The bar', 'Dropped for free', 'Phase', 'Route', 'Who settles it', 'Outcome of a try', 'Kind of edit', 'Attested source', 'Set aside', 'Overfit note']
+  const added = ['Search check', 'Working question', 'The bar', 'Dropped with no answer run', 'Phase', 'Route', 'Who settles it', 'Outcome of a try', 'Kind of edit', 'Attested source', 'Set aside', 'Overfit note']
   const terms = new Map(GLOSSARY.map((g) => [g.term, g]))
   for (const t of added) assert.ok(terms.has(t), `the glossary has no entry ${t}`)
   // No word in the glossary that the app never shows: the term itself, or a word it matches, is in a string the

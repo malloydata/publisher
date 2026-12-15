@@ -40,7 +40,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
   R measure --rerun quality: one rerun of the questions R decide asked for,
                     on the model it names (the candidate, or its base)
   R measure --search
-                    quality: the free search check. No open candidate: of
+                    quality: the search check. No open candidate: of
                     the base, sending the searches its check's runs sent.
                     An open one: of the served edit, decided by the search
                     rule; dropped there, it gets no answer run. An open
@@ -68,7 +68,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     and it needs --why too. A define edit is an answer
                     candidate by its kind. R measure sends an edit that
                     changed the model's fields the searches already sent,
-                    free, before its answer run
+                    before its answer run is paid for
   R decide [--no-auto]
                     quality: the keep rule, by eval.py accept: kept, dropped
                     or undecided (with a reason; more_runs asks for reruns).
@@ -1195,7 +1195,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("ranked_by", "varchar", V),
         # Who picked the fields of the answers (measure_rules.PICKED): the server's model, nobody (top hits
         # only), or the model for some answers and not others. Read from the answers.
-        ("picked_by", "varchar", ("model", "none", "degraded", ""))]),
+        ("picked_by", "varchar", ("model", "none", "degraded", "")),
+        # What a search check cost the server's model: the calls and the tokens its answers reported
+        # (measure_rules.model_use_total). No answer run is paid for a search check; where a model picks the
+        # fields, these are what it costs. Empty when no answer said. Never a price.
+        ("model_calls", "integer", V), ("model_tokens_in", "integer", V), ("model_tokens_out", "integer", V)]),
     # A Comparison of two Scorecards, and how each item moved (boxes/compare.py).
     "comparison": (("comparison_id",), [
         ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
@@ -2176,7 +2180,7 @@ def show_report(a, st: State) -> dict:
             "skipped" if st.cands()[k].get("skip_search") else None)
         # The routes the golden agent wrote again on the edit, and those it did not (routes_on_edit).
         c["routes"] = st.cands()[k].get("routes")
-        # The free search check of the edit before its answer run (reach_check), and a reason it went past.
+        # The search check of the edit before its answer run (reach_check), and a reason it went past.
         c["reach"] = st.cands()[k].get("reach")
         c["reach_why"] = st.cands()[k].get("reach_why") or ""
         # Its own tries, as soon as a run of its check exists, in the base's words (question_lines): why a
@@ -2259,6 +2263,7 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     held = {q for q, sp in splits.items() if sp not in WORKING_SPLITS}
     out.append(f"search on {acc['current_scorecard_id']}, each stored try's calls sent again as they were:")
     current = store.scorecard(acc["current_scorecard_id"])
+    out.append(f"  what it cost: {measure_rules.cost_line(current.totals)}")
     out += [f"  {x}" for x in score_search.report_lines(current, held)]
     out += [f"  {x}" for x in attested_route_lines(store, current.routes_id, held)]
     found = store.findings(acc["current_scorecard_id"])
@@ -3256,7 +3261,7 @@ def take_over(a) -> int:
     What an agent of the stopped session chose is not kept, because there is none: no candidate. Its
     audit marks are set aside, so the audit reads this session's transcript alone, from the run's start:
     a hit in the stopped session voided that session, and the checks are the scripts' work, not its.
-    The paid checks, the judge check and the model reading stand. The free search check of the base is
+    The paid checks, the judge check and the model reading stand. The search check of the base is
     measured again (R measure --search), so it is read by the scripts as they are now."""
     import ledger
     from boxes import pin
@@ -3320,7 +3325,7 @@ def take_over(a) -> int:
     was = a.out / "audit" / f"{wf}.json"
     if was.is_file():
         was.replace(was.with_name(f"{wf}.before-step-{seq}.json"))
-    # The free search check is measured again: it costs nothing, and it is read by today's scripts.
+    # The search check is measured again: it costs nothing, and it is read by today's scripts.
     again = bool((st.get("search") or {}).get("base"))
     if again:
         st["search"], st["search_again"] = None, "taken over"
@@ -3330,7 +3335,7 @@ def take_over(a) -> int:
     write_step(a, st, seq, "started", task, why=said)
     take_lock(a, wf)
     print(f"# workflow {wf}: step {seq} {task} started, {said}. No answer is paid for again"
-          + (", and the free search check of the base is measured again (R measure --search)" if again else "")
+          + (", and the search check of the base is measured again (R measure --search)" if again else "")
           + ": R show says what comes next."
           + (f" The session before stopped because {before['found']}; its transcript is not this session's, and "
              f"the audit reads this one's from the run's start." if before else ""), file=sys.stderr)
@@ -4735,7 +4740,7 @@ def kept_quality(st: State) -> list[tuple[int, dict]]:
 
 
 # How a kept candidate may have been screened before every question was
-# answered on it: a focus check, or the free search check. Its edit then
+# answered on it: a focus check, or the search check. Its edit then
 # waits for the confirm check.
 SCREENS = ("focus", "search")
 
@@ -5615,7 +5620,7 @@ def cmd_measure(a) -> int:
         edit_checks(a, st, open_[1], BEFORE_MEASURED)
     if getattr(a, "search", False):
         if kind != "quality" or a.select or a.quick or a.rerun or a.confirm or a.slice or a.workload or extra:
-            raise Refused("--search is the free search check, alone: it answers nothing, so it takes no "
+            raise Refused("--search is the search check, alone: it answers nothing, so it takes no "
                           "selection, slice, rerun or runner flag.", "R measure --search")
         return measure_search(a, st)
     narrow = [w for w in extra if w.split("=", 1)[0] in NARROWING_FLAGS]
@@ -5645,8 +5650,8 @@ def cmd_measure(a) -> int:
     oc = st.open_candidate() if kind == "quality" else None
     if oc and role == "candidate" and not oc[1].get("skip_search") and not oc[1].get("search") \
             and loop_phase(a, st)["phase"] == "search":
-        raise Refused(f"{cid} has had no search check, and this run checks search first: free, before any "
-                      f"answer run.", f"R measure --search; or, for an edit that changes only a guide or a "
+        raise Refused(f"{cid} has had no search check, and this run checks search first, before any "
+                      f"answer run is paid for.", f"R measure --search; or, for an edit that changes only a guide or a "
                                       f"convention, which search cannot see, R reject it and open it again "
                                       f"with --skip-search \"<why>\"")
     p = st.get("pending")
@@ -5963,7 +5968,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
                       f"R measure --select {p.get('requested', 'all')} (or no --select)")
     early = not p and role == "candidate" and not a.confirm
     if early:
-        # Before the candidate's check opens: the golden's routes on its edit (GO7), then the free search
+        # Before the candidate's check opens: the golden's routes on its edit (GO7), then the search
         # check of an edit that changed the model's fields (propose_rules.search_reach). A stop here
         # leaves no half-measured check behind and has paid for no answer.
         routes_before_answers(a, st, cand)
@@ -6000,7 +6005,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if role == "candidate" and not early and not (run / "run.json").is_file():
         # Run b, or a run after the check opened: the golden's routes on the edit as served now, written
         # again where it changed the model's fields (GO7), before its answers are paid for and scored;
-        # and the free search check of an edit served since the check opened.
+        # and the search check of an edit served since the check opened.
         routes_before_answers(a, st, cand)
         search_before_answers(a, st, cand)
     words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
@@ -6256,7 +6261,7 @@ def open_step(a, st: State, phase: str) -> list[str]:
                 f"{'candidate' if nxt[0] == 'candidate' else 'base'}, "
                 f"round {c['plan']['round']} (R decide runs them itself when it can serve each model)"]
     if phase == "search" and not c.get("skip_search") and not c.get("search"):
-        return [f"{c['id']}: its search check, free (R measure --search)"]
+        return [f"{c['id']}: its search check, no answer run paid for (R measure --search)"]
     if not c.get("check"):
         return [f"{c['id']}: its check (R measure, R measure, R check)"]
     return [f"{c['id']}: R decide"]
@@ -6607,7 +6612,7 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
     one before is not wanted, or the step after one that runs on its own (a
     repair agent). A half-measured check or an open candidate first. Before
     the base has a VALID check, the baseline check. Then the repair agent for
-    each golden the judge doubted or a decision held, R judge-check, the free
+    each golden the judge doubted or a decision held, R judge-check, the
     search check of the base, and the phases: a search edit while a search
     finding a search edit can act on is open; else the one diagnose; else one
     answer candidate, a target per failing question, stacked on the edits
@@ -6641,7 +6646,7 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
         return out + [f"{said} Fix: {fix}; or go ahead with R candidate --why \"<the reason>\", which leaves those "
                       f"questions out of its targets"]
     if not phase and not st.cands() and not st.get("search_none") and not (st.get("search") or {}).get("base"):
-        return out + ["the free search check of the base: R measure --search"]
+        return out + ["the search check of the base: R measure --search"]
     return out + phase_steps(a, st, ph)
 
 
@@ -6712,7 +6717,7 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
                    f": R candidate{ended if searched else ''} --targets {','.join(targets)} --title \"<what the "
                    f"edits do>\" --edit-kind {KIND_WORDS} (a define edit: --attested-by \"<who or what says "
                    f"so>\"){guide}, edit, R measure (an edit that changed the model's fields is first sent the "
-                   f"searches already sent, free), R measure, R check, R decide")
+                   f"searches already sent, with no answer run paid for), R measure, R check, R decide")
     elif ph.get("waiting"):
         out.append(f"{lead}no question is left to fix: the answer check of the edits kept at search alone "
                    f"({', '.join(ph['waiting'])}): R measure{ended}, R measure, R check, R decide")
@@ -6786,7 +6791,7 @@ def search_refusal(ph: dict) -> tuple[str, str] | None:
 
 
 def measure_search(a, st: State) -> int:
-    """R measure --search: the free search check (reference/boxes.md, "The
+    """R measure --search: the search check (reference/boxes.md, "The
     search check"). With no open candidate it measures the base: each
     question's searches come from the base check's runs. With one open it
     measures the served edit with the same searches, compares it with the
@@ -6899,6 +6904,7 @@ def measure_search(a, st: State) -> int:
     held_out = {q for q, sp in case_splits(a.set_dir).items() if sp not in WORKING_SPLITS}
     for line in score_search_box.report_lines(sc, held_out):
         print(f"#   {line}", file=sys.stderr)
+    print(f"#   what it cost: {measure_rules.cost_line(sc.totals)}", file=sys.stderr)
     for f in found[:8]:
         print(f"#   {diagnose_search.lines(f)[0]}", file=sys.stderr)
     ranked_calls = [e for i in m.items for e in measure_search_box.events_of(i)
@@ -6918,8 +6924,8 @@ def measure_search(a, st: State) -> int:
         raise Refused(f"{len(errored)} question(s) of {label} had a call that errored (the first: "
                       f"{str(errored[0]['error'])[:200]}). They are not judged, and a check with an errored "
                       f"call is not compared and decides nothing.",
-                      "see the error (the model server's log has more), then R measure --search again: it is "
-                      "free, and it replaces this check")
+                      "see the error (the model server's log has more), then R measure --search again: no answer run is paid "
+                      "for it, and it replaces this check")
     if not oc:
         st["search"] = {"base": sc.id, "workload": w.id, "subject": s.id, "runs": runs, "from": where,
                         "decisions": []}
@@ -6945,7 +6951,7 @@ def measure_search(a, st: State) -> int:
     if d.result == "dropped":
         event(a, st, cid, "dropped", reason=box_store.decision_reason(d))
         cand["last"] = "dropped"
-        notes(a, cid, f"Dropped at the search check, for free ({moved}): {d.reason}")
+        notes(a, cid, f"Dropped at the search check, with no answer run paid for ({moved}): {d.reason}")
         record_change(a, st, cand)
     elif d.result == "kept":
         event(a, st, cid, "kept", reason=box_store.decision_reason(d))
@@ -6983,7 +6989,7 @@ def search_check_or_refuse(*args, **kw):
 
 def search_of_answer_candidate(a, st: State, oc: tuple) -> int:
     """R measure --search on an open answer candidate, once the search phase is over: the searches
-    answerers already sent, on the served edit, free (reach_check). It prints each aimed question's
+    answerers already sent, on the served edit, with no answer run paid for (reach_check). It prints each aimed question's
     status against its routes and decides nothing: the candidate is decided by its answer check. R
     measure runs the same check itself, and stops on it, for an edit that changed the model's fields."""
     from boxes import pin
@@ -7189,7 +7195,7 @@ def routes_before_answers(a, st: State, cand: int | None) -> None:
 
 
 def search_before_answers(a, st: State, cand: int | None) -> None:
-    """The free search check of an answer candidate's served edit, before any answer of it is paid for
+    """The search check of an answer candidate's served edit, before any answer of it is paid for
     (paid run 7, item 1). The rule is Propose's and is one rule (propose_rules.search_reach, unreached):
     an edit that changed the model's fields had the routes of its aimed questions written again
     (routes_on_edit), and the searches answerers already sent must return every field of one such
@@ -7288,7 +7294,7 @@ def reach_check(a, st: State, n: int, c: dict, server, content: str, asked: bool
         for q in aimed])
     c["reach"], c["reach_n"] = got, k_
     st.save()
-    print(f"# search before {c['id']}'s answer run (free, {label}): the searches each stored try sent "
+    print(f"# search before {c['id']}'s answer run (no answer run paid for, {label}): the searches each stored try sent "
           f"({', '.join(runs)}), on the edit. {reach_words(got)}", file=sys.stderr)
     return got
 
@@ -7380,7 +7386,7 @@ def reach_question(q: dict) -> dict:
 
 
 def reach_words(got: dict | None) -> str:
-    """One line on what the free search check of an edit read for its aimed questions (reach_check), in
+    """One line on what the search check of an edit read for its aimed questions (reach_check), in
     the search statuses' own words: reached (found or shaky), not reached with the fields that did not
     come back, or what else the status says."""
     if not got:
@@ -7604,7 +7610,7 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
     on = edit_stands_on(st, base, cand)
     before = version_fields(store, on[0]["subject"], on[0].get("model"))
     # Whether the edit changed the model's fields is read once, here, by Propose's rule
-    # (propose_rules.search_reach): it says whether the routes are written again and whether the free
+    # (propose_rules.search_reach): it says whether the routes are written again and whether the
     # search check runs before the answer run (search_before_answers).
     known = before is not None and fields is not None
     changed, why = propose_rules.search_reach(
@@ -9487,7 +9493,7 @@ def cmd_candidate(a) -> int:
         held = None if answers else search_refusal(ph)
         if held:
             raise Refused(*held)
-        # The judge check guards a paid answer check, so a candidate the free
+        # The judge check guards a paid answer check, so a candidate the
         # search check screens goes on without it; and it asks once a workflow
         # run: a reason stored on an earlier candidate still holds.
         jc = None if not answers and ph["phase"] == "search" else judge_check_refusal(a, st)
@@ -9624,9 +9630,9 @@ def cmd_candidate(a) -> int:
               f"(R measure)", file=sys.stderr)
     elif kind == "quality" and answers and ph["phase"] == "search":
         print(f"# {cid} is an answer candidate by its kind ({edit_kind}). Next: edit, reload, then R measure: it "
-              f"sends the edit the searches already sent, free, before the answer run", file=sys.stderr)
+              f"sends the edit the searches already sent before any answer run is paid for", file=sys.stderr)
     elif kind == "quality" and ph["phase"] == "search":
-        print("# Next: edit, reload, then R measure --search (free); no answer run until search improves",
+        print("# Next: edit, reload, then R measure --search; no answer run is paid for until search improves",
               file=sys.stderr)
     elif kind == "quality" and ph.get("waiting"):
         print(f"# {cid} stands on the edits kept at search ({', '.join(ph['waiting'])}); its answer check of every "
@@ -9811,7 +9817,7 @@ BEFORE_MEASURED, AT_DECISION = "before it is measured", "at decision time"
 
 
 def reach_said(c: dict, reach: dict) -> str:
-    """How the free search check of an edit came out (reach_check's result), for the line that says a
+    """How the search check of an edit came out (reach_check's result), for the line that says a
     kind's checks ran: pass, NOT passed with each question and field, or why it did not run."""
     if not reach.get("ran"):
         return f"not run: {reach.get('why')}"
@@ -9823,7 +9829,7 @@ def reach_said(c: dict, reach: dict) -> str:
 
 
 def reach_line(c: dict, reach: dict, again: bool = False) -> str:
-    """The line that says the free search check of an edit's kind ran, printed after the check, from the
+    """The line that says the search check of an edit's kind ran, printed after the check, from the
     result it just gave (paid run 8, item 4: the line was printed before the check, from the check
     before it, so "pass" stood two lines above "NOT reached", and "NOT passed" above a check that then
     passed and a run that was paid for). `again` is the check of this very model version read back, not
@@ -9838,7 +9844,7 @@ def reach_line(c: dict, reach: dict, again: bool = False) -> str:
 def kind_checks_line(c: dict, kind: str, when: str, diff: str | None, got: list[dict]) -> str:
     """One line saying each check `R candidate` promised for an edit's kind ran, and how it came out
     (paid run 7, item 7): pass, not passed, went past with a reason, or why it could not run. Each
-    result is of a check that ran for this line. The free search check is run by R measure after the
+    result is of a check that ran for this line. The search check is run by R measure after the
     routes are written, so before a measurement it is named as coming next, never read from an earlier
     check of another version of the edit: its own line follows it (reach_line). At a decision it is
     read from the check R measure kept for the edit, which the line names."""
@@ -9974,7 +9980,7 @@ def repaired_since(a, c: dict, at: datetime.datetime) -> list[str]:
 
 def answer_checks(st: State, coming: bool = False) -> int:
     """The answer checks the limit counts (`--max-tries`): each candidate that
-    cost one (one decided at the free search check does not: the search loop
+    cost one (one decided at the search check does not: the search loop
     has its own limits), and each confirm check of reopened edits, the one
     still to come included (`coming`, or one already waiting)."""
     waiting = coming or any(c.get("reconfirm") and c.get("last") == "kept" and c["id"] not in (st.get("confirmed") or [])
@@ -10273,7 +10279,7 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
     stands: under `eval.py optimize` the edit is made before this runs; in
     an agent session the procedure opens the candidate first, so this sees
     the edit made so far. A search candidate (`searching`) needs only the
-    search check's free findings, so an undiagnosed base is not said."""
+    search check's findings, so an undiagnosed base is not said."""
     findings = base_findings(a, base_runs)
     if findings is None and not searching:
         n = base_check(st)[0]
@@ -14190,10 +14196,10 @@ def parser() -> argparse.ArgumentParser:
     m.add_argument("--slice", default=None, help="quality: one slice of the set (half-a, half-b)")
     m.add_argument("--quick", action="store_true", help="quality: one run, recorded as unverified")
     m.add_argument("--search", action="store_true",
-                   help="quality: the free search check. With no open candidate, of the base, with the searches "
+                   help="quality: the search check. With no open candidate, of the base, with the searches "
                         "its check's runs sent; with one, of the served edit, decided by the search rule. A "
                         "candidate dropped here gets no answer run. On an open answer candidate it is the "
-                        "check R measure runs before the answers, by hand: the searches are free, and when "
+                        "check R measure runs before the answers, by hand: no answer run is paid for the searches, and when "
                         "the edit changed the model's fields the golden agent first writes the aimed "
                         "questions' routes again (about $0.25, once for the edit)")
     m.add_argument("--baseline-package", default=None, metavar="PACKAGE",
@@ -14260,7 +14266,7 @@ def parser() -> argparse.ArgumentParser:
                          "too many mixed verdicts, more than 3 candidates, a flagged target); stored on the "
                          "candidate row")
     cd.add_argument("--skip-search", default="", metavar="WHY",
-                    help="quality: why the free search check cannot test this edit (a search the agent never "
+                    help="quality: why the search check cannot test this edit (a search the agent never "
                          "asked, an answer built wrong with every field found); it goes to its answer check")
     cd.add_argument("--baseline-replay", default=None, metavar="LABEL,LABEL",
                     help="latency: two or more replays of the unchanged model, oldest first, to stand in for "

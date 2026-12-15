@@ -310,7 +310,7 @@ judgement: `../reference/keep-rule.md`. Read it before your first `R decide`.
 
 Before the first candidate that costs an answer check, run `R judge-check`;
 `R candidate` refuses while it is missing or too many answers get mixed
-verdicts. A candidate the free search check screens is not asked, and a
+verdicts. A candidate the search check screens is not asked, and a
 reason given once holds for the rest of the workflow run. The limit and what to do:
 `../reference/checking-the-judge.md`. Every gate `R` lets you past with
 `--why` stores the reason on the row.
@@ -341,7 +341,7 @@ It is never a drop and can be decided again.
 **When the loop stops** is a script's rule (`../scripts/boxes/loop_rules.py`):
 an attended improve run stops at `MAX_CANDIDATES` candidates that cost an
 answer check (`R candidate` refuses one more without `--max-tries` and
-`--why`); edits decided at the free search check count only against the
+`--why`); edits decided at the search check count only against the
 search loop's own limits (`SEARCH`). It also stops when the money spent reaches its
 cap (`eval.py optimize --budget-usd`), or when no open finding owned by
 `model` or `package-skill` is left. The nightly routine tries 1 edit and

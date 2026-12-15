@@ -396,7 +396,7 @@ source: timeline_candidates is candidate_event_order extend {
       pick concat('kept at first; set aside at ', next_hhmm, ' when a later check said ', nx.reason_words ?? 'not kept')
         when event = 'kept' and overturned
       pick 'kept, built and checked by a replay' when event = 'kept' and c.kind = 'latency'
-      // What kept it is the reason its decision stored (decide_rules.KEPT_REASON): the search rule at the free
+      // What kept it is the reason its decision stored (decide_rules.KEPT_REASON): the search rule at the
       // search check, or an answer check that lost no question of an edit kept at search. An older record
       // stored no reason with a keep.
       pick 'kept at the search check' when event = 'kept' and reason = 'search_rule_held'

@@ -56,10 +56,10 @@ export const GLOSSARY = [
   { term: 'Working question', match: ['working questions'], plain: 'A question the loop reads, with its right answer, to choose a change. Every other question is a holdout question.' },
   { term: 'Holdout', match: ['held-out', 'holdout questions'], plain: 'Questions the loop never looks at while choosing a change. They check that a change helps beyond the questions it studied.' },
   { term: 'Search found', match: ['search missed', 'not checkable'], plain: 'How much of what a question needs (the fields, sources and views its right answer uses) the search tool returned to the agent.' },
-  { term: 'Search check', match: ['search checks'], plain: 'A free check of search alone. The searches an answer run already sent are sent again, and what comes back is scored against the fields each question needs. It takes seconds and pays for no answer.' },
-  { term: 'Phase', match: ['search phase', 'answer phase'], plain: 'A part of an improve-quality run. The search phase comes first: changes search can test, each checked by a search check, for free. The answer phase follows: changes that need the questions asked again, each paid for by an answer check.' },
+  { term: 'Search check', match: ['search checks'], plain: 'A check of search alone, for which no answer run is paid. The searches an answer run already sent are sent again, and what comes back is scored against the fields each question needs. It takes seconds and pays for no answer.' },
+  { term: 'Phase', match: ['search phase', 'answer phase'], plain: 'A part of an improve-quality run. The search phase comes first: changes search can test, each checked by a search check, with no answer run paid for. The answer phase follows: changes that need the questions asked again, each paid for by an answer check.' },
   { term: 'The bar', match: ['bar reached', 'bar is reached'], plain: 'How much more search must find, with nothing it found before lost, for the gain to be worth paying for an answer check. Reaching the bar does not end the search phase.' },
-  { term: 'Dropped for free', match: ['for free'], plain: 'A change the search check dropped. No answer run was paid for it.' },
+  { term: 'Dropped with no answer run', match: ['with no answer run'], plain: 'A change the search check dropped. No answer run was paid for it.' },
   { term: 'Outcome of a try', match: ['outcome'], get plain() { return `How one answer came out, one of: ${Object.values(RULES?.framework?.try_outcomes || {}).map((w) => `“${w}”`).join(', ')}. A wrong answer also says how it was wrong.` } },
   { term: 'Who settles it', match: ['authority'], plain: 'Who has the authority over a question’s right answer: the data, the model’s own definition, a definition or a value a person gave, or nobody. A change may not move a right answer that somebody else settles.' },
   { term: 'Kind of edit', match: ['edit kind'], plain: 'What an edit to the model does: describe (say what exists in better words), structure (build a field from defined pieces), define (add business meaning), curate (take a wrong field out of reach) or index (make a field’s values searchable). The kind decides which checks the edit gets.' },
@@ -151,10 +151,10 @@ export const QUALITY_LOOP = [
   { phase: 'start', say: 'An agent reads the model first', page: ['quality-failures'], more: 'Before any question is asked, an agent reads the whole model, once for each version of it, and reports what a reader would get wrong: two fields that could both answer, a default that is not stated, a description that teaches something that fails. A script checks each claim it can. It is one agent call, far cheaper than asking every question.' },
   { phase: 'start', say: 'An agent answers each one', page: ['life-of-a-question'], more: 'An agent that never sees the right answers answers each question, searching the model the way a person’s agent would.' },
   { phase: 'start', say: 'Each answer is scored', page: ['quality-score'], more: 'A judge compares each answer’s result with the right answer: right or not. The model is measured twice (two tries), so one lucky answer does not count. A question right on one try and wrong on the other counts as not right yet.' },
-  { phase: 'search', say: 'Check what search returned, for free', page: ['quality-search'], more: 'The searches the agent sent are run again and checked against the fields each right answer needs. It is free and takes seconds, and it shows which questions search let down.' },
+  { phase: 'search', say: 'Check what search returned, before paying for answers', page: ['quality-search'], more: 'The searches the agent sent are run again and checked against the fields each right answer needs. No answer run is paid for it, it takes seconds, and it shows which questions search let down.' },
   { phase: 'search', say: 'Fix search: edit a description, check again, repeat', page: ['quality-search'], more: 'The loop edits a description so search finds a field it missed, then runs the searches again. An edit that finds more and loses nothing is kept; any other is undone. No answer run is paid for this, so it repeats until search finds what it can.' },
   { phase: 'answer', say: 'Find why the rest were wrong', page: ['quality-failures'], more: 'For each answer still not right: what went wrong after search? A term the model does not define, two fields that could both answer, a rule nobody wrote down.' },
-  { phase: 'answer', say: 'Fix those in the model', page: ['candidates-quality'], from: 'quality-candidate', more: 'One change carries the fixes: a new measure or dimension, a clearer description, a line in the package’s guide. It sits on top of the search fixes. A change that adds a field or a definition gets a search check first, for free: when the searches agents already sent do not reach the new field, the loop stops before it pays for answers. Each change is numbered: Quality change 1, 2 and so on.' },
+  { phase: 'answer', say: 'Fix those in the model', page: ['candidates-quality'], from: 'quality-candidate', more: 'One change carries the fixes: a new measure or dimension, a clearer description, a line in the package’s guide. It sits on top of the search fixes. A change that adds a field or a definition gets a search check first, with no answer run paid for: when the searches agents already sent do not reach the new field, the loop stops before it pays for answers. Each change is numbered: Quality change 1, 2 and so on.' },
   { phase: 'answer', say: 'Ask again, and keep only what holds up', page: ['quality'], from: 'quality-run', more: 'The same questions are asked again with every change in place, twice over. A search fix stays if no answer got worse. The other fixes stay only when more answers come out right and no holdout question that passed every try before starts to fail (the keep rule). What does not hold up is undone, and the loop goes round again for what is still wrong.' },
 ]
 export const LATENCY_LOOP = [
@@ -186,7 +186,7 @@ export function ringPhases(steps) {
   return out
 }
 /** Said once above both loops. */
-export const LOOPS_LINE = 'Each loop has a quick, free check and a full check, and the quick one comes first.'
+export const LOOPS_LINE = 'Each loop has a quick check, which pays for no full run, and a full check. The quick one comes first.'
 /** Under each ring, before a reader has touched it. One wording for a mouse, a keyboard and a touch screen. */
 export const RING_HINT = 'Point at a step, or tap it, to read it.'
 /**
@@ -877,7 +877,7 @@ export function runOutcome(w, change = {}) {
  */
 export function droppedWhy(c, st) {
   const code = c.reason || ''
-  // Dropped at the free search check: said as the change's own page says it, so it never reads like a drop by an
+  // Dropped at the search check: said as the change's own page says it, so it never reads like a drop by an
   // answer check.
   if (settledAt(c) === 'search') return searchStateWords({ state: 'dropped', reason_code: code })
   if (code === 'score_rises' && st?.score) return `Not kept: the working questions did not pass more often with it: it gained ${st.score.gained}, lost ${st.score.lost}, net ${signed(st.score.net)}.`
@@ -899,7 +899,7 @@ export function targetTries(t) {
   return `its ${plural(t.n, 'target')} ${t.n === 1 ? 'was' : 'were'} wrong in ${side(t.bw, t.bf, t.ba, ' tries before')} and ${side(t.cw, t.cf, t.ca, ' with it')}`
 }
 /**
- * Which check settled a quality change: 'search' (the free search check kept it, dropped it or could not decide it),
+ * Which check settled a quality change: 'search' (the search check kept it, dropped it or could not decide it),
  * 'answer' (an answer check did), or null: a latency change, one not decided yet, or one whose run made no search
  * check (its answers settled it, and there is nothing to tell apart). `searched` says its run made a search check.
  * The reason codes the search check settles a change with are rules.json's (search.settled_at_search).
@@ -909,7 +909,7 @@ export function settledAt(c, searched = false) {
   if ((RULES?.search?.settled_at_search || []).includes(c.reason)) return 'search'
   return searched && (KEPT_STATUSES.includes(c.status) || c.status === 'dropped') ? 'answer' : null
 }
-/** Where a change was settled, in rules.json's words (search.settled): "At the search check, for free". '' for none. */
+/** Where a change was settled, in rules.json's words (search.settled): "At the search check, with no answer run paid for". '' for none. */
 export const settledWords = (at) => (at ? cap1(RULES?.search?.settled?.[at] || '') : '')
 /**
  * The reason codes a kept quality change stores (decide_rules.KEPT_REASON, REASONS): kept at its search check and
@@ -3065,7 +3065,7 @@ export function originWords(n, source) {
   return `${count} from ${said}`
 }
 
-// ---- The search check: the quality loop's free check, before an answer check is paid for ----
+// ---- The search check: the quality loop's check that pays for no answer run, before an answer check is paid for ----
 // Its rules (the bar, the limits, what each status means) are rules.json's `search`, from the rules' homes; the counts
 // and the decisions are the history model's search_checks and search_items rows.
 /** The one line a part of the app shows where a search check would be, when the record has none. */
@@ -3246,7 +3246,7 @@ export function searchLimitLine() {
   const r = searchRules()
   return `It tries up to ${plural(r.max_candidates, 'change')} this way, and stops after ${r.dropped_in_a_row} dropped in a row.`
 }
-/** What the free check cannot see. */
+/** What the search check cannot see. */
 export const SEARCH_STALE = 'The searches are the ones the agent sent in its last answer run. After a rename an agent may search differently, so a change is kept for good only when an answer check keeps it.'
 /** One search check's questions by search outcome (a search_checks row, or its `base_` side with prefix 'base_'): a question has the worst search outcome of its stored tries. Null with no counts. */
 export function searchCountLine(r, prefix = '') {
@@ -3348,7 +3348,7 @@ export const searchOnLine = (r) => !isTrueish(r?.replaced) && (isTrueish(r?.is_b
 export function searchStateWords(r) {
   const why = reasonWords(r?.reason_code) || ''
   if (r?.state === 'before_answers') return beforeAnswers(r).words
-  if (r?.state === 'dropped') return `Dropped at the search check, for free${why ? `: ${why}` : ''}. No answer run was paid for it.`
+  if (r?.state === 'dropped') return `Dropped at the search check, with no answer run paid for${why ? `: ${why}` : ''}. No answer run was paid for it.`
   if (r?.state === 'waiting') return 'Passed the search check. Waiting for its answer check: it is not kept for good until the answer check keeps it.'
   if (r?.state === 'answer_checked') return 'Passed the search check, so it went on to its answer check, which decides whether it is kept.'
   if (r?.state === 'answer_dropped') {
@@ -3358,14 +3358,14 @@ export function searchStateWords(r) {
   return `The search check could not decide it${why ? `: ${why}` : ''}.`
 }
 /**
- * How a quality run's search phase went, for its line on the Runs page: "search: 2 changes checked, 1 dropped for
- * free; the bar was reached". `r` is its search_checks -> by_run row. Null for a run that made no search check.
+ * How a quality run's search phase went, for its line on the Runs page: "search: 2 changes checked, 1 dropped with
+ * no answer run; the bar was reached". `r` is its search_checks -> by_run row. Null for a run that made no search check.
  */
 export function runSearchLine(r) {
   if (!r || !(Number(r.checks) > 0)) return null
   const n = Number(r.decided) || 0
   if (!n) return 'search: checked on the model as it was, and no change was tried at the search check'
-  return `search: ${plural(n, 'change')} checked, ${Number(r.dropped_free) || 0} dropped for free; the bar was ${Number(r.bar_reached) > 0 ? 'reached' : 'not reached'}`
+  return `search: ${plural(n, 'change')} checked, ${Number(r.dropped_free) || 0} dropped with no answer run; the bar was ${Number(r.bar_reached) > 0 ? 'reached' : 'not reached'}`
 }
 /**
  * A run's timeline by the part of the run each row belongs to, or null for a run that made no search check (its

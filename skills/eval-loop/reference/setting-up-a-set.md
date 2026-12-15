@@ -61,7 +61,7 @@ after each edit.
   or `lexical`. The run pins that mode. A server started in another mode
   later in the run is refused, and a check measured in one mode is never
   compared with a check measured in another. With a model picking, a
-  search check is no longer free: each search costs a few model calls.
+  search check costs the server's model calls, a few for each search, and still no answer run.
   The truth server is never given the model.
 
 ## 1. Make the set directory

@@ -982,7 +982,8 @@ def fill_search_outcome(out: dict[pathlib.Path, tuple[str, list[dict]]],
                      **score_search.verdict_columns(got))
         t = score_search.totals(verdicts)
         c.update(statuses_json=json.dumps(score_search.STATUSES), totals_json=json.dumps(t, sort_keys=True),
-                 undecided=t["undecided"], **{k: t.get(k) for k in (*score_rules.SEARCH_STATUSES, "search_outcome_score", "ranked_by", "picked_by")})
+                 undecided=t["undecided"], **{k: t.get(k) for k in (*score_rules.SEARCH_STATUSES, "search_outcome_score", "ranked_by", "picked_by",
+                                                                            "model_calls", "model_tokens_in", "model_tokens_out")})
         own = {"scorecard_id": sid, "measurement_id": c.get("measurement_id"), "target": c.get("target") or "",
                "workflow_run_id": c.get("workflow_run_id") or ""}
         for got in verdicts:
@@ -1123,7 +1124,7 @@ def gather_fresh(set_dir: pathlib.Path, run_dirs: list[pathlib.Path], publisher:
     if errored:
         raise SystemExit(f"Refused: {len(errored)} question(s) had a call that errored on {served[:12]} (the "
                          f"first: {str(errored[0]['error'])[:200]}), so nothing was written. Fix: see the "
-                         f"error, then run it again; it is free.")
+                         f"error, then run it again: no answer run is paid for it.")
     routes = pin.routes(set_dir, pin.workload(set_dir), subject)
     if not routes.items:
         raise SystemExit(f"Refused: the set has no routes for the served model version {served[:12]}. Fix: "

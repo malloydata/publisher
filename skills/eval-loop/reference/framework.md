@@ -271,11 +271,11 @@ wrong, put a rule in the source, make values searchable) is in the malloy-modeli
 <!-- table: kinds -->
 | # | Kind | What it does | Needs an attested source? | Extra checks |
 |---|---|---|---|---|
-| K1 | Describe | Says what exists, in more or better words | No | The free search check |
-| K2 | Structure | Builds from defined pieces: a measure over existing fields, a rule moved into a source | No, unless the rule itself is new | The package compiles. The searches already sent reach a field it added, checked free before its answer run |
-| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none the edit states why it goes ahead, and is flagged to a person. | The source is recorded with the edit. The searches already sent reach a field it added, checked free before its answer run |
+| K1 | Describe | Says what exists, in more or better words | No | The search check |
+| K2 | Structure | Builds from defined pieces: a measure over existing fields, a rule moved into a source | No, unless the rule itself is new | The package compiles. The searches already sent reach a field it added, checked before its answer run is paid for |
+| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none the edit states why it goes ahead, and is flagged to a person. | The source is recorded with the edit. The searches already sent reach a field it added, checked before its answer run is paid for |
 | K4 | Curate | Removes a wrong route from reach: a private field, a source the package does not publish | Lightly: "always wrong" is a business claim | The whole package still compiles, and the queries people really ran still work (the latency loop's workload). Every report of the package still loads its tiles, and every model file a data app queries is still queryable |
-| K5 | Index | Makes a field's values searchable | No | The free search check |
+| K5 | Index | Makes a field's values searchable | No | The search check |
 <!-- end table -->
 
 A default goes in the field's description in the model, not only in the package's guide. For example, "sales
@@ -289,8 +289,8 @@ afterwards, before it is measured and again before it is decided (`propose_rules
 <!-- table: edit_checks -->
 | Kind | What a script checks once the agent made the edit |
 |---|---|
-| Structure | the searches answerers already sent return every field of a route written for it (free, before its answer run) |
-| Define | a definition or a default is stated in the model's files (a field's description), not only in a package guide; the searches answerers already sent return every field of a route written for it (free, before its answer run) |
+| Structure | the searches answerers already sent return every field of a route written for it (before its answer run is paid for) |
+| Define | a definition or a default is stated in the model's files (a field's description), not only in a package guide; the searches answerers already sent return every field of a route written for it (before its answer run is paid for) |
 | Curate | the whole package still compiles; the queries people really ran still compile on the edit, each in a model file the package still serves; every report of the package still loads its tiles; every model file a data app under public/ queries is still queryable |
 | Every kind | the set's sign-off setting is as it was when the run began |
 <!-- end table -->
@@ -359,7 +359,7 @@ A question that needed a listing is the signal of a search failure worth fixing.
 how the searches were ranked (lexical or embeddings), and two numbers ranked differently are never compared.
 
 The search check sends each stored try's calls again, each under its own scope, on the edited model, and
-reads the same measure. So it says, for free, what an answer run on that model would read if the agent
+reads the same measure. So it says, with no answer run paid for, what an answer run on that model would read if the agent
 searched the same way. It waits until the server ranks a search, and a check with a call that errored is
 not compared. A change is kept there when a question's search outcome got better and no
 question's got worse, whether or not it aimed at the ones that changed.

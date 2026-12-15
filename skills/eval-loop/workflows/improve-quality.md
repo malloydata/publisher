@@ -58,7 +58,7 @@ clears one held by a conductor that is gone.
 
 **Goal:** one pull request with every edit `R decide` kept, or a record of
 each candidate and what became of it. The stop rules are in `concepts.md`,
-"Candidate states". Candidates are screened by the free search check or on
+"Candidate states". Candidates are screened by the search check or on
 `focus`, and confirmed on every question (`concepts.md`, "Selection").
 
 1. **Baseline.** `R begin --task improve-quality --target <target>`. On a
@@ -99,8 +99,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    named rubric and run `R judge-check --again`, or go ahead with `R
    candidate --why "..."`, which leaves those questions out of its targets
    (`../reference/checking-the-judge.md`). To target one anyway,
-   `--target-ok <qid> --why "..."`. Then `R measure --search`: the free search
-   check of the base. It sends every call each answerer of the base check
+   `--target-ok <qid> --why "..."`. Then `R measure --search`: the search
+   check of the base, for which no answer run is paid. It sends every call each answerer of the base check
    made, each as it was sent: a search under its own scope, a listing as a
    listing (`../reference/boxes.md`, "The search check").
    The search check and an answer run read one measure, so their numbers
@@ -109,14 +109,14 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    got the fields a right answer reads: by its first search, by a later
    search, only by listing a source, or never. An answer run reads it from
    the calls its own agent made. The search check reads it from those
-   calls sent again on the model now served, so it says, for free, what an
+   calls sent again on the model now served, so it says, with no answer run paid for, what an
    answer run on that model would read if the agent searched the same way.
    After an edit an agent may search in other words, which only an answer
    run shows. An answer the judges called right is also read by the fields
    its own final query read, so a right answer reads "never got it" only
    when that query read a field no call returned. The check waits until
    the server ranks a search, and R refuses to compare a check in which a
-   call errored: run it again, it is free.
+   call errored: run it again: no answer run is paid for it.
 
    Every search number also says who picked the fields of the answers,
    read from the answers themselves. With a chat model configured on the
@@ -188,7 +188,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    2. Answer: diagnose once, then the edits that need an answer run (a
       missing definition, a convention, the agent's skills), stacked on the
       edits kept at search. An edit that changed the model's fields still
-      gets a free search check first (step 2.4). No paid check of the search edits comes first:
+      gets a search check first (step 2.4). No paid check of the search edits comes first:
       the candidate's answer check covers them. They stay kept when it loses
       no question; the candidate is judged by the keep rule against the base
       check. When it loses a question, every edit it measured is dropped,
@@ -204,7 +204,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    1. **Diagnose and choose.**
       - (person-run) Read the dropped candidates for this target (the
         history's `rejected_candidates` view and `<out>/notes/`). The search
-        phase reads only the free findings `R measure --search` wrote.
+        phase reads only the findings `R measure --search` wrote.
         Once in the answer phase (phase 2 above), run the one paid diagnose
         command `R show` prints for the newest valid check of the base
         model, with its estimate. It covers every working question not right
@@ -286,8 +286,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       queryable). `R measure` waits for the
       retrieval index to be ready and refuses when it stops making progress
       (`../reference/pinning-a-run.md`).
-   4. (person-run) **Measure:** in the search phase, `R measure --search`,
-      free. Dropped: undo the edit and go back to 2.1; no answer run starts.
+   4. (person-run) **Measure:** in the search phase, `R measure --search`
+      (no answer run is paid for it). Dropped: undo the edit and go back to 2.1; no answer run starts.
       Kept: commit it, then back to 2.1, until the phase ends; then the
       answer phase. In the answer
       phase: `R measure --select focus`, `R measure`, `R check`; use
@@ -321,8 +321,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       whether this check runs, from the edit's kind and whether the model's
       fields changed, and prints why when it does not. No flag skips it. `R
       measure --search` on an open answer candidate runs the same check by
-      hand and decides nothing. The searches are free. The routes step
-      before them is not, the first time an edit that changed the model's
+      hand and decides nothing. No answer run is paid for the searches. The routes
+      step before them is paid for, the first time an edit that changed the model's
       fields is served: the golden agent writes the aimed questions' routes
       again (about $0.25), once, and `R measure` then reuses them.
    5. (person-run) **Decide:** `R decide` (`../reference/keep-rule.md`).

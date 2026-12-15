@@ -20,7 +20,7 @@ adds (`attested_source`), and puts it in the model's files, not only in a
 guide; a curate edit leaves the package compiling and the queries people
 ran still working; and no edit is measured once the set's sign-off setting
 changed during the run (`signoff_changed`). An edit that changed the model's
-fields is sent the searches answerers already sent, for free, before any
+fields is sent the searches answerers already sent before any
 answer of it is paid for (`search_reach`, `unreached`). The script never
 writes or chooses the edit.
 
@@ -75,17 +75,17 @@ KIND_CHECKS = ("kind_unstated", "source_missing", "signoff_changed", "define_out
 # candidate states one of these names (`edit_kind`), kept with it in the record.
 KINDS_OF_EDIT = {
     "K1": {"name": "describe", "words": "Describe", "does": "Says what exists, in more or better words",
-           "source": "No", "checks": "The free search check"},
+           "source": "No", "checks": "The search check"},
     "K2": {"name": "structure", "words": "Structure",
            "does": "Builds from defined pieces: a measure over existing fields, a rule moved into a source",
            "source": "No, unless the rule itself is new",
-           "checks": "The package compiles. The searches already sent reach a field it added, checked free "
-                     "before its answer run"},
+           "checks": "The package compiles. The searches already sent reach a field it added, checked before "
+                     "its answer run is paid for"},
     "K3": {"name": "define", "words": "Define",
            "does": "Adds business meaning: a definition, or the default among similar terms",
            "source": "Yes. With none the edit states why it goes ahead, and is flagged to a person.",
            "checks": "The source is recorded with the edit. The searches already sent reach a field it added, "
-                     "checked free before its answer run"},
+                     "checked before its answer run is paid for"},
     "K4": {"name": "curate", "words": "Curate",
            "does": "Removes a wrong route from reach: a private field, a source the package does not publish",
            "source": "Lightly: \"always wrong\" is a business claim",
@@ -93,7 +93,7 @@ KINDS_OF_EDIT = {
                      "(the latency loop's workload). Every report of the package still loads its tiles, and "
                      "every model file a data app queries is still queryable"},
     "K5": {"name": "index", "words": "Index", "does": "Makes a field's values searchable",
-           "source": "No", "checks": "The free search check"},
+           "source": "No", "checks": "The search check"},
 }
 # The kinds that name an attested source. An edit of such a kind with none is
 # flagged, not refused (PR1): it states why it goes ahead (`--why`), and is
@@ -110,7 +110,7 @@ EDIT_CHECK_WORDS = {
     "in_the_model": "a definition or a default is stated in the model's files (a field's description), "
                     "not only in a package guide",
     "search_reaches": "the searches answerers already sent return every field of a route written for it "
-                      "(free, before its answer run)",
+                      "(before its answer run is paid for)",
     "package_compiles": "the whole package still compiles",
     "workload_runs": "the queries people really ran still compile on the edit, each in a model file the "
                      "package still serves",
@@ -123,7 +123,7 @@ EDIT_CHECK_WORDS = {
 # The shortest text that can name a person or a document.
 MIN_SOURCE_CHARS = 8
 
-# The free search check of an edit before its paid answer check (K2, K3). One
+# The search check of an edit before its paid answer check (K2, K3). One
 # rule, and it is Propose's: Propose is the first box whose input holds the
 # edit, its kind and what it changed. What it reads are facts other boxes
 # already made and are not judged again here: the served edit's fields (Pin),
@@ -166,9 +166,9 @@ UNREACHED_STATUS = "never"
 # How the stop begins, so a caller with nobody to give a reason can tell it from another refusal.
 UNREACHED_WORDS = "the searches answerers already sent do not return a field the edit's new route needs"
 # The kind whose edit is an answer candidate by what it is: a define edit adds business meaning, so its
-# test is the answer check, after this free check, never the search rule. A structure edit opened
+# test is the answer check, after this check, never the search rule. A structure edit opened
 # while the search phase is open stays a search candidate (a dimension declared so that search finds a
-# joined field is decided by the search rule, free); opened after it, it gets this check too.
+# joined field is decided by the search rule, with no answer run paid for); opened after it, it gets this check too.
 ANSWER_KINDS = ("define",)
 
 
@@ -307,7 +307,7 @@ def stated_edit(kind_said: str | None, source_said: str | None, conventions: Any
 
 
 def search_reach(kind: str | None, fields_changed: bool | None, only_removed: bool = False) -> tuple[bool, str]:
-    """(does the free search check run before this edit's answer run, why).
+    """(does the search check run before this edit's answer run, why).
     `fields_changed`: whether the served edit's fields differ from those of
     the model it stands on; None when they were never stored, and then the
     kind says (FIELD_CHANGING_KINDS). `only_removed`: they differ, and the
@@ -382,7 +382,7 @@ def reach_refusal(reach: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
                    "tag it #(index) when a value names it. For a field the model already had: the edit moved "
                    "another field above it for those words, so take the words out of that field's #(doc), or "
                    "name the field in a description that does come back. Or say in the package's search guide "
-                   "what to search for. Then reload and R measure again: the check is free",
+                   "what to search for. Then reload and R measure again: no answer run is paid for the check",
                    passable=True, qid=missed[0]["qid"])
 
 
@@ -423,7 +423,7 @@ def edit_refusals(kind: str | None, *, diff: str | None = None, compile_errors: 
     is {"models", "failed": [{"model", "why"}], "missing"}: each model file a
     data app names, asked of the server (both edit_checks.py; None: not run).
     `signoff` is `signoff_changed`'s text. `reach` is what
-    the free search check of the served edit read for each aimed question
+    the search check of the served edit read for each aimed question
     whose routes were written again (`unreached`; None: not run). It is read
     whatever the stated kind: the fields are a fact, the kind is what the
     agent said.
@@ -698,7 +698,7 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
     (`leaks`). `rejected` are earlier attempts (attempts.read's rows, and any
     other rejected edit with its `patchSha`). `golden_read()` returns the strong
     reads of a sealed golden by the candidate's author. `search_findings`
-    are the open search findings (`cause`, `qids`) of a candidate the free
+    are the open search findings (`cause`, `qids`) of a candidate the
     search check will check: a question in one whose cause search can test
     (diagnose_rules.search_testable) is a target too."""
     out = []

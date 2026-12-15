@@ -137,7 +137,7 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # The server's own trace of a ranked answer, when it sent one
                      # (eval-loop measure_rules.trace_of): each target's candidates
                      # with their scores, and what was served or cut.
-                     "trace",
+                     "trace", "model_use",
                      # get_context's own `warnings`, as returned. A replay reads
                      # them to check that a target with no result was told so.
                      "warnings",
