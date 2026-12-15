@@ -912,18 +912,30 @@ function dropRefusalOf(
  * not: each unarchived version, read as a `scope: package` version and as a
  * `scope: version` one (which it is is the version's setting, not known
  * without loading it), or the unversioned slot when the package has no
- * version registered. Over-wide on purpose: a reader that does not exist
- * only keeps a table.
+ * version registered. A host-owned version (bound to a host manifest, or
+ * bound or built by a host) is none: it serves the host's manifest or live,
+ * never this server's runs (environment.ts, the same rule a run's load
+ * reads), and its manifest is held by the manifest guard instead.
+ * Over-wide on purpose otherwise: a reader that does not exist only keeps a
+ * table.
  */
 function registeredReadersOf(
-   versionRows: readonly { versionId: string }[],
+   versionRows: readonly {
+      versionId: string;
+      manifestPath?: string | null;
+      hostOwned?: boolean;
+   }[],
    unarchived: ReadonlySet<string>,
 ): ServingReader[] {
    if (versionRows.length === 0) return [{}];
-   return [...unarchived].flatMap((v) => [
-      { versionId: v },
-      { versionId: v, owned: v },
-   ]);
+   const hostOwned = new Set(
+      versionRows
+         .filter((v) => v.manifestPath || v.hostOwned)
+         .map((v) => v.versionId),
+   );
+   return [...unarchived]
+      .filter((v) => !hostOwned.has(v))
+      .flatMap((v) => [{ versionId: v }, { versionId: v, owned: v }]);
 }
 
 function servingReadersOf(runs: Materialization[]): ServingReader[] {
@@ -2016,10 +2028,14 @@ export class Reclaimer {
       }
       for (const { holder, entries } of before.read) {
          if (!entries?.some((e) => namesAtSite(site, e))) continue;
+         // An archived version's manifest still holds a connection's table
+         // (archivedRunsHold), so archiving clears only a destination's.
          const fix =
-            holder.versionId !== undefined
-               ? "Archive or delete that version, or bind a manifest without it, first."
-               : "Bind the package to a manifest without it, or delete the package, first.";
+            holder.versionId === undefined
+               ? "Bind the package to a manifest without it, or delete the package, first."
+               : site.archivedRunsHold
+                 ? "Delete that version, or bind a manifest without it, first."
+                 : "Archive or delete that version, or bind a manifest without it, first.";
          throw refuse(
             `${manifestLabel(holder)} is registered on this server ` +
                `(${holder.loaded ? "loaded" : "not loaded"}) and its ` +
@@ -2031,9 +2047,11 @@ export class Reclaimer {
       if (unread?.permanent) {
          // Not there, or not a manifest: a retry fails the same way.
          const fix =
-            unread.holder.versionId !== undefined
-               ? "Bind that version to a manifest that can be read, or archive or delete it, first."
-               : "Bind the package to a manifest that can be read, or delete the package, first.";
+            unread.holder.versionId === undefined
+               ? "Bind the package to a manifest that can be read, or delete the package, first."
+               : site.archivedRunsHold
+                 ? "Bind that version to a manifest that can be read, or delete it, first."
+                 : "Bind that version to a manifest that can be read, or archive or delete it, first.";
          throw refuse(
             `the manifest of ${manifestLabel(unread.holder)} cannot be ` +
                `used (${unread.error}), so it may name it. ${fix}`,

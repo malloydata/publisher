@@ -79,6 +79,8 @@ function drop(
       /** The loaded package's host lacks boundStorageTableNames (old types, plain JS). */
       unboundHost?: boolean;
       archived?: string[];
+      /** Versions a host owns (bound to a host manifest, or built by one). */
+      hostOwned?: string[];
       /** A destination the drop reaches; absent, none is configured. */
       lake?: FileLake;
    } = {},
@@ -117,6 +119,8 @@ function drop(
                   packageName: PKG,
                   versionId: v,
                   archivedAt: options.archived?.includes(v) ? new Date() : null,
+                  manifestPath: null,
+                  hostOwned: options.hostOwned?.includes(v) ?? false,
                })),
          }) as never,
       host: {} as never,
@@ -215,6 +219,18 @@ describe("drop-storage-materialized-table's guards", () => {
          loaded: false,
          via: "run",
       });
+   });
+
+   it("does not count a host-owned version as serving an archived version's run: it serves its host's manifest or live", async () => {
+      // As above, but 2.0.0 is host-owned with its manifest cleared: it
+      // serves live and never binds 1.0.0's run from the store.
+      const error = await refusal(
+         drop([run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "1.0.0")], {
+            archived: ["1.0.0"],
+            hostOwned: ["2.0.0"],
+         }),
+      );
+      expect(error.message).toContain("could not be dropped");
    });
 
    it("does not count the runs of a deleted version that no registered version serves", async () => {
