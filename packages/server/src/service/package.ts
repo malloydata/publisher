@@ -5844,6 +5844,39 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
    }
 
+   /**
+    * The version-relative paths of the files `modelPath` imports, directly,
+    * in the order it names them; empty when it imports none (or is not a
+    * model here). A model read's `imports`.
+    */
+   public importedModelPaths(modelPath: string): string[] {
+      const imports = this.models.get(modelPath)?.getModelDef()?.imports;
+      if (!imports?.length) return [];
+      const paths = new Set<string>();
+      for (const imported of imports) {
+         // Its path under the package, as a model of the package is keyed (a
+         // file that did not compile included), never a path outside it.
+         try {
+            const relative = path.relative(
+               this.packagePath,
+               fileURLToPath(imported.importURL),
+            );
+            // Outside the package: `..` itself or `..` and a separator (a
+            // file named `..notes.malloy` at the root is inside).
+            if (
+               relative &&
+               relative !== ".." &&
+               !relative.startsWith(`..${path.sep}`) &&
+               !path.isAbsolute(relative)
+            )
+               paths.add(relative.split(path.sep).join("/"));
+         } catch {
+            // Not a file URL: nothing under the package to name.
+         }
+      }
+      return [...paths];
+   }
+
    /** Each `.malloy` / `.malloynb` in the package by the file URL an import names it with. */
    private modelPathsByImportUrl(): Map<string, string> {
       const byUrl = new Map<string, string>();

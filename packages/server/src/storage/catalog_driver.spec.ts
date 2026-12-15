@@ -21,15 +21,15 @@ const THROUGH_THE_DRIVER = [
    "duckdb/VersionContractRepository.ts",
    "duckdb/VersionRepository.ts",
    "duckdb/rows.ts",
+   "migrations/introspect.ts",
    "migrations/migration.ts",
    "migrations/runner.ts",
 ];
 
 describe("the catalog driver", () => {
    it("is the only way the repositories and the migration runner reach the database", () => {
-      // guards.ts imports the transaction type from DuckDBConnection and is
-      // frozen (its text is in four migrations' checksums); schema.ts and
-      // schema_shape.ts are the embedded store's own schema setup and check.
+      // schema.ts and schema_shape.ts are the embedded store's own schema
+      // setup and check.
       for (const file of THROUGH_THE_DRIVER) {
          const text = fs.readFileSync(path.join(import.meta.dir, file), "utf8");
          expect(`${file}: ${text}`).not.toMatch(

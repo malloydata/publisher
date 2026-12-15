@@ -14,6 +14,10 @@ import {
    withRequestLoadDeadline,
 } from "../service/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
+import {
+   MODEL_READ_INCLUDES,
+   type ModelReadInclude,
+} from "../controller/model.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
    liveReloadEventData,
@@ -752,13 +756,21 @@ function registerPackageRoutes(
    );
    app.get(
       `${pkg}/models/*?`,
-      apiRoute((req) => {
+      apiRoute(async (req, res) => {
          const includeHiddenFilesAndSources = includeHiddenParam(
             req,
             isRestIncludeHiddenFilesAndSources(),
          );
          const givens = givensParam(req);
-         return modelController.getModel(
+         // Absent: every part, as a read has always been answered; empty
+         // (`include=`): no larger part; else the parts it lists.
+         const include =
+            req.query.include === undefined
+               ? undefined
+               : req.query.include === ""
+                 ? new Set<ModelReadInclude>()
+                 : includeParam(req, MODEL_READ_INCLUDES);
+         const model = await modelController.getModel(
             req.params.environmentName,
             req.params.packageName,
             wildcardParam(req),
@@ -766,8 +778,15 @@ function registerPackageRoutes(
                includeHiddenFilesAndSources,
                versionId: versionRefOf(req),
                ...(givens ? { givens } : {}),
+               ...(include ? { include } : {}),
             },
          );
+         // A conditional read (v1's rule): Express tags the body (`ETag`) and
+         // answers a matching `If-None-Match` 304 with no body; this has a
+         // client or cache ask again before reusing it, since the model under
+         // one version can change with a reload.
+         res.setHeader("Cache-Control", "private, no-cache");
+         return model;
       }),
    );
 

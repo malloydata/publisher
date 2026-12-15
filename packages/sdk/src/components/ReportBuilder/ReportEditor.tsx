@@ -282,6 +282,10 @@ export function ReportEditor(props: ReportEditorProps) {
             modelPath,
             versionId,
             notebook ? true : undefined,
+            undefined,
+            // The text, and the sources' view shapes the builder's chart
+            // choices read from this same response (`fileModel`).
+            ["content", "sourceInfos"],
          ),
       enabled: uriNamesBoth && !legacyFormat && !textHeld,
    });

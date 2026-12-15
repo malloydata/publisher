@@ -7,7 +7,9 @@ import {
    EMPTY_BUILD_MANIFEST,
    MalloyError,
    Runtime,
+   type ModelDef,
 } from "@malloydata/malloy";
+import type * as Malloy from "@malloydata/malloy-interfaces";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import sinon from "sinon";
@@ -25,7 +27,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
-import { Model, ModelType } from "./model";
+import { Model, ModelType, NO_MODEL_READ_PARTS } from "./model";
 import { ModelServing } from "./model_serving";
 import { logger } from "../logger";
 import { ServedCopyServe } from "./materialization/serve/served_copy_serve";
@@ -169,6 +171,46 @@ describe("service/model", () => {
             }).toThrowError(ModelNotFoundError);
 
             sinon.restore();
+         });
+
+         it("builds only the larger parts a read names, and every part when it names none", async () => {
+            const model = new Model({
+               packageName,
+               modelPath: mockModelPath,
+               dataStyles: {},
+               modelType: "model",
+               modelDef: {
+                  name: mockModelPath,
+                  exports: ["orders"],
+                  contents: {},
+                  queryList: [],
+                  dependencies: {},
+               } as unknown as ModelDef,
+               sourceInfos: [
+                  { name: "orders" } as unknown as Malloy.SourceInfo,
+               ],
+            });
+
+            const every = await model.getModel();
+            expect(typeof (every as { modelDef?: string }).modelDef).toBe(
+               "string",
+            );
+            expect(typeof every.modelInfo).toBe("string");
+            expect(every.sourceInfos?.length).toBe(1);
+
+            const none = await model.getModel(NO_MODEL_READ_PARTS);
+            expect("modelDef" in none).toBe(false);
+            expect("modelInfo" in none).toBe(false);
+            expect("sourceInfos" in none).toBe(false);
+            expect(none.path).toBe(mockModelPath);
+
+            const some = await model.getModel({
+               modelDef: false,
+               modelInfo: false,
+               sourceInfos: true,
+            });
+            expect("modelDef" in some).toBe(false);
+            expect(some.sourceInfos?.length).toBe(1);
          });
 
          it("names the model in `path`, the field the API declares", async () => {
