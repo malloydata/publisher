@@ -15,11 +15,8 @@ import { groupBySource } from "./group";
 import type { JudgePick } from "./judge";
 import { unjudged, type RankedSource } from "./rerank";
 import {
-   FIELDS_PER_PICK_AFTER_FIRST,
-   FIELDS_PER_TARGET,
    format,
    joinedDescription,
-   droppedPicks,
    limitPicks,
    PERIOD_FIELD_REASON,
    type FormatArgs,
@@ -124,7 +121,7 @@ const ids = (sources: unknown[]) =>
    );
 
 describe("format (box 6)", () => {
-   it("counts in a warning each picked field the limits leave out, naming its source and target, not the field", async () => {
+   it("serves every field each source's call picked, with no warning for a cut", async () => {
       const targets = [t(0, "dimension", "name")];
       // Every source's call picks every dimension of its own.
       const own = (source: string) =>
@@ -139,13 +136,18 @@ describe("format (box 6)", () => {
       const out = await answer(targets, (source) => [
          { target: 0, keys: own(source) },
       ]);
-      const cut = out.warnings.filter((w) => w.includes(" left out "));
-      expect(cut.length).toBeGreaterThan(0);
-      for (const w of cut) {
-         expect(w).toMatch(
-            /^\d+ more fields? of (\w+) matched the dimension target "name" and (was|were) left out to keep the response short\. To see (it|them), call get_context again with `scopes` set to \1 and that target, or list \1's dimensions with `scopes` set to it and a dimension target with no `search_text`\.$/,
-         );
+      const cards = out.sources as {
+         source_info: { resource_id: { source: string } };
+         entities?: unknown[];
+      }[];
+      expect(cards.length).toBeGreaterThan(1);
+      for (const card of cards) {
+         const key = [...f.index.catalog.sources.entries()].find(
+            ([, s]) => s.name === card.source_info.resource_id.source,
+         )![0];
+         expect(card.entities?.length).toBe(own(key).length);
       }
+      expect(out.warnings.filter((w) => w.includes(" left out "))).toEqual([]);
    });
 
    it("carries each served field's definition with include_code on a ranked answer, and none without it", async () => {
@@ -501,262 +503,46 @@ describe("limitPicks", () => {
       Array.from({ length: n }, (_, i) => `${source}|f${i + 1}`);
    const joined = (source: string, n: number) =>
       Array.from({ length: n }, (_, i) => `${source}|j${i + 1}`);
-   it("keeps every pick of the main card, two per pick on the others, eight per target", () => {
-      expect(FIELDS_PER_PICK_AFTER_FIRST).toBe(2);
-      expect(FIELDS_PER_TARGET).toBe(8);
-      const out = limitPicks(
-         [
-            {
-               source: "a",
-               picks: [{ target: 0, keys: keys("a", 5) }],
-            },
-            {
-               source: "b",
-               picks: [{ target: 0, keys: keys("b", 4) }],
-            },
-            {
-               source: "c",
-               picks: [{ target: 0, keys: keys("c", 3) }],
-            },
-         ],
-         owner,
-      );
-      expect(out.map((r) => r.picks.map((p) => p.keys))).toEqual([
-         [keys("a", 5)],
-         [keys("b", 2)],
-         // Target 0 already holds 7: one more fills it to 8.
-         [keys("c", 1)],
-      ]);
-   });
 
-   it("makes the card with fields for the most targets the main card, not the first served one", () => {
-      // The question needs density, birds counted and season. The ordering
-      // call put sites first, but only observations holds a field for all
-      // three targets: it keeps every season field it picked.
-      const ranked = [
-         {
-            source: "sites",
-            picks: [
-               { target: 0, keys: ["sites|f1"] },
-               { target: 2, keys: ["sites|f2", "sites|f3"] },
-            ],
-         },
-         {
-            source: "observations",
-            picks: [
-               { target: 0, keys: ["observations|j1"] },
-               { target: 1, keys: ["observations|f1"] },
-               {
-                  target: 2,
-                  keys: [
-                     "observations|f2",
-                     "observations|f3",
-                     "observations|j2",
-                  ],
-               },
-            ],
-         },
-      ];
-      const out = limitPicks(ranked, owner);
-      expect(out.map((r) => r.source)).toEqual(["sites", "observations"]);
-      expect(out[1].picks.map((p) => p.keys)).toEqual(
-         ranked[1].picks.map((p) => p.keys),
-      );
-      expect(droppedPicks(ranked, out, owner)).toEqual([]);
-   });
-
-   it("breaks a tie on targets by the most fields picked, whatever the served order, and fills the limit from the main card first", () => {
-      // Two runs of one request: the ordering call put checklists first in
-      // one and observations first in the other. Both cover all three
-      // targets; observations, with the most picks, is the main card both
-      // times and keeps the season field its call picked third.
-      const checklists = {
-         source: "checklists",
-         picks: [
-            { target: 0, keys: ["checklists|f1"] },
-            { target: 1, keys: ["checklists|j1"] },
-            { target: 2, keys: ["checklists|j2", "checklists|j3"] },
-         ],
-      };
-      const season = [
-         "observations|j1",
-         "observations|j2",
-         "observations|f1",
-         ...joined("observations", 9).slice(2),
-      ];
-      const observations = {
-         source: "observations",
-         picks: [
-            { target: 0, keys: ["observations|f2"] },
-            { target: 1, keys: ["observations|j9"] },
-            { target: 2, keys: season },
-         ],
-      };
-      for (const ranked of [
-         [checklists, observations],
-         [observations, checklists],
-      ]) {
-         const out = limitPicks(ranked, owner);
-         const obs = out.find((r) => r.source === "observations")!;
-         const chk = out.find((r) => r.source === "checklists")!;
-         expect(out.map((r) => r.source)).toEqual(ranked.map((r) => r.source));
-         // Ten picks for target 2: the main card fills the limit of eight
-         // first, and nothing is left for checklists.
-         expect(obs.picks[2].keys).toEqual(season.slice(0, FIELDS_PER_TARGET));
-         expect(obs.picks[2].keys).toContain("observations|f1");
-         expect(chk.picks[2].keys).toEqual([]);
-         expect(chk.picks[0].keys).toEqual(["checklists|f1"]);
-      }
-   });
-
-   it("does not count a field the card serves, for a target listed twice or under another target", () => {
-      // A reply that lists target 0 twice: both picks are served.
-      const twice = [
-         {
-            source: "a",
-            picks: [
-               { target: 0, keys: ["a|f1"] },
-               { target: 0, keys: ["a|f2"] },
-            ],
-         },
-      ];
-      expect(droppedPicks(twice, limitPicks(twice, owner), owner)).toEqual([]);
-      // a is the main card (six picks to b's four). b keeps two per pick:
-      // b.f1, third for target 0, is cut there but served for target 1, so
-      // it is on the card and not left out.
+   it("keeps every field each card's call picked, own or joined, on every card", () => {
       const ranked = [
          {
             source: "a",
             picks: [
-               { target: 0, keys: keys("a", 3) },
-               { target: 1, keys: keys("a", 3) },
+               { target: 0, keys: [...joined("a", 2), ...keys("a", 9)] },
+               { target: 1, keys: joined("a", 3) },
             ],
          },
-         {
-            source: "b",
-            picks: [
-               { target: 0, keys: ["b|f2", "b|f3", "b|f1"] },
-               { target: 1, keys: ["b|f1"] },
-            ],
-         },
+         { source: "b", picks: [{ target: 0, keys: keys("b", 12) }] },
+         { source: "c", picks: [{ target: 0, keys: keys("c", 4) }] },
       ];
-      const out = limitPicks(ranked, owner);
-      expect(out[1].picks.map((p) => p.keys)).toEqual([
-         ["b|f2", "b|f3"],
-         ["b|f1"],
-      ]);
-      expect(droppedPicks(ranked, out, owner)).toEqual([]);
+      expect(
+         limitPicks(ranked, owner).map((r) => r.picks.map((p) => p.keys)),
+      ).toEqual(ranked.map((r) => r.picks.map((p) => p.keys)));
    });
 
-   it("counts a date field kept only for the period as left out when its card is not served", () => {
-      // b's date field d is picked for target 0 and for the period. a, the
-      // main card, uses target 0's limit of eight, so b keeps only its
-      // period pick, and a card with no field for a target is not served.
-      const ranked = [
-         { source: "a", picks: [{ target: 0, keys: keys("a", 8) }] },
-         {
-            source: "b",
-            picks: [
-               { target: 0, keys: ["b|f1"] },
-               { target: PERIOD_TARGET, keys: ["b|f1"] },
-            ],
-         },
-      ];
-      const out = limitPicks(ranked, owner);
-      const keptFor = (target: number) =>
-         out[1].picks.find((p) => p.target === target)?.keys;
-      expect(keptFor(0)).toEqual([]);
-      expect(keptFor(PERIOD_TARGET)).toEqual(["b|f1"]);
-      expect(droppedPicks(ranked, out, owner)).toEqual([
-         { source: "b", target: 0, keys: ["b|f1"] },
-      ]);
-      // A source target found b, so its card is served with the date field.
-      expect(droppedPicks(ranked, out, owner, new Set(["b"]))).toEqual([]);
-   });
-
-   it("lists each picked field the cut left out, by source and target", () => {
-      const ranked = [
-         { source: "a", picks: [{ target: 0, keys: keys("a", 3) }] },
-         {
-            source: "b",
-            picks: [
-               { target: 0, keys: [...keys("b", 3), "a|f9"] },
-               { target: PERIOD_TARGET, keys: keys("b", 2) },
-            ],
-         },
-      ];
-      const out = limitPicks(ranked, owner);
-      // a and b tie on one target and three fields each: a, served first,
-      // is the main card.
-      // b's third pick is cut; a's field on b's list and b's second date
-      // field are not listed.
-      expect(droppedPicks(ranked, out, owner)).toEqual([
-         { source: "b", target: 0, keys: ["b|f3"] },
-      ]);
-   });
-
-   it("does not count a source whose only picks are a period's date field, or fields of other sources, as the first card", () => {
-      const out = limitPicks(
-         [
-            {
-               source: "a",
-               picks: [{ target: PERIOD_TARGET, keys: keys("a", 2) }],
-            },
-            {
-               source: "x",
-               picks: [{ target: 0, keys: ["b|f1", "b|f2"] }],
-            },
-            {
-               source: "b",
-               picks: [{ target: 0, keys: keys("b", 4) }],
-            },
-         ],
-         owner,
+   it("keeps the same fields on each card whatever the order of the cards", () => {
+      const a = { source: "a", picks: [{ target: 0, keys: keys("a", 9) }] };
+      const b = { source: "b", picks: [{ target: 0, keys: keys("b", 12) }] };
+      const bySource = (out: ReturnType<typeof limitPicks>) =>
+         Object.fromEntries(out.map((r) => [r.source, r.picks]));
+      expect(bySource(limitPicks([a, b], owner))).toEqual(
+         bySource(limitPicks([b, a], owner)),
       );
-      // At most one date field per source.
-      expect(out[0].picks[0].keys).toEqual(keys("a", 1));
-      expect(out[1].picks[0].keys).toEqual([]);
-      // b is the first card: it keeps all four.
-      expect(out[2].picks[0].keys).toEqual(keys("b", 4));
    });
 
-   it("serves joined picks like the source's own: every pick on the first card, best + 1 on a later one, eight per target in all", () => {
+   it("keeps one of a period's date fields, the source's own, and drops a field of another source", () => {
       const out = limitPicks(
          [
             {
                source: "a",
                picks: [
-                  // Own and joined picks for target 0, in the call's order.
-                  { target: 0, keys: [...joined("a", 2), ...keys("a", 3)] },
-                  { target: 1, keys: joined("a", 3) },
+                  {
+                     target: PERIOD_TARGET,
+                     keys: [...joined("a", 1), ...keys("a", 2)],
+                  },
                ],
             },
-            {
-               source: "b",
-               picks: [
-                  { target: 0, keys: [...joined("b", 2), ...keys("b", 1)] },
-               ],
-            },
-            {
-               source: "c",
-               picks: [{ target: 0, keys: joined("c", 4) }],
-            },
-         ],
-         owner,
-      );
-      expect(out.map((r) => r.picks.map((p) => p.keys))).toEqual([
-         [[...joined("a", 2), ...keys("a", 3)], joined("a", 3)],
-         // A later card: its best two, joined or not.
-         [joined("b", 2)],
-         // Target 0 holds 7: one more fills it to 8.
-         [joined("c", 1)],
-      ]);
-   });
-
-   it("counts the first source with a pick as first, and drops a field of another source", () => {
-      const out = limitPicks(
-         [
-            { source: "a", picks: [{ target: 0, keys: [] }] },
             {
                source: "b",
                picks: [{ target: 0, keys: [...keys("b", 3), "x|f1"] }],
@@ -764,6 +550,7 @@ describe("limitPicks", () => {
          ],
          owner,
       );
+      expect(out[0].picks[0].keys).toEqual(keys("a", 1));
       expect(out[1].picks[0].keys).toEqual(keys("b", 3));
    });
 });

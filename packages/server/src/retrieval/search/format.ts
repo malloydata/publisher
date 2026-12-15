@@ -10,8 +10,7 @@
  *
  * - One card per source, in box 5's order. A source's card holds the fields
  *   its own call picked, best first, each naming the targets it answers in
- *   `matched_targets`, as {@link limitPicks} cuts them (a warning counts
- *   what the cut left out). A `source` target
+ *   `matched_targets` ({@link limitPicks}). A `source` target
  *   is answered by every served card its own search found, in served
  *   order, each naming it in the card's `matched_targets`; no card is
  *   marked as the answer. A kept source that is no target's result and
@@ -63,16 +62,6 @@ import type { RankedSource } from "./rerank";
 import { keptValues } from "./judge";
 import { fieldOf, type Field } from "./fields";
 
-/**
- * How many fields a pick keeps when it is cut to its best field and at most
- * one more: every pick on a card other than the main card. The main card
- * keeps every field its call picked, since a target often needs several
- * fields of the one source the query is written from.
- */
-export const FIELDS_PER_PICK_AFTER_FIRST = 2;
-/** Most fields one target returns over every source, in served order. */
-export const FIELDS_PER_TARGET = 8;
-
 /** What {@link limitPicks} reads of a picked field. */
 export interface PickedField {
    /** The source whose card the field is on. */
@@ -84,21 +73,12 @@ export interface PickedField {
 /**
  * The fields box 6 returns, from box 5's picks. Only fields of the card's
  * own source (its own, or reached through its joins) are kept, and a field
- * reached through a join counts like the source's own. Pure.
- *
- * - The main card keeps every pick for a target; every other card keeps its
- *   best pick and at most one more ({@link FIELDS_PER_PICK_AFTER_FIRST}).
- *   The main card is the source a query that answers every target would be
- *   written from: the one with fields on it for the most of the Call's
- *   targets, then the one with the most fields picked, then the earlier in
- *   served order. The ordering call's order is not what decides it, since
- *   that order can change between two runs of one request. The served order
- *   is not changed.
- * - Then each target is cut to {@link FIELDS_PER_TARGET}: the main card's
- *   fields first, then the others' in served order, each in the judge's
- *   order within its source.
- *
- * {@link droppedPicks} lists what the cut left out, for a warning.
+ * reached through a join counts like the source's own. Every card keeps
+ * every field its call picked for a target of the Call, in the judge's
+ * order: no card is cut to make room for another, so which fields a
+ * response carries does not depend on the order of its cards. A period's
+ * date fields are cut to {@link PERIOD_FIELDS_PER_SOURCE}, its own fields
+ * only. Pure.
  */
 export function limitPicks(
    ranked: readonly RankedSource[],
@@ -106,109 +86,20 @@ export function limitPicks(
 ): RankedSource[] {
    const mine = (r: RankedSource, keys: readonly string[]) =>
       keys.filter((k) => fieldOf(k)?.sourceKey === r.source);
-   const own = (r: RankedSource) =>
-      r.picks
-         .filter((p) => p.target !== PERIOD_TARGET)
-         .map((p) => mine(r, p.keys).length);
-   // How many of the Call's targets a source has a field on its own card
-   // for, then how many fields in all.
-   const weight = ranked.map((r) => {
-      const counts = own(r);
-      return {
-         // A reply may list one target twice: count it once.
-         targets: new Set(
-            r.picks
-               .filter(
-                  (p) =>
-                     p.target !== PERIOD_TARGET && mine(r, p.keys).length > 0,
-               )
-               .map((p) => p.target),
-         ).size,
-         fields: counts.reduce((a, b) => a + b, 0),
-      };
-   });
-   let main = -1;
-   weight.forEach((w, i) => {
-      const best = main < 0 ? { targets: 0, fields: 0 } : weight[main];
-      if (
-         w.targets > best.targets ||
-         (w.targets === best.targets && w.targets > 0 && w.fields > best.fields)
-      )
-         main = i;
-   });
-   const perTarget = new Map<number, number>();
-   const limit = (r: RankedSource, i: number): RankedSource => ({
+   return ranked.map((r) => ({
       ...r,
       picks: [...r.picks]
          .sort((a, b) => a.target - b.target)
-         .map((p) => {
-            const keys = mine(r, p.keys);
-            if (p.target === PERIOD_TARGET) {
-               return {
-                  ...p,
-                  keys: keys
-                     .filter((k) => !fieldOf(k)?.joined)
-                     .slice(0, PERIOD_FIELDS_PER_SOURCE),
-               };
-            }
-            const cut =
-               i === main ? keys : keys.slice(0, FIELDS_PER_PICK_AFTER_FIRST);
-            const used = perTarget.get(p.target) ?? 0;
-            const kept = cut.slice(0, Math.max(0, FIELDS_PER_TARGET - used));
-            perTarget.set(p.target, used + kept.length);
-            return { ...p, keys: kept };
-         }),
-   });
-   // The main card takes its share of each target's limit first.
-   const mainLimited = main >= 0 ? limit(ranked[main], main) : undefined;
-   return ranked.map((r, i) => (i === main ? mainLimited! : limit(r, i)));
-}
-
-/** One source's fields the model picked for a target and {@link limitPicks} left out. */
-export interface DroppedPick {
-   source: string;
-   target: number;
-   keys: string[];
-}
-
-/**
- * What {@link limitPicks} left out: each picked field of a card's own source
- * that the response does not carry on that card. A field is listed once per
- * card, under the first target that picked it. A card carries what it kept
- * for a target of the Call, and its period date fields only when it is
- * served at all: when it keeps a field for a target of the Call, or a
- * `source` target found it (`shownAnyway`). A period's date fields are not
- * listed themselves (no target of the Call asked for them), nor a field of
- * another source, which is served on its own card.
- */
-export function droppedPicks(
-   ranked: readonly RankedSource[],
-   limited: readonly RankedSource[],
-   fieldOf: (key: string) => PickedField | undefined,
-   shownAnyway: ReadonlySet<string> = new Set(),
-): DroppedPick[] {
-   const out: DroppedPick[] = [];
-   ranked.forEach((r, i) => {
-      const kept = limited[i]?.picks ?? [];
-      const own = kept.filter((q) => q.target !== PERIOD_TARGET);
-      const shown =
-         shownAnyway.has(r.source) || own.some((q) => q.keys.length > 0);
-      const served = new Set((shown ? kept : own).flatMap((q) => q.keys));
-      const listed = new Set<string>();
-      const byTarget = new Map<number, string[]>();
-      for (const p of r.picks) {
-         if (p.target === PERIOD_TARGET) continue;
-         for (const k of p.keys) {
-            if (fieldOf(k)?.sourceKey !== r.source) continue;
-            if (served.has(k) || listed.has(k)) continue;
-            listed.add(k);
-            byTarget.set(p.target, [...(byTarget.get(p.target) ?? []), k]);
-         }
-      }
-      for (const [target, keys] of byTarget)
-         out.push({ source: r.source, target, keys });
-   });
-   return out;
+         .map((p) => ({
+            ...p,
+            keys:
+               p.target === PERIOD_TARGET
+                  ? mine(r, p.keys)
+                       .filter((k) => !fieldOf(k)?.joined)
+                       .slice(0, PERIOD_FIELDS_PER_SOURCE)
+                  : mine(r, p.keys),
+         })),
+   }));
 }
 
 /** Most date fields one source returns for a period the question names. */
@@ -415,23 +306,6 @@ export async function format(args: FormatArgs): Promise<Formatted> {
    };
    // A source target's results: the kept sources its own search found.
    const sourceHits = sourceTargetHits(index, grouped, targets);
-   // Each cut is counted, not named: no warning names a field the response
-   // does not carry. Scoping to the source makes it the main card, which
-   // keeps up to eight fields a target; a listing of the source has no limit.
-   const foundBySourceTarget = new Set(
-      [...sourceHits.values()].flatMap((found) => [...found]),
-   );
-   for (const d of droppedPicks(ranked, limited, picked, foundBySourceTarget)) {
-      const target = targetOf.get(d.target);
-      const source = index.catalog.sources.get(d.source);
-      if (!target || !source) continue;
-      const n = d.keys.length;
-      const kind =
-         target.type === "dimensional_value" ? "dimension" : target.type;
-      warnings.push(
-         `${n} more field${n === 1 ? "" : "s"} of ${source.name} matched the ${target.type} target ${JSON.stringify(target.text)} and ${n === 1 ? "was" : "were"} left out to keep the response short. To see ${n === 1 ? "it" : "them"}, call get_context again with \`scopes\` set to ${source.name} and that target, or list ${source.name}'s ${kind}s with \`scopes\` set to it and a ${kind} target with no \`search_text\`.`,
-      );
-   }
    for (const r of limited) {
       const source = index.catalog.sources.get(r.source);
       if (!source) continue;

@@ -377,12 +377,10 @@ index and no model, and works in every state. The engine answers in six steps, e
    each target that had more, with how many.
 6. **Format.** One card per source, in that order, each field naming the targets it answers in
    `matched_targets`. There is no score and no reason: the order of the cards, and of the fields on
-   a card, is the ranking. The main source keeps every field its call picked; every other source
-   keeps at most two per target. The main source is the source a query that answers every target is
-   written from: the one with fields for the most targets, then the one with the most fields picked,
-   then the earlier card. A field reached through a join counts like the source's own, and carries
-   its `join_path`, a sentence on the rows it follows, and the stored values it matched. A target
-   returns at most eight fields in all, the main source's first. A field these limits leave out is counted in a warning that names its source and target. A `source` target's results are every card its own
+   a card, is the ranking. Every source keeps every field its call picked, so which fields a
+   response carries does not depend on the order of its cards. A field reached through a join counts
+   like the source's own, and carries its `join_path`, a sentence on the rows it follows, and the
+   stored values it matched. A `source` target's results are every card its own
    search found, in this order, each naming it in the card's `matched_targets`. A field served
    without the judge's check (its call failed) says so in its `matched_targets` entry. A date field
    picked for a period the question names is marked `also_likely`, at most one per card. No warning
