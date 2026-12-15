@@ -10,7 +10,7 @@ import {
    readMarkRule,
    type MarkRule,
 } from "../../service/materialization/domain/watermark";
-import { DuckDBConnection } from "./DuckDBConnection";
+import type { CatalogDriver } from "../catalog_driver";
 
 /**
  * DuckDB-backed store for the incremental `covered_through` boundaries.
@@ -43,7 +43,7 @@ import { DuckDBConnection } from "./DuckDBConnection";
 const DATABASE_PLACE = "";
 
 export class IncrementalLedgerRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async get(
       environmentId: string,
