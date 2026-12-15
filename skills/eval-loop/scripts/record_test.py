@@ -6521,7 +6521,7 @@ class LatencyTest(Base):
         self.assertIn("stays undecided, not dropped: its answers held and nothing got slower.", self.err)
         (d,) = [r for r in self.rows("opt_decision__") if r["instrument"] == "replay"]
         self.assertEqual((d["result"], d["reason"], json.loads(d["rule_json"])["version"]),
-                         ("undecided", "no_measured_gain", 3))
+                         ("undecided", "no_measured_gain", record.decide_rules.LATENCY_RULE_VERSION))
 
     def test_a_host_that_does_not_say_what_answered_leaves_it_undecided(self):
         # Nothing shows a table answered: the one latency rule does not keep

@@ -96,7 +96,7 @@ class LatencyKeep(unittest.TestCase):
         self.assertEqual(k({k_: v for k_, v in flat.items() if k_ != "typical"}, answered=self.TABLE),
                          ("undecided", "no_measured_gain"))
         self.assertEqual((dr.measured_gain(self.OK, ["a"]), dr.measured_gain(self.OK), dr.measured_gain(flat, ["a"])),
-                         (["a"], ["the typical query"], []))
+                         (["a"], [dr.TYPICAL], []))
 
     def test_the_order_of_the_tests_stays(self):
         # Aborted or simulated first; changed answers before anything about speed; slower before the gain.
@@ -122,7 +122,7 @@ class LatencyKeep(unittest.TestCase):
         self.assertEqual(dr.query_move(400, 250, 0.2, 30, None, "table"), ("faster", 0.0))
         self.assertEqual(dr.query_move(155, 192, 0.2, 30, 176.0, "table"), ("slower", 0.0))
         self.assertEqual(dr.query_move(155, 192, 0.2, 30, 176.0, "live"), ("within", 176.0))
-        self.assertEqual(dr.LATENCY_RULE_VERSION, 3)
+        self.assertEqual(dr.LATENCY_RULE_VERSION, 4)
 
     def test_the_speed_test(self):
         # Beyond the band (20%) and the floor (30 ms, the owner's ruling L4) both.

@@ -248,7 +248,7 @@ class MeasuredGain(unittest.TestCase):
         self.assertEqual(d.reason, "undecided: a stored table answered the calls it was aimed at and every answer "
                                    "held and nothing got slower but no call it was aimed at got faster beyond the "
                                    "band and the floor and its own measured noise: none of a")
-        self.assertEqual(d.rule["version"], 3)
+        self.assertEqual(d.rule["version"], 4)
 
     def test_a_measured_gain_on_the_aimed_query_is_kept_and_named(self):
         new = [row("a", 50, by=T), row("b", 200), row("c", 300, source="users")]
@@ -284,12 +284,12 @@ class MeasuredGain(unittest.TestCase):
         one = [row("a", 50, by=T), row("b", 200), row("c", 300, source="users")]
         got, d = boxes_outcome(self.OLD, one)
         self.assertEqual(got, ("undecided", "no_measured_gain"))
-        self.assertTrue(d.reason.endswith("no query was named and the typical query went 200 -> 200 ms"),
+        self.assertTrue(d.reason.endswith("no query was named and the typical query the change could touch went 200 -> 200 ms"),
                         d.reason)
         two = [row("a", 50, by=T), row("b", 60, by=T), row("c", 300, source="users")]
         got, d = boxes_outcome(self.OLD, two)
         self.assertEqual(got, ("kept", "latency_rule_held"))
-        self.assertIn("the typical query 200 -> 60 ms", d.reason)
+        self.assertIn("the typical query the change could touch 200 -> 60 ms", d.reason)
 
     def test_the_typical_query_counts_each_query_as_often_as_it_runs_over_the_same_queries(self):
         # b runs 10 times a day: it is the typical query, and it got faster.
@@ -297,7 +297,7 @@ class MeasuredGain(unittest.TestCase):
         new = [row("a", 200), {**row("b", 100, by=T), "count": 10}, row("c", 300, source="users")]
         d = boxes_outcome(old, new)[1]
         self.assertEqual((d.result, decision_reason(d)), ("kept", "latency_rule_held"))
-        self.assertIn("the typical query 400 -> 100 ms", d.reason)
+        self.assertIn("the typical query the change could touch 400 -> 100 ms", d.reason)
 
     def test_changed_answers_still_come_before_anything_about_speed(self):
         new = [row("a", 50, "s2", by=T), row("b", 200), row("c", 300, source="users")]
@@ -364,6 +364,69 @@ class EveryAimMeasured(unittest.TestCase):
         self.assertEqual(decide_rules.latency_keep({**ok, "measured": ["a"]}, aimed=["a", "b"]),
                          ("undecided", "aim_not_measured"))
         self.assertEqual(decide_rules.REASONS["aim_not_measured"][0], "undecided")
+
+
+class ControlOutOfEveryAggregate(unittest.TestCase):
+    """A query answered live before and with the change, with the same SQL, is the control: its move is the
+    machine's noise. It never counts for or against a change, in one query's move or in a number over many.
+    The reviewer's case: no query named, the query a table answers stayed at 50 ms, and a control went
+    400 -> 100 ms. The typical query read 400 -> 100 ms, and the change was kept on the control's move."""
+
+    def test_a_control_does_not_move_the_typical_query(self):
+        # b runs ten times as often as a, so over both of them b is the typical query.
+        old = [row("a", 50, sql_sha="qa"), {**row("b", 400, sql_sha="qb"), "count": 10}]
+        new = [row("a", 50, by=T, sql_sha="qa"), {**row("b", 100, sql_sha="qb"), "count": 10}]
+        got, d = boxes_outcome(old, new, noise=[])
+        self.assertEqual(got, ("undecided", "no_measured_gain"))
+        self.assertIn("no query was named and the typical query the change could touch went 50 -> 50 ms", d.reason)
+        self.assertIn("1 query the change cannot have touched moved by up to 300 ms: the machine's noise", d.reason)
+        # The same move on a query with no SQL recorded is not a control: it counts as any live query does.
+        bare = [row("a", 50, by=T, sql_sha="qa"), {**row("b", 100), "count": 10}]
+        self.assertEqual(boxes_outcome(old, bare, noise=[])[0], ("kept", "latency_rule_held"))
+
+    def test_with_only_controls_timed_there_is_no_typical_query_to_gain(self):
+        old = [row("a", 400, sql_sha="qa"), row("b", 400, sql_sha="qb")]
+        new = [row("a", 100, sql_sha="qa"), row("b", 100, sql_sha="qb")]
+        lists = decide.replay_lists(self.comparison(old, new), BAND, FLOOR)
+        self.assertNotIn("typical", lists)
+        self.assertEqual(decide_rules.measured_gain(lists), [])
+
+    def comparison(self, old, new, others=()):
+        w = values.Workload(set_name="t", version="v1", items=items_of(old))
+        base = measure_replay.measurement_of(w.items, old, {}, "sb-base", w.id, "t0", "t1")
+        cand = measure_replay.measurement_of(items_of(new), new, {}, "sb-cand", w.id, "t2", "t3")
+        k = score_replay.goldens(base, w.id)
+        bsc, csc = score_replay.score(base, k, w), score_replay.score(cand, k, w)
+        more = [score_replay.score(measure_replay.measurement_of(w.items, rows, {}, "sb-base", w.id, f"t{4 + n}",
+                                                                 f"t{5 + n}"), k, w) for n, rows in enumerate(others)]
+        return compare.with_noise(compare.compare(bsc, csc), bsc, more, csc, runs=["n"] * len(more))
+
+    def test_the_typical_query_s_noise_is_measured_over_the_queries_it_is_read_over(self):
+        # Three steady controls and one query a table answers. That query ran 300 and 520 ms on two replays
+        # of the unchanged model: its typical time moves 220 ms with nothing changed, so 300 -> 140 ms shows
+        # no gain. The whole workload's typical time is a control's, which never moved: read over that, the
+        # noise was 0 and the change was kept.
+        ctl = [row(q, 100, sql_sha=f"q{q}") for q in ("c1", "c2", "c3")]
+        old = [row("a", 300, sql_sha="qa"), *ctl]
+        new = [row("a", 140, by=T, sql_sha="qa"), *ctl]
+        other = [row("a", 520, sql_sha="qa"), *ctl]
+        lists = decide.replay_lists(self.comparison(old, new, [other]), BAND, FLOOR)
+        self.assertEqual(lists["typical"], {"before_ms": 300.0, "after_ms": 140.0, "noise_ms": 220.0,
+                                            "move": "within", "over": ["a"]})
+        self.assertEqual(boxes_outcome(old, new, noise=other)[0], ("undecided", "no_measured_gain"))
+        # Beyond that noise it is a gain.
+        self.assertEqual(boxes_outcome(old, [row("a", 20, by=T, sql_sha="qa"), *ctl], noise=other)[0],
+                         ("kept", "latency_rule_held"))
+
+    def test_a_control_is_in_no_list_a_keep_reads(self):
+        old = [row("a", 300, sql_sha="qa"), row("b", 400, sql_sha="qb")]
+        new = [row("a", 100, by=T, sql_sha="qa"), row("b", 900, sql_sha="qb")]
+        lists = decide.replay_lists(self.comparison(old, new), BAND, FLOOR)
+        self.assertEqual(([s["qid"] for s in lists["faster"]], lists["slower"], [u["qid"] for u in lists["untouched"]],
+                          lists["typical"]["over"]), (["a"], [], ["b"], ["a"]))
+        # It was measured, so an aim on it is in the evidence; it is never the gain.
+        self.assertIn("b", lists["measured"])
+        self.assertEqual(decide_rules.measured_gain(lists, ["b"]), [])
 
 
 class Untouched(unittest.TestCase):
@@ -507,7 +570,7 @@ class GoldensProvenance(unittest.TestCase):
         other = measure_replay.measurement_of(self.w.items, BASE, {}, self.subjects[0].id, self.w.id, "t4", "t5")
         osc = score_replay.score(other, score_replay.goldens(other, self.w.id), self.w)
         self.assertIsNone(compare.same_way(self.bsc, osc))
-        self.assertEqual(set(compare.noise(self.bsc, [osc])), {"across", "base_calls", "confirm_calls", "moves"})
+        self.assertEqual(set(compare.noise(self.bsc, [osc])), {"across", "base_calls", "confirm_calls", "moves", "times"})
 
     def test_the_standalone_box_command_refuses_the_reviewers_case(self):
         import contextlib

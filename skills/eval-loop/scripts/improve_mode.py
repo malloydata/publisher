@@ -768,11 +768,15 @@ def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     accepted = result == "kept"
     out["effect"] = effect
     build = (effect.get("buildAfter") or {})
+    # The gain the keep rule kept it for, in the rule's own words (the last replay's). Never the workload's
+    # total: that holds the queries the edit cannot have touched, whose move is the machine's noise.
+    last_lists = (decided[-1][1] or {}) if decided else {}
+    gain = decide.gain_words(last_lists, decide_rules.measured_gain(last_lists, out["targets"]))
     message = "\n".join([
         f"checkpoint: {accept.subject(what)}", "", what, "",
         f"A speed edit, kept on two query replays against {label}: a stored table answered "
-        f"what it was aimed at, no answer changed, no query slower, total "
-        f"{effect.get('totalBeforeMs')} -> {effect.get('totalAfterMs')} ms.",
+        f"what it was aimed at, no answer changed, no query slower, and faster where it aimed: "
+        f"{', '.join(gain) or 'nothing'}.",
         build_said(build) if build else "It builds no table.",
         f"Replays: {', '.join(replays)}."])
     why = failed or "; ".join(f"{k}: {v}" for k, v in rules.items())

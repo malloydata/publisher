@@ -703,10 +703,11 @@ class Speed(Base):
         (d / "summary.json").write_text(json.dumps(summary))
         return d
 
-    def routine(self, replays, model="#(materialize)\nsource: orders is t\n"):
-        """The speed routine over real replay folders: the night's replay is the base, and `replays` are
-        the rows each replay of the edit returns, in order."""
-        self.write_replay("night", self.replay_rows())
+    def routine(self, replays, model="#(materialize)\nsource: orders is t\n", night=None, night_meta=None):
+        """The speed routine over real replay folders: the night's replay is the base (`night`, its rows;
+        `night_meta`, what its run.json says of how it was replayed), and `replays` are the rows each
+        replay of the edit returns, in order."""
+        self.write_replay("night", night or self.replay_rows(), meta=night_meta)
         replays = list(replays)
 
         def improve(*args):
@@ -834,7 +835,7 @@ class Speed(Base):
         # A result the row limit cut blocks only on the source the edit is for.
         self.assertEqual(replay[replay.index("--touched") + 1], "orders")
         body = sh(self.repo, "log", "-1", "--format=%B", "eval/night")
-        self.assertIn("total 1500.0 -> 900.0 ms", body)
+        self.assertIn("faster where it aimed: a 1000.000 -> 400.000 ms.", body)
         self.assertIn("It builds 1 table(s) in 30 ms on each refresh", body)
         row = self.recorded()[-1]
         self.assertEqual((row["outcome"], row["issueIds"], row["effect"]["totalAfterMs"]),

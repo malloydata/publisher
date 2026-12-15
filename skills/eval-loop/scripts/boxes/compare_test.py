@@ -74,7 +74,10 @@ class Noise(unittest.TestCase):
         # a: its medians ranged 155 to 331 ms over the three base replays (176);
         # its base replay's calls 28, the confirm's 38: the largest is 176.
         self.assertEqual(got, {"across": {"a": 176.0, "b": 13.0}, "base_calls": {"a": 28.0, "b": 5.0},
-                               "confirm_calls": {"a": 38.0, "b": 60.0}, "moves": {"a": 176.0, "b": 60.0}})
+                               "confirm_calls": {"a": 38.0, "b": 60.0}, "moves": {"a": 176.0, "b": 60.0},
+                               # Each query's time in each replay of the unchanged model, the base first.
+                               "times": {"a": [155.0, 331.0, 177.0], "b": [40.0, 27.0, 30.0],
+                                         "c": [None, 9.0, None]}})
         c = compare.with_noise(compare.compare(base, cand), base, others, cand, runs=["l-1", "l-3"])
         # The allowance each query was given: only a query answered live.
         self.assertEqual(c.base_totals["noise"], {**got, "runs": ["l-1", "l-3"],

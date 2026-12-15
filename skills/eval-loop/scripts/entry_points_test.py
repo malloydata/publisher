@@ -463,6 +463,11 @@ class LatencyEntryPoints(unittest.TestCase):
 
     maxDiff = None
     CANNOT = {"eval.py optimize": "it runs improve-quality only: it has no latency step, so no latency decision"}
+    # Each query's SQL, the same on every replay: a query answered live on both sides is then the control.
+    SAME_SQL = {q: {"sql_sha": f"sql-{q}"} for q in ("a", "b", "c")}
+    # name -> (the decision every entry point must reach, how R's fixture makes it, the rows each replay of
+    # the routine's edit returns, and what only this case has: the entry points that cannot express it
+    # (`cannot`), the routine's base rows (`night`) and what the routine's edit aims at (`aims`)).
     CASES = {
         "a plain keep": (("kept", "latency_rule_held"),
                          dict(served={"w0": "materialized"}),
@@ -574,11 +579,13 @@ class LatencyEntryPoints(unittest.TestCase):
 
     def test_the_same_answers_and_no_measured_gain_is_undecided(self):
         self.check("the same answers and no measured gain")
-        self.assertEqual(decide_rules.LATENCY_RULE_VERSION, 3)
+        self.assertEqual(decide_rules.LATENCY_RULE_VERSION, 4)
 
     def test_a_replay_narrowed_past_an_aimed_query_is_undecided_on_every_path(self):
         self.check("a replay narrowed past an aimed query")
 
+    def test_a_query_the_change_cannot_have_touched_never_supplies_the_gain_on_any_path(self):
+        self.check("a control supplies the gain")
 
     def test_a_latency_decision_r_recorded_can_be_made_again_from_the_record(self):
         # The record holds what it takes: the confirm's Scorecard, its base's and the replays its noise was

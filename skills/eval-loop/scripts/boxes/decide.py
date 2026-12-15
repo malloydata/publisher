@@ -491,8 +491,12 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
     each query the change cannot have touched (decide_rules.untouched), with
     its time before and after: counted within, never faster or slower.
     `sql_unrecorded`: a query live on both sides with no SQL recorded on a
-    side, which counts as any live query. `typical`: the workload's typical
-    query before and after and how it moved. `blocked`:
+    side, which counts as any live query. `measured`: each query both replays
+    ran whose answer was compared (what the keep rule asks of every aimed
+    query: decide_rules.aims_not_measured). `typical`: the typical query the
+    change could touch, before and after, its noise, how it moved and the
+    queries it is read `over`: the ones timed on both sides that are not the
+    control. `blocked`:
     a changed or failed answer, a missing or unchecked one, or none compared."""
     t = c.candidate_totals
     if t.get("compared") is None:
@@ -557,18 +561,29 @@ def replay_lists(c: values.Comparison, band: float, min_delta_ms: float) -> dict
                              "ratio": round(ratio, 3) if ratio is not None else None})
     out.update(total_before_ms=round(tot_a, 1), total_after_ms=round(tot_b, 1),
                total_ratio=round(tot_b / tot_a, 3) if tot_a else None)
-    # The workload's typical query and how it moved: the gain the keep rule reads when the candidate names
-    # no query (decide_rules.measured_gain). It is the typical time (measure_rules.weighted_percentile, each
-    # query counted as often as it runs: the candidate Scorecard's `counts`) over the SAME queries on both
-    # sides, the ones timed above, so a narrowed replay or a query set aside does not move it. Its noise is
-    # the range of the typical time over the replays of the unchanged model (compare.with_noise).
+    # The typical query the change could touch, and how it moved: the gain the keep rule reads when the
+    # candidate names no query (decide_rules.measured_gain). It is the typical time
+    # (measure_rules.weighted_percentile, each query counted as often as it runs: the candidate
+    # Scorecard's `counts`) over the SAME queries on both sides: the ones timed above, less the control. A
+    # query the change cannot have touched is the machine's noise and is in no number a keep reads, so it
+    # never supplies the gain; a narrowed replay or a query set aside does not move it either. Its noise
+    # is the range of that same typical time over the replays of the unchanged model, from each query's
+    # time in each of them (compare.with_noise, `times`).
     counts = t.get("counts") or {}
-    tb, tc = (measure_rules.weighted_percentile([(x[k], counts.get(q) or 1) for q, x in timed.items()], 0.5)
-              for k in (0, 1))
+    over = sorted(q for q in timed if q not in control)
+
+    def typical_of(ms: dict[str, float | None]) -> float | None:
+        if not over or any(ms.get(q) is None for q in over):
+            return None  # a replay that did not time one of them says nothing of their typical time
+        return measure_rules.weighted_percentile([(ms[q], counts.get(q) or 1) for q in over], 0.5)
+    tb, tc = (typical_of({q: timed[q][k] for q in over}) for k in (0, 1))
     if tb is not None and tc is not None:
-        tn = float(((c.base_totals or {}).get("noise") or {}).get("typical_ms") or 0.0)
-        out["typical"] = {"before_ms": round(tb, 1), "after_ms": round(tc, 1), "noise_ms": tn,
-                          "move": speed(tb, tc, band, min_delta_ms, tn)}
+        per = ((c.base_totals or {}).get("noise") or {}).get("times") or {}
+        replays = max((len(v) for v in per.values()), default=0)
+        tn = decide_rules.spread(typical_of({q: (per.get(q) or [None] * replays)[r] for q in over})
+                                 for r in range(replays)) or 0.0
+        out["typical"] = {"before_ms": round(tb, 1), "after_ms": round(tc, 1), "noise_ms": round(tn, 3),
+                          "move": speed(tb, tc, band, min_delta_ms, tn), "over": over}
     # A query a stored table answered whose answer was never compared (its
     # text changed with no declared rewrite, or the base query failed): the
     # table's answer is unchecked. A set-aside one has its own rule.
@@ -690,8 +705,8 @@ def no_gain_words(cmp_: dict[str, Any] | None, aims: list[str]) -> list[str]:
             f"{s['noise_ms']:g} ms" for s in near]
     t = cmp_.get("typical")
     if not t:
-        return ["no query was named and the typical query has no time on a side"]
-    return [f"no query was named and the typical query went {fmt(t['before_ms'])} -> {fmt(t['after_ms'])} ms"
+        return ["no query was named and no query the change could touch has a time on both sides"]
+    return [f"no query was named and {decide_rules.TYPICAL} went {fmt(t['before_ms'])} -> {fmt(t['after_ms'])} ms"
             + (f" (noise {t['noise_ms']:g} ms)" if t.get("noise_ms") else "")]
 
 

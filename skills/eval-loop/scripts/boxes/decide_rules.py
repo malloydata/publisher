@@ -33,11 +33,12 @@ the result is then undecided, with what evidence is missing.
 THE LATENCY KEEP RULE (the replay) is `latency_keep`: kept only when its
 aimed queries were answered by a stored table, every answer was checked, no
 query got slower by more than the band, the floor and its measured noise,
-and a query it was aimed at got faster by more than the band, the floor and
-its measured noise (`measured_gain`; with none named, the workload's typical
-query). With no measured gain it is undecided, never kept. A query the
-change cannot have touched (`untouched`) is never slower or faster: its move
-is the confirm's noise.
+every query it was aimed at was measured in both replays, and one of them
+got faster by more than the band, the floor and its measured noise
+(`measured_gain`; with none named, the typical query the change could
+touch). With no measured gain it is undecided, never kept. A query the
+change cannot have touched (`untouched`) is never slower or faster, and is in
+no number the rule reads: its move is the confirm's noise.
 """
 from __future__ import annotations
 
@@ -64,7 +65,12 @@ MIN_DELTA_MS: float = config.BUILTIN[("performance", "min_delta_ms")]
 # table with nothing slower and nothing faster is undecided
 # (`no_measured_gain`). And a query counts as faster only beyond its measured
 # noise, whatever answered it (`query_move`). The owner's choice of 2026-12-14.
-LATENCY_RULE_VERSION = 3
+# 4 (the second review, 2026-12-15): kept only when every query it aimed at
+# was measured in both replays (`aim_not_measured` otherwise: a replay
+# narrowed past an aimed query used to keep it on the rest). And a query the
+# change cannot have touched is in no number the rule reads: the typical
+# query, and its noise, are read over the queries the change could touch.
+LATENCY_RULE_VERSION = 4
 
 # Tries of each target on each side before the targets' rate is read, and
 # the same when the edit has a single target. Chosen by judgement.
@@ -201,14 +207,19 @@ def measured_gain(cmp_: dict[str, Any], aimed: Iterable[str] = ()) -> list[str]:
     """What got measurably faster where the change aimed, from a replay's
     comparison (decide.replay_lists): the aimed queries in its `faster` list
     (each beyond the band, the floor and its measured noise: `query_move`).
-    With no query named, the workload's typical query when it got faster by
-    more than the band, the floor and its own noise (the comparison's
-    `typical`), named "the typical query". Empty when nothing did: the keep
+    With no query named, the typical query the change could touch when it
+    got faster by more than the band, the floor and its own noise (the
+    comparison's `typical`, read over the timed queries that are not the
+    control: `untouched`), named TYPICAL. Empty when nothing did: the keep
     rule then keeps nothing."""
     aimed_ = set(aimed)
     if aimed_:
         return [s["qid"] for s in cmp_.get("faster") or [] if s.get("qid") in aimed_]
-    return ["the typical query"] if (cmp_.get("typical") or {}).get("move") == "faster" else []
+    return [TYPICAL] if (cmp_.get("typical") or {}).get("move") == "faster" else []
+
+
+# What measured_gain names when the candidate named no query.
+TYPICAL = "the typical query the change could touch"
 
 
 def aims_not_measured(cmp_: dict[str, Any], aimed: Iterable[str]) -> list[str]:
@@ -615,14 +626,15 @@ def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None]
                  (`no_measured_gain`, `measured_gain`): the same answers from
                  a stored table, with nothing slower, show no harm and no
                  gain, and a change is kept for a gain
-      kept       otherwise (`latency_rule_held`): a query it was aimed at got
-                 faster beyond the band, the floor and its measured noise
-                 (with none named, the workload's typical query did).
+      kept       otherwise (`latency_rule_held`): every query it was aimed at
+                 was measured, and one got faster beyond the band, the floor
+                 and its measured noise (with none named, the typical query
+                 the change could touch did).
 
     `slower` and `faster` are replay_lists': a query whose answer held and
     whose time moved beyond the band, the floor and its measured noise
     (`query_move`). A query the change cannot have touched (`untouched`) is
-    never in either.
+    never in either, and never in the typical query.
     """
     if aborted:
         return "undecided", "aborted"
