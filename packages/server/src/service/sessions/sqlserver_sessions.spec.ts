@@ -1138,23 +1138,49 @@ describe("Malloy's SQL Server connection over the broker", () => {
          expect(FakeTds.made[1].closed).toBe(true);
          expect(FakeTds.made[0].closed).toBe(false);
          // Never reused, so the broker lends it no settings: its pool gives
-         // it the query lane's, with the catalog-read deadline in place of
-         // the query lane's own.
+         // it the query lane's, with the lane's own request timeout. The
+         // catalog-read deadline is testConnectionConfig's, for every driver.
          expect(FakeTds.made[1].batches[0]).toBe(
             laneSettingsBatch("query", "test"),
          );
          expect(FakeTds.made[1].timeouts[0]).toBe(
-            laneRequestTimeoutMs(
-               "query",
-               0,
-               settings.get("sessions.metadataStatementTimeoutMs"),
-            ),
-         );
-         expect(FakeTds.made[1].timeouts[0]).toBe(
-            settings.get("sessions.metadataStatementTimeoutMs"),
+            laneRequestTimeoutMs("query", 0),
          );
       } finally {
          await live.releaseConnections();
+         original._poolCreate = saved;
+      }
+   });
+
+   it("cancels a connection test whose server stops answering at the catalog-read deadline", async () => {
+      const original = BrokeredSqlServerPool.prototype as unknown as {
+         _poolCreate: () => Promise<TdsConnection>;
+      };
+      const saved = original._poolCreate;
+      const hung = new FakeTds();
+      hung.hangBatches = true;
+      original._poolCreate = async () => hung;
+      const { restore } = installSettings({
+         env: { PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS: "100" },
+      });
+      try {
+         const result = await testConnectionConfig({
+            name: "mssql_hung_probe",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "hung.example.com",
+               database: "d",
+               user: "u",
+               password: "p",
+            },
+         } as never);
+         expect(result.status).toBe("failed");
+         expect(result.errorMessage).toContain("did not answer within 0.1 s");
+         await tick(50);
+         expect(hung.cancels).toBe(1);
+         expect(hung.closed).toBe(true);
+      } finally {
+         restore();
          original._poolCreate = saved;
       }
    });

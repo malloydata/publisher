@@ -530,9 +530,8 @@ export class BrokeredPgPool {
       try {
          // A catalog read is read-only. A session that was lent its lane's
          // settings is so already; one that was not (behind a
-         // transaction-mode pooler, or a connection test's) runs it in a
-         // read-only transaction of its own, which a pooler keeps on one
-         // backend, and rolls it back.
+         // transaction-mode pooler) runs it in a read-only transaction of
+         // its own, which a pooler keeps on one backend, and rolls it back.
          if (lane === "metadata" && lease.session.laneSettings === undefined) {
             await beginReadOnlyCatalogRead(
                client,
@@ -728,8 +727,8 @@ export function declarePostgresConnection(args: {
 
 /**
  * Open a catalog read's own read-only transaction on a session that was
- * lent no lane settings (behind a transaction-mode pooler, a connection
- * test's), with the catalog lane's timeouts set for it alone: a pooler
+ * lent no lane settings (behind a transaction-mode pooler), with the
+ * catalog lane's timeouts set for it alone: a pooler
  * keeps a transaction, and SET LOCAL with it, on one backend. The caller
  * rolls it back.
  */

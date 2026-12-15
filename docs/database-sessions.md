@@ -373,9 +373,11 @@ many loads are running. That is what limits many loads reading the catalog at on
 answer to `out of shared memory` (`53200`), which the breaker does not handle.
 A connection test is not a catalog read: someone is waiting on its answer and it takes none of the
 locks or shared memory that limit protects, so it runs in the `query` lane and never queues behind
-catalog reads. It has no idle session of its own to reuse, so it always logs in; at the head of the
-`query` queue it holds the queries behind it through that login, about 200 ms at the default login
-rate.
+catalog reads. It has no idle session of its own to reuse, so it always logs in. Any waiter that
+needs a fresh login and finds the login token bucket empty keeps the head of its lane (strictly
+first in, first out), so a burst of N tests holds that database's `query` lane about (N - 5) / 5 s
+at the default login rate, bounded by `sessions.waitMs`. A test's waits and refusals count in the
+`query` lane's metrics, and the exhaustion log's `path: "test"` tells them apart.
 
 **The queue.** A caller that cannot be admitted waits in a bounded queue, per database and lane,
 with a deadline (`sessions.waitMs`, 10 s). When the queue is full (`sessions.queueMax`, 100), or the
@@ -473,9 +475,9 @@ their own (`BEGIN READ ONLY`), with the `metadata` lane's statement and lock tim
 rolls it back. The statement timeout set there is the lower of the `metadata` lane's and the
 connection's own `statementTimeoutMilliseconds`, so a connection's lower timeout still bounds its
 catalog reads, behind a pooler too. A pooler's sessions run none of the connection's own setup either (§9); a connection
-test's does. A Postgres connection test runs one `SELECT 1` in the `query` lane under the connection's
-own timeout alone, its login bounded by the connect timeout; a SQL Server test's pool gives it the
-`query` lane's settings with `sessions.metadataStatementTimeoutMs` as its wall-clock deadline.
+test's does. A connection test runs in the `query` lane and, whatever the driver, is bounded by
+`sessions.metadataStatementTimeoutMs`: one that has not answered by then fails, and its statement is
+cancelled on the database where the driver allows.
 
 **Real cancel.** When a deadline fires or the caller aborts (a query's timeout, a client
 disconnect, a load's deadline, §12, a materialization run's cancel or its package's retirement), the broker sends the database a cancel request for that
@@ -653,7 +655,7 @@ Server connection gets the brokered connection too.
 - **The statement timeout** is the client's, since SQL Server has none on the server, and
   tedious's own `requestTimeout` stops at the first packet of the answer. A lent session's timeout
   is its lane's: `sessions.queryStatementTimeoutMs` for queries (or a query request's own),
-  `sessions.metadataStatementTimeoutMs` for catalog reads and connection tests, or the connector's own (10 min) when
+  `sessions.metadataStatementTimeoutMs` for catalog reads, or the connector's own (10 min) when
   that is lower. Publisher keeps it on the wall clock for the whole statement, checked on a timer
   and as each row arrives, while rows stream or the reader is paused. At the deadline the statement
   fails `ETIMEOUT`, an attention stops it on the server, and the session is destroyed.

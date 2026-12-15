@@ -48,7 +48,7 @@ export interface SessionScope {
    /**
     * The query lane's `statement_timeout` for this scope's statements, in
     * place of `sessions.queryStatementTimeoutMs`: a request that asked for
-    * its own timeout, or a connection test, which takes the catalog reads'.
+    * its own timeout.
     */
    statementTimeoutMs?: number;
    /** Set by the broker while a statement of this scope waits for a session. */

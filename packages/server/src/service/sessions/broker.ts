@@ -954,7 +954,9 @@ export class SessionBroker {
          }));
       const queue = db.queues[waiter.lane];
       const ahead: Record<string, number> = {};
-      for (const w of queue.slice(0, Math.max(queue.indexOf(waiter), 0))) {
+      // A waiter already out of its queue (refused at once) has the whole queue ahead of it.
+      const at = queue.indexOf(waiter);
+      for (const w of at < 0 ? queue : queue.slice(0, at)) {
          ahead[w.path] = (ahead[w.path] ?? 0) + 1;
       }
       logger.warn("Database sessions exhausted", {

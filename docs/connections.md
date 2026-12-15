@@ -905,8 +905,8 @@ catalog's database), and each admin catalog read running at once (one session ea
   the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
   `application_name` naming its lane and path. A session behind a transaction-mode pooler, or a
   connection test's, is lent none of these: a pooler's catalog reads run in a read-only transaction
-  of their own with the catalog lane's statement and lock timeouts set for it, and a Postgres
-  connection test runs one `SELECT 1` under the connection's own timeout alone. A pooler's sessions
+  of their own with the catalog lane's statement and lock timeouts set for it, and a connection
+  test is held to `sessions.metadataStatementTimeoutMs` as a deadline instead. A pooler's sessions
   run no setup of the connection's at all; a connection test's runs it.
   A SQL Server session's settings differ, as [SQL Server](#sql-server-type-sqlserver) says: its
   login gives up after 15 s, its lane's timeout is a wall-clock deadline Publisher keeps on the whole

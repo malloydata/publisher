@@ -344,6 +344,40 @@ describe("SessionBroker", () => {
       }
    });
 
+   it("counts the whole lane's queue as ahead of a waiter refused after it left the queue", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const f = fakeDriver();
+         let failReset = true;
+         const driver: SessionDriver<FakeSession> = {
+            ...f.driver,
+            async reset(s) {
+               if (failReset) throw new Error("reset failed");
+               return f.driver.reset(s);
+            },
+         };
+         const broker = new SessionBroker(
+            limits({ perDatabase: 1, queueMax: 1, waitMs: 5_000 }),
+         );
+         const m = member(broker, driver);
+         const held = await m.acquire("query", "held");
+         const first = m.acquire("query", "first").catch((e) => e);
+         // It claims the returned session; a later caller then fills the queue
+         // before the failed reset sends it back to a full one.
+         held.release();
+         const second = m.acquire("query", "second");
+         failReset = false;
+         const err = await first;
+         expect(err.pool?.cause).toBe("queue_full");
+         const refused = exhaustedFields(warn).find((f) => f.path === "first");
+         expect(refused?.ahead).toEqual({ second: 1 });
+         (await second).release();
+         m.close();
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
    it("forgets a holder on every release path", async () => {
       const f = fakeDriver();
       let failReset = false;

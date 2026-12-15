@@ -64,8 +64,8 @@ import { components } from "../api";
 import { ConnectionOrigin } from "../config";
 import {
    BadRequestError,
-   ConnectionPoolExhaustedError,
    DuckDBInstanceReplacingError,
+   errorReason,
    isLoadRefusal,
    TableNotFoundError,
    UnconfiguredConnectionError,
@@ -126,7 +126,11 @@ import {
    postgresDatabaseKey,
    reapplyLaneSettings,
 } from "./sessions/postgres_sessions";
-import { inMetadataLane, withSessionScope } from "./sessions/scope";
+import {
+   inMetadataLane,
+   withSessionScope,
+   withStatementDeadline,
+} from "./sessions/scope";
 import { buildSnowflakeConnection } from "./snowflake_connection";
 import { extendBigQueryRequestTimeout } from "./bigquery_request_timeout";
 import { guardBigQueryTruncation } from "./bigquery_truncation";
@@ -3461,25 +3465,30 @@ export async function testConnectionConfig(
             `DuckLake connection test passed: ${connectionConfig.name}`,
          );
       } else {
-         // The query lane, so a test never queues behind catalog reads; SQL Server keeps the catalog-read deadline.
-         await withSessionScope(
-            {
-               lane: "query",
-               path: "test",
-               statementTimeoutMs: settings.get(
-                  "sessions.metadataStatementTimeoutMs",
-               ),
-            },
-            () =>
-               (
-                  connection as
-                     | PostgresConnection
-                     | BigQueryConnection
-                     | SnowflakeConnection
-                     | TrinoConnection
-                     | MySQLConnection
-                     | SQLServerConnection
-               ).test(),
+         // The query lane, so a test never queues behind catalog reads.
+         const test = () =>
+            (
+               connection as
+                  | PostgresConnection
+                  | BigQueryConnection
+                  | SnowflakeConnection
+                  | TrinoConnection
+                  | MySQLConnection
+                  | SQLServerConnection
+            ).test();
+         // One deadline for every driver, as a probe's session is lent no lane timeout.
+         const deadlineMs = settings.get("sessions.metadataStatementTimeoutMs");
+         await withSessionScope({ lane: "query", path: "test" }, () =>
+            deadlineMs > 0
+               ? withStatementDeadline(
+                    deadlineMs,
+                    test,
+                    () =>
+                       new Error(
+                          `The connection test did not answer within ${deadlineMs / 1000} s`,
+                       ),
+                 )
+               : test(),
          );
       }
 
@@ -3503,11 +3512,11 @@ export async function testConnectionConfig(
          });
       }
 
+      // Only the reasons the response admits: a raw driver error has none.
+      const reason = errorReason(error);
       return {
          status: "failed",
-         ...(error instanceof ConnectionPoolExhaustedError
-            ? { reason: "CONNECTION_POOL_EXHAUSTED" as const }
-            : {}),
+         ...(reason === "CONNECTION_POOL_EXHAUSTED" ? { reason } : {}),
          // Drivers echo their config (DuckDB DSNs, SSH private keys and
          // passphrases, warehouse tokens or key JSON), and this message goes to
          // the REST response, which clients log. This is the connection test's

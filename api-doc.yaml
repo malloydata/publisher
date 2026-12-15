@@ -13908,14 +13908,18 @@ components:
           description: Error message if the connection test failed, null if successful
         reason:
           type: string
-          enum: [CONNECTION_POOL_EXHAUSTED]
           description: >-
-            Present when the failure is classified. `CONNECTION_POOL_EXHAUSTED`:
-            the database had no free session for the test within
-            `sessions.waitMs`, so it never tried the credentials. Retry once
-            fewer statements are running on that database. Its absence does not
-            mean the credentials are wrong: only a failure with a `reason` is
-            classified.
+            Present when the failure is classified. Known value:
+            `CONNECTION_POOL_EXHAUSTED`, the database had no free session for
+            the test (its cap or queue was full, or none came free within
+            `sessions.waitMs`), so it never tried the credentials. Its absence
+            does not mean the credentials are wrong: only a failure with a
+            `reason` is classified.
+
+            Deliberately an open string rather than an enum, as `Error.reason`
+            is: generators render an enum closed, so a second value would break
+            every client generated before it. Callers must treat an
+            unrecognized value as absent.
 
     CompileRequest:
       type: object

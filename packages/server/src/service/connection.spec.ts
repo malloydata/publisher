@@ -2937,30 +2937,60 @@ describe("connection integration tests", () => {
          expect(result.errorMessage).toContain("name is required");
       });
 
-      it("runs a driver's test in the query lane, path test, with the catalog-read timeout", async () => {
-         let seen: ReturnType<typeof currentSessionScope>;
-         sinon
-            .stub(PooledPostgresConnection.prototype, "test")
-            .callsFake(async () => {
-               seen = currentSessionScope();
-            });
-         const { restore } = installSettings({
-            env: { PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS: "12345" },
-         });
-         try {
-            const result = await testConnectionConfig({
+      describe("a driver's test", () => {
+         const pgProbe = () =>
+            testConnectionConfig({
                name: "pg_lane_probe",
                type: "postgres",
                postgresConnection: { host: "127.0.0.1", port: 1 },
             });
-            expect(result.status).toBe("ok");
-         } finally {
-            restore();
-         }
-         expect(seen).toMatchObject({
-            lane: "query",
-            path: "test",
-            statementTimeoutMs: 12345,
+         const withTimeout = (ms: string) =>
+            installSettings({
+               env: { PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS: ms },
+            });
+
+         it("runs in the query lane, path test", async () => {
+            let seen: ReturnType<typeof currentSessionScope>;
+            sinon
+               .stub(PooledPostgresConnection.prototype, "test")
+               .callsFake(async () => {
+                  seen = currentSessionScope();
+               });
+            expect((await pgProbe()).status).toBe("ok");
+            expect(seen).toMatchObject({ lane: "query", path: "test" });
+         });
+
+         it("is held to the catalog-read timeout whatever the driver: one that never answers fails at the deadline and is cancelled", async () => {
+            let seen: ReturnType<typeof currentSessionScope>;
+            sinon
+               .stub(PooledPostgresConnection.prototype, "test")
+               .callsFake(() => {
+                  seen = currentSessionScope();
+                  return new Promise<void>(() => undefined);
+               });
+            const { restore } = withTimeout("50");
+            try {
+               const result = await pgProbe();
+               expect(result.status).toBe("failed");
+               expect(result.errorMessage).toContain("did not answer within");
+               expect(result.reason).toBeUndefined();
+            } finally {
+               restore();
+            }
+            expect(seen).toMatchObject({ lane: "query", path: "test" });
+            expect(seen?.signal?.aborted).toBe(true);
+         });
+
+         it("has no deadline when the timeout is 0", async () => {
+            sinon
+               .stub(PooledPostgresConnection.prototype, "test")
+               .callsFake(() => new Promise((r) => setTimeout(r, 100)));
+            const { restore } = withTimeout("0");
+            try {
+               expect((await pgProbe()).status).toBe("ok");
+            } finally {
+               restore();
+            }
          });
       });
 
