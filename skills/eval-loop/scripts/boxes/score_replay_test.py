@@ -304,6 +304,99 @@ class MeasuredGain(unittest.TestCase):
         self.assertEqual(boxes_outcome(self.OLD, new, aims=("a",))[0], ("dropped", "rows_changed"))
 
 
+class MeasuredTheSameWay(unittest.TestCase):
+    """Two replays are compared only when the settings that change a time or an answer are the same on both
+    (compare_rules.SETTING_RULES). The reviewer's case: a cold baseline and a warm candidate, compared
+    through box.py, gave a keep: the warm replay timed the cache. query_replay.py refused that pair itself
+    (unlike_baseline); the shared comparison did not, so every other caller took it."""
+    OLD = [row("a", 400), row("b", 200), row("c", 300, source="users")]
+    NEW = [row("a", 50, by=T), row("b", 200), row("c", 300, source="users")]
+
+    def scored(self, base_settings, cand_settings, base_status=None):
+        w = values.Workload(set_name="t", version="v1", items=items_of(self.OLD))
+        base = measure_replay.measurement_of(w.items, self.OLD, {}, "sb-base", w.id, "t0", "t1", base_settings)
+        cand = measure_replay.measurement_of(w.items, self.NEW, {}, "sb-cand", w.id, "t2", "t3", cand_settings)
+        k = score_replay.goldens(base, w.id)
+        bsc, csc = score_replay.score(base, k, w), score_replay.score(cand, k, w)
+        if base_status:
+            bsc = __import__("dataclasses").replace(bsc, totals={**bsc.totals, "status": base_status})
+        return bsc, csc
+
+    def test_a_cold_baseline_and_a_warm_candidate_are_not_compared(self):
+        bsc, csc = self.scored({"cold": True, "repeats": 3}, {"cold": False, "repeats": 3})
+        with self.assertRaises(compare.CompareRefused) as e:
+            compare.compare(bsc, csc)
+        self.assertEqual(str(e.exception),
+                         "Refused: these scorecards were not measured the same way, so they are not compared: "
+                         "cold (base True, candidate False: a cold replay times the warehouse and a warm one may "
+                         "time its cache) differ. Fix: measure the candidate with the baseline's settings, or the "
+                         "baseline again with the candidate's.")
+        # The same setting on both sides is compared, and decided.
+        bsc, csc = self.scored({"cold": True, "repeats": 3}, {"cold": True, "repeats": 3})
+        d = decide.decide(compare.compare(bsc, csc), decide.replay_rule(BAND, FLOOR), ["a"], "cd-1")
+        self.assertEqual((d.result, decision_reason(d)), ("kept", "latency_rule_held"))
+
+    def test_each_setting_that_changes_the_result_refuses_the_pair(self):
+        for name, (was, now) in {"cold": (False, True), "repeats": (3, 1),
+                                 "as_of": ("2026-12-01T00:00:00Z", None)}.items():
+            bsc, csc = self.scored({"cold": True, "repeats": 3, "as_of": None, name: was},
+                                   {"cold": True, "repeats": 3, "as_of": None, name: now})
+            with self.assertRaisesRegex(compare.CompareRefused, f"not measured the same way.*{name} \\(base"):
+                compare.compare(bsc, csc)
+
+    def test_a_setting_a_side_never_recorded_is_not_counted_as_different(self):
+        # A replay recorded before a setting was kept says nothing of it: the pair is compared, as the
+        # direct command compares it.
+        for base, cand in (({}, {"cold": True, "repeats": 3}), ({"cold": None, "repeats": None}, {"cold": True}),
+                           ({"cold": True}, {"cold": True, "as_of": "2026-12-01T00:00:00Z"})):
+            bsc, csc = self.scored(base, cand)
+            self.assertIsNone(compare.refusal(bsc, csc), (base, cand))
+
+    def test_a_setting_score_or_decide_reads_does_not_refuse_the_pair(self):
+        # How many rows were kept and the hash's digits are read by Score, answer by answer; simulated
+        # materialization and a narrowed replay are read by the keep rule.
+        from boxes import compare_rules
+        allowed = {"rows_kept": (500, 50), "rows_sha_digits": (12, 6), "timeout": (60, 120),
+                   measure_replay.MATERIALIZATION_MODE: (None, "simulated"), measure_replay.NARROWED: (None, True)}
+        self.assertEqual({k for k, (way, _) in compare_rules.SETTING_RULES["replay"].items() if way == "allow"},
+                         set(allowed))
+        for name, (was, now) in allowed.items():
+            bsc, csc = self.scored({"cold": True, name: was}, {"cold": True, name: now})
+            self.assertIsNone(compare.refusal(bsc, csc), name)
+
+    def test_a_baseline_that_did_not_finish_is_no_baseline(self):
+        bsc, csc = self.scored({}, {}, base_status="incomplete")
+        with self.assertRaisesRegex(compare.CompareRefused, "the baseline replay is incomplete: too many of its "
+                                                            "queries errored"):
+            compare.compare(bsc, csc)
+
+    def test_a_noise_replay_measured_another_way_is_refused_as_noise(self):
+        # A warm replay of the unchanged model beside a cold base is not that base's noise.
+        bsc, _ = self.scored({"cold": True}, {"cold": True})
+        other, _ = self.scored({"cold": False}, {"cold": True})
+        self.assertIn("cold (base True, candidate False", compare.same_way(bsc, other))
+        with self.assertRaises(compare.CompareRefused):
+            compare.noise(bsc, [other])
+
+    def test_the_direct_command_asks_the_same_rule(self):
+        # query_replay.py refuses before it spends a replay, in its own flags' words, by the shared rule.
+        import argparse
+        import json
+        import query_replay
+        with tempfile.TemporaryDirectory() as t:
+            base = pathlib.Path(t) / "base"
+            base.mkdir()
+            (base / "run.json").write_text(json.dumps({"status": "complete", "cold": True, "asOf": None, "repeats": 3}))
+            a = argparse.Namespace(baseline=base, cold=False, as_of=None, repeats=3)
+            self.assertIn("--cold True there and False here", query_replay.unlike_baseline(a))
+            a = argparse.Namespace(baseline=base, cold=True, as_of=None, repeats=1)
+            self.assertIn("--repeats 3 there and 1 here", query_replay.unlike_baseline(a))
+            self.assertIsNone(query_replay.unlike_baseline(argparse.Namespace(baseline=base, cold=True, as_of=None,
+                                                                                repeats=3)))
+            (base / "run.json").write_text(json.dumps({"status": "incomplete", "cold": True}))
+            self.assertIn("its status is 'incomplete', not complete", query_replay.unlike_baseline(a))
+
+
 class EveryAimMeasured(unittest.TestCase):
     """A change is kept only when the evidence holds every query it aimed at: each ran in both replays and
     its answer was compared. An aimed query the confirm did not measure is unknown, and unknown is

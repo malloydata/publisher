@@ -6305,6 +6305,8 @@ class LatencyTest(Base):
         `settings`: what the base replays' run.json and the confirm's say of how each was replayed
         (a pair of dicts: `cold`, `repeats`, `asOf`).
         Returns the candidate's events."""
+        before, after = settings or (None, None)
+        self.fake.replay_meta = before
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.fake.replay_summary = base
@@ -6322,6 +6324,7 @@ class LatencyTest(Base):
         if lose_state:
             (self.out / "state.json").unlink()
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.fake.replay_meta = after
 
         def with_compare(words, *args, **kw):
             got = self.fake(words, *args, **kw)
@@ -6372,6 +6375,20 @@ class LatencyTest(Base):
         return {"result": d["result"], "reason": d["reason"], "aims": json.loads(d["aims_json"]),
                 "conditions": json.loads(d["conditions_json"]), "detail": d["detail"],
                 "noise_runs": [r.rsplit("-", 1)[1] for r in noise["runs"]], "allowed": noise["allowed"]}
+
+    def test_a_confirm_replayed_another_way_than_its_base_is_undecided_never_kept(self):
+        # The second review, finding 6: a cold base and a warm confirm. The warm replay may time the cache, so
+        # the shared comparison refuses the pair for every caller, and R stores an undecided decision.
+        ev = self.confirm(served={"w0": "materialized"}, settings=({"cold": True}, {"cold": False}))
+        (d,) = [r for r in self.rows("opt_decision__") if r["instrument"] == "replay"]
+        self.assertEqual((d["result"], d["reason"], d["comparison_id"]), ("undecided", "compare_unreadable", ""))
+        self.assertIn("cold (base True, candidate False: a cold replay times the warehouse and a warm one may time "
+                      "its cache)", d["detail"])
+        self.assertNotIn("kept", ev)
+        self.assertEqual([r for r in self.rows("opt_comparison__") if r["instrument"] == "replay"], [])
+        # Replayed the same way, the same rows are compared and kept.
+        self.tearDown(), self.setUp()
+        self.assertIn("kept", self.confirm(served={"w0": "materialized"}, settings=({"cold": True}, {"cold": True})))
 
     def test_a_confirm_narrowed_past_a_query_it_aimed_at_is_undecided_never_kept(self):
         # The second review: a candidate aimed at w0 and w1, confirmed with --only w0, was recorded as kept

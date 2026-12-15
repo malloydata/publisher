@@ -93,6 +93,15 @@ class KeepRule(unittest.TestCase):
         with self.assertRaisesRegex(compare.CompareRefused, "the two forecasts read different base replays"):
             compare.compare(score_simulation.score(m, w, OBJ), score_simulation.score(other, w, OBJ, cand))
 
+    def test_two_forecasts_made_with_other_constants_are_not_compared(self):
+        # The same class: one base replay, and the baseline forecast read with other constants than the
+        # candidate's. Their difference would be the constants' as much as the tables'.
+        w, m = base_measurement()
+        cand = score_simulation.candidate_of({"option": "candidate", "tables": [TABLE]}, "sb-base", [])
+        with self.assertRaisesRegex(compare.CompareRefused, "the two forecasts were made with different constants"):
+            compare.compare(score_simulation.score(m, w, OBJ),
+                            score_simulation.score(m, w, {**OBJ, "table_read_ms": 400.0}, cand))
+
     def test_a_forecast_decides_only_the_candidate_it_was_made_for(self):
         # The second review: B's tables leave its aimed query live, so B is dropped on its own forecast.
         # Handed the Comparison of A's forecast, the CLI decided B on A's numbers and kept it.

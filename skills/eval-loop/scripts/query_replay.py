@@ -865,9 +865,13 @@ def unlike_baseline(a: argparse.Namespace) -> str | None:
     incomplete) cannot.
 
     A cold replay times the warehouse and a warm one may time its cache; two
-    replays cut off at different `--as-of` times read different rows. Either
-    difference reads as a speed change, or a changed answer, that no edit made.
-    A setting the baseline never recorded is not counted as different."""
+    replays cut off at different `--as-of` times read different rows; a
+    typical time over another number of timed calls is another statistic.
+    Each difference reads as a speed change, or a changed answer, that no edit
+    made. Which settings refuse is Compare's rule (compare_rules.SETTING_RULES,
+    the one home): the shared comparison refuses the same pair for every other
+    caller. A setting the baseline never recorded is not counted as different."""
+    from boxes import compare_rules
     try:
         was = json.loads((a.baseline / "run.json").read_text())
     except (OSError, ValueError):
@@ -876,10 +880,13 @@ def unlike_baseline(a: argparse.Namespace) -> str | None:
         return (f"Invalid --baseline {a.baseline.name}: its status is {was.get('status')!r}, not "
                 f"complete, so some of its queries were never timed or checked. Fix: name a "
                 f"complete replay, or replay the baseline again")
-    now = {"cold": getattr(a, "cold", False) is True, "asOf": getattr(a, "as_of", None)}
-    flags = {"cold": "--cold", "asOf": "--as-of"}
-    moved = [f"{flags[k]} {was[k]!r} there and {v!r} here" for k, v in now.items()
-             if k in was and was[k] != v]
+    # Each setting under the name Measure records it by (measure_replay.measure_run), and its flag here.
+    flags = {"cold": ("cold", "--cold"), "as_of": ("asOf", "--as-of"), "repeats": ("repeats", "--repeats")}
+    now = {"cold": getattr(a, "cold", False) is True, "as_of": getattr(a, "as_of", None),
+           "repeats": getattr(a, "repeats", None)}
+    then = {name: was[key] for name, (key, _) in flags.items() if key in was}
+    moved = [f"{flags[name][1]} {before!r} there and {here!r} here"
+             for name, before, here, _ in compare_rules.setting_differences("replay", then, now)]
     if not moved:
         return None
     return (f"Invalid --baseline {a.baseline.name}: it was replayed with other settings "

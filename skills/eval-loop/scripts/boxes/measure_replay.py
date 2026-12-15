@@ -687,5 +687,5 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
             progress(n, len(items))
     counts = query_replay.source_rows(a, rows, None)
     return measurement_of(items, rows, counts, subject.id, workload_id, started, ledger.now(),
-                          {"repeats": repeats, "cold": cold, "timeout": timeout, "rows_kept": ROWS_KEPT,
+                          {"repeats": a.repeats, "cold": cold, "timeout": timeout, "rows_kept": ROWS_KEPT,
                            "rows_sha_digits": ROWS_SHA_DIGITS})

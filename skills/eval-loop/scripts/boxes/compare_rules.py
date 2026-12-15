@@ -156,19 +156,89 @@ def goldens_refusal(base_measurement: str, base_from: object, cand_measurement: 
     return None
 
 
-def forecast_refusal(base_measurement: str, cand_measurement: str) -> str | None:
+def forecast_refusal(base_measurement: str, cand_measurement: str, base_scorer: str = "",
+                     cand_scorer: str = "") -> str | None:
     """Why a baseline and a candidate Scorecard of an instrument with no
     Measure of its own (the simulation) cannot be paired; None when they can.
     Both are forecasts read off one Measurement, the base replay's: the
     baseline is the forecast with no table, the candidate the forecast with
     its tables. Read off two replays, the difference between them would be
-    the two replays' as much as the tables'."""
-    if base_measurement == cand_measurement:
+    the two replays' as much as the tables'. Made by two Scorers (another
+    method, or other constants: the stored-read speed, the budgets), it would
+    be the constants' as much as the tables'. A Scorecard stored before it
+    named its Scorer says nothing of it, and is not counted as different."""
+    if base_measurement != cand_measurement:
+        return (f"Refused: the two forecasts read different base replays (baseline {base_measurement}, candidate "
+                f"{cand_measurement}), so their difference is not the candidate's tables alone. Fix: score both "
+                f"from one base replay's measurement (box.py score --instrument simulation --measurement <base>, "
+                f"once with --candidate and once without).")
+    if base_scorer and cand_scorer and base_scorer != cand_scorer:
+        return (f"Refused: the two forecasts were made with different constants or another method (Scorer "
+                f"{base_scorer} for the baseline, {cand_scorer} for the candidate), so their difference is not the "
+                f"candidate's tables alone. Fix: score both under one eval.toml [performance] (box.py score "
+                f"--instrument simulation, once with --candidate and once without).")
+    return None
+
+
+# ------------------------------------------------------------ settings two sides must share
+# What a difference in one setting of a Measurement means when two Scorecards are paired: a baseline and a
+# candidate, or two measurements of one model whose spread is the noise. Per instrument and setting: `refuse`
+# (the difference would read as the edit's, so the pair is not compared) or `allow` (another box reads the
+# setting and says so, item by item or in the keep rule), and why. A setting not named is not gated here.
+# A setting a side never recorded says nothing, and is not counted as different (a run recorded before the
+# setting was kept still compares). This is the one home of these refusals: Compare asks it for every
+# caller (compare.same_way), and query_replay.py asks it before it spends a replay (unlike_baseline).
+#
+# The search check's settings (how the server ranked and who picked the fields) are its `search_mode`, and
+# its workload is its items: Compare matches both itself (compare.MATCHED, VERSIONED). The answer run's
+# settings (the answerer, its turns and effort, the judge and its prompts) reach the keep rule, whose "one
+# change" fails when anything but the model moved (keep_answer.settings_moved).
+SETTING_RULES: dict[str, dict[str, tuple[str, str]]] = {
+    "replay": {
+        "cold": ("refuse", "a cold replay times the warehouse and a warm one may time its cache"),
+        "as_of": ("refuse", "two replays cut off at different times read different rows"),
+        "repeats": ("refuse", "a typical time over another number of timed calls is another statistic, and its "
+                              "noise another noise"),
+        "timeout": ("allow", "a call past its limit fails, and a call that answered before and fails now drops "
+                             "the candidate"),
+        "rows_kept": ("allow", "Score says of each answer whether it could be checked: one that cannot be is "
+                               "unverifiable, which leaves the candidate undecided"),
+        "rows_sha_digits": ("allow", "Score hashes the kept rows again at the other precision, or says the "
+                                     "answer is unverifiable"),
+        "materialization_mode": ("allow", "the keep rule reads it: a replay under simulated materialization is "
+                                          "undecided"),
+        "narrowed": ("allow", "a query a narrowed replay left out is not run, and an aimed one leaves the "
+                              "candidate undecided"),
+    },
+}
+# A setting whose recorded value may be None ("no cut-off"): recorded is then "the key is there".
+NONE_IS_A_VALUE = ("as_of",)
+
+
+def setting_differences(instrument: str, base: dict | None, cand: dict | None) -> list[tuple[str, object, object, str]]:
+    """Each setting SETTING_RULES refuses that both sides recorded with another value: (name, the base's,
+    the candidate's, why it matters)."""
+    base, cand, out = base or {}, cand or {}, []
+
+    def recorded(side: dict, k: str) -> bool:
+        return k in side and (side[k] is not None or k in NONE_IS_A_VALUE)
+    for name, (way, why) in (SETTING_RULES.get(instrument) or {}).items():
+        if way == "refuse" and recorded(base, name) and recorded(cand, name) and base[name] != cand[name]:
+            out.append((name, base[name], cand[name], why))
+    return out
+
+
+# A replay's status when too many of its calls failed (measure_rules.run_status): it timed the harness.
+UNFINISHED = ("aborted", "incomplete")
+
+
+def unfinished_refusal(status: object) -> str | None:
+    """Why a Scorecard whose run did not finish is no baseline; None when it finished, or does not say."""
+    if status not in UNFINISHED:
         return None
-    return (f"Refused: the two forecasts read different base replays (baseline {base_measurement}, candidate "
-            f"{cand_measurement}), so their difference is not the candidate's tables alone. Fix: score both "
-            f"from one base replay's measurement (box.py score --instrument simulation --measurement <base>, "
-            f"once with --candidate and once without).")
+    return (f"Refused: the baseline replay is {status}: too many of its queries errored, so some were never "
+            f"timed or checked, and it is no baseline to compare with. Fix: replay the baseline again and "
+            f"compare with a complete one.")
 
 
 # ------------------------------------------------------------ a golden that changed during the run

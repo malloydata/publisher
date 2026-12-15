@@ -31,8 +31,11 @@ item moved with nothing changed (decide_rules.query_noise). A latency confirm
 stores it in its Comparison's base totals, and Decide's speed test reads it
 (decide_rules.noise_allowance).
 
-It refuses a pair whose instrument, search mode or status order differ:
-their items were not measured the same way (`same_way`). A pair pinned before
+It refuses a pair whose instrument, search mode or status order differ, or
+whose Measurements were made with a setting that changes the result set
+another way (a cold replay beside a warm one: compare_rules.SETTING_RULES):
+their items were not measured the same way (`same_way`). A baseline whose
+run did not finish is no baseline (compare_rules.unfinished_refusal). A pair pinned before
 items and keys had hashes is refused when its workload versions differ, as
 before. It also refuses a baseline and candidate whose goldens are a
 Measurement's rows (the replay) unless the candidate was checked against the
@@ -70,13 +73,14 @@ def refusal(base: values.Scorecard, cand: values.Scorecard) -> str | None:
     compared, else None: they were not measured the same way (`same_way`), or
     their goldens are a Measurement's rows and the candidate was not checked
     against the baseline's (compare_rules.goldens_refusal)."""
-    why = same_way(base, cand)
+    why = same_way(base, cand) or compare_rules.unfinished_refusal(base.totals.get("status"))
     if why:
         return why
     from boxes import instruments
     if base.instrument in instruments.NAMES and instruments.get(base.instrument).measure is None:
-        # No Measure of its own (the simulation): both sides are forecasts off one Measurement.
-        return compare_rules.forecast_refusal(base.measurement_id, cand.measurement_id)
+        # No Measure of its own (the simulation): both sides are forecasts off one Measurement, by one Scorer.
+        return compare_rules.forecast_refusal(base.measurement_id, cand.measurement_id, base.scorer_id,
+                                              cand.scorer_id)
     if GOLDENS_FROM not in base.totals and GOLDENS_FROM not in cand.totals:
         return None
     return compare_rules.goldens_refusal(base.measurement_id, base.totals.get(GOLDENS_FROM),
@@ -85,17 +89,25 @@ def refusal(base: values.Scorecard, cand: values.Scorecard) -> str | None:
 
 def same_way(base: values.Scorecard, cand: values.Scorecard) -> str | None:
     """The refusal message for two scorecards that were not measured the same
-    way, else None. Two measurements of one model (the noise) are held to
-    this alone: neither is the other's baseline."""
+    way, else None: their instrument, search mode, status order or workload
+    differ, or a setting of their Measurements that changes the result does
+    (compare_rules.SETTING_RULES, read from each Scorecard's `settings`
+    total: a cold replay beside a warm one). Two measurements of one model
+    (the noise) are held to this alone: neither is the other's baseline."""
     # With each item hashed, a changed item is set aside rather than the pair refused.
     hashed = bool(base.items_version and cand.items_version)
     diffs = [f"{words} (base {getattr(base, f)!r}, candidate {getattr(cand, f)!r})"
              for f, words in MATCHED if getattr(base, f) != getattr(cand, f)
              and not (hashed and f == "workload_version")]
-    if not diffs:
+    settings = [f"{name} (base {was!r}, candidate {now!r}: {why})" for name, was, now, why in
+                compare_rules.setting_differences(base.instrument, base.totals.get("settings"),
+                                                  cand.totals.get("settings"))] if not diffs else []
+    if not diffs and not settings:
         return None
     return ("Refused: these scorecards were not measured the same way, so they are not compared: "
-            + "; ".join(diffs) + " differ.")
+            + "; ".join(diffs + settings) + " differ."
+            + (" Fix: measure the candidate with the baseline's settings, or the baseline again with the "
+               "candidate's." if settings else ""))
 
 
 def changed(a: dict[str, Any] | None, b: dict[str, Any] | None) -> str | None:

@@ -313,6 +313,9 @@ def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values
             # keep rule's first two tests, as R reads them off the run.
             "status": measure_rules.run_status(stopped=False, moved=False, items=len(rows), void=summary["errors"]),
             "simulated": measure_replay.simulated(settings, rows),
+            # How the Measurement was made (cold or warm, how many timed calls, the cut-off): what Compare
+            # holds two sides to before it pairs them (compare_rules.SETTING_RULES).
+            "settings": dict(settings or {}),
             "rewritten": [v["qid"] for v in verdicts if v.get("rewritten")]}
 
 

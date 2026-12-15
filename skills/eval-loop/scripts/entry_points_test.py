@@ -603,6 +603,37 @@ class LatencyEntryPoints(unittest.TestCase):
         self.assertEqual(same_row(new), same_row(row_r))
         self.assertIn(("decision", new["decision_id"]), st.lineage(row_r["candidate_id"]))
 
+    def test_a_cold_baseline_and_a_warm_candidate_are_never_compared_on_any_path(self):
+        # The second review, finding 6. The direct replay command refused a cold base beside a warm replay;
+        # the shared comparison took the pair, so box.py kept a candidate on it. Compare now refuses it for
+        # every caller: box.py stores nothing, and R and the routine, which decide through one function
+        # (chain.confirm_replay), store an undecided Decision that says why. Nothing is kept.
+        want = ("undecided", "compare_unreadable")
+        ran: dict[str, tuple[str, str]] = {}
+        row_r, base, cand, (band, floor), tmp, noise = self.through_r(
+            dict(served={"w0": "materialized"}, settings=({"cold": True}, {"cold": False})))
+        ran["R"] = said(row_r)
+        self.assertIn("cold (base True, candidate False", row_r["detail"])
+        rec, got = box_replay(tmp, "r", base, cand, ["w0"], band, floor)
+        self.assertEqual(len(got), 3, "box.py compare took a cold baseline and a warm candidate")
+        self.assertIn("Refused: these scorecards were not measured the same way", got[2])
+        st = Store(rec, "p")
+        self.assertEqual((st.rows("comparison"), st.rows("decision")), ([], []))
+        ran["box.py"] = want  # refused before any decision: what it stores is nothing, and never a keep
+        sp = improve_mode_test.Speed("test_the_costliest_source_an_edit_can_help_is_first")
+        sp.setUp()
+        self.addCleanup(sp.tearDown)
+        warm = (sp.faster(), {"cold": False})
+        out, _ = sp.routine([warm, warm], night_meta={"cold": True})
+        decisions = sp.decisions()
+        self.assertEqual({said(d) for d in decisions}, {want})
+        self.assertEqual(out["edits"][0]["outcome"], "undecided")
+        ran["scheduled routine"] = said(decisions[0])
+        self.assertEqual(sorted({*ran, *self.CANNOT}), sorted(ENTRY_POINTS))
+        self.assertEqual(set(ran.values()), {want}, ran)
+        # The same replays, both cold: compared, and the faster aimed query keeps it on every path.
+        self.check("a plain keep")
+
     def test_a_forecast_made_for_another_candidate_decides_nothing_on_any_path(self):
         # The second review, finding 5. Only box.py decides a simulation's Scorecard, so only it could be
         # handed candidate A's forecast for candidate B: Decide refuses it (decide_rules.candidate_refusal,
