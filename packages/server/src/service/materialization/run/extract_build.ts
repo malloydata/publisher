@@ -47,6 +47,7 @@ import {
    extractManifestEntry,
    extractsInBuildOrder,
    generationTable,
+   readsUpstream,
    type EchoedGeneration,
    type ExtractBuildOrder,
    type ExtractBuildOutcome,
@@ -223,6 +224,21 @@ export function extractBuilder(
    const build = async (node: ExtractNode): Promise<void> => {
       let order = node.order;
       const planned = order.planned;
+      // One that reads an upstream always builds in full, whatever its
+      // order asked: a delta from its own mark misses an upstream row
+      // restated, deleted or landed late below it (`readsUpstream`).
+      if (planned.incremental && readsUpstream(planned)) {
+         logger.info(
+            "Extract reads an upstream, so it builds a full generation",
+            {
+               target: planned.target,
+               address: planned.address,
+               generation: order.generation,
+               reason: "chained",
+            },
+         );
+         if (order.mode === "incremental") order = asFullGeneration(order);
+      }
       const target = planned.target.toLowerCase();
       const source = {
          kind: "extract",

@@ -86,11 +86,12 @@ export function applyNativeReadings(
 
 /**
  * `relation` as the check reads it: a failed read is a refusal only when the
- * database says the table is not there or the read is not permitted
- * ({@link affirmativeUnreadCode}). Any other failure (unreachable, busy, out
- * of sessions, its statement timeout, rate-limited, resuming, or an error
- * this does not know) says nothing of the table, so it is incomplete like a
- * read past the deadline, and keeps the verdict the input had.
+ * database says that one table is not there ({@link affirmativeUnreadCode}).
+ * Any other failure (unreachable, busy, out of sessions, its statement
+ * timeout, rate-limited, resuming, a permission denied, a schema or catalog
+ * missing, or an error this does not know) says nothing of the table, so it
+ * is incomplete like a read past the deadline, and keeps the verdict the
+ * input had.
  */
 export function unreadForNow(relation: LiveRelation): LiveRelation {
    if (relation.schema !== undefined) return relation;
@@ -104,6 +105,71 @@ export function unreadForNow(relation: LiveRelation): LiveRelation {
       incomplete: ["structure"],
       ...(relation.error !== undefined ? { error: relation.error } : {}),
    };
+}
+
+/**
+ * How long the check waits before it reads a table that read as missing
+ * again (docs/inputs.md, §4, "A missing table is confirmed"): long enough to
+ * outlast a deploy's create-or-replace (a dbt swap), short enough not to
+ * hold a load up for long.
+ */
+export const MISSING_CONFIRM_DELAY_MS = 3_000;
+
+/**
+ * Confirm each relation in `live` that read as missing
+ * ({@link affirmativeUnreadCode}): it is read again with `reread` after
+ * `delayMs`, and stays a refusal only if that read still says it is
+ * missing. A table that is back is taken as read the second time; any other
+ * answer, or no time left before `softDeadline` for the wait and the read,
+ * leaves it incomplete, keeping the verdict it had. Changes `live` in place.
+ */
+export async function confirmMissing(
+   live: Map<string, LiveRelation>,
+   reread: (
+      keys: readonly string[],
+   ) => Promise<ReadonlyMap<string, LiveRelation> | typeof LATE>,
+   softDeadline: number,
+   delayMs: number = MISSING_CONFIRM_DELAY_MS,
+): Promise<void> {
+   const missing = [...live]
+      .filter(
+         ([, r]) =>
+            r.schema === undefined &&
+            r.incomplete === undefined &&
+            affirmativeUnreadCode(r.error) === "load-table-missing",
+      )
+      .map(([key]) => key);
+   if (missing.length === 0) return;
+   const unconfirmed = (key: string) => {
+      const error = live.get(key)?.error;
+      live.set(key, {
+         incomplete: ["structure"],
+         ...(error !== undefined ? { error } : {}),
+      });
+   };
+   // No time for the wait and a second read: unknown, never refused.
+   if (performance.now() + delayMs >= softDeadline) {
+      for (const key of missing) unconfirmed(key);
+      return;
+   }
+   await new Promise((resolve) => setTimeout(resolve, delayMs));
+   const second = await beforeDeadline(() => reread(missing), softDeadline);
+   for (const key of missing) {
+      const again =
+         second === LATE ? undefined : unreadForNow(second.get(key) ?? {});
+      if (again?.schema !== undefined) {
+         // Back: the second read is the one checked.
+         live.set(key, again);
+      } else if (
+         again !== undefined &&
+         again.incomplete === undefined &&
+         affirmativeUnreadCode(again.error) === "load-table-missing"
+      ) {
+         live.set(key, again);
+      } else {
+         unconfirmed(key);
+      }
+   }
 }
 
 /**
@@ -121,8 +187,9 @@ function turnedAwayForNow(message: string | undefined): boolean {
 
 /**
  * A declared input's problems from its check file as findings. A type
- * check's own problem (a `user-type-*` code), or a read the database says
- * found no table or was not permitted, refuses. The check file's compile
+ * check's own problem (a `user-type-*` code) refuses, and so does a read the
+ * database says found no table when `confirmedMissing` (the check's own
+ * reads, confirmed, found it missing too). The check file's compile
  * reads the table again, so any other problem is a read that said nothing
  * of the table: the input is incomplete, like the first read's (decided
  * item 24), never a refusal of a table that may be fine.
@@ -131,12 +198,17 @@ export function declaredFindings(
    input: InputContract,
    problems: readonly { code?: string; message: string }[],
    sources: readonly string[],
+   confirmedMissing = false,
 ): FindingDraft[] {
+   // A missing table refuses only when the check's own reads, confirmed by
+   // a second ({@link confirmMissing}), found it missing too: one they read
+   // that the check file's compile then found gone was mid-swap.
    const affirmative = problems.filter(
       (p) =>
          !turnedAwayForNow(p.message) &&
          (p.code?.startsWith("user-type-") === true ||
-            affirmativeUnreadCode(p.message) !== undefined),
+            (confirmedMissing &&
+               affirmativeUnreadCode(p.message) !== undefined)),
    );
    if (affirmative.length === 0) {
       return problems.length > 0

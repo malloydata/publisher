@@ -44,6 +44,7 @@ import {
 import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { withCancelSignal } from "../../sessions/scope";
 import { ContainerNotFoundError } from "../../../errors";
 import {
    containerOfTableName,
@@ -162,7 +163,6 @@ export class DatabaseTier {
          instruction,
          connection,
          manifest,
-         buildSQL,
          runOptions,
          incrementalRefresh,
          signal,
@@ -192,6 +192,9 @@ export class DatabaseTier {
          runOptions,
       });
 
+      // Before the boundary is dropped: a run stopped here keeps its delta.
+      if (signal?.aborted) throw new BuildCancelledError();
+
       // Drop the boundary BEFORE the rebuild: a crash mid-rebuild must not leave
       // a boundary for data that no longer exists for the next delta to trust.
       if (incrementalRefresh) {
@@ -210,17 +213,7 @@ export class DatabaseTier {
       // Undefined on backends that do not report one.
       let buildCostBytes: number | undefined;
       try {
-         // A run cancelled before its read starts reads nothing; a driver
-         // that honours the signal cancels the read in flight.
-         if (signal?.aborted) throw new BuildCancelledError();
-         const ctas = await connection.runSQL(
-            `CREATE TABLE ${quotedStaging} AS (${buildSQL})`,
-            signal ? { ...runOptions, abortSignal: signal } : runOptions,
-         );
-         buildCostBytes = ctas?.runStats?.queryCostBytes;
-         // Cancelled while it read (a driver that ignores the signal): the
-         // staging table is dropped and never swapped into place.
-         if (signal?.aborted) throw new BuildCancelledError();
+         buildCostBytes = await createStaging(request, quotedStaging);
       } catch (err) {
          await dropStagingAfterFailure({
             connection,
@@ -351,6 +344,26 @@ export class DatabaseTier {
          contract,
       };
    }
+}
+
+/** The staging CTAS, under the run's signal; its cost in bytes where the backend reports one. */
+async function createStaging(
+   { connection, buildSQL, runOptions, signal }: DatabaseBuildRequest,
+   quotedStaging: string,
+): Promise<number | undefined> {
+   // A run cancelled before its read starts reads nothing; a driver
+   // that honours the signal cancels the read in flight.
+   if (signal?.aborted) throw new BuildCancelledError();
+   const ctas = await withCancelSignal(signal, () =>
+      connection.runSQL(
+         `CREATE TABLE ${quotedStaging} AS (${buildSQL})`,
+         signal ? { ...runOptions, abortSignal: signal } : runOptions,
+      ),
+   );
+   // Cancelled while it read (a driver that ignores the signal): the
+   // staging table is dropped and never swapped into place.
+   if (signal?.aborted) throw new BuildCancelledError();
+   return ctas?.runStats?.queryCostBytes;
 }
 
 /**

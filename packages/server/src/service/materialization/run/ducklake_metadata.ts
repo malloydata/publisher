@@ -31,6 +31,13 @@ export interface MetadataReader {
    ref(table: string): string;
    /** A string literal the engine the statement runs in reads. */
    lit(value: string): string;
+   /**
+    * A boolean expression, true when the metadata table named by the string
+    * expression `name` exists. Only a Postgres catalog has one: an in-process
+    * metadata catalog is hidden from DuckDB's own, so its tables cannot be
+    * listed, only read.
+    */
+   exists?(name: string): string;
    run(sql: string): Promise<Record<string, unknown>[]>;
 }
 
@@ -72,6 +79,11 @@ export async function metadataReader(
                ? `${ident(metadataSchema)}.${ident(table)}`
                : ident(table),
          lit: postgresLiteral,
+         // `pg_tables` lists a table the role cannot read too, so one it cannot read is not taken for absent; an
+         // unqualified name resolves through the whole search_path, so the check searches the same schemas.
+         exists: (name) =>
+            "EXISTS (SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname " +
+            `${metadataSchema ? `= ${postgresLiteral(metadataSchema)}` : "= ANY (current_schemas(false))"} AND tablename = ${name})`,
          run: (sql) =>
             rows(
                `SELECT * FROM postgres_query('${escapeSQL(database)}', '${escapeSQL(sql)}')`,
@@ -88,8 +100,10 @@ export async function metadataReader(
 }
 
 /**
- * The live table `schema`.`table`'s id, its creation snapshot, and the
- * catalog's format.
+ * The live table `schema`.`table`'s id, its creation snapshot, the catalog's
+ * format and, where the reader can tell (a Postgres catalog), whether the
+ * catalog holds an inlined-delete table for it (`has_inlined_deletes`): a
+ * read of one that is absent fails the statement.
  */
 export function tableIdSql(
    m: MetadataReader,
@@ -99,7 +113,11 @@ export function tableIdSql(
    return (
       "SELECT t.table_id, " +
       `(SELECT min(c.begin_snapshot) FROM ${m.ref("ducklake_table")} c WHERE c.table_id = t.table_id) AS created, ` +
-      `(SELECT value FROM ${m.ref("ducklake_metadata")} WHERE key = 'version' AND scope IS NULL) AS format ` +
+      `(SELECT value FROM ${m.ref("ducklake_metadata")} WHERE key = 'version' AND scope IS NULL) AS format` +
+      (m.exists
+         ? `, ${m.exists(`'ducklake_inlined_delete_' || CAST(t.table_id AS VARCHAR)`)} AS has_inlined_deletes`
+         : "") +
+      " " +
       `FROM ${m.ref("ducklake_table")} t JOIN ${m.ref("ducklake_schema")} s ON s.schema_id = t.schema_id ` +
       `WHERE s.schema_name = ${m.lit(schema)} AND t.table_name = ${m.lit(table)} ` +
       "AND s.end_snapshot IS NULL AND t.end_snapshot IS NULL"

@@ -3,7 +3,7 @@
 
 import { ResourceRepository } from "../DatabaseInterface";
 import { ConnectionRepository } from "./ConnectionRepository";
-import { DuckDBConnection } from "./DuckDBConnection";
+import type { CatalogDriver } from "../catalog_driver";
 import { EnvironmentRepository } from "./EnvironmentRepository";
 import { IncrementalLedgerRepository } from "./IncrementalLedgerRepository";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
@@ -20,7 +20,7 @@ import { VersionRepository } from "./VersionRepository";
  * cascade across tables.
  */
 export function createDuckDBRepository(
-   db: DuckDBConnection,
+   db: CatalogDriver,
    // The lease a run created through this repository holds; a spec's own
    // clock and owner, otherwise this process's.
    lease?: RunLeasePolicy,

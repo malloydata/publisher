@@ -39,6 +39,7 @@ import {
    isLoadRefusal,
    ModelCompilationError,
    NotQueryableError,
+   PackageLoadTimeoutError,
    RenderTagRefusedError,
    UnparseableTextError,
 } from "../errors";
@@ -942,7 +943,11 @@ async function compileFile(ctx: CompileContext): Promise<CompileSourceResult> {
             ...result.problems,
             ...ctx.tagProblems([
                materializationCheckSkipped(
-                  isLoadRefusal(error)
+                  // A refusal, or the worker's budget running out, says
+                  // which (and the setting that bounds it), not a compile
+                  // failure.
+                  isLoadRefusal(error) ||
+                     error instanceof PackageLoadTimeoutError
                      ? error.message
                      : "the package did not compile with this file in it",
                ),

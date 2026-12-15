@@ -100,7 +100,8 @@ function storeWithInstallLocation(installed: Record<string, unknown>): {
          getEnvironment: async () =>
             ({
                getVersionService: () => null,
-               getPackage: async () =>
+               // Resident, so the reload reads its location without loading.
+               peekPackage: () =>
                   ({
                      getPackageMetadata: () => ({
                         name: "ecommerce",
