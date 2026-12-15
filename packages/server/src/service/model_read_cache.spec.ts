@@ -112,7 +112,7 @@ describe("the model-read cache", () => {
       cache.dropAll();
    });
 
-   it("counts every part of the text against the budget", () => {
+   it("counts every part of the text against the budget, in the bytes it takes", () => {
       const { cache } = setup(1000);
       cache.read(new ModelReadSlot(), "e", "k", () => ({
          dataStyles: "ab",
@@ -121,6 +121,15 @@ describe("the model-read cache", () => {
          sourceInfos: ["gh", "ijkl"],
       }));
       expect(cache.lengthOf("e")).toBe(12);
+      // A string with a character beyond Latin-1 is held at two bytes a
+      // character; one made only of Latin-1 characters (é included) at one.
+      cache.read(new ModelReadSlot(), "f", "k", () => ({
+         dataStyles: "é",
+         modelDef: "名前",
+         modelInfo: "",
+         sourceInfos: undefined,
+      }));
+      expect(cache.lengthOf("f")).toBe(1 + 4);
       cache.dropAll();
    });
 

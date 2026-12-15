@@ -21,7 +21,8 @@
  * - **Within its environment's budget.** Each environment has its own budget,
  *   so one environment's reads never drop another's: over budget, the
  *   environment's least recently read text goes first. Text larger than the
- *   whole budget is not kept, and a budget of 0 keeps nothing. The budget is
+ *   whole budget is not kept, and a budget of 0 keeps nothing. A text counts
+ *   the bytes it takes in memory ({@link sizeOf}). The budget is
  *   read at each store, so a changed setting applies to the next one.
  * - **Not for long when idle.** Text no read has used for
  *   {@link MODEL_READ_IDLE_MS} is dropped by a sweep that runs once a minute
@@ -209,7 +210,7 @@ export class ModelReadCache {
       return n;
    }
 
-   /** The summed length of `environment`'s kept text. */
+   /** The bytes `environment`'s kept text takes in memory. */
    lengthOf(environment: string): number {
       return this.books.get(environment)?.size ?? 0;
    }
@@ -236,13 +237,23 @@ function frozen(text: ModelReadText): ModelReadText {
    });
 }
 
+/**
+ * The bytes `text` takes in memory: a string made only of Latin-1 characters
+ * is held at one byte a character, any other at two (UTF-16).
+ */
 function sizeOf(text: ModelReadText): number {
    return (
-      text.dataStyles.length +
-      (text.modelDef?.length ?? 0) +
-      text.modelInfo.length +
-      (text.sourceInfos ?? []).reduce((n, s) => n + s.length, 0)
+      bytesOf(text.dataStyles) +
+      bytesOf(text.modelDef ?? "") +
+      bytesOf(text.modelInfo) +
+      (text.sourceInfos ?? []).reduce((n, s) => n + bytesOf(s), 0)
    );
+}
+
+const BEYOND_LATIN1 = /[\u0100-\uffff]/;
+
+function bytesOf(s: string): number {
+   return BEYOND_LATIN1.test(s) ? 2 * s.length : s.length;
 }
 
 function sameText(a: ModelReadText, b: ModelReadText): boolean {
