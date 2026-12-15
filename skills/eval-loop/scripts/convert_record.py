@@ -280,7 +280,9 @@ EVENT = {"confirmed": ("kept", None), "slower": ("dropped", "slower"),
 OLD_REASONS = {"key_read": "golden_read", "doubted_key": "doubted_golden", "key_audit_skipped": "golden_audit_skipped",
                "key_audit_failed": "golden_audit_failed", "holdout_held": "no_held_out_question_broke",
                # The search keep rule before version 3 (boxes/decide.py): both said a question was worse off.
-               "no_found_item_lost": "no_question_moved_down", "exact_recall_holds": "no_question_moved_down"}
+               "no_found_item_lost": "no_question_got_worse", "exact_recall_holds": "no_question_got_worse",
+               # Until 2026-12-15 the search rule's conditions said a question moved up or down a "ladder".
+               "no_question_moved_down": "no_question_got_worse", "a_question_moved_up": "a_question_got_better"}
 OLD_GATES = {"leaked_key": "leaked_golden"}
 OLD_VERDICTS = {"wrong": "no_match", "refused_wrongly": "no_match", "near_match": "no_match"}
 # "Near match" is no outcome now (score_rules.TRY_OUTCOMES): close is wrong. An
@@ -329,8 +331,33 @@ RENAMED = {"option": {"why_not": "infeasible_because"}, "option_query": {"why_no
            "domain_result": {"why_not": "target_missed_because"},
            "workload": {"keys_version": "goldens_version"},
            "workload_item": {"keys_version": "goldens_version", "key_sha": "golden_sha"},
-           "scorecard": {"key_id": "golden_id", "keys_version": "goldens_version"},
-           "verdict": {"key_sha": "golden_sha"}}
+           # A try's search outcome was stored as its "ladder" until 2026-12-15 (OLD_SEARCH_KEYS).
+           "scorecard": {"key_id": "golden_id", "keys_version": "goldens_version", "ladder": "search_outcome_score"},
+           "verdict": {"key_sha": "golden_sha", "search_ladder": "search_outcome"},
+           "search_try": {"ladder": "search_outcome"}}
+# The same old name as a key inside a stored JSON column: a Scorecard's and a Comparison's totals held the mean
+# score under it, and a verdict's detail held each try's search outcome under it.
+OLD_SEARCH_KEYS = {"scorecard": {"totals_json": {"ladder": "search_outcome_score"}},
+                   "comparison": {"base_totals_json": {"ladder": "search_outcome_score"},
+                                  "candidate_totals_json": {"ladder": "search_outcome_score"}},
+                   "verdict": {"detail_json": {"ladder": "search_outcome"}}}
+OLD_SEARCH_CONDITIONS = {"no_question_moved_down": "no_question_got_worse", "a_question_moved_up": "a_question_got_better"}
+
+
+def renamed_keys(x: Any, names: dict[str, str]) -> Any:
+    """`x` with every key in `names` renamed, at any depth."""
+    if isinstance(x, dict):
+        return {names.get(k, k): renamed_keys(v, names) for k, v in x.items()}
+    if isinstance(x, list):
+        return [renamed_keys(v, names) for v in x]
+    return x
+
+
+def old_search_names_in(text: str | None) -> str | None:
+    """A stored rule or its conditions (JSON text) with the search rule's two old condition names renamed."""
+    for old, new in OLD_SEARCH_CONDITIONS.items():
+        text = text.replace(f'"{old}"', f'"{new}"') if text else text
+    return text
 
 
 # The keep rule's name on a decision row before every decision stored its rule's own name.
@@ -512,6 +539,16 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
     for old, new in RENAMED.get(table, {}).items():
         if old in r:
             r[new] = r.pop(old)
+    for column, names in OLD_SEARCH_KEYS.get(table, {}).items():
+        if r.get(column) and any(f'"{old}"' in r[column] for old in names):
+            try:
+                r[column] = json.dumps(renamed_keys(json.loads(r[column]), names), sort_keys=True)
+            except ValueError:
+                pass   # not JSON: left as it was stored
+    if table == "decision":
+        for column in ("rule_json", "conditions_json"):
+            if r.get(column):
+                r[column] = old_search_names_in(r[column])
     if table in ("decision", "candidate_event", "step") and r.get("reason") in OLD_REASONS:
         r["reason"] = OLD_REASONS[r["reason"]]
     # An older run's normal end stored as a stop (record.NORMAL_END_REASONS): R end now stores it done.
@@ -642,7 +679,7 @@ def fill_verdict(r: dict) -> None:
     answer verdict that was a near match, or whose status was `near`, is
     read again (from_near_match): no near outcome is stored."""
     if r.get("instrument") == measure_search.INSTRUMENT:
-        # An old search verdict is read again by the one search measure (fill_search_ladder); until then
+        # An old search verdict is read again by the one search measure (fill_search_outcome); until then
         # its `found` is what its status says today.
         r["found"] = r.get("status") in score_rules.SEARCH_FOUND
     if r.get("instrument") == "answer":
@@ -821,12 +858,12 @@ def fill_route_origins(out: dict[pathlib.Path, tuple[str, list[dict]]]) -> None:
 OLD_SEARCH_STATUSES = ("ready", "shaky", "copy", "nothing_to_find", "miss")
 
 
-def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
+def fill_search_outcome(out: dict[pathlib.Path, tuple[str, list[dict]]],
                        new_files: dict[pathlib.Path, tuple[str, list[dict]]],
                        fresh: dict[str, dict[str, Any]] | None = None,
                        runs_dir: pathlib.Path | None = None) -> None:
     """A search check stored before the one search measure (score_rules, "the
-    search ladder") is read again by it, from what the record holds. The old
+    search outcome") is read again by it, from what the record holds. The old
     check sent ONE request per question: every target of the first try, under
     the first call's scope. So each old item becomes one try of one call (its
     `request_json` and `event_json` take the shape Measure writes now), and
@@ -945,11 +982,11 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
                      **score_search.verdict_columns(got))
         t = score_search.totals(verdicts)
         c.update(statuses_json=json.dumps(score_search.STATUSES), totals_json=json.dumps(t, sort_keys=True),
-                 undecided=t["undecided"], **{k: t.get(k) for k in (*score_rules.SEARCH_STATUSES, "ladder", "ranked_by", "picked_by")})
+                 undecided=t["undecided"], **{k: t.get(k) for k in (*score_rules.SEARCH_STATUSES, "search_outcome_score", "ranked_by", "picked_by")})
         own = {"scorecard_id": sid, "measurement_id": c.get("measurement_id"), "target": c.get("target") or "",
                "workflow_run_id": c.get("workflow_run_id") or ""}
         for got in verdicts:
-            for n, tr in enumerate(got.get("tries") or [{"ladder": got["status"], "note": got.get("why"),
+            for n, tr in enumerate(got.get("tries") or [{"search_outcome": got["status"], "note": got.get("why"),
                                                          "converted": run not in renewed}], 1):
                 made["search_try"].append({**own, "instrument": "search", "qid": got["qid"], "try_n": n,
                                            "split": got.get("split"), "working": search_loop.is_working(got),
@@ -966,7 +1003,7 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
         if c.get("instrument") != "answer":
             continue
         mine = [v for v in rows("verdict") if v.get("scorecard_id") == c["scorecard_id"]]
-        if not mine or any(v.get("search_ladder") not in (None, "") for v in mine):
+        if not mine or any(v.get("search_outcome") not in (None, "") for v in mine):
             continue
         run = ameas.get(c.get("measurement_id"))
         if run not in events:
@@ -990,7 +1027,7 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
             d.update(search=found, need_rows=needs, field_rows=score_answer.field_rows(v["qid"], att, final))
             v["detail_json"] = json.dumps(d, sort_keys=True, ensure_ascii=False)
             v.update({k: found.get(k) for k in score_answer.SEARCH_COLUMNS}, search_group=found["group"],
-                     **{col: found.get(k) for k, col in score_answer.LADDER_COLUMNS.items()},
+                     **{col: found.get(k) for k, col in score_answer.SEARCH_OUTCOME_COLUMNS.items()},
                      search_missing=",".join(found.get("missing") or found.get("first_missing") or []) or None)
             made["search_try"].append({**own, "instrument": "answer", "qid": v["qid"], "try_n": 1,
                                        "split": v.get("split"), "working": search_loop.is_working(v),
@@ -1005,7 +1042,7 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
     anchor = file_of("scorecard")
     for t, new_rows in made.items():
         if new_rows and anchor is not None:
-            new_files.setdefault(sibling(anchor, t).with_name(f"{sibling(anchor, t).stem}_ladder.csv"), (t, []))[1].extend(new_rows)
+            new_files.setdefault(sibling(anchor, t).with_name(f"{sibling(anchor, t).stem}_search_outcome.csv"), (t, []))[1].extend(new_rows)
     comps = {c["comparison_id"]: c for c in rows("comparison") if c.get("instrument") == "search"}
     for i in rows("comparison_item"):
         c = comps.get(i.get("comparison_id"))
@@ -1050,14 +1087,14 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
         if not any(s == base for s, _ in status):
             continue
         was, now = on(base, score_rules.SEARCH_FOUND), on(c["candidate_scorecard_id"], score_rules.SEARCH_FOUND)
-        d.update(loop_base_found=len(was), loop_base_items=len(on(base, score_rules.SEARCH_LADDER)),
+        d.update(loop_base_found=len(was), loop_base_items=len(on(base, score_rules.SEARCH_OUTCOMES)),
                  loop_lost=len(was - now))
 
 
 def gather_fresh(set_dir: pathlib.Path, run_dirs: list[pathlib.Path], publisher: str, mcp: str,
                  environment: str, package: str, model_path: str, into: pathlib.Path,
                  send: Any = None, content_hash: str | None = None) -> dict[str, Any]:
-    """What `fill_search_ladder` needs to read an old record's search checks afresh on ONE model version:
+    """What `fill_search_outcome` needs to read an old record's search checks afresh on ONE model version:
     the version now served at `publisher`. Free: it sends searches and asks no agent.
 
     It sends every get_context call the answerers of `run_dirs` made (the runs of the old record's base
@@ -1148,7 +1185,7 @@ def fill_search_values(tables: dict[str, list[dict]]) -> None:
         """The working items of a Scorecard, and those search found."""
         wid = (cards.get(sid) or {}).get("workload_id")
         mine = [v for v in verdicts.get(sid, []) if (work.get((wid, v.get("qid"))) or {}).get("working") not in (False, "false")
-                and v.get("status") in score_rules.SEARCH_LADDER]
+                and v.get("status") in score_rules.SEARCH_OUTCOMES]
         return {v["qid"] for v in mine}, {v["qid"] for v in mine if v.get("status") in score_rules.SEARCH_FOUND}
 
     for d in rows("decision"):
@@ -1746,7 +1783,7 @@ def convert_rows(folder: pathlib.Path, runs: pathlib.Path | None, dry: bool,
         if made:
             new_files.setdefault(sibling(f, "finding_item"), ("finding_item", []))[1].extend(made)
     fill_route_origins(out)
-    fill_search_ladder(out, new_files, fresh, runs)
+    fill_search_outcome(out, new_files, fresh, runs)
     fill_check_values(out, new_files)
     fill_answer_values(out, new_files)
     fill_replay_values(out, new_files)

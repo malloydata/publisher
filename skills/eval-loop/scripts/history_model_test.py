@@ -602,9 +602,9 @@ class SearchLoop(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             sc, c, dec = search_loop_rows(self.d)
         # One of four items is found by the first search; one never got its field; two were not judged. The
-        # share is over the two on a rung of the ladder.
+        # share is over the two with one of the four ranked search outcomes.
         self.assertEqual(run_sql(self.d, "search_scorecards", "select scorecard_id, found, items, found_share, "
-                                 "working_found, working_items, ladder, ranked_by from {x}"),
+                                 "working_found, working_items, search_outcome_score, ranked_by from {x}"),
                          f"{sc.id},1,4,0.5,1,2,0.5,lexical")
         self.assertEqual(run_sql(self.d, "search_comparisons", "select comparison_id, candidate_title, result, "
                                  "base_found_share, candidate_found_share, items_same from {x}"),

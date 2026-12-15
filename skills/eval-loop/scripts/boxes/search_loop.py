@@ -55,11 +55,11 @@ def found(sc: values.Scorecard, work: set[str]) -> list[str]:
 
 def share(sc: values.Scorecard, work: set[str]) -> dict[str, Any]:
     """The working items the first search found, of those that have a route and were judged (an item on
-    a rung of the ladder), and the Scorecard's ladder total."""
-    n = len([v for v in sc.items if v["qid"] in work and v["status"] in score_rules.SEARCH_LADDER])
+    one of the four ranked search outcomes), and the Scorecard's search outcome score."""
+    n = len([v for v in sc.items if v["qid"] in work and v["status"] in score_rules.SEARCH_OUTCOMES])
     f = len(found(sc, work))
     return {"scorecard_id": sc.id, "found": f, "items": n, "share": f / n if n else None,
-            "ladder": sc.totals.get("ladder")}
+            "search_outcome_score": sc.totals.get("search_outcome_score")}
 
 
 def pct(x: float | None) -> str:

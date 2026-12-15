@@ -106,13 +106,13 @@ The search check and the answer run read one measure of search
 (`framework.md`, "What search did for one try"). Each try of each question
 is a row of `search_tries`. `instrument` says whose calls it read: `answer`
 for an answer run's own, `search` for a search check, which sends a stored
-answer run's calls again (`run` names that run). `ladder` is how the try
+answer run's calls again (`run` names that run). `search_outcome` is how the try
 got its fields: `first_search`, `later_search`, `listing`, `never`,
 `no_route` or `undecided`.
 
 | Source | One row is | Read it for |
 |---|---|---|
-| `search_tries` | one try of one question, at one check or run | the rung, the source that held everything and its rank, the fields still missing, the search that fell short, how the searches were ranked |
+| `search_tries` | one try of one question, at one check or run | the search outcome, the source that held everything and its rank, the fields still missing, the search that fell short, how the searches were ranked |
 | `search_try_pairs` | a search check's try beside the answer run's own reading of the same calls | where the check and the answer run differ, and why |
 | `try_fields` | one field an answer's final query read | which call first returned it: the first search, a later one, a listing, or none |
 | `search_cards` | one source of one call's response | the source's rank among the sources returned, and the fields it held |
@@ -143,7 +143,7 @@ got its fields: `first_search`, `later_search`, `listing`, `never`,
 
         run: search_tries -> {
           where: check_run = '<run>' and working
-          group_by: ladder, source_rank
+          group_by: search_outcome, source_rank
           aggregate: tries is count()
         }
 

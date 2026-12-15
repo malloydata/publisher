@@ -311,8 +311,8 @@ REASONS: dict[str, tuple[str, str]] = {
     # quality, kept: every decision ends with a reason, a kept one too (KEPT_REASON)
     "keep_rule_held": ("kept", "its targets passed and the working questions passed more often with it and no "
                                "rule failed"),
-    "search_rule_held": ("kept", "kept at the search check: search got better for at least one question and "
-                                 "moved no question down"),
+    "search_rule_held": ("kept", "kept at the search check: at least one question got a better search outcome "
+                                 "and none got a worse one"),
     "confirm_held": ("kept", "with every kept edit the score rose on every question and no held-out question "
                              "broke"),
     # the confirm check of edits kept at search (confirm_quality)
@@ -342,10 +342,10 @@ REASONS: dict[str, tuple[str, str]] = {
     "reruns_not_served": ("undecided", "nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml"),
     # quality, the free search check: the search rule's conditions (boxes/decide.py SEARCH_RULE)
     "every_item_judged": ("undecided", "search could not judge a question on both sides"),
-    "a_question_moved_up": ("dropped", "search got better for no question"),
+    "a_question_got_better": ("dropped", "no question got a better search outcome"),
     # The search rule before version 4 dropped on this: a stored decision of an older run still carries it.
     "aimed_items_improve": ("dropped", "search did not get better for the questions it was aimed at"),
-    "no_question_moved_down": ("dropped", "a question got its fields from search later than before or not at all"),
+    "no_question_got_worse": ("dropped", "a question got its fields from search later than before or not at all"),
     "search_undecided": ("undecided", "the search check could not decide it"),
     # latency, dropped
     "rows_changed": ("dropped", "a call returned other rows with its tables"),
@@ -386,8 +386,8 @@ KEPT_REASON = {"answer": "keep_rule_held", "search": "search_rule_held", "confir
 # dropped there, or left undecided there. Any other reason of a quality
 # candidate was reached at an answer check. The app says the two apart: a
 # candidate settled at search cost no answer run.
-SETTLED_AT_SEARCH = ("search_rule_held", "search_gain_held", "every_item_judged", "a_question_moved_up", "aimed_items_improve",
-                     "no_question_moved_down", "search_undecided")
+SETTLED_AT_SEARCH = ("search_rule_held", "search_gain_held", "every_item_judged", "a_question_got_better", "aimed_items_improve",
+                     "no_question_got_worse", "search_undecided")
 SETTLED_WORDS = {"search": "at the search check, for free", "answer": "at its answer check"}
 
 # The triggers that ask for a written reason before a quality candidate is
@@ -723,10 +723,10 @@ def _search_rules() -> dict[str, Any]:
             "max_candidates": loop_rules.SEARCH["max_candidates"],
             "dropped_in_a_row": loop_rules.SEARCH["dropped_in_a_row"],
             "found": list(score_rules.SEARCH_FOUND), "statuses": dict(score_rules.SEARCH_STATUS_WORDS),
-            # The one measure of search (score_rules, "the search ladder"): each rung in words, best first,
+            # The one measure of search (score_rules, "the search outcome"): each search outcome in words, best first,
             # the sentence a search number is said in, and how the searches were ranked.
-            "ladder": {k: dict(v) for k, v in score_rules.SEARCH_LADDER_WORDS.items()},
-            "ladder_order": list(score_rules.SEARCH_STATUSES),
+            "outcome_words": {k: dict(v) for k, v in score_rules.SEARCH_OUTCOME_WORDS.items()},
+            "outcome_order": list(score_rules.SEARCH_STATUSES),
             "sentence": {"main": score_rules.SEARCH_SENTENCE, "undecided": score_rules.SEARCH_SENTENCE_UNDECIDED,
                          "ranked": score_rules.SEARCH_SENTENCE_RANKED, "never": score_rules.SEARCH_SENTENCE_NEVER,
                          "never_named": score_rules.SEARCH_SENTENCE_NEVER_NAMED,

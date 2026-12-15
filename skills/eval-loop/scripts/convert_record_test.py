@@ -47,6 +47,41 @@ class NormalEnd(unittest.TestCase):
         self.assertEqual(convert_record.convert_row("step", dict(other), {})["status"], "stopped")
 
 
+class OldSearchNames(unittest.TestCase):
+    """A try's search outcome was stored as its "ladder" (a metaphor nobody defined) until 2026-12-15. The
+    converter is the only reader of the old names: the columns, the same key inside the stored JSON, and the
+    two reason codes that said a question moved up or down."""
+
+    def test_the_old_columns_become_the_search_outcome_s(self):
+        card = convert_record.convert_row("scorecard", {"scorecard_id": "sc-1", "ladder": "0.5", "first_search": "1",
+                                                        "totals_json": json.dumps({"ladder": 0.5, "items": 2})}, {})
+        self.assertEqual((card["search_outcome_score"], json.loads(card["totals_json"])), ("0.5", {"search_outcome_score": 0.5, "items": 2}))
+        self.assertNotIn("ladder", card)
+        v = convert_record.convert_row("verdict", {"scorecard_id": "sc-1", "qid": "q", "instrument": "search", "search_ladder": "never",
+                                                   "detail_json": json.dumps({"tries": [{"ladder": "never", "missing": []}],
+                                                                              "search": {"ladder": "listing"}})}, {})
+        self.assertEqual((v["search_outcome"], json.loads(v["detail_json"])),
+                         ("never", {"tries": [{"search_outcome": "never", "missing": []}], "search": {"search_outcome": "listing"}}))
+        self.assertNotIn("search_ladder", v)
+        t = convert_record.convert_row("search_try", {"scorecard_id": "sc-1", "qid": "q", "try_n": "1", "ladder": "listing"}, {})
+        self.assertEqual((t["search_outcome"], "ladder" in t), ("listing", False))
+        c = convert_record.convert_row("comparison", {"comparison_id": "cp-1", "base_totals_json": json.dumps({"ladder": 0.25}),
+                                                      "candidate_totals_json": json.dumps({"ladder": 0.75})}, {})
+        self.assertEqual((json.loads(c["base_totals_json"]), json.loads(c["candidate_totals_json"])),
+                         ({"search_outcome_score": 0.25}, {"search_outcome_score": 0.75}))
+
+    def test_the_two_reason_codes_that_said_up_and_down_are_renamed(self):
+        for old, new in (("no_question_moved_down", "no_question_got_worse"), ("a_question_moved_up", "a_question_got_better")):
+            ev = convert_record.convert_row("candidate_event", {"candidate_id": "c", "event": "dropped", "reason": old}, {})
+            self.assertEqual(ev["reason"], new)
+        self.assertEqual(convert_record.old_search_names_in('[{"name": "no_question_moved_down", "held": true}]'),
+                         '[{"name": "no_question_got_worse", "held": true}]')
+
+    def test_a_row_written_today_is_left_as_it_is(self):
+        row = {"scorecard_id": "sc-1", "search_outcome_score": "0.5", "totals_json": json.dumps({"search_outcome_score": 0.5})}
+        self.assertEqual(convert_record.convert_row("scorecard", dict(row), {}), row)
+
+
 class Convert(unittest.TestCase):
     def setUp(self):
         need_duckdb(self)
@@ -257,13 +292,13 @@ class OneWriterShape(unittest.TestCase):
 
     def test_a_row_the_boxes_wrote_moves_the_rule_s_words_to_detail(self):
         old = {"candidate_id": "w_c1", "round": "1", "rule": "search_check_keep", "instrument": "search",
-               "result": "dropped", "reason": "no_question_moved_down", "regressions": "q1,q2",
-               "explanation": "dropped: 2 question(s) moved down the ladder", "decision_id": "dc-1",
+               "result": "dropped", "reason": "no_question_got_worse", "regressions": "q1,q2",
+               "explanation": "dropped: 2 question(s) got a worse search outcome", "decision_id": "dc-1",
                "comparison_id": "cp-1", "conditions_json": "[]", "aims_json": "[]",
                "rule_json": json.dumps({"name": "search_check_keep", "version": 2, "conditions": []})}
         got = convert_record.one_writer_shape(dict(old), {})
         self.assertEqual((got["detail"], got["explanation"], got["rule_version"], json.loads(got["lost_json"])),
-                         ("dropped: 2 question(s) moved down the ladder", "", 2, ["q1", "q2"]))
+                         ("dropped: 2 question(s) got a worse search outcome", "", 2, ["q1", "q2"]))
         self.assertEqual((got["decision_id"], got["rule"]), ("dc-1", "search_check_keep"))
         # Already in the writer's shape: left as it is, so a second run changes nothing.
         self.assertEqual(convert_record.one_writer_shape(dict(got), {}), got)
@@ -442,7 +477,7 @@ class RouteOrigins(unittest.TestCase):
                          ('["measure:o2:total"]', "index.malloy", "total differ", "extend"))
 
 
-class SearchLadder(unittest.TestCase):
+class SearchOutcome(unittest.TestCase):
     """A search check stored before the one search measure is read again by it, from what the record holds."""
     TOTAL, REGION = "measure:s:total", "dimension:s:region"
 
@@ -477,16 +512,16 @@ class SearchLadder(unittest.TestCase):
                                                 "bar_reached": "false"}]),
         }
 
-    def test_an_old_check_becomes_one_try_of_one_call_and_its_verdicts_the_ladder_s(self):
+    def test_an_old_check_becomes_one_try_of_one_call_and_its_verdicts_the_search_outcome_s(self):
         out, new = self.tables(), {}
-        convert_record.fill_search_ladder(out, new)
+        convert_record.fill_search_outcome(out, new)
         rows = lambda t: [r for _, (tt, rs) in [*out.items(), *new.items()] if tt == t for r in rs]  # noqa: E731
-        self.assertEqual([(v["qid"], v["status"], v["found"], v["search_ladder"]) for v in rows("verdict")],
+        self.assertEqual([(v["qid"], v["status"], v["found"], v["search_outcome"]) for v in rows("verdict")],
                          [("a", "first_search", True, "first_search"), ("b", "never", False, "never"),
                           ("c", "no_route", False, "no_route")])
         (card,) = rows("scorecard")
         self.assertEqual((card["first_search"], card["never"], card["no_route"], card["ranked_by"]), (1, 1, 1, "lexical"))
-        self.assertEqual([(t["qid"], t["try_n"], t["ladder"], t["source_rank"], t["working"], t["lacks"]) for t in rows("search_try")],
+        self.assertEqual([(t["qid"], t["try_n"], t["search_outcome"], t["source_rank"], t["working"], t["lacks"]) for t in rows("search_try")],
                          [("a", 1, "first_search", 1, True, ""), ("b", 1, "never", None, True, ""),
                           ("c", 1, "no_route", None, True, "data")])
         # Each is marked: the old check sent one merged request a question.
@@ -508,11 +543,11 @@ class SearchLadder(unittest.TestCase):
         self.assertEqual((d["loop_base_found"], d["loop_base_items"], d["loop_lost"], d["bar_reached"]), (1, 2, 0, "false"))
         # A record already read by the measure is left as it is.
         again = {}
-        convert_record.fill_search_ladder(out, again)
+        convert_record.fill_search_outcome(out, again)
         self.assertEqual(again, {})
 
 
-class FreshReadings(SearchLadder):
+class FreshReadings(SearchOutcome):
     """An old check converted WITH fresh readings: each model version served again and its check's calls
     sent as the measure sends them (convert_record.py --gather, then --fresh). The ids stay, and the rows
     hold what a check made today would hold: every try, its listings, and today's routes."""
@@ -537,7 +572,7 @@ class FreshReadings(SearchLadder):
                   {"qid": "b", "golden_sha": "", "state": "reproduces", "missing": [], "routes": [
                        {"query": "run: s", "source": "s", "fields": ["region"], "needs": [self.REGION], "state": "reproduces",
                         "origin": "golden_agent"}]},
-                  # A right answer gave the question a route since: it is on the ladder now.
+                  # A right answer gave the question a route since: it has a search outcome now.
                   {"qid": "c", "golden_sha": "", "state": "", "missing": [{"term": "family", "lacks": "definition"}], "routes": [
                        {"query": "run: s -> x", "source": "s", "fields": ["city"], "needs": ["dimension:s:city"],
                         "state": "runs", "origin": "answer", "from": "q-1a", "attested_by": "judges"}]}]
@@ -556,9 +591,9 @@ class FreshReadings(SearchLadder):
 
     def test_a_check_converted_with_fresh_readings_holds_what_a_check_made_today_would(self):
         out, new = self.tables(), {}
-        convert_record.fill_search_ladder(out, new, self.fresh())
+        convert_record.fill_search_outcome(out, new, self.fresh())
         rows = lambda t: [r for _, (tt, rs) in [*out.items(), *new.items()] if tt == t for r in rs]  # noqa: E731
-        self.assertEqual([(t["qid"], t["try_n"], t["run"], t["ladder"], t["searches"], t["listings"], t["converted"])
+        self.assertEqual([(t["qid"], t["try_n"], t["run"], t["search_outcome"], t["searches"], t["listings"], t["converted"])
                           for t in rows("search_try")],
                          [("a", 1, "q-1a", "first_search", 1, 0, False), ("b", 1, "q-1a", "listing", 1, 1, False),
                           ("c", 1, "q-1a", "never", 1, 0, False)])
@@ -618,7 +653,7 @@ class FreshReadings(SearchLadder):
 
     def test_a_model_version_with_no_fresh_reading_is_converted_as_before(self):
         out, new = self.tables(), {}
-        convert_record.fill_search_ladder(out, new, {"another": {"items": [], "routes": []}})
+        convert_record.fill_search_outcome(out, new, {"another": {"items": [], "routes": []}})
         rows = lambda t: [r for _, (tt, rs) in [*out.items(), *new.items()] if tt == t for r in rs]  # noqa: E731
         self.assertEqual({t["converted"] for t in rows("search_try")}, {True})
 

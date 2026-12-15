@@ -3078,7 +3078,7 @@ const searchRules = () => {
   if (!RULES?.search) throw new Error('rules.json has no search rules: call setRules first')
   return RULES.search
 }
-/** A question's status at the search check in a few words (rules.json search.statuses, the search ladder): found by the first search, needed a second search, needed a listing, never returned, no field to search for, not judged. */
+/** A question's status at the search check in a few words (rules.json search.statuses, the search outcome): found by the first search, needed a second search, needed a listing, never returned, no field to search for, not judged. */
 export const searchStatusLabel = (s) => searchRules().statuses[s]?.label ?? String(s ?? '')
 /** What that status means, in a sentence. */
 export const searchStatusWords = (s) => searchRules().statuses[s]?.words ?? ''
@@ -3097,8 +3097,8 @@ export function searchStatusOf(status, lacks = '') {
 export const searchFound = (s) => searchRules().found.includes(s)
 /** A status's tone on a page: good when found by the first search, watch when a later search or a listing got it, bad when never, quiet when there was nothing to judge. */
 export const searchTone = (s) => (searchFound(s) ? 'good' : s === 'later_search' || s === 'listing' ? 'watch' : s === 'never' ? 'bad' : 'quiet')
-/** The statuses in the order a person reads them: the ladder, best first, then not judged. */
-export const searchStatusOrder = () => [...searchRules().ladder_order, 'undecided']
+/** The statuses in the order a person reads them: the search outcomes, best first, then not judged. */
+export const searchStatusOrder = () => [...searchRules().outcome_order, 'undecided']
 /** How searches were ranked, in a word: lexical, embeddings, or mixed (rules.json search.ranked). */
 export function rankedWords(v) {
   const said = String(v ?? '').split(',').map((x) => x.trim()).filter(Boolean)
@@ -3213,15 +3213,16 @@ export function traceWhy(target) {
   }).join(' ')
 }
 /**
- * Said of a change kept at the search check on questions it did not aim at (the search rule keeps a change that
- * moved any question up the ladder and none down): `aimed` is its target_qids, `moves` its comparison's rows.
- * Null when an aimed question is among those that moved up, when it aimed at none, or when nothing moved up.
+ * Said of a change kept at the search check on questions it did not aim at (the search rule keeps a change when a
+ * question's search outcome got better and no question's got worse): `aimed` is its target_qids, `moves` its
+ * comparison's rows. Null when an aimed question is among those that got better, when it aimed at none, or when
+ * none got better.
  */
 export function keptOffAim(aimed, moves) {
   const mine = String(aimed ?? '').split(',').map((q) => q.trim()).filter(Boolean)
   const up = (Array.isArray(moves) ? moves : []).filter((m) => m.moved === 'gained').map((m) => m.qid)
   if (!mine.length || !up.length || mine.some((q) => up.includes(q))) return null
-  return `It was kept on ${plural(up.length, 'question')} it did not aim at. The ${mine.length === 1 ? 'question it aimed at' : `${mine.length} questions it aimed at`} did not move.`
+  return `It was kept on ${plural(up.length, 'question')} it did not aim at. The ${mine.length === 1 ? 'question it aimed at' : `${mine.length} questions it aimed at`} stayed the same.`
 }
 /** Whether a sentence row is of a check convert_record.py made from one stored before this measure. */
 export const searchConverted = (c) => Number(c?.converted_tries ?? 0) > 0
@@ -3247,13 +3248,13 @@ export function searchLimitLine() {
 }
 /** What the free check cannot see. */
 export const SEARCH_STALE = 'The searches are the ones the agent sent in its last answer run. After a rename an agent may search differently, so a change is kept for good only when an answer check keeps it.'
-/** One search check's questions on each rung (a search_checks row, or its `base_` side with prefix 'base_'): a question stands on the lowest rung of its stored tries. Null with no counts. */
+/** One search check's questions by search outcome (a search_checks row, or its `base_` side with prefix 'base_'): a question has the worst search outcome of its stored tries. Null with no counts. */
 export function searchCountLine(r, prefix = '') {
   const v = (k) => r?.[`${prefix}${k}`]
   if (v('first_search') == null) return null
   const n = (k) => Number(v(k) ?? 0)
   // Every status is counted, so the counts add up to the questions.
-  return `Every question, by the lowest rung any of its stored tries reached: ${searchStatusOrder().map((k) => `${n(k)} ${searchStatusLabel(k)}`).join(', ')}.`
+  return `Every question, by the worst search outcome of any of its stored tries: ${searchStatusOrder().map((k) => `${n(k)} ${searchStatusLabel(k)}`).join(', ')}.`
 }
 /** What a search check counts, said wherever its count of questions is shown. */
 export const SEARCH_CHECK_COUNTS = 'A search check counts questions. Each stored try made calls: searches, and sometimes a listing of a source’s fields. The check sends each call again, as it was sent, under its own scope, and asks one thing of each try: which call put every field of one right way to answer on one source? The first search, a later search, a listing, or none.'

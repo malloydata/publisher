@@ -334,8 +334,8 @@ class TryOutcomes(unittest.TestCase):
                          ("wrong", "another_definition"))
         self.assertIn("no_route", R.ROUTE_CHECKS)
         # Search reads the same rule: no field to search for, and no need of any route.
-        got = R.search_ladder([{"mode": "ranked", "ids": ["dimension:orders:category"]}], lacking)
-        self.assertEqual((got["ladder"], got["route"], got["needs"], got["missing"], got["lacks"]),
+        got = R.search_outcome([{"mode": "ranked", "ids": ["dimension:orders:category"]}], lacking)
+        self.assertEqual((got["search_outcome"], got["route"], got["needs"], got["missing"], got["lacks"]),
                          ("no_route", None, [], [], "definition"))
 
     def test_each_outcome(self):

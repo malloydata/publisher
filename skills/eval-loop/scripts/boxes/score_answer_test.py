@@ -980,7 +980,7 @@ class VetoBeforeTheJudge(unittest.TestCase):
 
 
 class RouteAndSearch(unittest.TestCase):
-    """An answer's search is the one measure (score_rules, "the search ladder"), read off its own calls
+    """An answer's search is the one measure (score_rules, "the search outcome"), read off its own calls
     and the question's routes. It does not depend on whether the answer was right."""
     ROUTES = {"qid": "q", "missing": [], "routes": [{"source": "order_items", "fields": ["customers.customer_id"],
                                                      "needs": ["dimension:order_items:customers.customer_id",
@@ -1001,13 +1001,13 @@ class RouteAndSearch(unittest.TestCase):
         # are, and the stored route is not stale either way.
         from boxes import score_answer as sa
         got, rows = sa.retrieval({"qid": "q"}, self.att(self.COUNT), self.ROUTES)
-        self.assertEqual((got["ladder"], got["retrieval"], got["stale_routes"], got["stale_why"]),
+        self.assertEqual((got["search_outcome"], got["retrieval"], got["stale_routes"], got["stale_why"]),
                          ("never", "short", False, ""))
         answered = {**self.ROUTES, "routes": [*self.ROUTES["routes"], {
             "source": "order_items", "fields": ["delivered_customer_count"], "needs": [self.COUNT],
             "state": "reproduces", "origin": "answer", "from": "run-a"}]}
         got, rows = sa.retrieval({"qid": "q"}, self.att(self.COUNT), answered)
-        self.assertEqual((got["ladder"], got["route"], got["source"], got["rank"], got["retrieval"], got["ranked_by"]),
+        self.assertEqual((got["search_outcome"], got["route"], got["source"], got["rank"], got["retrieval"], got["ranked_by"]),
                          ("first_search", 1, "order_items", 1, "complete", "lexical"))
         self.assertEqual([(r["need"], r["found"], r["delivery"]) for r in rows], [(self.COUNT, True, "first_search")])
         self.assertEqual((got["retrieval_needed"], got["retrieval_found"]), (1, 1))
@@ -1015,16 +1015,16 @@ class RouteAndSearch(unittest.TestCase):
     def test_a_try_the_judges_called_right_is_also_read_by_the_fields_its_own_final_query_read(self):
         """The owner's complaint: every answer right, and search "never got it". A try the judges called
         right read, by definition, enough to answer. So that try is read against its own final query's
-        source and fields as well as the stored routes, and the better rung stands. It reads "never" only
+        source and fields as well as the stored routes, and the better search outcome stands. It reads "never" only
         when its own final query read a field no call returned."""
         from boxes import score_answer as sa
         final = {"source": "order_items", "fields": ["delivered_customer_count"], "final": True}
         att = self.att(self.COUNT)
         # Wrong, or not judged: the stored routes alone, as before.
         for out in ("wrong", None):
-            self.assertEqual(sa.retrieval({"qid": "q"}, att, self.ROUTES, final, out)[0]["ladder"], "never")
+            self.assertEqual(sa.retrieval({"qid": "q"}, att, self.ROUTES, final, out)[0]["search_outcome"], "never")
         got, rows = sa.retrieval({"qid": "q"}, att, self.ROUTES, final, "right_other_route")
-        self.assertEqual((got["ladder"], got["source"], got["rank"], got["retrieval"]),
+        self.assertEqual((got["search_outcome"], got["source"], got["rank"], got["retrieval"]),
                          ("first_search", "order_items", 1, "complete"))
         self.assertEqual(got["note"], sa.OWN_ROUTE_NOTE)
         self.assertEqual([(r["need"], r["delivery"]) for r in rows],
@@ -1032,25 +1032,25 @@ class RouteAndSearch(unittest.TestCase):
         # Its own final query read a field no call returned: it truly never got it, and says which.
         blind = {"source": "order_items", "fields": ["delivered_customer_count", "region"], "final": True}
         got, _ = sa.retrieval({"qid": "q"}, att, self.ROUTES, blind, "right")
-        self.assertEqual((got["ladder"], got["missing"]), ("never", ["field:order_items:region"]))
+        self.assertEqual((got["search_outcome"], got["missing"]), ("never", ["field:order_items:region"]))
         # The name came from a guide the answerer fetched (the package's own skill): said beside the miss.
         self.assertEqual(got["named"], [])
         guided = {**att, "guide_tokens": ["region"]}
         got, _ = sa.retrieval({"qid": "q"}, guided, self.ROUTES, blind, "right")
-        self.assertEqual((got["ladder"], got["named"]), ("never", ["field:order_items:region"]))
-        # A question the model lacks a definition for, answered right: on the ladder for this try.
+        self.assertEqual((got["search_outcome"], got["named"]), ("never", ["field:order_items:region"]))
+        # A question the model lacks a definition for, answered right: it has a search outcome for this try.
         gap = {**self.ROUTES, "routes": [], "missing": [{"term": "customer", "why": "x"}]}
-        self.assertEqual(sa.retrieval({"qid": "q"}, att, gap, final, "right")[0]["ladder"], "first_search")
-        self.assertEqual(sa.retrieval({"qid": "q"}, att, gap, final, "wrong")[0]["ladder"], "no_route")
+        self.assertEqual(sa.retrieval({"qid": "q"}, att, gap, final, "right")[0]["search_outcome"], "first_search")
+        self.assertEqual(sa.retrieval({"qid": "q"}, att, gap, final, "wrong")[0]["search_outcome"], "no_route")
         # No routes for this model version at all: the right try is still read by its own fields.
-        self.assertEqual(sa.retrieval({"qid": "q"}, att, None, final, "right")[0]["ladder"], "first_search")
+        self.assertEqual(sa.retrieval({"qid": "q"}, att, None, final, "right")[0]["search_outcome"], "first_search")
         # The data has no such thing: no field answers it, whatever the answer read.
         none = {**self.ROUTES, "missing": [{"term": "bird family", "why": "x", "lacks": "data"}]}
-        self.assertEqual(sa.retrieval({"qid": "q"}, att, none, final, "right")[0]["ladder"], "no_route")
+        self.assertEqual(sa.retrieval({"qid": "q"}, att, none, final, "right")[0]["search_outcome"], "no_route")
         # A stored route the first search completed stands: the own fields never make a reading worse.
         both = self.att("dimension:order_items:customers.customer_id", "dimension:order_items:status")
         got, _ = sa.retrieval({"qid": "q"}, both, self.ROUTES, blind, "right")
-        self.assertEqual((got["ladder"], got["route"], got["note"]), ("first_search", 0, ""))
+        self.assertEqual((got["search_outcome"], got["route"], got["note"]), ("first_search", 0, ""))
 
     def test_an_answer_s_own_listing_is_a_listing(self):
         from boxes import score_answer as sa
@@ -1059,7 +1059,7 @@ class RouteAndSearch(unittest.TestCase):
                              "rankedSummary": {"entityIds": ["dimension:order_items:customers.customer_id"]}})
         att["calls"].append({"tool": "execute_query", "query": "run: order_items -> { }"})
         got, rows = sa.retrieval({"qid": "q"}, att, self.ROUTES)
-        self.assertEqual((got["ladder"], got["by_listing"], got["searches"], got["listings"], got["retrieval"]),
+        self.assertEqual((got["search_outcome"], got["by_listing"], got["searches"], got["listings"], got["retrieval"]),
                          ("listing", ["dimension:order_items:customers.customer_id"], 1, 1, "complete"))
         self.assertEqual(got["fell_short"]["searched"], "measure: customers")
         # Each field of the final query, with the call that delivered it: the call's place among the tool calls.
@@ -1082,7 +1082,7 @@ class RouteAndSearch(unittest.TestCase):
                                                  "no longer has ('status' is not defined)"])
         # It is a fact about the question's routes on this model version, whatever the answer did.
         got, _ = sa.retrieval({"qid": "q"}, self.att(), moved)
-        self.assertEqual((got["stale_routes"], got["ladder"], got["retrieval"]), (True, "undecided", "not_checkable"))
+        self.assertEqual((got["stale_routes"], got["search_outcome"], got["retrieval"]), (True, "undecided", "not_checkable"))
         self.assertIn("no longer gives the golden's value", got["stale_why"])
         # One route still gives the value, so search is still read off it; the other is stale all the same.
         got, _ = sa.retrieval({"qid": "q"}, self.att("dimension:order_items:customers.customer_id",
@@ -1092,12 +1092,12 @@ class RouteAndSearch(unittest.TestCase):
     def test_no_routes_is_not_checkable_and_a_missing_definition_has_nothing_to_find(self):
         from boxes import score_answer as sa
         got, rows = sa.retrieval({"qid": "q"}, self.att(), None)
-        self.assertEqual((got["retrieval"], got["ladder"], rows), ("not_checkable", "undecided", []))
+        self.assertEqual((got["retrieval"], got["search_outcome"], rows), ("not_checkable", "undecided", []))
         # A missing definition: no route, so no need of any route is counted, whatever else the line holds
         # and whatever the answer read (paid run 7's base lines held a hand-built route beside `missing`).
         gap = {**self.ROUTES, "missing": [{"term": "customer", "why": "x"}]}
         got, rows = sa.retrieval({"qid": "q"}, self.att("dimension:order_items:status"), gap)
-        self.assertEqual((got["retrieval"], got["ladder"], got["lacks"], got["retrieval_needed"],
+        self.assertEqual((got["retrieval"], got["search_outcome"], got["lacks"], got["retrieval_needed"],
                           got["entities_required"], rows), ("nothing_to_find", "no_route", "definition", None, None, []))
         # And one the data does not hold is told apart.
         none = {**self.ROUTES, "missing": [{"term": "bird family", "why": "x", "lacks": "data"}]}

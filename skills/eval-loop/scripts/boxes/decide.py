@@ -15,7 +15,7 @@ one of the checks below, which read only the comparison:
                 How an item moved is Compare's: its status first, then its
                 score. With no aimed items, the `otherwise` total check
                 applies instead.
-  any_gained    at least one item moved `gained`, as Compare moved it,
+  any_gained    at least one item moved `gained` (got better), as Compare moved it,
                 aimed at or not. The detail names the items, says how many
                 of the aimed ones are among them, and says so when none is.
   no_move       no item moved from a status in `from` to one in `to`. An
@@ -89,22 +89,23 @@ from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_r
 # The search check's keep rule. Its version is stored with each decision.
 #
 # 4 (2026-12-15, the owner's ruling: "if it helps, keep it"): an edit is kept
-# at the search check when ANY question moved up the ladder and no question
-# moved down, whether or not the questions it aimed at moved. When none of
-# its aimed questions is among those that moved up, the decision says so and
-# stays kept. It is dropped when no question moved up, and when any moved
-# down. A question's place is the search ladder's
-# (score_rules.SEARCH_LADDER): never, below a listing, below a later search,
-# below the first search. It is read on EVERY stored try of the question: the
-# question stands on the lowest rung any of its tries reached, and between
-# two questions on the same lowest rung the mean height of the tries decides
-# (score_search, `status` and `score`; compare.score_move). So a question
-# moved up when its worst try moved up, or its worst try stayed and another
-# rose; and down when its worst try fell, or stayed while another fell.
+# at the search check when ANY question's search outcome got better and no
+# question's got worse, whether or not the questions it aimed at changed.
+# When none of its aimed questions is among those that got better, the
+# decision says so and stays kept. It is dropped when no question got better,
+# and when any got worse. A try's search outcome is how it got the fields its
+# answer reads (score_rules.SEARCH_OUTCOMES, best to worst): the first search,
+# a later search, a listing, never. It is read on EVERY stored try of the
+# question: the question has the worst search outcome of any of its tries,
+# and between two questions with the same worst one the mean score of the
+# tries decides (score_search, `status` and `score`; compare.score_move). So
+# a question got better when its worst try did, or its worst try stayed and
+# another got better; and worse when its worst try did, or stayed while
+# another got worse.
 #
-# 3 (2026-12-14): at least one question it AIMED at moved up, and no question
-# moved down; with no question named, the mean height had to rise. A change
-# that helped only questions it did not aim at was dropped.
+# 3 (2026-12-14): at least one question it AIMED at got better, and no
+# question got worse; with no question named, the mean score had to rise. A
+# change that helped only questions it did not aim at was dropped.
 #
 # 2: a question search found before that is not found with the edit is lost,
 # whatever it became.
@@ -115,10 +116,10 @@ SEARCH_RULE: dict[str, Any] = {
     "version": SEARCH_RULE_VERSION,
     "conditions": [
         {"name": "every_item_judged", "check": "all_judged", "required": True},
-        {"name": "a_question_moved_up", "check": "any_gained"},
-        {"name": "no_question_moved_down", "check": "none_lost",
-         "said": {"held": "no question moved down the ladder",
-                  "failed": "question(s) moved down the ladder"}},
+        {"name": "a_question_got_better", "check": "any_gained"},
+        {"name": "no_question_got_worse", "check": "none_lost",
+         "said": {"held": "no question's search outcome got worse",
+                  "failed": "question(s) got a worse search outcome"}},
     ],
 }
 RULES = {"search": SEARCH_RULE}
@@ -237,13 +238,13 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
         if aside:
             said += f"; aimed at and set aside, so not read: {', '.join(aside)}"
         if not up:
-            return False, f"no question moved up the ladder{said}"
+            return False, f"no question's search outcome got better{said}"
         mine = [q for q in aims if q in up]
         if aims and not mine:
-            # Kept all the same when nothing moved down: it helped. The decision says what it was kept on.
-            return True, (f"moved up on questions it did not aim at: {names_of(up, hidden)}; its aimed questions "
-                          f"did not move{said}")
-        return True, (f"{len(up)} question(s) moved up the ladder: {names_of(up, hidden)}"
+            # Kept all the same when nothing got worse: it helped. The decision says what it was kept on.
+            return True, (f"search outcome got better on questions it did not aim at: {names_of(up, hidden)}; its "
+                          f"aimed questions stayed the same{said}")
+        return True, (f"{len(up)} question(s) got a better search outcome: {names_of(up, hidden)}"
                       + (f" ({len(mine)} of the {len(aims)} it aimed at)" if aims else "") + said)
     if check == "all_judged":
         one = [i["qid"] for i in c.items if i["moved"] == "undecided"]

@@ -23,8 +23,8 @@ class Refuses(unittest.TestCase):
 
 
 class Moves(unittest.TestCase):
-    def test_a_search_item_moves_by_its_rung_then_by_the_mean_of_its_tries(self):
-        # A question's status is the lowest rung of its tries, and its score the mean height of them. It
+    def test_a_search_item_moves_by_its_search_outcome_then_by_the_mean_of_its_tries(self):
+        # A question's status is the worst search outcome of its tries, and its score the mean score of them. It
         # moved when its status did, or its score on the same status. Never and no route are not ranked
         # against each other: what there is to find changed with the model.
         base = scorecard([("up", "never", 0.0), ("down", "first_search", 1.0), ("closer", "listing", 1 / 3),

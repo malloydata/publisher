@@ -1,4 +1,4 @@
-"""Score keeps every item, and gives each the lowest rung of its tries."""
+"""Score keeps every item, and gives each the worst search outcome of its tries."""
 import pathlib
 import tempfile
 import unittest
@@ -20,7 +20,7 @@ class EveryItem(unittest.TestCase):
                                                     "no_route", "undecided", "judged")},
                          {"items": 4, "first_search": 1, "later_search": 0, "listing": 0, "never": 1, "no_route": 0,
                           "undecided": 2, "judged": 2})
-        self.assertEqual((sc.totals["ladder"], sc.totals["first_search_share"], sc.totals["ranked_by"]),
+        self.assertEqual((sc.totals["search_outcome_score"], sc.totals["first_search_share"], sc.totals["ranked_by"]),
                          (0.5, 0.25, "lexical"))
         self.assertEqual(sc.parents(), [m.id, sc.golden_id, score_search.scorer().id, sc.routes_id])
         # The set's own targets are one try of one call, named for the set.
@@ -56,7 +56,7 @@ class ByRoute(unittest.TestCase):
 
 class EveryStoredTry(unittest.TestCase):
     """An item's tries are read one by one, each call under the scope it was sent with, and the item
-    stands on the lowest rung any try reached."""
+    has the worst search outcome of any try."""
     SPEND = fixtures.SPEND
 
     def scored(self, tries):
@@ -83,7 +83,7 @@ class EveryStoredTry(unittest.TestCase):
     def test_a_scoped_second_search_and_a_listing_are_sent_as_they_were(self):
         m, sc = self.scored([["search", "scoped"], ["search", "list"], ["search"]])
         [v] = sc.items
-        self.assertEqual([(t["run"], t["ladder"], t["rank"]) for t in v["tries"]],
+        self.assertEqual([(t["run"], t["search_outcome"], t["rank"]) for t in v["tries"]],
                          [("run-1", "later_search", 1), ("run-2", "listing", 1), ("run-3", "never", None)])
         self.assertEqual((v["status"], v["score"]), ("never", (2 / 3 + 1 / 3 + 0) / 3))
         # Each call went under its own scope, and the listing with no target.
@@ -105,24 +105,24 @@ class EveryStoredTry(unittest.TestCase):
         pre-check held the edit to a field the edit had not touched. Each call is now sent as it was, so the
         try reads as it did on the base, and nothing is unreached."""
         from boxes import propose_rules
-        for calls, rung in ((["search", "scoped"], "later_search"), (["search", "list"], "listing")):
+        for calls, outcome in ((["search", "scoped"], "later_search"), (["search", "list"], "listing")):
             with self.subTest(calls=calls):
                 _, sc = self.scored([calls])
                 [t] = sc.items[0]["tries"]
-                self.assertEqual((t["ladder"], t["missing"], t["first_missing"]), (rung, [], [self.SPEND]))
-                tries = [{"status": t["ladder"], "missing": t["missing"], "named": [], "unchanged": [], "searched": ["spend"]}]
+                self.assertEqual((t["search_outcome"], t["missing"], t["first_missing"]), (outcome, [], [self.SPEND]))
+                tries = [{"status": t["search_outcome"], "missing": t["missing"], "named": [], "unchanged": [], "searched": ["spend"]}]
                 self.assertEqual(propose_rules.unreached([{"qid": "q", "tries": tries}]), [])
         # A try that never got it is still held: the one package-wide search, and nothing after.
         _, sc = self.scored([["search"]])
         [t] = sc.items[0]["tries"]
         self.assertEqual([x["missing"] for x in propose_rules.unreached([{"qid": "q", "tries": [
-            {"status": t["ladder"], "missing": t["missing"], "named": [], "unchanged": [], "searched": ["spend"]}]}])],
+            {"status": t["search_outcome"], "missing": t["missing"], "named": [], "unchanged": [], "searched": ["spend"]}]}])],
             [[self.SPEND]])
 
     def test_the_rows_of_each_try(self):
         _, sc = self.scored([["search", "scoped"], ["search", "list"]])
         rows = score_search.need_rows(sc)
-        self.assertEqual([(r["try_n"], r["run"], r["ladder"], r["source"], r["source_rank"], r["first_missing"],
+        self.assertEqual([(r["try_n"], r["run"], r["search_outcome"], r["source"], r["source_rank"], r["first_missing"],
                            r["by_listing"], r["fell_short"]) for r in rows["search_try"]],
                          [(1, "run-1", "later_search", "customers", 1, self.SPEND, "", "measure: spend"),
                           (2, "run-2", "listing", "customers", 1, self.SPEND, self.SPEND, "measure: spend")])

@@ -377,8 +377,8 @@ class Store:
             "undecided": t.get("undecided"), "at": sc.at,
             "scorer_id": sc.scorer_id, "items_version": sc.items_version, "goldens_version": sc.goldens_version,
             "routes_id": sc.routes_id,
-            # A search Scorecard's items on each rung (score_rules.SEARCH_STATUSES), and how it was ranked.
-            **{k: t.get(k) for k in (*score_rules.SEARCH_STATUSES, "ladder", "ranked_by", "picked_by")}}])
+            # A search Scorecard's items by search outcome (score_rules.SEARCH_STATUSES), and how it was ranked.
+            **{k: t.get(k) for k in (*score_rules.SEARCH_STATUSES, "search_outcome_score", "ranked_by", "picked_by")}}])
         self.put("verdict", sc.id, [{
             "scorecard_id": sc.id, "measurement_id": sc.measurement_id, "target": self.target,
             "instrument": sc.instrument, "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],

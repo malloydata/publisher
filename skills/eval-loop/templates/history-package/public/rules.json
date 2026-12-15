@@ -311,9 +311,9 @@
   "retrieval": "The search tool"
  },
  "reasons": {
-  "a_question_moved_up": {
+  "a_question_got_better": {
    "result": "dropped",
-   "words": "search got better for no question"
+   "words": "no question got a better search outcome"
   },
   "aborted": {
    "result": "undecided",
@@ -419,7 +419,7 @@
    "result": "undecided",
    "words": "a stored table answered the calls it was aimed at and every answer held and nothing got slower but no call it was aimed at got faster beyond the band and the floor and its own measured noise"
   },
-  "no_question_moved_down": {
+  "no_question_got_worse": {
    "result": "dropped",
    "words": "a question got its fields from search later than before or not at all"
   },
@@ -477,7 +477,7 @@
   },
   "search_rule_held": {
    "result": "kept",
-   "words": "kept at the search check: search got better for at least one question and moved no question down"
+   "words": "kept at the search check: at least one question got a better search outcome and none got a worse one"
   },
   "search_undecided": {
    "result": "undecided",
@@ -540,7 +540,15 @@
   "found": [
    "first_search"
   ],
-  "ladder": {
+  "max_candidates": 10,
+  "outcome_order": [
+   "first_search",
+   "later_search",
+   "listing",
+   "never",
+   "no_route"
+  ],
+  "outcome_words": {
    "first_search": {
     "label": "found by the first search",
     "words": "the first search put every field of one way to answer it on one source"
@@ -576,14 +584,6 @@
     "words": "the search failed, its response was not recorded, nobody has written how to answer the question on this model, or a field came back only on a source where the way to answer it could not be run"
    }
   },
-  "ladder_order": [
-   "first_search",
-   "later_search",
-   "listing",
-   "never",
-   "no_route"
-  ],
-  "max_candidates": 10,
   "phases": {
    "answer": {
     "label": "Answer phase",
@@ -626,9 +626,9 @@
    "search_rule_held",
    "search_gain_held",
    "every_item_judged",
-   "a_question_moved_up",
+   "a_question_got_better",
    "aimed_items_improve",
-   "no_question_moved_down",
+   "no_question_got_worse",
    "search_undecided"
   ],
   "statuses": {

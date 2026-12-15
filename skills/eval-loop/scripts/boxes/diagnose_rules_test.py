@@ -95,7 +95,7 @@ class Codes(unittest.TestCase):
         # only under another source is not, and the words say what would move it.
         order = sorted(["only under a sibling source", "not returned"], key=dr.search_edit_order)
         self.assertEqual(order, ["not returned", "only under a sibling source"])
-        # Low rank and the package's copies are no longer causes: the ladder reads a field that came back at
+        # Low rank and the package's copies are no longer causes: the search outcome reads a field that came back at
         # any rank as returned, and a copy that gives the golden's value is just another route.
         self.assertEqual(dr.SEARCH_TESTABLE_CAUSES, ("not returned", "only under a sibling source",
                                                      "only on a copy that gives another answer"))

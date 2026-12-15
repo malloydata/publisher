@@ -1043,7 +1043,7 @@ class SearchFamily(Served):
                 self.assertTrue(got, f"{source} -> {view} by {field}")
 
     def test_the_statuses_of_a_check_add_up_to_its_questions(self):
-        """Every rung of the ladder, no route and not judged are each a count of their own, on the check and on
+        """Every search outcome, no route and not judged are each a count of their own, on the check and on
         the check it was compared with, and each check says how its searches were ranked."""
         rows = self.run_view("done", "search_checks", "over_time")
         self.assertTrue(rows)
@@ -1076,12 +1076,12 @@ class SearchFamily(Served):
         own = SERVER.rows("done", "run: search_tries -> { where: instrument = 'answer'; group_by: check_run; "
                                   "aggregate: tries is count(), questions is count(qid) }")
         self.assertTrue(own and all(r["tries"] == r["questions"] for r in own), own)
-        # One question at one check: its rung, the source that held everything and its rank.
+        # One question at one check: its search outcome, the source that held everything and its rank.
         tries = SERVER.rows("done", f"run: search_tries -> of_question + {{ where: check_run = 's-{wf}-base1' "
                                     f"and qid = 'q0' }}")
         # The base's searches returned the measure and never the dimension: the try says which field, and the
         # search that fell short with what it returned.
-        self.assertEqual([(t["try_n"], t["run"], t["ladder"], t["missing"], t["fell_short"], t["fell_short_scope"],
+        self.assertEqual([(t["try_n"], t["run"], t["search_outcome"], t["missing"], t["fell_short"], t["fell_short_scope"],
                            t["fell_short_returned"], t["searches"], t["listings"]) for t in tries],
                          [(n, f"q-{wf}-1{side}", "never", "dimension:s:region", "measure: total q0; dimension: region q0",
                            "the package", "measure:s:total", 1, 0) for n, side in ((1, "a"), (2, "b"))])
@@ -1267,7 +1267,7 @@ class AnswerFamily(Served):
                          (f"It is 7 for {qid}.", 3, "match", "right"))
         # The fake answerer's calls are not in its transcript, so its search could not be judged: said as
         # that, never as a miss, and no need is listed for it.
-        self.assertEqual((one["search_ladder"], one["retrieval_state"]), ("undecided", "not_checkable"))
+        self.assertEqual((one["search_outcome"], one["retrieval_state"]), ("undecided", "not_checkable"))
         self.assertEqual(self.run_view("done", "retrieval_needs", "of_answer", f"answer_key = '{rows[0]['key']}'"), [])
 
 

@@ -894,8 +894,8 @@ function candidateSearchBlock(id) {
       if (r.state === 'before_answers') return put(body, said(r.scorecard_id).map((t) => h('p', { class: 'lead2__say', 'data-search-sentence': 'with', text: t })), beforeAnswersParts(r, items, c))
       const count = (side, k) => r[`${side}${k}`] ?? ''
       const table = plainTable(searchStatusOrder(),
-        [{ label: 'Every question, by the lowest rung of its stored tries', cell: (k) => cap(searchStatusLabel(k)) }, { label: 'Before', cell: (k) => String(count('base_', k)), num: true }, { label: 'With it', cell: (k) => String(count('', k)), num: true }])
-      // A question moved when it went up or down the ladder: by the lowest rung of its tries, then by their mean.
+        [{ label: 'Every question, by the worst search outcome of its stored tries', cell: (k) => cap(searchStatusLabel(k)) }, { label: 'Before', cell: (k) => String(count('base_', k)), num: true }, { label: 'With it', cell: (k) => String(count('', k)), num: true }])
+      // A question changed when its search outcome got better or worse: by the worst of its tries, then by their mean.
       const moved = arr(moves).filter((m) => m.moved === 'gained' || m.moved === 'lost')
       const failed = String(r.failed_rules || '').split(',').filter(Boolean).map((k) => reasonWords(k) || k.replace(/_/g, ' '))
       // Two checks ranked differently are never compared: said, and the numbers shown apart.
@@ -903,8 +903,8 @@ function candidateSearchBlock(id) {
       put(body, said(r.base_scorecard_id).map((t) => h('p', { class: 'lead2__say', 'data-search-sentence': 'before', text: `Before: ${t}` })),
         said(r.scorecard_id).map((t) => h('p', { class: 'lead2__say', 'data-search-sentence': 'with', text: `With it: ${t}` })),
         mixed ? h('p', { class: 'missing', text: `The two checks ranked their searches differently (${rankedWords(r.base_ranked_by)}, then ${rankedWords(r.ranked_by)}), so their numbers are not compared.` }) : null, table,
-        moved.length ? part(moved.length === 1 ? 'The question it moved' : `The ${moved.length} questions it moved`, h('ul', { class: 'story' }, moved.map((m) => h('li', {}, `${MOVED_WORDS[m.moved]}: `, link('question', m.qid, questionText(m.qid)), m.base_status === m.candidate_status ? ` (${searchStatusLabel(m.base_status)} on its worst try before and with it; another of its tries moved).` : ` (${searchStatusLabel(m.base_status)} before, ${searchStatusLabel(m.candidate_status)} with it).`))))
-          : h('p', { class: 'lead2__say', text: 'No question moved up or down the ladder.' }),
+        moved.length ? part(moved.length === 1 ? 'The question whose search outcome changed' : `The ${moved.length} questions whose search outcome changed`, h('ul', { class: 'story' }, moved.map((m) => h('li', {}, `${MOVED_WORDS[m.moved]}: `, link('question', m.qid, questionText(m.qid)), m.base_status === m.candidate_status ? ` (${searchStatusLabel(m.base_status)} on its worst try before and with it; another of its tries changed).` : ` (${searchStatusLabel(m.base_status)} before, ${searchStatusLabel(m.candidate_status)} with it).`))))
+          : h('p', { class: 'lead2__say', text: 'No question got better or worse.' }),
         part('The search rule', r.result === 'kept' ? [h('p', { class: 'lead2__say', text: 'Kept at the search check: every part of the rule held.' }), keptOffAim(c?.target_qids, moves) ? h('p', { class: 'lead2__say', 'data-kept': 'off-aim', text: keptOffAim(c?.target_qids, moves) }) : null, searchBarState(r) ? h('p', { class: 'lead2__say', text: searchBarState(r) }) : null]
           : failed.length > 1 ? [h('p', { class: 'lead2__say', text: `${cap(resultWords(r.result))}. These parts of the rule did not hold:` }), h('ul', { class: 'story' }, failed.map((t) => h('li', { text: `${cap(t)}.` })))]
           : h('p', { class: 'lead2__say', text: `${cap(resultWords(r.result))}${r.result !== 'kept' && reasonWords(r.reason_code) ? `: ${reasonWords(r.reason_code)}` : ''}.` }),
@@ -1415,7 +1415,7 @@ const SEARCH_ITEM_COLUMNS = [{ label: 'Question', cell: (r) => link('question', 
 const qualitySearchPage = detailPage('quality-search', 'Each question at the latest search check: the searches the agent sent, what came back first, and why the ones not found were missed.', () => blocks(
   block({
     kicker: 'Each question at the latest search check', span: 12, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.searchItems, Q.searchChecks, Q.searchRuns, Q.searchSentences],
-    what: `A search check sends the calls the agents made in the last answer runs to search again, for free, and reads how each try got the fields a right answer reads. ${SEARCH_CHECK_COUNTS} A question’s status is the lowest rung any of its stored tries reached. ${SEARCH_NOT_A_LIMIT} “Its answers on this model” is how the question’s tries came out at the answer check of the same model version; it is empty when no answer run measured that version. ${searchBarLine()} ${searchLimitLine()} ${SEARCH_STALE}`,
+    what: `A search check sends the calls the agents made in the last answer runs to search again, for free, and reads how each try got the fields a right answer reads. ${SEARCH_CHECK_COUNTS} A question’s status is the worst search outcome of any of its stored tries. ${SEARCH_NOT_A_LIMIT} “Its answers on this model” is how the question’s tries came out at the answer check of the same model version; it is empty when no answer run measured that version. ${searchBarLine()} ${searchLimitLine()} ${SEARCH_STALE}`,
     headline: ([, rows, , sentences]) => { const now = searchCurrent(rows); return now ? searchSentences(arr(sentences).filter((x) => x.check_run === now.run_id))[0] ?? searchCountLine(now) : null },
     draw: ([items, rows, runs, sentences], body) => {
       const now = searchCurrent(rows)
@@ -1429,8 +1429,8 @@ const qualitySearchPage = detailPage('quality-search', 'Each question at the lat
         put(fell, part(`Tries that needed a listing, or never got a field (${list.length})`, [
           h('p', { class: 'lead2__say', text: 'A listing is the sign of a search failure worth fixing: the agent read a source’s whole field list because no search returned the field. Each row is one stored try, with the search that fell short just before. Open a question to see every field the server ranked for that search, and what cut the one it needed.' }),
           plainTable(list, [{ label: 'Question', cell: (r) => link('question', r.qid, questionText(r.qid)) }, { label: 'Try', cell: (r) => String(r.try_n), num: true },
-            { label: 'How it got its fields', cell: (r) => tone(cap(searchStatusLabel(r.ladder)), searchTone(r.ladder)) },
-            { label: 'The field', cell: (r) => String(r.ladder === 'listing' ? r.by_listing : r.missing || '').split(',').filter(Boolean).map(entityName).join(', ') },
+            { label: 'How it got its fields', cell: (r) => tone(cap(searchStatusLabel(r.search_outcome)), searchTone(r.search_outcome)) },
+            { label: 'The field', cell: (r) => String(r.search_outcome === 'listing' ? r.by_listing : r.missing || '').split(',').filter(Boolean).map(entityName).join(', ') },
             { label: 'The search that fell short', cell: (r) => (r.fell_short ? `${r.fell_short} (over ${r.fell_short_scope || 'the package'})` : 'No search was sent') },
             { label: 'What it returned', cell: (r) => String(r.fell_short_returned || '').split(', ').filter(Boolean).map(entityName).join(', ') || 'Nothing' }], { open: (r) => ['question', r.qid] })]))
       }, () => {})
@@ -2491,16 +2491,16 @@ function measurementPage(s) {
 // One measurement's answers that were not right, each with its verdict and what search did for it.
 const notRightTable = (not) => plainTable(not, [{ label: 'Question', cell: (a) => answerName(a.key) }, { label: 'Verdict', cell: verdictText }, { label: 'Why', cell: (a) => notRightReason(a) },
   { label: 'Split', cell: (a) => SPLIT_LEAD[a.split] || a.split || '' }], { open: (a) => ['answer', a.key], limit: 15, attrs: (a) => ({ 'data-qid': a.qid }) })
-// What search did for one answer, in the ladder's words: how its own calls got it the fields of one way to answer.
-const searchShort = (a) => (a.search_ladder ? cap(searchStatusLabel(a.search_ladder)) : a.retrieval_group === 'not_scored' || !a.retrieval_group ? '' : 'Not judged')
+// What search did for one answer, in the search outcome's words: how its own calls got it the fields of one way to answer.
+const searchShort = (a) => (a.search_outcome ? cap(searchStatusLabel(a.search_outcome)) : a.retrieval_group === 'not_scored' || !a.retrieval_group ? '' : 'Not judged')
 // The search sentence of one measurement, from its answers' own calls: the one sentence, in questions, over the
-// working questions (each answer's search_ladder, search_rank and search_ranked_by). Null when no answer was read.
+// working questions (each answer's search_outcome, search_rank and search_ranked_by). Null when no answer was read.
 function measurementSearch(rows) {
-  const mine = arr(rows).filter((a) => a.search_ladder && (a.split || 'dev') === 'dev')
+  const mine = arr(rows).filter((a) => a.search_outcome && (a.split || 'dev') === 'dev')
   if (!mine.length) return null
-  const n = (k) => mine.filter((a) => a.search_ladder === k).length
+  const n = (k) => mine.filter((a) => a.search_outcome === k).length
   return searchSentence({ questions: n('first_search') + n('later_search') + n('listing') + n('never'), by_first_search: n('first_search'),
-    on_first_source: mine.filter((a) => a.search_ladder === 'first_search' && Number(a.search_rank) === 1).length, by_later_search: n('later_search'),
+    on_first_source: mine.filter((a) => a.search_outcome === 'first_search' && Number(a.search_rank) === 1).length, by_later_search: n('later_search'),
     by_listing_only: n('listing'), never_returned: n('never'), no_route: n('no_route'), not_judged: n('undecided'),
     ranked: [...new Set(mine.map((a) => a.search_ranked_by).filter(Boolean))].join(','),
     picked: [...new Set(mine.map((a) => a.search_picked_by).filter(Boolean))].join(',') })

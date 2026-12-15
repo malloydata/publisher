@@ -122,7 +122,7 @@ The table is in `reference/roles.md`, with what each agent role reads.
 ## The search check, the first instrument
 
 One measure of search is read by the search check and by the answer run alike
-(`score_rules.search_ladder`; `reference/framework.md`, "What search did for one try"). `get_context` returns
+(`score_rules.search_outcome`; `reference/framework.md`, "What search did for one try"). `get_context` returns
 sources, each with the fields that matched, and a query reads one source. So a try has what it needs when
 one source holds every field of one route.
 
@@ -135,7 +135,7 @@ the set's own `searchTargets`, as one try of one call.
 Score reads each try against the item's routes for the Subject's model version (`pin.routes_for`), and says
 how the try got its fields: `first_search`, `later_search`, `listing` or `never`. A question with no field
 to search for has `no_route` (`score_rules.no_route`), and a try that cannot be read is `undecided`. An
-item's status is the lowest rung of its tries, and its score the mean height of them. Each try keeps the
+item's status is the worst search outcome of its tries, its score their mean. Each try keeps the
 source that held everything, its rank, the fields still missing, and how the searches were ranked.
 
 A question has several routes (`golden_routes.py`): the golden agent's, a published source built on a
@@ -148,9 +148,9 @@ reads the same measure off its own agent's calls (`score_search.reading`), and r
 own final query's fields too (`score_answer.own_route`).
 
 The keep rule is `decide.SEARCH_RULE`, written as data, version 4: every item is judged on both sides or
-neither (else undecided); at least one item moved up the ladder, aimed at or not (the
-decision says so when no aimed item did); and no item moved down. An item moved when its status did, or
-its score on the same status. An item with no route on one side and `never` on the other is neither better
+neither (else undecided); at least one item's search outcome got better, aimed at or not (the
+decision says so when no aimed one did); and none got worse. An item changed when its status did,
+or its score on the same status. An item with no route on one side and `never` on the other is neither better
 nor worse: what there is to find changed with the model. Compare refuses two Scorecards whose searches were
 ranked differently (lexical against embeddings).
 

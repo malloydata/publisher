@@ -1,4 +1,4 @@
-"""The one measure of search (boxes/score_rules.py, "the search ladder"), on
+"""The one measure of search (boxes/score_rules.py, "the search outcome"), on
 the worked examples of the study it was built from: five questions of one
 real run, with the calls each try made and what came back, word for word."""
 import unittest
@@ -33,8 +33,8 @@ class TheStudysExamples(unittest.TestCase):
                             "dimension:observations:season", "source:sites:sites", "dimension:sites:season"]),
             call("listing", ["source:sites:sites", "measure:sites:avg_feeders",
                              "measure:sites:described_site_count", "dimension:sites:season"])]
-        got = R.search_ladder(calls, routes(route("sites", ["season", "avg_feeders"], {"avg_feeders": "measure"})))
-        self.assertEqual((got["ladder"], got["source"], got["by_listing"]),
+        got = R.search_outcome(calls, routes(route("sites", ["season", "avg_feeders"], {"avg_feeders": "measure"})))
+        self.assertEqual((got["search_outcome"], got["source"], got["by_listing"]),
                          ("listing", "sites", ["measure:sites:avg_feeders"]))
         self.assertEqual(got["first_missing"], ["measure:sites:avg_feeders"])
         self.assertEqual((got["searches"], got["listings"], got["ranked_by"]), (1, 1, "lexical"))
@@ -48,11 +48,11 @@ class TheStudysExamples(unittest.TestCase):
                                  "source:sites:sites", "dimension:sites:season", "dimension:sites:has_cats"])]
         golden = route("observations", ["season_label", "checklist_count"], {"checklist_count": "measure"})
         answer = route("checklists", ["season", "checklist_count"], {"checklist_count": "measure"}, origin="answer")
-        only = R.search_ladder(calls, routes(golden))
-        self.assertEqual((only["ladder"], only["missing"]),
+        only = R.search_outcome(calls, routes(golden))
+        self.assertEqual((only["search_outcome"], only["missing"]),
                          ("never", ["dimension:observations:season_label", "measure:observations:checklist_count"]))
-        got = R.search_ladder(calls, routes(golden, answer))
-        self.assertEqual((got["ladder"], got["route"], got["source"], got["rank"]),
+        got = R.search_outcome(calls, routes(golden, answer))
+        self.assertEqual((got["search_outcome"], got["route"], got["source"], got["rank"]),
                          ("first_search", 1, "checklists", 1))
 
     def test_cats_share_2022_needed_a_second_search(self):
@@ -68,12 +68,12 @@ class TheStudysExamples(unittest.TestCase):
                                  "measure:observations:checklist_count", "dimension:observations:checklist_id"])
         r = routes(route("observations", ["season", "checklist_count", "sites.has_cats"],
                          {"checklist_count": "measure"}))
-        got = R.search_ladder([first, second], r)
-        self.assertEqual((got["ladder"], got["source"], got["rank"], got["call"]),
+        got = R.search_outcome([first, second], r)
+        self.assertEqual((got["search_outcome"], got["source"], got["rank"], got["call"]),
                          ("later_search", "observations", 1, 1))
         self.assertEqual(got["first_missing"], ["measure:observations:checklist_count"])
-        self.assertEqual(R.search_ladder([first], r)["ladder"], "never")
-        self.assertEqual(R.search_ladder([second], r)["ladder"], "never", "the second response alone is not the card")
+        self.assertEqual(R.search_outcome([first], r)["search_outcome"], "never")
+        self.assertEqual(R.search_outcome([second], r)["search_outcome"], "never", "the second response alone is not the card")
 
     def test_sites_with_cats_2023_never_got_the_count(self):
         """The real search problem: `observations.site_count` did not come back. The two description
@@ -83,9 +83,9 @@ class TheStudysExamples(unittest.TestCase):
                                  "source:observations:observations", "dimension:observations:sites.has_cats",
                                  "dimension:observations:season", "source:checklists:checklists",
                                  "dimension:checklists:season"])]
-        got = R.search_ladder(calls, routes(route("observations", ["season", "sites.has_cats", "site_count"],
+        got = R.search_outcome(calls, routes(route("observations", ["season", "sites.has_cats", "site_count"],
                                                   {"site_count": "measure"})))
-        self.assertEqual((got["ladder"], got["source"], got["missing"], got["rank"]),
+        self.assertEqual((got["search_outcome"], got["source"], got["missing"], got["rank"]),
                          ("never", "observations", ["measure:observations:site_count"], None))
 
     def test_sites_all_time_found_the_count_and_never_searched_for_a_season(self):
@@ -93,106 +93,106 @@ class TheStudysExamples(unittest.TestCase):
         the season. The search asked for the count alone, so the season never came back."""
         calls = [call("ranked", ["source:observations:observations", "measure:observations:site_count",
                                  "source:sites:sites", "measure:sites:described_site_count"])]
-        got = R.search_ladder(calls, routes(route("observations", ["site_count", "season"],
+        got = R.search_outcome(calls, routes(route("observations", ["site_count", "season"],
                                                   {"site_count": "measure"})))
-        self.assertEqual((got["ladder"], got["missing"]), ("never", ["dimension:observations:season"]))
+        self.assertEqual((got["search_outcome"], got["missing"]), ("never", ["dimension:observations:season"]))
         # While its routes line still says the data lacks the period, it has no field to search for.
-        none = R.search_ladder(calls, routes(missing=[{"term": "seasons before 2020-21", "why": "not held"}]))
-        self.assertEqual(none["ladder"], "no_route")
+        none = R.search_outcome(calls, routes(missing=[{"term": "seasons before 2020-21", "why": "not held"}]))
+        self.assertEqual(none["search_outcome"], "no_route")
 
 
 class TheRule(unittest.TestCase):
     R1 = routes(route("orders", ["status", "revenue"], {"revenue": "measure"}))
 
     def test_a_field_on_another_source_is_not_the_field(self):
-        got = R.search_ladder([call("ranked", ["source:orders:orders", "dimension:orders:status",
+        got = R.search_outcome([call("ranked", ["source:orders:orders", "dimension:orders:status",
                                                "source:overview:overview", "measure:overview:revenue"])], self.R1)
-        self.assertEqual((got["ladder"], got["missing"]), ("never", ["measure:orders:revenue"]))
+        self.assertEqual((got["search_outcome"], got["missing"]), ("never", ["measure:orders:revenue"]))
 
     def test_the_rank_is_the_source_s_place_among_the_sources_returned(self):
-        got = R.search_ladder([call("ranked", ["source:overview:overview", "measure:overview:revenue",
+        got = R.search_outcome([call("ranked", ["source:overview:overview", "measure:overview:revenue",
                                                "source:orders:orders", "dimension:orders:status",
                                                "measure:orders:revenue"])], self.R1)
-        self.assertEqual((got["ladder"], got["rank"]), ("first_search", 2))
+        self.assertEqual((got["search_outcome"], got["rank"]), ("first_search", 2))
 
     def test_of_two_routes_the_first_search_completes_the_higher_source_is_taken(self):
         both = routes(route("orders", ["status", "revenue"], {"revenue": "measure"}),
                       route("overview", ["revenue"], {"revenue": "measure"}, origin="copy"))
-        got = R.search_ladder([call("ranked", ["source:overview:overview", "measure:overview:revenue",
+        got = R.search_outcome([call("ranked", ["source:overview:overview", "measure:overview:revenue",
                                                "source:orders:orders", "dimension:orders:status",
                                                "measure:orders:revenue"])], both)
         self.assertEqual((got["route"], got["source"], got["rank"]), (1, "overview", 1))
 
     def test_an_enumeration_is_a_listing(self):
-        got = R.search_ladder([call("ranked", ["source:orders:orders", "dimension:orders:status"]),
+        got = R.search_outcome([call("ranked", ["source:orders:orders", "dimension:orders:status"]),
                                call("enumerated", ["source:orders:orders", "measure:orders:revenue"])], self.R1)
-        self.assertEqual((got["ladder"], got["by_listing"]), ("listing", ["measure:orders:revenue"]))
+        self.assertEqual((got["search_outcome"], got["by_listing"]), ("listing", ["measure:orders:revenue"]))
 
     def test_a_listing_before_the_first_search_does_not_make_it_a_later_search(self):
-        got = R.search_ladder([call("listing", ["source:orders:orders", "source:overview:overview"]),
+        got = R.search_outcome([call("listing", ["source:orders:orders", "source:overview:overview"]),
                                call("ranked", ["source:orders:orders", "dimension:orders:status",
                                                "measure:orders:revenue"])], self.R1)
-        self.assertEqual((got["ladder"], got["call"]), ("first_search", 1))
+        self.assertEqual((got["search_outcome"], got["call"]), ("first_search", 1))
 
     def test_a_route_that_does_not_give_the_golden_s_value_is_not_read(self):
         stale = routes(route("orders", ["status"], state="differs"))
-        got = R.search_ladder([call("ranked", ["source:orders:orders", "dimension:orders:status"])], stale)
-        self.assertEqual(got["ladder"], "undecided")
+        got = R.search_outcome([call("ranked", ["source:orders:orders", "dimension:orders:status"])], stale)
+        self.assertEqual(got["search_outcome"], "undecided")
         self.assertIn("no route gives the golden's value", got["note"])
 
     def test_what_cannot_be_read_is_not_judged(self):
-        self.assertEqual(R.search_ladder([call("ranked", [])], None)["ladder"], "undecided")
-        self.assertEqual(R.search_ladder([], self.R1)["note"], "the try sent no search")
+        self.assertEqual(R.search_outcome([call("ranked", [])], None)["search_outcome"], "undecided")
+        self.assertEqual(R.search_outcome([], self.R1)["note"], "the try sent no search")
         lost = [call("ranked", ["source:orders:orders", "dimension:orders:status"]),
                 {"mode": "ranked", "ids": [], "unmeasured": True}]
-        self.assertEqual(R.search_ladder(lost, self.R1)["ladder"], "undecided")
+        self.assertEqual(R.search_outcome(lost, self.R1)["search_outcome"], "undecided")
         # A first search that held everything is read, whatever a later call lost.
         found = [call("ranked", ["source:orders:orders", "dimension:orders:status", "measure:orders:revenue"]),
                  {"mode": "ranked", "ids": [], "unmeasured": True}]
-        self.assertEqual(R.search_ladder(found, self.R1)["ladder"], "first_search")
+        self.assertEqual(R.search_outcome(found, self.R1)["search_outcome"], "first_search")
 
     def test_fields_that_came_back_only_where_the_route_could_not_be_run_are_not_judged(self):
         r = routes(route("orders", ["status", "revenue"], {"revenue": "measure"}),
                    route("overview", ["status", "revenue"], {"revenue": "measure"}, state="unchecked", origin="copy"))
-        got = R.search_ladder([call("ranked", ["source:overview:overview", "dimension:overview:status",
+        got = R.search_outcome([call("ranked", ["source:overview:overview", "dimension:overview:status",
                                                "measure:overview:revenue"])], r)
-        self.assertEqual(got["ladder"], "undecided")
+        self.assertEqual(got["search_outcome"], "undecided")
         self.assertIn("could not be checked", got["note"])
 
-    def test_a_right_answer_s_route_puts_a_question_the_model_lacks_a_definition_for_on_the_ladder(self):
+    def test_a_right_answer_s_route_gives_a_question_the_model_lacks_a_definition_for_a_search_outcome(self):
         """The owner's ruling: a question is not "no field to search for" when the model's fields answer
         it. The `missing` entry stays as a finding about the model. It makes the question `no_route` only
         while no right answer has given it a route."""
         lacking = [{"term": "state", "lacks": "definition"}]
         first = [call("ranked", ["source:orders:orders", "dimension:orders:status", "measure:orders:revenue"])]
-        self.assertEqual(R.search_ladder(first, routes(missing=lacking))["ladder"], "no_route")
+        self.assertEqual(R.search_outcome(first, routes(missing=lacking))["search_outcome"], "no_route")
         answered = routes(route("orders", ["status", "revenue"], {"revenue": "measure"}, origin="answer"), missing=lacking)
-        got = R.search_ladder(first, answered)
-        self.assertEqual((got["ladder"], got["source"], got["lacks"]), ("first_search", "orders", ""))
-        self.assertEqual(R.search_ladder([call("ranked", ["source:orders:orders"])], answered)["ladder"], "never")
+        got = R.search_outcome(first, answered)
+        self.assertEqual((got["search_outcome"], got["source"], got["lacks"]), ("first_search", "orders", ""))
+        self.assertEqual(R.search_outcome([call("ranked", ["source:orders:orders"])], answered)["search_outcome"], "never")
         # A route nobody answered right by does not: the golden agent's own stays unread on such a line.
         agent = routes(route("orders", ["status", "revenue"], {"revenue": "measure"}), missing=lacking)
-        self.assertEqual(R.search_ladder(first, agent)["ladder"], "no_route")
+        self.assertEqual(R.search_outcome(first, agent)["search_outcome"], "no_route")
         # The data has no such thing: no field answers it, whatever an answer read on the way to saying so.
         no_data = routes(route("orders", ["status"], origin="answer"), missing=[{"term": "family", "lacks": "data"}])
-        got = R.search_ladder(first, no_data)
-        self.assertEqual((got["ladder"], got["lacks"]), ("no_route", "data"))
+        got = R.search_outcome(first, no_data)
+        self.assertEqual((got["search_outcome"], got["lacks"]), ("no_route", "data"))
 
     def test_how_the_searches_were_ranked(self):
         a = [call("ranked", ["source:orders:orders"], "lexical"), call("ranked", [], "semantic")]
-        self.assertEqual(R.search_ladder(a, self.R1)["ranked_by"], "mixed")
-        self.assertEqual(R.search_ladder(a[1:], self.R1)["ranked_by"], "semantic")
+        self.assertEqual(R.search_outcome(a, self.R1)["ranked_by"], "mixed")
+        self.assertEqual(R.search_outcome(a[1:], self.R1)["ranked_by"], "semantic")
         self.assertEqual(R.SEARCH_RANKED_WORDS["semantic"], "embeddings")
 
 
 class TheHeadline(unittest.TestCase):
     def test_the_sentence_of_the_study_s_base(self):
-        rows = ([{"ladder": "first_search", "rank": 1, "ranked_by": "lexical"}] * 37
-                + [{"ladder": "first_search", "rank": 2, "ranked_by": "lexical"}] * 3
-                + [{"ladder": "later_search", "rank": 1, "ranked_by": "lexical"}] * 6
-                + [{"ladder": "listing", "rank": 1, "ranked_by": "lexical"}] * 6
-                + [{"ladder": "never", "rank": None, "ranked_by": "lexical"}] * 4
-                + [{"ladder": "no_route", "rank": None, "ranked_by": "lexical"}] * 7)
+        rows = ([{"search_outcome": "first_search", "rank": 1, "ranked_by": "lexical"}] * 37
+                + [{"search_outcome": "first_search", "rank": 2, "ranked_by": "lexical"}] * 3
+                + [{"search_outcome": "later_search", "rank": 1, "ranked_by": "lexical"}] * 6
+                + [{"search_outcome": "listing", "rank": 1, "ranked_by": "lexical"}] * 6
+                + [{"search_outcome": "never", "rank": None, "ranked_by": "lexical"}] * 4
+                + [{"search_outcome": "no_route", "rank": None, "ranked_by": "lexical"}] * 7)
         self.assertEqual(R.search_sentence(R.search_counts(rows)),
                          "The first search put everything a right answer reads on one source for 40 of 56 "
                          "questions (37 on the first source returned). 6 more needed a second search, 6 a "
@@ -200,12 +200,12 @@ class TheHeadline(unittest.TestCase):
                          "ranked by: lexical.")
 
     def test_a_field_named_only_in_a_description_is_said_in_the_sentence(self):
-        """No call returned the field, and a description that came back names it. It is no rung of its own:
+        """No call returned the field, and a description that came back names it. It is no search outcome of its own:
         the try is still `never`, and the sentence says how many of those read the name."""
-        rows = ([{"ladder": "first_search", "rank": 1, "ranked_by": "lexical"}] * 3
-                + [{"ladder": "never", "ranked_by": "lexical", "named": ["measure:s:checklist_count"]}] * 2
-                + [{"ladder": "never", "ranked_by": "lexical", "named_in_docs": "measure:s:site_count"}]
-                + [{"ladder": "never", "ranked_by": "lexical", "named": []}] * 2)
+        rows = ([{"search_outcome": "first_search", "rank": 1, "ranked_by": "lexical"}] * 3
+                + [{"search_outcome": "never", "ranked_by": "lexical", "named": ["measure:s:checklist_count"]}] * 2
+                + [{"search_outcome": "never", "ranked_by": "lexical", "named_in_docs": "measure:s:site_count"}]
+                + [{"search_outcome": "never", "ranked_by": "lexical", "named": []}] * 2)
         counts = R.search_counts(rows)
         self.assertEqual((counts["never"], counts["named"]), (5, 3))
         self.assertEqual(R.search_sentence(counts),
@@ -224,52 +224,52 @@ class TheHeadline(unittest.TestCase):
         none[0]["picked"] = "none"
         model = [{**none[0], "picked": "model"}]
         r1 = routes(route("orders", ["status", "revenue"], {"revenue": "measure"}))
-        self.assertEqual((R.search_ladder(none, r1)["picked_by"], R.search_ladder(model, r1)["picked_by"]), ("none", "model"))
+        self.assertEqual((R.search_outcome(none, r1)["picked_by"], R.search_outcome(model, r1)["picked_by"]), ("none", "model"))
         # One call of a try picked by the model and one not: said as that, never as either.
-        self.assertEqual(R.search_ladder([*model, *none], r1)["picked_by"], "degraded")
-        self.assertEqual(R.search_ladder([{**none[0], "picked": "degraded"}], r1)["picked_by"], "degraded")
-        rows = [{"ladder": "first_search", "rank": 1, "ranked_by": "semantic", "picked_by": "model"}] * 2
+        self.assertEqual(R.search_outcome([*model, *none], r1)["picked_by"], "degraded")
+        self.assertEqual(R.search_outcome([{**none[0], "picked": "degraded"}], r1)["picked_by"], "degraded")
+        rows = [{"search_outcome": "first_search", "rank": 1, "ranked_by": "semantic", "picked_by": "model"}] * 2
         self.assertTrue(R.search_sentence(R.search_counts(rows)).endswith(
             "Searches were ranked by: embeddings, fields picked by the server's model."))
-        rows = [{"ladder": "first_search", "rank": 1, "ranked_by": "lexical", "picked_by": "none"}] * 2
+        rows = [{"search_outcome": "first_search", "rank": 1, "ranked_by": "lexical", "picked_by": "none"}] * 2
         self.assertTrue(R.search_sentence(R.search_counts(rows)).endswith(
             "Searches were ranked by: lexical, top hits only (no model picked the fields)."))
-        mixed = [{"ladder": "first_search", "rank": 1, "ranked_by": "lexical", "picked_by": "none"},
-                 {"ladder": "never", "ranked_by": "lexical", "picked_by": "model"}]
+        mixed = [{"search_outcome": "first_search", "rank": 1, "ranked_by": "lexical", "picked_by": "none"},
+                 {"search_outcome": "never", "ranked_by": "lexical", "picked_by": "model"}]
         self.assertIn("the server's model picked the fields of some answers and not of others",
                       R.search_sentence(R.search_counts(mixed)))
         # A reading that recorded nothing of it says nothing of it.
-        self.assertTrue(R.search_sentence(R.search_counts([{"ladder": "first_search", "rank": 1, "ranked_by": "lexical"}]))
+        self.assertTrue(R.search_sentence(R.search_counts([{"search_outcome": "first_search", "rank": 1, "ranked_by": "lexical"}]))
                         .endswith("Searches were ranked by: lexical."))
 
     def test_a_check_converted_from_an_older_record_says_so(self):
-        rows = [{"ladder": "first_search", "rank": 1, "ranked_by": "lexical", "converted": True},
-                {"ladder": "never", "ranked_by": "lexical", "converted": True}]
+        rows = [{"search_outcome": "first_search", "rank": 1, "ranked_by": "lexical", "converted": True},
+                {"search_outcome": "never", "ranked_by": "lexical", "converted": True}]
         said = R.search_sentence(R.search_counts(rows))
         self.assertTrue(said.endswith("Searches were ranked by: lexical. Converted from an older record: one merged "
                                       "request a question, so it cannot show a second search or a listing."), said)
         self.assertNotIn("Converted", R.search_sentence(R.search_counts([{**r, "converted": False} for r in rows])))
 
     def test_a_question_that_could_not_be_judged_is_said_and_left_out(self):
-        rows = [{"ladder": "first_search", "rank": 1, "ranked_by": "semantic"}, {"ladder": "undecided"},
-                {"ladder": "no_route"}]
+        rows = [{"search_outcome": "first_search", "rank": 1, "ranked_by": "semantic"}, {"search_outcome": "undecided"},
+                {"search_outcome": "no_route"}]
         self.assertEqual(R.search_sentence(R.search_counts(rows)),
                          "The first search put everything a right answer reads on one source for 1 of 1 "
                          "question (1 on the first source returned). 0 more needed a second search, 0 a "
                          "listing, 0 never got it. 1 question has no field to search for. 1 could not be "
                          "judged. Searches were ranked by: embeddings.")
 
-    def test_a_question_is_at_the_lowest_rung_of_its_tries(self):
-        self.assertEqual(R.question_rung(["first_search", "listing"]), "listing")
-        self.assertEqual(R.question_rung(["first_search", "first_search"]), "first_search")
-        self.assertEqual(R.question_rung(["first_search", "undecided"]), "undecided")
-        self.assertEqual(R.question_rung(["no_route", "no_route"]), "no_route")
-        self.assertEqual(R.rung_score(["first_search", "never"]), 0.5)
-        self.assertIsNone(R.rung_score(["no_route"]))
+    def test_a_question_has_the_worst_search_outcome_of_its_tries(self):
+        self.assertEqual(R.question_search_outcome(["first_search", "listing"]), "listing")
+        self.assertEqual(R.question_search_outcome(["first_search", "first_search"]), "first_search")
+        self.assertEqual(R.question_search_outcome(["first_search", "undecided"]), "undecided")
+        self.assertEqual(R.question_search_outcome(["no_route", "no_route"]), "no_route")
+        self.assertEqual(R.search_outcome_score(["first_search", "never"]), 0.5)
+        self.assertIsNone(R.search_outcome_score(["no_route"]))
 
     def test_every_status_has_its_words(self):
         for k in (*R.SEARCH_STATUSES, R.SEARCH_UNDECIDED):
-            self.assertTrue(R.SEARCH_LADDER_WORDS[k]["label"] and R.SEARCH_LADDER_WORDS[k]["words"], k)
+            self.assertTrue(R.SEARCH_OUTCOME_WORDS[k]["label"] and R.SEARCH_OUTCOME_WORDS[k]["words"], k)
 
 
 class WhichCallDeliveredAField(unittest.TestCase):

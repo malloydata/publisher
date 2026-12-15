@@ -571,13 +571,13 @@ class LatencyEntryPoints(unittest.TestCase):
 
 # --------------------------------------------------------------------------- quality, quick: the search check
 class SearchEntryPoints(unittest.TestCase):
-    """The reviewer's P2-b, through every entry point that has a search check, in the ladder's terms. An
+    """The reviewer's P2-b, through every entry point that has a search check, in the search outcome's terms. An
     edit makes search return the field three questions were aimed at, and stops returning the field six
     other questions got from their first search: each of those drops from `first_search` to `never`. Search
     cannot claim it lost nothing: the rule must not keep it."""
 
     maxDiff = None
-    WANT = ("dropped", "no_question_moved_down")
+    WANT = ("dropped", "no_question_got_worse")
     CANNOT = {"scheduled routine": "it has no search check: each edit gets an answer run"}
 
     def through_r(self, by: str):
@@ -621,16 +621,16 @@ class SearchEntryPoints(unittest.TestCase):
         row_r, h = self.through_r("R")
         ran["R"] = said(row_r)
         lost = json.loads(row_r["lost_json"])
-        self.assertTrue(lost, "the Decision names the questions that moved down")
+        self.assertTrue(lost, "the Decision names the questions that got worse")
         # box.py over the two Scorecards R stored, in a copy of R's record.
         rec = h.tmp / "box"
         shutil.copytree(h.out, rec)
         st = Store(rec, TARGET)
         c = st.comparison(row_r["comparison_id"])
-        rung = {v["qid"]: v["status"] for v in st.scorecard(c.base_scorecard_id).items}
+        before = {v["qid"]: v["status"] for v in st.scorecard(c.base_scorecard_id).items}
         after = {v["qid"]: v["status"] for v in st.scorecard(c.candidate_scorecard_id).items}
-        self.assertEqual({(rung[q], after[q]) for q in lost}, {("first_search", "never")})
-        self.assertIn("first_search", score_rules.SEARCH_LADDER)
+        self.assertEqual({(before[q], after[q]) for q in lost}, {("first_search", "never")})
+        self.assertIn("first_search", score_rules.SEARCH_OUTCOMES)
         comp, _ = box_cli(rec, "compare", "--base", c.base_scorecard_id, "--candidate", c.candidate_scorecard_id)
         diff = h.tmp / "edit.diff"
         diff.write_text("+ a change\n")

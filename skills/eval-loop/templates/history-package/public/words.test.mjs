@@ -1868,9 +1868,9 @@ test('the search check is said from rules.json and the stored rows, and a record
   assert.ok(searchBarLine().includes(`${rules.search.bar.gain_items} more questions`))
   const base = { working_found: 9, working_items: 12, first_search: 9, later_search: 0, listing: 0, never: 2, no_route: 0, undecided: 1 }
   // Every status is counted, so the counts add up to the questions.
-  assert.equal(searchCountLine(base), 'Every question, by the lowest rung any of its stored tries reached: 9 found by the first search, 0 needed a second search, 0 needed a listing, 2 never returned, 0 no field to search for, 1 not judged.')
+  assert.equal(searchCountLine(base), 'Every question, by the worst search outcome of any of its stored tries: 9 found by the first search, 0 needed a second search, 0 needed a listing, 2 never returned, 0 no field to search for, 1 not judged.')
   assert.equal(searchCountLine({ base_first_search: 2, base_later_search: 6, base_listing: 1, base_never: 3, base_no_route: 3, base_undecided: 0 }, 'base_'),
-    'Every question, by the lowest rung any of its stored tries reached: 2 found by the first search, 6 needed a second search, 1 needed a listing, 3 never returned, 3 no field to search for, 0 not judged.')
+    'Every question, by the worst search outcome of any of its stored tries: 2 found by the first search, 6 needed a second search, 1 needed a listing, 3 never returned, 3 no field to search for, 0 not judged.')
   assert.equal(searchCountLine({}), null)
   assert.equal(avoidedLine(3), '3 changes were dropped at the search check, so 3 answer checks were not paid for.')
   assert.equal(avoidedLine(1), '1 change was dropped at the search check, so 1 answer check was not paid for.')
@@ -2515,7 +2515,7 @@ test('the search headline compares the first and latest check made the same way,
 test('each search status reads beside how its answers came out', () => {
   const split = searchSplit([{ status: 'never', questions: 5, answered: 5, right_every: 3, right_some: 0, right_none: 2 }, { status: 'listing', questions: 6, answered: 6, right_every: 5, right_some: 1, right_none: 0 },
     { status: 'first_search', questions: 36, answered: 36, right_every: 34, right_some: 1, right_none: 1 }])
-  // The ladder beside how the answers came out, best rung first.
+  // The search outcomes beside how the answers came out, best first.
   assert.deepEqual(split.rows.map((r) => [r.label, r.questions, r.every, r.some, r.none]), [['found by the first search', 36, 34, 1, 1], ['needed a listing', 6, 5, 1, 0], ['never returned', 5, 3, 0, 2]])
   assert.equal(split.answered, 47)
   assert.equal(searchSplit([{ status: 'never', questions: 3, answered: 0 }]).answered, 0)
@@ -2604,9 +2604,9 @@ test('a search change kept on questions it did not aim at says so', () => {
   // The owner's ruling of 2026-12-15: if it helps, keep it. The rule keeps a change that moved any question up and
   // none down, and the page says when the questions it aimed at are not among them.
   const moves = [{ qid: 'b', moved: 'gained' }, { qid: 'c', moved: 'gained' }, { qid: 'd', moved: 'same' }]
-  assert.equal(keptOffAim('a', moves), 'It was kept on 2 questions it did not aim at. The question it aimed at did not move.')
-  assert.equal(keptOffAim('a,e', moves.slice(0, 1)), 'It was kept on 1 question it did not aim at. The 2 questions it aimed at did not move.')
-  // An aimed question among those that moved up, no aim at all, or nothing moved up: nothing to say.
+  assert.equal(keptOffAim('a', moves), 'It was kept on 2 questions it did not aim at. The question it aimed at stayed the same.')
+  assert.equal(keptOffAim('a,e', moves.slice(0, 1)), 'It was kept on 1 question it did not aim at. The 2 questions it aimed at stayed the same.')
+  // An aimed question among those that got better, no aim at all, or none got better: nothing to say.
   assert.equal(keptOffAim('b', moves), null)
   assert.equal(keptOffAim('', moves), null)
   assert.equal(keptOffAim('a', []), null)

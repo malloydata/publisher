@@ -97,9 +97,9 @@ def goldens(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
 
 
 # What a verdict says of search (`search`): the one measure of search
-# (score_rules, "the search ladder"), read off the calls this try's own agent
+# (score_rules, "the search outcome"), read off the calls this try's own agent
 # made, by the same function the search check reads it with
-# (score_search.reading). `ladder` is how the try got its fields; `source`
+# (score_search.reading). `search_outcome` is how the try got its fields; `source`
 # the source that held every field of one route and `rank` its place among
 # the sources that call returned; `missing` the fields no call returned;
 # `first_missing` what the first search did not return, `by_listing` what
@@ -112,15 +112,15 @@ def goldens(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
 #
 # The older columns are filled from the same reading, for the pages that
 # still read them: `retrieval` is `complete` when some call delivered every
-# field (any rung but never), `short` for never, `nothing_to_find` for a
+# field (any search outcome but never), `short` for never, `nothing_to_find` for a
 # question with no route and `not_checkable` for one not judged; the needs
 # are those of the route the reading names.
-LADDER_AS_RETRIEVAL = {**{k: "complete" for k in score_rules.SEARCH_GOT_FIELDS}, "never": "short",
+SEARCH_OUTCOME_AS_RETRIEVAL = {**{k: "complete" for k in score_rules.SEARCH_GOT_FIELDS}, "never": "short",
                        score_rules.NO_ROUTE: "nothing_to_find", score_rules.SEARCH_UNDECIDED: "not_checkable"}
 NOT_CHECKABLE = {"entities_required": None, "entities_delivered": None, "retrieval": "not_checkable",
                  "retrieval_recall": None, "retrieval_recall_exact": None, "retrieval_needed": None,
                  "retrieval_found": None, "stale_routes": False, "stale_why": "",
-                 "ladder": score_rules.SEARCH_UNDECIDED, "source": "", "rank": None, "route": None, "missing": [],
+                 "search_outcome": score_rules.SEARCH_UNDECIDED, "source": "", "rank": None, "route": None, "missing": [],
                  "first_missing": [], "by_listing": [], "fell_short": None, "ranked_by": "", "picked_by": "", "searches": 0,
                  "listings": 0, "note": "", "first_search": "", "lacks": "", "hazards": {}, "named": [],
                  "own_route": False}
@@ -156,26 +156,26 @@ def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] 
     get_context calls and the question's routes for this model version), and
     each need of the route the reading names as a need row. A try the judges
     called right is also read against the fields its own final query read
-    (`own_route`), and the better rung stands: so a right try reads "never"
+    (`own_route`), and the better search outcome stands: so a right try reads "never"
     only when its own final query read a field no call returned."""
     from boxes import score_search
     events = call_events(case["qid"], att)
     guides = att.get("guide_tokens") or []
     got = score_search.reading(events, routes, guides)
     own = own_route(final, try_out)
-    if own and got["ladder"] != "first_search" and score_rules.no_route(routes) != "data":
+    if own and got["search_outcome"] != "first_search" and score_rules.no_route(routes) != "data":
         with_own = {"qid": case["qid"], "missing": (routes or {}).get("missing") or [],
                     "routes": [*((routes or {}).get("routes") or []), own]}
         mine = score_search.reading(events, with_own, guides)
-        order = (*score_rules.SEARCH_LADDER, score_rules.NO_ROUTE, score_rules.SEARCH_UNDECIDED)
-        if order.index(mine["ladder"]) < order.index(got["ladder"]) or (
-                mine["ladder"] == got["ladder"] == "never" and mine["route"] == len(with_own["routes"]) - 1):
+        order = (*score_rules.SEARCH_OUTCOMES, score_rules.NO_ROUTE, score_rules.SEARCH_UNDECIDED)
+        if order.index(mine["search_outcome"]) < order.index(got["search_outcome"]) or (
+                mine["search_outcome"] == got["search_outcome"] == "never" and mine["route"] == len(with_own["routes"]) - 1):
             got = {**mine, "note": OWN_ROUTE_NOTE, "own_route": True}
     stale = score_rules.stale_routes(routes)
     out = {**NOT_CHECKABLE, **{k: got[k] for k in NOT_CHECKABLE if k in got},
            "stale_routes": bool(stale), "stale_why": "; ".join(stale)}
-    out["retrieval"] = LADDER_AS_RETRIEVAL[got["ladder"]]
-    if got["ladder"] not in score_rules.SEARCH_LADDER:
+    out["retrieval"] = SEARCH_OUTCOME_AS_RETRIEVAL[got["search_outcome"]]
+    if got["search_outcome"] not in score_rules.SEARCH_OUTCOMES:
         return out, []
     rows = score_search.need_rows_of(events, got)
     needs = [r["need"] for r in rows]
@@ -418,7 +418,7 @@ def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Sco
 SEARCH_COLUMNS = ("entities_required", "entities_delivered", "retrieval", "retrieval_recall",
                   "retrieval_recall_exact", "retrieval_needed", "retrieval_found", "stale_routes")
 # The search measure of an answer's own calls, as its verdict's columns: the verdict's `search` key -> the column.
-LADDER_COLUMNS = {"ladder": "search_ladder", "source": "search_source", "rank": "search_rank",
+SEARCH_OUTCOME_COLUMNS = {"search_outcome": "search_outcome", "source": "search_source", "rank": "search_rank",
                   "ranked_by": "search_ranked_by", "picked_by": "search_picked_by", "searches": "searches",
                   "listings": "listings"}
 
@@ -439,7 +439,7 @@ def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
             "scorer": j.get("scorer") or ("llm" if v.get("verdict") else None),
             "judge_votes": j.get("judge_votes"), "judge_agree": j.get("judge_agree"),
             **{c: found.get(c) for c in SEARCH_COLUMNS}, "search_group": found.get("group"),
-            **{col: found.get(k) for k, col in LADDER_COLUMNS.items()},
+            **{col: found.get(k) for k, col in SEARCH_OUTCOME_COLUMNS.items()},
             "search_missing": ",".join(found.get("missing") or found.get("first_missing") or []) or None,
             "try_outcome": v.get("try_outcome"), "wrong_tag": v.get("wrong_tag"),
             "route_check": (v.get("route") or {}).get("check")}

@@ -106,7 +106,7 @@ class Findings(unittest.TestCase):
         tries = [[call(("measure", "spend")), call(("measure", "total spend"))], [call(("measure", "spend"))]]
         _, sc, [f] = checked({"q": tries}, {"spend": [fixtures.SALES], "total spend": [SPEND]},
                              {"q": [route("customers", [SPEND])]})
-        self.assertEqual((sc.items[0]["status"], [t["ladder"] for t in sc.items[0]["tries"]]),
+        self.assertEqual((sc.items[0]["status"], [t["search_outcome"] for t in sc.items[0]["tries"]]),
                          ("never", ["later_search", "never"]))
         self.assertEqual([(i["qid"], i["status"], i["run"]) for i in f.items], [("q", "never", "run-2")])
 

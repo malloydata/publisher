@@ -14,7 +14,7 @@ def card(n_found: int, tag: str, lose: str | None = None) -> values.Scorecard:
     whatever its place."""
     found = lambda i, q: i < n_found and q != lose  # noqa: E731
     return scorecard([(q, "first_search" if found(i, q) else "never", 1.0 if found(i, q) else 0.0)
-                      for i, q in enumerate(QIDS)], measurement_id=f"ms-{tag}", totals={"ladder": 0.5})
+                      for i, q in enumerate(QIDS)], measurement_id=f"ms-{tag}", totals={"search_outcome_score": 0.5})
 
 
 def step(base: values.Scorecard, cand: values.Scorecard, result: str, cid: str):

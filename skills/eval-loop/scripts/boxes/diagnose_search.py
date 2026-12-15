@@ -1,7 +1,7 @@
 """Diagnose, search instrument: a Scorecard and its Measurement in, Findings out. Stdlib only.
 
 No model and no call: everything a Finding says is read from the Scorecard
-(each item's tries, as Score read them off the search ladder), from the
+(each item's tries, as Score read them off the search outcome), from the
 stored Measurement (what each call returned, in order), and from the fields
 Pin stored for the Scorecard's Subject (the served model's fields). It reads
 no golden and edits nothing.
@@ -73,9 +73,9 @@ CAUSES = {
     SEARCH_HAZARD_CAUSE: ("SCOPE", "model"),
 }
 HAZARD_CAUSE = SEARCH_HAZARD_CAUSE
-# The rungs a Finding is raised for: the first search fell short.
-FELL_SHORT = tuple(k for k in score_rules.SEARCH_LADDER if k != "first_search")
-# How a try got a field its first search lacked, by its rung.
+# The search outcomes a Finding is raised for: the first search fell short.
+FELL_SHORT = tuple(k for k in score_rules.SEARCH_OUTCOMES if k != "first_search")
+# How a try got a field its first search lacked, by its search outcome.
 GOT_WORDS = {"later_search": "a later search returned it", "listing": "only a listing returned it",
              "never": "no call returned it"}
 NO_FIELD = "no field: the question asks for something the model lacks"
@@ -204,7 +204,7 @@ def causes(reading: dict[str, Any], events: list[dict[str, Any]]) -> list[tuple[
         else:
             cause, sib = "not returned", []
         out.append((cause, need, {"searches": searches_for(need, first), "siblings": sib,
-                                  "got": GOT_WORDS[reading["ladder"]], "run": reading.get("run") or "",
+                                  "got": GOT_WORDS[reading["search_outcome"]], "run": reading.get("run") or "",
                                   "fell_short": reading.get("fell_short")}))
     return out
 
@@ -226,19 +226,19 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
     for v in sc.items:
         item = by_qid.get(v["qid"]) or {"qid": v["qid"]}
         tried = measure_search.tries(item)
-        # The lowest try first, so the item is named with its worst rung.
+        # The worst try first, so the item is named with its worst search outcome.
         order = sorted(enumerate(v.get("tries") or []),
-                       key=lambda nt: -score_rules.SEARCH_LADDER.index(nt[1]["ladder"])
-                       if nt[1]["ladder"] in score_rules.SEARCH_LADDER else 1)
+                       key=lambda nt: -score_rules.SEARCH_OUTCOMES.index(nt[1]["search_outcome"])
+                       if nt[1]["search_outcome"] in score_rules.SEARCH_OUTCOMES else 1)
         for n, t in order:
-            if t["ladder"] not in FELL_SHORT:
+            if t["search_outcome"] not in FELL_SHORT:
                 continue
             events = (tried[n].get("calls") or []) if n < len(tried) else []
             for cause, need, evidence in causes(t, events):
                 owner = never_asked_owner(item.get("searches_from")) if cause == "never asked" else CAUSES[cause][1]
                 named = groups.setdefault((need, cause, owner), [])
                 if all(i["qid"] != v["qid"] for i in named):
-                    named.append({"qid": v["qid"], "status": t["ladder"], **evidence})
+                    named.append({"qid": v["qid"], "status": t["search_outcome"], **evidence})
     order = list(CAUSES)
     keys = sorted(groups, key=lambda k: (-len(groups[k]), order.index(k[1]), k[0], k[2]))
     return [values.Finding(instrument=INSTRUMENT, scorecard_id=sc.id, measurement_id=m.id,
@@ -257,7 +257,7 @@ def lines(f: values.Finding, hidden: frozenset[str] | set[str] = frozenset()) ->
     for it in f.items:
         if it["qid"] in hidden:
             continue
-        label = (score_rules.SEARCH_LADDER_WORDS.get(it["status"]) or {}).get("label") or it["status"]
+        label = (score_rules.SEARCH_OUTCOME_WORDS.get(it["status"]) or {}).get("label") or it["status"]
         out.append(f"  {it['qid']} ({label}" + (f": {it['got']}" if it.get("got") else "") + ")")
         for s in it["searches"]:
             out.append(f"    {s['target_type']} \"{s['search_text']}\": first hits "

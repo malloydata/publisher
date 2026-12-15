@@ -3103,7 +3103,7 @@ class SearchFirstTest(Base):
         self.assertEqual((card["first_search"], card["never"], card["ranked_by"]), ("9", "1", "lexical"))
         tries = [r for r in self.rows("opt_search_try__") if r["scorecard_id"] == card["scorecard_id"]
                  and r["qid"] in self.MISSING]
-        self.assertEqual({(r["ladder"], r["source"], r["source_rank"]) for r in tries}, {("first_search", "view", "2")})
+        self.assertEqual({(r["search_outcome"], r["source"], r["source_rank"]) for r in tries}, {("first_search", "view", "2")})
         self.assertEqual(len(tries), 6)   # three questions, two stored tries each
         found = {r["qid"]: r["found"] for r in self.rows("opt_verdict__") if r["scorecard_id"] == card["scorecard_id"]}
         self.assertEqual([found[q] for q in self.MISSING], ["true"] * 3)
@@ -3510,8 +3510,8 @@ class SearchFirstTest(Base):
 
     def test_a_search_change_that_helps_questions_it_did_not_aim_at_is_kept_and_says_so(self):
         # The owner's ruling of 2026-12-15, "if it helps, keep it" (search rule version 4). The edit is aimed
-        # at q3, which needs the city. It returns the region and not the city: q0, q1 and q2 move up, q3 does
-        # not, and nothing moves down. Version 3 dropped it. A held-out question that moved is counted in the
+        # at q3, which needs the city. It returns the region and not the city: q0, q1 and q2 get better, q3 does
+        # not, and nothing gets worse. Version 3 dropped it. A held-out question that moved is counted in the
         # reason R prints and never named.
         self.baseline()
         self.R("measure", "--search")
@@ -3522,9 +3522,9 @@ class SearchFirstTest(Base):
             self.R("measure", "--search")
         c1 = self.state()["candidates"]["1"]
         self.assertEqual((c1["last"], c1["search"]["result"], c1["selection"]), ("kept", "kept", "search"))
-        self.assertIn("moved up on questions it did not aim at: q0, q2 and 1 held out; its aimed questions did not "
-                      "move; no question moved down the ladder", self.err)
-        self.assertNotIn("q1", self.err.split("moved up on questions it did not aim at")[1].split("\n")[0])
+        self.assertIn("search outcome got better on questions it did not aim at: q0, q2 and 1 held out; its aimed "
+                      "questions stayed the same; no question's search outcome got worse", self.err)
+        self.assertNotIn("q1", self.err.split("got better on questions it did not aim at")[1].split("\n")[0])
         d = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
         self.assertEqual([(r["rule"], r["rule_version"], r["reason"]) for r in d], [("search_check_keep", "4", "search_rule_held")])
 
@@ -3605,8 +3605,8 @@ class SearchFirstTest(Base):
         # gained is one search did not find before and finds now.
         self.assertIn(f"{wf}_c2: kept at the search check (gained 3 (q0, q1, q2), lost 0)", self.err)
         # The line says what gained and lost count.
-        self.assertIn("Gained and lost count a question that moved up or down the ladder: never, a listing, a "
-                      "later search, the first search.", self.err)
+        self.assertIn("Gained and lost count a question whose search outcome got better or worse. From best to worst: "
+                      "the first search, a later search, a listing, never.", self.err)
         self.assertIn("gained 3 (q0, q1, q2), lost 0\n", self.err.split("working items that have a route")[1])
         # Every decision ends with a reason, a kept search edit too.
         kept = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]

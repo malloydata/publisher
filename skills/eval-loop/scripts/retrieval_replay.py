@@ -21,7 +21,7 @@ CASE FORMAT (a line of the set's cases.jsonl; `reference/retrieval-replay.md`)
 A case's labels are every target's own label (what that one search should
 return), merged, plus what the question's answer needs: the needs of its
 closest route on the served model version, when the set holds routes for it
-(golden_routes.py; score_rules.search_ladder, whose status is on the row as
+(golden_routes.py; score_rules.search_outcome, whose status is on the row as
 `route_search`). A case's own `expectedEntities` is not read: what an answer
 needs is the routes'. `required` ids, `requiredAnyOf` groups and `acceptable`
 ids mean what eval-answer's ledger-schema.md says. A target may also say
@@ -238,7 +238,7 @@ def response_checks(event: dict[str, Any], targets: list[dict[str, Any]]) -> dic
 
 def route_needs(routes: dict[str, Any] | None, event: dict[str, Any]) -> tuple[list[str], dict[str, Any] | None]:
     """(the needs of the question's closest route, Score's reading of them)
-    for one response: the one search measure (score_rules.search_ladder) over
+    for one response: the one search measure (score_rules.search_outcome) over
     this one ranked call. `routes` is the question's routes line for the
     served model version, None when the set holds none (a request with no
     question behind it, or a version the golden agent has not written routes
@@ -248,9 +248,9 @@ def route_needs(routes: dict[str, Any] | None, event: dict[str, Any]) -> tuple[l
     if routes is None:
         return [], None
     from boxes import score_rules
-    got = score_rules.search_ladder([{"mode": score_rules.RANKED_CALL, "retrieval_mode": event.get("retrieval_mode"),
+    got = score_rules.search_outcome([{"mode": score_rules.RANKED_CALL, "retrieval_mode": event.get("retrieval_mode"),
                                       "ids": (event.get("rankedSummary") or {}).get("entityIds") or []}], routes)
-    return list(got["needs"]), {"status": got["ladder"], "missing": got["missing"], "note": got["note"],
+    return list(got["needs"]), {"status": got["search_outcome"], "missing": got["missing"], "note": got["note"],
                                 "source": got["source"], "rank": got["rank"]}
 
 

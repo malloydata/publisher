@@ -1,7 +1,7 @@
 """Score, search instrument: a Measurement and Golden's Routes in, a Scorecard out. Stdlib only.
 
 The only box that reads goldens. It reads the one measure of search
-(score_rules, "the search ladder") off each try the Measurement holds: the
+(score_rules, "the search outcome") off each try the Measurement holds: the
 calls that try's answerer made, sent again as they were, against the
 question's routes for this model version (Golden's Routes value,
 golden_routes.py). The answer run's Score reads the same measure off the
@@ -9,13 +9,13 @@ calls its own agent made (`reading`, which both call), so the two cannot
 disagree about what a search number means. The case's own `expectedEntities`
 are not read.
 
-Per try a verdict keeps how the try got its fields (the rung), the source
+Per try a verdict keeps how the try got its fields (its search outcome), the source
 that held everything and its rank among the sources the call returned, the
 fields still missing, and how the searches were ranked (`tries`).
 
-STATUS of an item, best first (STATUSES), is the LOWEST rung any of its tries
-reached (score_rules.question_rung): a question is at a rung when every
-stored try reached it.
+STATUS of an item, best first (STATUSES), is the WORST search outcome of any of
+its tries (score_rules.question_search_outcome): a question has a search outcome
+when every stored try did at least that well.
 
   first_search   every try's first search put every field of one route on
                  one source.
@@ -31,15 +31,15 @@ stored try reached it.
                  could not be checked. Never a pass, never a miss, and never
                  left out of a total.
 
-An item's `score` is the mean height of its tries' rungs, 1 for the first
-search down to 0 for never (score_rules.rung_score): Compare ranks two items
+An item's `score` is the mean score of its tries' search outcomes, 1 for the
+first search to 0 for never (score_rules.search_outcome_score): Compare ranks two items
 on the same status by it, so a question whose worse try stayed where it was
-and whose better try fell still moved down.
+and whose better try got worse still got worse.
 
 THE SCORER (`scorer`) names the rule and that the needs are the routes'.
 
 Totals: `items` (every item, undecided included), the count and share of
-each status, `ladder` (the mean score of the judged items), and per try the
+each status, `search_outcome_score` (the mean score of the judged items), and per try the
 headline's numbers over the working questions and over every question
 (`tries`, score_rules.search_counts), with how the searches were ranked.
 """
@@ -57,8 +57,8 @@ INSTRUMENT = "search"
 STATUSES = list(score_rules.SEARCH_STATUSES)
 UNDECIDED = score_rules.SEARCH_UNDECIDED
 STATUS_RULE = ("per try, how it got the fields of one route on one source: first_search, later_search, listing or "
-               "never; no_route: the model lacks a definition the question rests on. An item is at the lowest "
-               "rung of its tries")
+               "never; no_route: the model lacks a definition the question rests on. An item has the worst "
+               "search outcome of its tries")
 # How many of the first fields a search returned a verdict keeps beside the search that failed.
 FIRST_HITS = 3
 
@@ -105,13 +105,13 @@ def search_words(e: dict[str, Any]) -> str:
 def reading(events: list[dict[str, Any]], routes: dict[str, Any] | None,
             guides: Iterable[str] = ()) -> dict[str, Any]:
     """ONE try's search reading, for the search check and the answer run
-    alike: score_rules.search_ladder over the try's calls, with the words of
+    alike: score_rules.search_outcome over the try's calls, with the words of
     the first search, and, when a later search or a listing was needed, the
     search that fell short just before it and the first fields it returned.
     `guides` are the field names of the guides an answerer fetched
     (measure_answer.guide_tokens): a field no call returned may be named there."""
     calls = calls_of(events)
-    got = score_rules.search_ladder(calls, routes)
+    got = score_rules.search_outcome(calls, routes)
     ranked = [(k, c) for k, c in enumerate(calls) if c["mode"] == score_rules.RANKED_CALL]
     docs = {d for c in calls for d in c["docs"]} | set(guides)
     out = {**got, "first_search": ranked[0][1]["searched"] if ranked else "", "fell_short": None,
@@ -121,7 +121,7 @@ def reading(events: list[dict[str, Any]], routes: dict[str, Any] | None,
            # it. A joined field is named by its whole path or by its last part.
            "named": [n for n in got.get("missing") or []
                      if {score_rules.split_id(n)[2], score_rules.split_id(n)[2].split(".")[-1]} & docs]}
-    if got["ladder"] in ("later_search", "listing", "never") and ranked:
+    if got["search_outcome"] in ("later_search", "listing", "never") and ranked:
         # The last ranked call before the call that completed the route (for `never`, the last one made).
         before = [c for k, c in ranked if got["call"] is None or k < got["call"]] or [ranked[0][1]]
         last = before[-1]
@@ -187,12 +187,12 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
         return undecided(qid, "no golden for this item")
     tries = [{"run": t.get("run") or "", **reading(t.get("calls") or [], routes), "events": t.get("calls") or []}
              for t in measure_search.tries(item)]
-    status = score_rules.question_rung([t["ladder"] for t in tries])
-    # The try that decides the status: the first on the lowest rung (for an item not judged, the first not judged).
-    worst = next((t for t in tries if t["ladder"] == status), tries[0] if tries else None)
+    status = score_rules.question_search_outcome([t["search_outcome"] for t in tries])
+    # The try that decides the status: the first with the worst search outcome (for an item not judged, the first not judged).
+    worst = next((t for t in tries if t["search_outcome"] == status), tries[0] if tries else None)
     if worst is None:
         return undecided(qid, "the question has no search targets")
-    words = score_rules.SEARCH_LADDER_WORDS[status]
+    words = score_rules.SEARCH_OUTCOME_WORDS[status]
     if status == UNDECIDED:
         why = worst["note"] or words["words"]
     elif status == score_rules.NO_ROUTE:
@@ -207,9 +207,9 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
     rows = need_rows_of(worst["events"], worst)
     said_by = {t["ranked_by"] for t in tries} - {""}
     picks = {t.get("picked_by") or "" for t in tries} - {""}
-    return {"qid": qid, "status": status, "score": score_rules.rung_score([t["ladder"] for t in tries]),
+    return {"qid": qid, "status": status, "score": score_rules.search_outcome_score([t["search_outcome"] for t in tries]),
             "why": why, "error": None,
-            # Each try's reading (score_rules.search_ladder), without the events it was read from.
+            # Each try's reading (score_rules.search_outcome), without the events it was read from.
             "tries": [{k: v for k, v in t.items() if k != "events"} for t in tries],
             "needs": len(worst["needs"]), "missed": len(worst["missing"]), "missed_needs": list(worst["missing"]),
             "need_rows": rows, "route": worst["route"], "source": worst["source"], "rank": worst["rank"],
@@ -223,7 +223,7 @@ def try_counts(verdicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     over the working questions (`working`) and over every question (`every`), with the run it came from.
     An item with no try to read counts as not judged in the first."""
     from boxes import search_loop
-    none = [{"ladder": UNDECIDED}]
+    none = [{"search_outcome": UNDECIDED}]
     out = []
     for n in range(max((len(v.get("tries") or none) for v in verdicts), default=0)):
         have = [(v, (v.get("tries") or none)[n]) for v in verdicts if len(v.get("tries") or none) > n]
@@ -241,8 +241,8 @@ def totals(verdicts: list[dict[str, Any]]) -> dict[str, Any]:
     said = {v.get("ranked_by") or "" for v in verdicts} - {""}
     picks = {v.get("picked_by") or "" for v in verdicts} - {""}
     return {"items": n, **count, **{f"{s}_share": (count[s] / n if n else None) for s in count},
-            # The mean height of the judged items' rungs: what the keep rule reads when a change names no question.
-            "ladder": sum(judged) / len(judged) if judged else None, "judged": len(judged),
+            # The mean score of the judged items' search outcomes: what the keep rule reads when a change names no question.
+            "search_outcome_score": sum(judged) / len(judged) if judged else None, "judged": len(judged),
             "tries": try_counts(verdicts),
             "ranked_by": "" if not said else said.pop() if len(said) == 1 else "mixed",
             "picked_by": "" if not picks else picks.pop() if len(picks) == 1 else "degraded"}
@@ -318,9 +318,9 @@ def try_readings(sc: values.Scorecard) -> list[dict[str, Any]]:
     out = []
     for v in sc.items:
         mine = v.get("tries") if sc.instrument == INSTRUMENT else \
-            ([v["search"]] if (v.get("search") or {}).get("ladder") else [])
+            ([v["search"]] if (v.get("search") or {}).get("search_outcome") else [])
         # An item with no try to read (its request failed, or it had nothing to send) is one try, not judged.
-        mine = mine or [{"ladder": UNDECIDED, "note": v.get("why") or v.get("reason") or ""}]
+        mine = mine or [{"search_outcome": UNDECIDED, "note": v.get("why") or v.get("reason") or ""}]
         out += [{**t, "qid": v["qid"], "split": v.get("split"), "try_n": n} for n, t in enumerate(mine, 1)]
     return out
 
@@ -344,13 +344,13 @@ def report_lines(sc: values.Scorecard, hidden: set[str] | frozenset[str] = froze
         lead = f"try {n}" + (f" ({runs[0]})" if len(runs) == 1 else "") + ": " if len(tries) > 1 else ""
         out.append(lead + score_rules.search_sentence(score_rules.search_counts(mine)))
 
-    def named(rung: str, say) -> None:
-        hit = [r for r in rows if r["ladder"] == rung]
+    def named(outcome: str, say) -> None:
+        hit = [r for r in rows if r["search_outcome"] == outcome]
         qids = sorted({r["qid"] for r in hit})
         if not qids:
             return
         shown = [q for q in qids if q not in hidden]
-        label = score_rules.SEARCH_LADDER_WORDS[rung]["label"]
+        label = score_rules.SEARCH_OUTCOME_WORDS[outcome]["label"]
         out.append(f"{label} ({len(qids)} question{'s' if len(qids) != 1 else ''}"
                    + (f", {len(qids) - len(shown)} held out and not named" if len(shown) < len(qids) else "") + "):")
         for q in shown:
@@ -373,13 +373,13 @@ def report_lines(sc: values.Scorecard, hidden: set[str] | frozenset[str] = froze
                              + f"; {short(r)}")
     named("later_search", lambda r: f"the first search lacked {', '.join(r.get('first_missing') or [])} on "
                                     f"{r.get('source')}")
-    gone = [r for r in rows if r["ladder"] == score_rules.NO_ROUTE]
+    gone = [r for r in rows if r["search_outcome"] == score_rules.NO_ROUTE]
     for kind, said in (("definition", "a gap in the model, which a change that defines the term fixes"),
                        ("data", "the data has no such thing, and no change to the model fixes it")):
         qids = sorted({r["qid"] for r in gone if (r.get("lacks") or "definition") == kind})
         if qids:
             shown = [q for q in qids if q not in hidden]
-            out.append(f"{score_rules.SEARCH_LADDER_WORDS[score_rules.NO_ROUTE]['label']}, {said} ({len(qids)}): "
+            out.append(f"{score_rules.SEARCH_OUTCOME_WORDS[score_rules.NO_ROUTE]['label']}, {said} ({len(qids)}): "
                        + (", ".join(shown) or "none named")
                        + (f"; and {len(qids) - len(shown)} held out" if len(shown) < len(qids) else ""))
     return out
@@ -394,7 +394,7 @@ def line(sc: values.Scorecard) -> str:
 def try_row(t: dict[str, Any]) -> dict[str, Any]:
     """One try's reading (`reading`) as the columns of a `search_try` row."""
     short = t.get("fell_short") or {}
-    return {"run": t.get("run") or "", "ladder": t["ladder"],
+    return {"run": t.get("run") or "", "search_outcome": t["search_outcome"],
             # A try read by its own final query's fields names no stored route (score_answer.own_route).
             "route_seq": None if t.get("route") is None or t.get("own_route") else t["route"] + 1,
             "source": t.get("source") or "",
@@ -426,7 +426,7 @@ def need_rows(sc: values.Scorecard) -> dict[str, list[dict[str, Any]]]:
 def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
     """A search verdict's columns beside its status (record.SCHEMA["verdict"]): the reading of the try
     that decides it."""
-    return {"split": v.get("split"), "search_ladder": v.get("status"), "search_source": v.get("source") or None,
+    return {"split": v.get("split"), "search_outcome": v.get("status"), "search_source": v.get("source") or None,
             "search_rank": v.get("rank"), "search_ranked_by": v.get("ranked_by") or None,
             "search_picked_by": v.get("picked_by") or None,
             "search_missing": ",".join(v.get("missed_needs") or []) or None}
@@ -444,7 +444,7 @@ def _spec():
         workload_now=workload_now, scorer=lambda a, st, m, w: scorer(),
         context=lambda a: {"set": str(a.set) if a.set else None},
         context_of=lambda sc, w: {"set": w.set_dir, "routes_id": sc.routes_id}, score=score_cli, line=line,
-        headline=("the ladder", "ladder"), keep_rule=keep_rule,
+        headline=("the search outcome score", "search_outcome_score"), keep_rule=keep_rule,
         rest_totals=lambda vs, t: totals(vs), extra_rows=need_rows, columns=verdict_columns,
         diagnose="boxes.diagnose_search",
         # A question moved when its status did, or its score on the same status (compare.score_move). Two
@@ -452,7 +452,7 @@ def _spec():
         # what there is to find changed with the model.
         found=score_rules.SEARCH_GOT_FIELDS,
         readings={"found": by_status(score_rules.SEARCH_FOUND,
-                                     tuple(s for s in score_rules.SEARCH_LADDER if s not in score_rules.SEARCH_FOUND))})
+                                     tuple(s for s in score_rules.SEARCH_OUTCOMES if s not in score_rules.SEARCH_FOUND))})
 
 
 SPEC = _spec()

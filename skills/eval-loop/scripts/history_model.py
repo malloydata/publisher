@@ -245,8 +245,8 @@ ENTITY_NEEDS = """select n.target, n.qid, n.entity, coalesce(f.kind, n.kind) as 
 #
 # Each search Scorecard with its found share: an item is found when the first
 # search of every stored try put every field of one route on one source
-# (boxes/score_rules.SEARCH_FOUND). The share is over the items on a rung of the
-# search ladder: one with no route, or not judged, is in neither number. Over
+# (boxes/score_rules.SEARCH_FOUND). The share is over the items with one of the
+# four ranked search outcomes: one with no route, or not judged, is in neither number. Over
 # every item and over the working items, the ones not held out.
 SEARCH_SCORECARDS = """select s.*, s.first_search as found,
       s.first_search * 1.0 / nullif(s.first_search + s.later_search + s.listing + s.never, 0) as found_share,
@@ -269,8 +269,8 @@ SEARCH_SCORECARDS = """select s.*, s.first_search as found,
 SEARCH_COMPARISONS = """select c.comparison_id, c.target, c."at" as compared_at, c.base_scorecard_id,
       c.candidate_scorecard_id, c.base_subject_id, c.candidate_subject_id, c.search_mode,
       c.gained as items_gained, c.lost as items_lost, c.same as items_same, c.undecided as items_undecided,
-      try_cast(json_extract(c.base_totals_json, '$.ladder') as double) as base_ladder,
-      try_cast(json_extract(c.candidate_totals_json, '$.ladder') as double) as candidate_ladder,
+      try_cast(json_extract(c.base_totals_json, '$.search_outcome_score') as double) as base_search_outcome_score,
+      try_cast(json_extract(c.candidate_totals_json, '$.search_outcome_score') as double) as candidate_search_outcome_score,
       bs.working_found_share as base_found_share, cs.working_found_share as candidate_found_share,
       d.decision_id, d.candidate_id, d."at" as decided_at,
       d.result, d.reason as reason_code, d.explanation as reason, d.failed_rules, d.regressions as items_lost_list, d.aims_json,
@@ -414,12 +414,12 @@ source: needs is {db}.sql(\"\"\"{entity_needs}\"\"\") extend {{
 // before any paid answer run. None of it is in a quality number above.
 //
 // Each search Scorecard over time: the share of items the first search finds on every
-// stored try, over every item and over the working ones, and the items on each rung.
+// stored try, over every item and over the working ones, and the items by search outcome.
 source: search_scorecards is {db}.sql(\"\"\"{search_scorecards}\"\"\") extend {{
   primary_key: scorecard_id
   view: over_time is {{
     select: `at`, scorecard_id, subject_id, content_hash, items, first_search, later_search, listing, never,
-      no_route, undecided, found, found_share, working_items, working_found, working_found_share, ladder, ranked_by
+      no_route, undecided, found, found_share, working_items, working_found, working_found_share, search_outcome_score, ranked_by
     order_by: `at`
     limit: 1000
   }}
@@ -431,8 +431,8 @@ source: search_comparisons is {db}.sql(\"\"\"{search_comparisons}\"\"\") extend 
   primary_key: comparison_id
   view: every is {{
     select: compared_at, comparison_id, candidate_id, candidate_title, result, reason, items_gained, items_lost,
-      items_same, items_undecided, base_found_share, candidate_found_share, base_ladder,
-      candidate_ladder, base_scorecard_id, candidate_scorecard_id, decision_id
+      items_same, items_undecided, base_found_share, candidate_found_share, base_search_outcome_score,
+      candidate_search_outcome_score, base_scorecard_id, candidate_scorecard_id, decision_id
     order_by: compared_at
     limit: 1000
   }}

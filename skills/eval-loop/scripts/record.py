@@ -1182,11 +1182,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("items_version", "varchar", V), ("goldens_version", "varchar", V),
         # The Routes value Score read the needs and routes from (boxes/values.Routes).
         ("routes_id", "varchar", V),
-        # A search Scorecard's items on each rung of the one search measure (score_rules, "the search
-        # ladder"; an item is on the lowest rung of its tries), the items with no route, the mean height of
-        # the judged items' rungs, and how the searches were ranked (lexical, semantic or mixed).
+        # A search Scorecard's items by search outcome (score_rules, "the search outcome"; an item has the
+        # worst search outcome of its tries), the items with no route, the mean score of
+        # the judged items' search outcomes, and how the searches were ranked (lexical, semantic or mixed).
         ("first_search", "integer", V), ("later_search", "integer", V), ("listing", "integer", V),
-        ("never", "integer", V), ("no_route", "integer", V), ("ladder", "double", V),
+        ("never", "integer", V), ("no_route", "integer", V), ("search_outcome_score", "double", V),
         ("ranked_by", "varchar", V),
         # Who picked the fields of the answers (measure_rules.PICKED): the server's model, nobody (top hits
         # only), or the model for some answers and not others. Read from the answers.
@@ -1297,12 +1297,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("wrong_tag", "varchar", (*WRONG_TAGS, "")), ("route_check", "varchar", (*ROUTE_CHECKS, "")),
         ("stale_routes", "boolean", V),
         # The one search measure, on a search verdict and on an answer verdict alike (score_rules, "the
-        # search ladder"): how the try got its fields (a search verdict's is the lowest rung of its tries),
+        # search outcome"): how the try got its fields (a search verdict's is the worst search outcome of its tries),
         # the source that held every field of one route and its rank among the sources that call returned,
         # the fields no call returned (for a try that got them late, what the first search lacked), how the
         # searches were ranked, and how many searches and listings the try made. Each try of a search
         # verdict is a `search_try` row.
-        ("search_ladder", "varchar", (*score_rules.SEARCH_STATUSES, score_rules.SEARCH_UNDECIDED, "")),
+        ("search_outcome", "varchar", (*score_rules.SEARCH_STATUSES, score_rules.SEARCH_UNDECIDED, "")),
         ("search_source", "varchar", V), ("search_rank", "integer", V), ("search_missing", "varchar", V),
         ("search_ranked_by", "varchar", V), ("searches", "integer", V), ("listings", "integer", V),
         ("search_picked_by", "varchar", ("model", "none", "degraded", ""))]),
@@ -1390,7 +1390,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("try_n", "integer", V), ("run", "varchar", V), ("split", "varchar", V),
         # Whether the question is a working one (not held out): the headline is said over these.
         ("working", "boolean", V),
-        ("ladder", "varchar", (*score_rules.SEARCH_STATUSES, score_rules.SEARCH_UNDECIDED)),
+        ("search_outcome", "varchar", (*score_rules.SEARCH_STATUSES, score_rules.SEARCH_UNDECIDED)),
         ("route_seq", "integer", V), ("source", "varchar", V), ("source_rank", "integer", V),
         ("missing", "varchar", V), ("first_missing", "varchar", V), ("by_listing", "varchar", V),
         ("ranked_by", "varchar", V), ("searches", "integer", V), ("listings", "integer", V),
@@ -2399,7 +2399,7 @@ def cmd_show(a) -> int:
             out += [f"  {x}" for x in rep["questions"]]
         if rep.get("answer_search"):
             out.append(f"search on check {sd['check']}, read from each try's own calls (one measure, the search "
-                       f"check's too: score_rules, \"the search ladder\"):")
+                       f"check's too: score_rules, \"the search outcome\"):")
             out += [f"  {x}" for x in rep["answer_search"]]
         if rep.get("failing_searches"):
             out.append(f"the searches each answer that was not right sent, on check {sd['check']} (describe a field "
@@ -3081,8 +3081,8 @@ def answer_search_lines(a, st: State, labels: list[str], detail: bool = True) ->
             keep, on = [], False
             for x in lines[1:]:
                 if not x.startswith("  "):
-                    on = x.startswith((score_rules.SEARCH_LADDER_WORDS["listing"]["label"],
-                                       score_rules.SEARCH_LADDER_WORDS["never"]["label"]))
+                    on = x.startswith((score_rules.SEARCH_OUTCOME_WORDS["listing"]["label"],
+                                       score_rules.SEARCH_OUTCOME_WORDS["never"]["label"]))
                 if on:
                     keep.append(f"  {x}")
             out += keep
@@ -3107,8 +3107,8 @@ def stored_answers(rows_dir: pathlib.Path, run_id: str) -> list[dict]:
              "needed": (v.get("search") or {}).get("retrieval_needed"),
              "found": (v.get("search") or {}).get("retrieval_found"),
              "search": (v.get("search") or {}).get("retrieval"),
-             # How this try got its fields from search (score_rules.SEARCH_LADDER), read off its own calls.
-             "ladder": (v.get("search") or {}).get("ladder"),
+             # How this try got its fields from search (score_rules.SEARCH_OUTCOMES), read off its own calls.
+             "search_outcome": (v.get("search") or {}).get("search_outcome"),
              "passed": {"pass": True, "fail": False}.get(v.get("outcome")) if v.get("counts", True) else None,
              "doubted": score_rules.golden_doubted({**(v.get("judge") or {}), "judge_doubt": v.get("judge_doubt")}),
              "no_golden": bool(v.get("no_golden")), "judge_reason": v.get("reason"), "model_gap": "; ".join((v.get("judge") or {}).get("model_gap") or []),
@@ -5059,7 +5059,7 @@ def run_answers(a, label: str, rows_dir: str | None = None) -> list[dict]:
 
 def record_search_line(a, label: str) -> str:
     """One line on what search did for an answer run, as the record reads it: the one sentence of the
-    search measure (score_rules, "the search ladder"), in questions, read from the calls the run's own
+    search measure (score_rules, "the search outcome"), in questions, read from the calls the run's own
     answerer made and each golden's routes on the model version measured. R show, the search check and
     the history app say the same sentence. The run folder's own "search" line, printed by the run as it
     ends, counts the needs each case carries in the set: another count, of things, which this replaces."""
@@ -6945,14 +6945,14 @@ def search_of_answer_candidate(a, st: State, oc: tuple) -> int:
 
 
 # What the two words of a search decision count: the line says it.
-MOVES_WORDS = ("Gained and lost count a question that moved up or down the ladder: never, a listing, a later "
-               "search, the first search. A question stands on the lowest rung of its stored tries, and between "
-               "two tries on the same lowest rung the mean of its tries decides.")
+MOVES_WORDS = ("Gained and lost count a question whose search outcome got better or worse. From best to worst: "
+               "the first search, a later search, a listing, never. A question has the worst search outcome of its "
+               "stored tries, and between two with the same worst one the mean of its tries decides.")
 
 
 def search_moves_words(a, c) -> str:
-    """'gained 1 (q), lost 0' for one search comparison: a question gained is one that moved up the search
-    ladder with the edit, a question lost one that moved down (compare.moved: its status first, then the
+    """'gained 1 (q), lost 0' for one search comparison: a question gained is one whose search
+    outcome got better with the edit, a question lost one whose got worse (compare.moved: its status first, then the
     mean of its tries), so the words agree with the rule's. A question with no route on one side and never
     returned on the other is neither. A held-out question is counted, never named."""
     from boxes import compare as compare_box
@@ -7229,7 +7229,7 @@ def reach_tries(a, store, m, sc, aimed: list[str]) -> dict[str, list[dict]]:
     """Each stored try of the aimed questions, as the search check just read it on the served edit (its
     Measurement `m` and Scorecard `sc`: the check sends every stored try's own calls, so nothing is sent
     again here): qid -> one entry per try, {"run", "status", "missing", "named", "unchanged", "searched"}.
-    `status` is how the try got its fields (score_rules.SEARCH_LADDER) and `missing` the fields of its
+    `status` is how the try got its fields (score_rules.SEARCH_OUTCOMES) and `missing` the fields of its
     closest route no call returned. `named` are the missing needs a description that came back names (the
     events' docTokens, as Diagnose reads them): the answerer sees that name and can ask for the field.
     `unchanged` are the missing needs the edit did not change the reach of (then_out_of_reach): the rule
@@ -7251,7 +7251,7 @@ def reach_tries(a, store, m, sc, aimed: list[str]) -> dict[str, list[dict]]:
             if lab not in before:
                 before[lab] = then_out_of_reach(a, store, lab)
             out.setdefault(v["qid"], []).append({
-                "run": lab, "status": t["ladder"], "missing": missing,
+                "run": lab, "status": t["search_outcome"], "missing": missing,
                 # A joined field's path is named by its last part (customers.customer_id).
                 "named": [x for x in missing if sr_.split_id(x)[2].split(".")[-1] in docs],
                 "unchanged": [x for x in missing if before[lab](v["qid"], x)],
@@ -7406,7 +7406,7 @@ def routes_from_right_answers(a, st: State, store, run: pathlib.Path, meta: dict
     fields that are not a route of its question yet gets that pair kept as a route, when a script finds
     the golden's value in the query's rows on the model the run measured (golden_routes.add_answer_routes).
     Free: one query per new pair, no agent. So the search measure reads every way a right answer was
-    reached, not only the one the golden agent wrote (score_rules, "the search ladder"). Which answers
+    reached, not only the one the golden agent wrote (score_rules, "the search outcome"). Which answers
     are right is Score's: the run is scored once here, storing nothing, to read it. Best effort: when the
     model server no longer serves the version the run measured, or cannot be read, nothing is added and
     the line says so. A held-out question is counted, never named."""
@@ -8960,14 +8960,14 @@ def question_lines(a, st: State, labels: list[str]) -> list[str]:
         reading = compare_rules.series_reading(compare_rules.series_try(r.get("try_outcome"), r.get("outcome"))
                                                for r in rows)
         if reading == "steady_right" and all(r.get("try_outcome") == "right" and r.get("route_check") == "expected"
-                                             and r.get("ladder") == "first_search" for r in rows):
+                                             and r.get("search_outcome") == "first_search" for r in rows):
             plain.append(q)
             continue
 
         def one(r: dict) -> str:
             tag = score_rules.WRONG_TAGS.get(r.get("wrong_tag") or "")
-            found = (score_rules.SEARCH_LADDER_WORDS.get(r.get("ladder") or "", {}).get("label")
-                     or score_rules.SEARCH_LADDER_WORDS[score_rules.SEARCH_UNDECIDED]["label"])
+            found = (score_rules.SEARCH_OUTCOME_WORDS.get(r.get("search_outcome") or "", {}).get("label")
+                     or score_rules.SEARCH_OUTCOME_WORDS[score_rules.SEARCH_UNDECIDED]["label"])
             none = UNSURE_TRY_WORDS if r.get("outcome") == compare_rules.UNSURE_TRY else "no verdict"
             return (words.get(r.get("try_outcome") or "", none) + (f": {tag.lower()}" if tag else "")
                     + f" ({route_words(r)}, search: {found})")
@@ -9017,7 +9017,7 @@ def failing_searches(a, st: State, labels: list[str]) -> list[str]:
     return out
 
 
-# A try's search and the search check read ONE measure (score_rules, "the search ladder"): the try's from the
+# A try's search and the search check read ONE measure (score_rules, "the search outcome"): the try's from the
 # calls its own answerer made, the check's from those calls sent again on the served model.
 TRY_SEARCH_WORDS = ("A try's search is how that answerer's own calls got it the fields of one way to answer: "
                     "by the first search, a later search, a listing, or never. The search check, further down, "

@@ -42,9 +42,9 @@ def answer(rows, source="order_items", grouped=(), filtered=(), measures=()):
 
 
 def searched(item, ids):
-    """The search measure over one ranked call that returned `ids` (score_rules.search_ladder)."""
+    """The search measure over one ranked call that returned `ids` (score_rules.search_outcome)."""
     from boxes import score_rules
-    return score_rules.search_ladder([{"mode": "ranked", "ids": list(ids)}], item)
+    return score_rules.search_outcome([{"mode": "ranked", "ids": list(ids)}], item)
 
 
 class Base(unittest.TestCase):
@@ -144,7 +144,7 @@ class Check(Base):
         self.assertEqual(score_rules.route_check(final, item),
                          ("no_route", None, "no route to check: the model lacks customer"))
         got = searched(item, ["dimension:order_items:status"])
-        self.assertEqual((got["ladder"], got["needs"]), ("no_route", []))
+        self.assertEqual((got["search_outcome"], got["needs"]), ("no_route", []))
 
     def test_a_derivation_that_gives_another_value_is_reported_and_no_golden_is_marked(self):
         self.answers[self.HAND_BUILT] = answer([{"n": 974}], measures=["customers.customer_id"])
@@ -235,9 +235,9 @@ class NotAnsweredInFull(Base):
         self.assertEqual(route["needs"], ["dimension:order_items:status", "measure:order_items:order_count"])
         # Search is judged on the route's fields like any other question: found, or missed.
         item = {"routes": line["routes"], "missing": []}
-        self.assertEqual(searched(item, route["needs"])["ladder"], "first_search")
+        self.assertEqual(searched(item, route["needs"])["search_outcome"], "first_search")
         got = searched(item, ["dimension:order_items:status"])
-        self.assertEqual((got["ladder"], got["missing"]), ("never", ["measure:order_items:order_count"]))
+        self.assertEqual((got["search_outcome"], got["missing"]), ("never", ["measure:order_items:order_count"]))
 
     def test_data_holds_needs_a_route_and_a_golden_with_no_value(self):
         res = gr.check(self.set, self.since(dataHolds="the years 2020 to 2024"), self.server)
@@ -266,7 +266,7 @@ class NotAnsweredInFull(Base):
         self.assertEqual((line["state"], line["missing"][0]["lacks"]), ("nothing_to_find", "data"))
         data = searched({"routes": [], "missing": line["missing"]}, [])
         lacked = searched({"routes": [], "missing": [{"term": "customer", "why": "w"}]}, [])
-        self.assertEqual((data["ladder"], lacked["ladder"], data["lacks"], lacked["lacks"]),
+        self.assertEqual((data["search_outcome"], lacked["search_outcome"], data["lacks"], lacked["lacks"]),
                          ("no_route", "no_route", "data", "definition"))
         self.assertEqual(data["note"], "the data has no such thing: sales regions")
         self.assertEqual(lacked["note"], "the model lacks a definition the question rests on: customer")
@@ -961,7 +961,7 @@ class RoutesFromRightAnswers(Base):
         got = searched(gr.routes_for(self.set, "hash-1")["rev"], ["source:order_items:order_items",
                                                                    "dimension:order_items:status",
                                                                    "measure:order_items:order_count"])
-        self.assertEqual((got["ladder"], got["route"]), ("first_search", 1))
+        self.assertEqual((got["search_outcome"], got["route"]), ("first_search", 1))
         # Asked again it is a route already. It carries to the next model version while its query runs.
         self.assertEqual(self.add(("rev", other))["known"], 1)
         self.hash = "hash-2"
