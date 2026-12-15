@@ -11,3 +11,5 @@ A connection test no longer waits behind catalog reads, and a busy database is n
 - **[fix] The "Database sessions exhausted" log names who holds the sessions.** Each refusal's log line now carries `holders`: up to 10 of the sessions held on that database, oldest first, with each one's lane, path (what sent it, such as `schema`, `load` or `build`), connection and age in milliseconds, so an operator can see what a refused statement waited behind. No SQL text and no credential is logged, and the response's `pool` is unchanged. **What to do:** nothing.
 
 No setting or route is added. See [docs/upgrading-to-0.25.md](docs/upgrading-to-0.25.md#http-statuses-and-request-shapes).
+
+Covers #2589
