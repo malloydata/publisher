@@ -650,11 +650,13 @@ def restore_base(run: Run, cid: str | None, base_tree: str | None) -> bool:
     edited files were left in place. False when it could not: the caller
     stops the run, since the next check would measure the rejected edit as
     the base. Only the two lifecycles call this (proposed_edit,
-    unconfirmed_edits)."""
+    unconfirmed_edits). With a serve command the model served is the one the
+    candidate's edit was made on (record.serve_before): the edits kept at
+    search beneath it stay served."""
     st = run.st()
     c = next((x for x in st.cands().values() if x["id"] == cid), None) if cid else None
     if c is not None and record.serve_command(run.ns):
-        ok = c.get("serving") == "baseline" or record.serve_model(run.ns, st, c, "baseline")
+        ok = record.serve_before(run.ns, st, c)
     elif base_tree:
         if record.snapshot_tree(run.ns) == base_tree:
             return True  # already the base: R decide served it, or the conductor undid its edit

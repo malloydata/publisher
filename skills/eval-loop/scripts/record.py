@@ -11035,6 +11035,19 @@ def serve_tree(a, st: State, c: dict, tree: str | None, under: str) -> bool:
     return ok
 
 
+def serve_before(a, st: State, c: dict) -> bool:
+    """Serve the model candidate c's edit was made on, to undo an edit that was not kept. While the kept
+    edit c stood on is still kept, that is its model: the edits kept at search, confirmed or not. `baseline`
+    of c is not that model for such a candidate: its base runs measured the model before the edits kept at
+    search (base_candidate_of), which is what a rerun on its base needs and not what the next candidate
+    starts from. With no kept edit beneath it, it is `baseline`, and one R already serves is left."""
+    under = next((x for x in st.cands().values() if x["id"] == c.get("base_candidate")
+                  and x.get("last") in KEPT_STATES), None)
+    if under and under is not base_candidate_of(st, c):
+        return serve_tree(a, st, c, c.get("base_tree"), under["id"])
+    return c.get("serving") == "baseline" or serve_model(a, st, c, "baseline")
+
+
 def held_goldens(r: dict) -> list[str]:
     """The goldens a decision held or halted on (the keep rule's result): the
     ones the Golden step repairs before the candidate is decided again."""

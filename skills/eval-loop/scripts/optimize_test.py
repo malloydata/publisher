@@ -1037,6 +1037,12 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
         self.assertEqual(record.confirm_due(st), [])
         self.assertNotEqual(self.fake.serving, "baseline")
 
+    def test_the_stall_rule_ends_the_search_phase_and_the_kept_edit_gets_its_answer_check(self):
+        self.edits = [("region", ["q1", "q2"], {}), ("bad", ["q3"], {}), ("bad", ["q3"], {})]
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertIn("the search phase ended: stalled", self.err)
+        self.confirmed_and_served()
+
     def test_the_most_candidates_were_tried_and_the_kept_edit_gets_its_answer_check(self):
         from boxes import loop_rules
         # Two calls in all: the bad edit and the region's, kept. The loop ends with the search phase open.
@@ -1048,6 +1054,21 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
             self.no_unconfirmed_edit_is_served()
         else:
             self.confirmed_and_served()
+
+    def test_the_gate_refuses_an_answer_candidate_and_the_kept_edit_still_gets_its_answer_check(self):
+        from boxes import propose_rules
+        self.edits.append(("candidate", ["q2"], {}))
+        real = optimize.check
+
+        def check(run, *select):
+            if run.st().open_candidate():
+                raise record.Refused("the searches do not reach the field.", "say why",
+                                     reason=propose_rules.SEARCH_REACH_GATE)
+            return real(run, *select)
+        with mock.patch.object(optimize, "check", check):
+            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertIn("stopped before its answer run", self.err)
+        self.confirmed_and_served()
 
 
 class UnconfirmedAtEveryExitFilesTest(UnconfirmedAtEveryExitTest):
