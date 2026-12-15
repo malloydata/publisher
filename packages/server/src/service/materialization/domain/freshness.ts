@@ -113,27 +113,29 @@ export function freshnessBoundSeconds(
 
 /**
  * The anchor a table's age is read from, in epoch milliseconds: its
- * `dataAsOf`, or the epoch (0) when it has none or it does not parse. A
- * table whose age cannot be read is as old as can be, so under a window it
- * is expired: its source answers per its fallback (live, or refused), and
- * a host that sends no `dataAsOf` never serves a stored table as fresh.
+ * `dataAsOf`, or undefined when it has none or it does not parse. A table
+ * whose age cannot be read is expired under any bound, however long: its
+ * source answers per its fallback (live, or refused), and a host that sends
+ * no `dataAsOf` never serves a stored table as fresh.
  */
-function anchorMs(facts: Pick<FreshnessFacts, "dataAsOf">): number {
-   if (facts.dataAsOf == null) return 0;
+function anchorMs(facts: Pick<FreshnessFacts, "dataAsOf">): number | undefined {
+   if (facts.dataAsOf == null) return undefined;
    const ms = Date.parse(facts.dataAsOf);
-   return Number.isNaN(ms) ? 0 : ms;
+   return Number.isNaN(ms) ? undefined : ms;
 }
 
 /**
  * Evaluate a table's facts at `at`. No declared window or max is never
- * stale. A window with a missing or unparseable `dataAsOf` is aged from the
- * epoch, so it is expired ({@link anchorMs}). Age equal to the window is
+ * stale. A window or max with a missing or unparseable `dataAsOf` is
+ * expired, whatever the bound ({@link anchorMs}). Age equal to the window is
  * still fresh, and age equal to the bound still stale.
  */
 export function freshnessOf(facts: FreshnessFacts, at: Date): Freshness {
    const bound = freshnessBoundSeconds(facts);
    if (bound === undefined) return "fresh";
-   const ageSeconds = (at.getTime() - anchorMs(facts)) / 1000;
+   const anchor = anchorMs(facts);
+   if (anchor === undefined) return "expired";
+   const ageSeconds = (at.getTime() - anchor) / 1000;
    if (ageSeconds > bound) return "expired";
    const window = facts.freshnessWindowSeconds;
    return window === undefined || ageSeconds <= window ? "fresh" : "stale";
@@ -142,13 +144,16 @@ export function freshnessOf(facts: FreshnessFacts, at: Date): Freshness {
 /**
  * The instant, in epoch milliseconds, a table with `facts` expires
  * ({@link freshnessOf} turns `expired`): the first moment its age exceeds
- * its bound, aged from the same anchor ({@link anchorMs}), so a table with
- * no `dataAsOf` expired long ago. Undefined when it never does (no bound).
+ * its bound, aged from the same anchor ({@link anchorMs}). A table with no
+ * readable `dataAsOf` has always been expired: the epoch (0). Undefined
+ * when it never expires (no bound).
  */
 export function expiresAt(facts: FreshnessFacts): number | undefined {
    const bound = freshnessBoundSeconds(facts);
    if (bound === undefined) return undefined;
-   return anchorMs(facts) + bound * 1000 + 1;
+   const anchor = anchorMs(facts);
+   if (anchor === undefined) return 0;
+   return anchor + bound * 1000 + 1;
 }
 
 /**
